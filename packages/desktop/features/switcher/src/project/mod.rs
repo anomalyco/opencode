@@ -40,6 +40,8 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
+    fn offers_scratch(&self) -> bool;
+    fn choose_scratch(&mut self, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -220,6 +222,7 @@ pub enum RowKind {
     Branch,
     Other { count: usize },
     Add,
+    NoProject,
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -339,7 +342,7 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             if !q.is_empty() {
                 out.extend(others.into_iter().filter(|p| matches_query(q, &[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
             }
-            servers::push_project_footer_rows(&mut out, q, other_count);
+            servers::push_project_footer_rows(host, &mut out, q, other_count);
             out
         }
     }
@@ -554,6 +557,7 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             location_event(host, location::Event::Others { active: lit }, tx);
         }
         RowKind::Add => add_project(host, tx),
+        RowKind::NoProject => host.choose_scratch(tx),
         RowKind::Server { key } => {
             tx.instant();
             close(host, false);
@@ -611,6 +615,19 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     if !only && Bind::OpenProject.matches_tx(ev, tx) {
         add_project(host, tx);
         return true;
+    }
+    if !only && matches!(host.project_switcher().mode(), Some(StepMode::Projects | StepMode::Others)) && host.offers_scratch() {
+        if Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) {
+            host.choose_scratch(tx);
+            return true;
+        }
+        // Keep unused numbers in the picker rather than switching tabs behind it.
+        if let Some(index) = Bind::tab_at(ev, tx) {
+            if let Some(row) = rows(host).get(index) && matches!(row.kind, RowKind::Project { .. }) {
+                choose(host, &row.key, tx);
+            }
+            return true;
+        }
     }
     let (text_len, at_end, at_start) = {
         let search = &host.project_switcher().search;

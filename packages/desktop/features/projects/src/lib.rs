@@ -389,6 +389,7 @@ pub fn clear_home_project(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 /// Resolves the project that owns `dir`: exact root or worktree sandbox first, then longest
 /// containing project root.
 pub fn project_at<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
+    if path::is_scratch(dir) { return None; }
     project_exactly_at(host, dir, "").or_else(|| {
         // An explicitly chosen nested repo shouldn't briefly wear its parent's name.
         if host.project_state().state_untracked().registering(&host.active_server(), dir) {
@@ -412,6 +413,7 @@ pub fn project_for_session<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo) -> O
 /// (`packages/app/src/session/model.ts:129-135`, `session-identity-header.tsx:131-135`,
 /// `opencode#67144`): a `"global"` project only matches when its root equals `dir`.
 pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, dir: &str) -> Option<&'a Project> {
+    if s.project.starts_with("scratch-") || path::is_scratch(dir) { return None; }
     let by_id = || (!s.project.is_empty() && s.project != "global").then(|| host.project(&s.project)).flatten();
     project_exactly_at(host, dir, &s.project)
         .or_else(by_id)

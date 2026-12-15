@@ -70,7 +70,6 @@ struct FlagsPollStamp {
     sessions_lineage: (u64, u64),
     default_dir: (u64, u64),
     flags_slot: (u64, u64),
-    shows_sidebar: bool,
     settings_open: bool,
 }
 
@@ -434,7 +433,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     if !matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }) {
         return false;
     }
-    let shows_sidebar = s.shows_sidebar();
     let settings_open = s.settings_open();
     let stamp = FlagsPollStamp {
         source: (rune::Tracked::id(&s.source), rune::Tracked::version(&s.source)),
@@ -444,7 +442,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         sessions_lineage: crate::session_cost::sessions_lineage_version(s),
         default_dir: (rune::Tracked::id(&s.default_dir), rune::Tracked::version(&s.default_dir)),
         flags_slot: (s.kernel.slots.cell_id(&FLAGS), s.kernel.slots.version(&FLAGS)),
-        shows_sidebar,
         settings_open,
     };
     let now = *s.clock;
@@ -457,9 +454,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let finish = |s: &App, mut stamp: FlagsPollStamp, check_shown: bool| {
         let store = s.kernel.slots.untracked(&FLAGS);
         let srv = crate::servers::runtime::active(s);
-        let default_due = (stamp.shows_sidebar || stamp.settings_open)
-            .then(|| store.retry_due(srv, None))
-            .flatten();
+        let default_due = store.retry_due(srv, None);
         let shown_due = check_shown
             .then(|| store.shown.get(srv))
             .flatten()
@@ -475,10 +470,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    if shows_sidebar {
-        // Sidebar multi-select reads default-location flags (`createSidebarMultiSelectEnabled`).
-        apply(s, Event::EnsureDefault(server.clone()), Some(tx));
-    }
+    // New session needs the server default's no_project flag in every tab layout.
+    apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
         // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
@@ -549,7 +542,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     let store = s.kernel.slots.get_mut(&FLAGS);

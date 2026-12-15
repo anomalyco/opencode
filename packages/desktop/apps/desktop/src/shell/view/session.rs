@@ -21,7 +21,7 @@ pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, co
 }
 
 pub(super) use stamps::session_chrome_stamp;
-use stamps::{running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
+use stamps::{fork_origin_stamp, running_shells_stamp, subagent_children_stamp, timeline_fx_stamp, transcript_refs_stamp};
 
 #[inline]
 pub(in crate::shell::view) fn stack_region_key<'a>(
@@ -144,6 +144,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
             s.session_executing(shown),
             session_view::TimelineHost::full_codemode(s, shown),
+            fork_origin_stamp(s, shown),
         )
     });
     let header_target = displayed.unwrap_or(id);

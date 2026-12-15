@@ -37,7 +37,8 @@ pub(super) fn reply_strip_in(
             | crate::timeline::RowContent::UserImages { .. }
             | crate::timeline::RowContent::Pending { .. }
             | crate::timeline::RowContent::Compaction { .. }
-            | crate::timeline::RowContent::CompactionQueued(_) => {
+            | crate::timeline::RowContent::CompactionQueued(_)
+            | crate::timeline::RowContent::ForkOrigin(_) => {
                 if let Some(at) = found {
                     return (reply_items.len() >= 2).then(|| GalleryStrip {
                         items: reply_items.into(),
