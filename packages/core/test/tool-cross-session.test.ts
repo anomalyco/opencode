@@ -3,7 +3,6 @@ import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
-import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -18,7 +17,7 @@ import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Model } from "@opencode/schema/model"
-import { Effect, Layer } from "effect"
+import { Effect } from "effect"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -32,9 +31,7 @@ const ref = Location.Ref.make({
 })
 
 const it = testEffect(
-  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]).pipe(
-    Layer.provide(Layer.succeed(Flag.Overrides, "session_tools")),
-  ),
+  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]),
 )
 
 const setup = Effect.gen(function* () {
