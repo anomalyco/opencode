@@ -362,6 +362,12 @@ impl session_view::TimelineHost for App {
         self.settings.fold_user
     }
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            if tx.button() != rune::PointerButton::Middle {
+                crate::deep_links::open_message_session(self, id, tx);
+            }
+            return;
+        }
         let click = match self.settings.file_links {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
@@ -382,6 +388,10 @@ impl session_view::TimelineHost for App {
         true
     }
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            self.open_session_chip_menu(id, press, tx);
+            return true;
+        }
         crate::files::reply::menu(self, url, press, tx)
     }
     fn transcript_media(&self) -> bool {
