@@ -42,20 +42,22 @@ pub fn heard(
     let max_react = max_react.max(1);
     let max_apply_cap = max_react.clamp(64, 256);
     let max_raw_drain = max_apply_cap.saturating_mul(8);
-    let wants = s.event_data_wants_cached();
-    let (already_queued, keep) = {
-        let mut members = peer.members.borrow_mut();
-        let mut queued = 0usize;
-        let mut any = wants;
-        for m in members.iter_mut() {
-            if m.token == token {
-                m.wants_event_data = wants;
-                queued = m.heard.len();
-            } else {
-                any = any.merge(m.wants_event_data);
-            }
-        }
-        (queued, any)
+    // Retain deferred zero-DOM payloads conservatively whenever any sibling window (active or
+    // parked) shares this peer so a plugin enabled on a parked sibling never misses events; each
+    // window still materializes JSON lazily only if its own `wants_*` check passes. Single-window
+    // peers use this window's O(1) cached `EventDataWants` directly.
+    let (already_queued, has_sibling) = {
+        let members = peer.members.borrow();
+        let queued = members
+            .iter()
+            .find(|m| m.token == token)
+            .map_or(0, |m| m.heard.len());
+        (queued, members.len() > 1)
+    };
+    let keep = if has_sibling {
+        crate::events::EventDataWants::ALL
+    } else {
+        s.event_data_wants_cached()
     };
     let mut more = false;
 

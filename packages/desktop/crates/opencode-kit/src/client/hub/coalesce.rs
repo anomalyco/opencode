@@ -264,7 +264,11 @@ fn find_coalesce_target(
     for idx in (start..len).rev() {
         let prev = &queue[idx];
         match prev {
-            Incoming::ToolProgress { .. } => {}
+            Incoming::ToolProgress { session_id, .. } => {
+                if session_id == sid {
+                    return None;
+                }
+            }
             Incoming::Delta(p) => {
                 if p.session_id == sid {
                     return can_coalesce_delta(prev, next)
@@ -284,9 +288,6 @@ fn find_coalesce_target(
                     return None;
                 }
                 if pdata.get("sessionID").and_then(serde_json::Value::as_str) == Some(sid) {
-                    if pty == "session.tool.progress" {
-                        continue;
-                    }
                     return can_coalesce_delta(prev, next)
                         .then_some(CoalesceMatch::MergeDelta(idx));
                 }

@@ -177,19 +177,9 @@ impl EventDataWants {
         delta_data: true,
         step_data: true,
     };
-
-    #[inline]
-    pub(crate) const fn merge(self, other: Self) -> Self {
-        Self {
-            tool_progress_meta: self.tool_progress_meta | other.tool_progress_meta,
-            tool_event_data: self.tool_event_data | other.tool_event_data,
-            delta_data: self.delta_data | other.delta_data,
-            step_data: self.step_data | other.step_data,
-        }
-    }
 }
 
-/// Per-window O(1) cache for [`EventDataWants`] so `peer::heard` and `peer::leave` read cached
+/// Per-window O(1) cache for [`EventDataWants`] so `peer::heard` and `apply_shared` read cached
 /// booleans instead of scanning dormant/running plugin event prefixes on every frame.
 #[derive(Default)]
 struct ToolWantsCache {
