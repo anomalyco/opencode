@@ -514,7 +514,7 @@ it.live("Homebrew Core installs check and upgrade the Core formula", () =>
       const test = yield* brewInstall(formula, "2.3.4_1")
       expect(yield* test.updater.method()).toBe("brew")
       expect(yield* test.updater.latest()).toBe("2.3.4")
-      yield* test.updater.upgrade("brew", "2.3.4")
+      yield* test.updater.upgrade("brew", "v2.3.4")
       expect(test.commands).toEqual([
         ["brew", "upgrade", `anomalyco/tap/${formula}`],
         ["brew", "--prefix", "--installed", `anomalyco/tap/${formula}`],
@@ -526,6 +526,17 @@ it.live("Homebrew Core installs check and upgrade the Core formula", () =>
     }),
   )
 })
+
+it.live("rejects an unavailable tap version before running brew upgrade", () =>
+  Effect.gen(function* () {
+    const test = yield* brewInstall("opencode-v2", "2.3.4")
+    const error = yield* test.updater.upgrade("brew", "v2.2.5").pipe(Effect.flip)
+    expect(test.commands).toEqual([])
+    expect(test.requests).toHaveLength(1)
+    expect(error.message).toContain("2.2.5")
+    expect(error.message).toContain("2.3.4")
+  }),
+)
 
 it.live("rejects a stale active Homebrew keg even when the target keg also exists", () =>
   Effect.gen(function* () {

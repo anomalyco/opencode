@@ -483,12 +483,18 @@ const make = Effect.gen(function* () {
   const upgrade = Effect.fnUntraced(function* (method: Method, input: string) {
     if (!parseReleaseVersion(input)) return yield* Effect.fail(new Error(`Invalid version: ${input}`))
     const version = input.trim().replace(/^v/, "")
-    const packageName =
-      method === "winget"
-        ? wingetPackage
-        : method === "brew" && installedFormula === "opencode"
-          ? "opencode"
-          : (yield* release(method)).package
+    const core = method === "brew" && installedFormula === "opencode"
+    const published = method === "winget" || core ? undefined : yield* release(method)
+    const packageName = published?.package ?? (core ? "opencode" : wingetPackage)
+    // brew upgrade always selects the formula's current version.
+    if (method === "brew" && published && published.version.trim().replace(/^v/, "") !== version)
+      return yield* Effect.fail(
+        new UpgradeError({
+          title: "Homebrew cannot install the requested version",
+          detail: `The tap publishes ${packageName} ${published.version}. You requested ${version}.`,
+          retry: "Run opencode upgrade --method brew to install the current tap version.",
+        }),
+      )
     const target = `${packageName}@${version}`
     if (installedPackage && packageName !== installedPackage && (method === "pnpm" || method === "yarn")) {
       return yield* Effect.fail(new Error(`Reinstall ${target} with ${method} to migrate from ${installedPackage}.`))
