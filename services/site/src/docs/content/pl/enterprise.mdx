@@ -177,7 +177,8 @@ uruchamia `opencode auth login`.
 
 - Konfiguracja obowiązuje tylko wtedy, gdy programista jest zalogowany. Polecenie
   `opencode auth logout https://ai.company.example` ją usuwa, a konfiguracja wraca po pierwszym udanym pobraniu po
-  ponownym zalogowaniu.
+  ponownym zalogowaniu. Bez interaktywnego terminala podaj też etykietę konta lub identyfikator poświadczenia z
+  `opencode auth list`.
 - OpenCode pobiera konfigurację zdalną po każdym logowaniu, a następnie ponownie pobiera manifest i konfigurację zdalną
   mniej więcej co 10 minut.
 - Jeśli odświeżenie się nie powiedzie, ostatnia konfiguracja rozwiązana przez OpenCode pozostaje aktywna.
@@ -348,6 +349,7 @@ powłoki na maszynie, na której działa OpenCode. OpenCode zachowuje token do c
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -668,12 +670,15 @@ roboczy. Zachowaj `mcp.use` w pliku systemowym dla serwerów skonfigurowanych na
 
 ## Wersje
 
-| Działanie                                                                      | Wymaga             |
-| ------------------------------------------------------------------------------ | ------------------ |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3              |
-| `websearch.use`                                                                | 2.2.6              |
-| `tool.use` dla wbudowanej przeglądarki                                         | 2.4.0              |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4              |
-| `experimental.server.pair`                                                     | Następne wydanie   |
+| Funkcja                                                                                                                         | Wymaga           |
+| ------------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                                  | 2.2.3            |
+| `websearch.use`                                                                                                                 | 2.2.6            |
+| `tool.use` dla wbudowanej przeglądarki                                                                                          | 2.4.0            |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                        | 2.4.4            |
+| `experimental.server.pair`                                                                                                      | 2.4.6            |
+| [Logowanie firmowe](#company-sign-in) z `identities`                                                                            | Następne wydanie |
+| [LiteLLM](#litellm) i [Kong AI Gateway](#kong-ai-gateway)                                                                       | Następne wydanie |
+| [Portkey](/providers#portkey) i [Bifrost](/providers#bifrost), włączane flagami `experimental.portkey` i `experimental.bifrost` | Następne wydanie |
 
-Starsze klienty ignorują te instrukcje.
+Starsze klienty ignorują te instrukcje i ustawienia.

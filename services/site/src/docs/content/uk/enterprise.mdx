@@ -179,7 +179,8 @@ OpenCode зберігає облікові дані один раз і не за
 
 - Конфігурація застосовується лише поки розробник перебуває в системі. Команда
   `opencode auth logout https://ai.company.example` видаляє її, а після повторного входу вона повертається під час
-  першого успішного отримання.
+  першого успішного отримання. Без інтерактивного термінала також передайте мітку облікового запису або ID облікових
+  даних з `opencode auth list`.
 - OpenCode отримує віддалену конфігурацію після кожного входу, а потім приблизно кожні 10 хвилин повторно отримує
   маніфест і віддалену конфігурацію.
 - Якщо оновити дані не вдається, остання визначена OpenCode конфігурація продовжує діяти.
@@ -351,6 +352,7 @@ Connect за допомогою потоку коду авторизації з 
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -668,12 +670,15 @@ rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
 
 ## Версії
 
-| Дія                                                                            | Потрібно       |
-| ------------------------------------------------------------------------------ | -------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
-| `websearch.use`                                                                | 2.2.6          |
-| `tool.use` для вбудованого браузера                                            | 2.4.0          |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
-| `experimental.server.pair`                                                     | Наступний реліз |
+| Можливість                                                                                                                         | Потрібно        |
+| ---------------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                                     | 2.2.3           |
+| `websearch.use`                                                                                                                    | 2.2.6           |
+| `tool.use` для вбудованого браузера                                                                                                | 2.4.0           |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                           | 2.4.4           |
+| `experimental.server.pair`                                                                                                         | 2.4.6           |
+| [Вхід через компанію](#company-sign-in) з `identities`                                                                             | Наступний реліз |
+| [LiteLLM](#litellm) і [Kong AI Gateway](#kong-ai-gateway)                                                                          | Наступний реліз |
+| [Portkey](/providers#portkey) і [Bifrost](/providers#bifrost), що вмикаються через `experimental.portkey` і `experimental.bifrost` | Наступний реліз |
 
-Старіші клієнти ігнорують ці правила.
+Старіші клієнти ігнорують ці правила й налаштування.
