@@ -646,9 +646,8 @@ describe("ClaudeAgentPlugin session hooks", () => {
         undefined,
       ])
 
-      // Compaction keeps OpenCode's summary budget.
       const compaction = yield* hooks.trigger("session", "compaction", hookEvent(session.id))
-      expect(compaction.options.maxTokens).toBe(32_000)
+      expect(compaction.options.maxTokens).toBeUndefined()
     }),
   )
 
