@@ -44,6 +44,8 @@ type Target = {
   readonly integrationID: string
   readonly source: ConfigProvider.Discovery
   readonly baseURL: URL
+  /** Where the list is, always on the base URL's host. */
+  readonly url: string
   readonly identity: string | undefined
   readonly headers: Readonly<Record<string, string>>
   readonly apiKey: string | undefined
@@ -158,7 +160,10 @@ export const GatewayDiscoveryPlugin = define({
           const configured = folded.settings?.baseURL ?? provider?.settings?.baseURL
           const baseURL = typeof configured === "string" ? URL.parse(configured.trim()) : null
           if (!baseURL || (baseURL.protocol !== "http:" && baseURL.protocol !== "https:")) return undefined
+          const url = listURL(source, baseURL)
+          if (!url) return undefined
           return {
+            url,
             providerID: Provider.ID.make(id),
             integrationID: provider?.integrationID ?? id,
             source,
@@ -204,7 +209,7 @@ export const GatewayDiscoveryPlugin = define({
             auth.success.secret,
             fingerprint(JSON.stringify(target.headers)),
             target.source.format,
-            listURL(target),
+            target.url,
           ].join(":")
           return { target, keep: false, key, auth: auth.success }
         }),
@@ -349,12 +354,14 @@ export const GatewayDiscoveryPlugin = define({
 } satisfies PluginInternal.InternalPlugin)
 
 // `path` names the list on the base URL's host; without one, the format's usual place next to the base URL.
-function listURL(target: Target) {
-  const base = target.baseURL.pathname.replace(/\/+$/, "")
+// A path that would leave the host, such as `/\\other.example`, which URL parsing reads as `//other.example`, names no
+// list: discovery sends the provider's credential, so it never goes anywhere chat doesn't.
+function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
+  const base = baseURL.pathname.replace(/\/+$/, "")
   const path =
-    target.source.path ??
-    (target.source.format === "litellm" ? `${base.replace(/\/v1$/, "")}/v1/model/info` : `${base}/models`)
-  return new URL(path, target.baseURL.origin).href
+    source.path ?? (source.format === "litellm" ? `${base.replace(/\/v1$/, "")}/v1/model/info` : `${base}/models`)
+  const url = URL.parse(path, baseURL.origin)
+  return url?.origin === baseURL.origin ? url.href : undefined
 }
 
 function fetchModels(
@@ -383,7 +390,7 @@ function fetchModels(
         ),
         Effect.timeout("15 seconds"),
       )
-  const url = listURL(target)
+  const url = target.url
   if (target.source.format === "openai")
     return pages((cursor) =>
       get(url, cursor ? { after: cursor } : {}).pipe(

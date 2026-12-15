@@ -281,6 +281,46 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
+  it.effect("never sends the credential to another host, whatever the path says", () =>
+    Effect.gen(function* () {
+      const acmeGateway = yield* gateway
+      const other = yield* gateway
+      const config = yield* Config.Test
+      const host = new URL(other.origin).host
+      // URL parsing reads a backslash as a slash and drops tabs, so each of these names the other host.
+      const paths = [`//${host}/v1/models`, `/\\${host}/v1/models`, `/\t/${host}/v1/models`]
+      for (const path of paths) {
+        expect(new URL(path, acmeGateway.origin).origin).toBe(other.origin)
+        expect(() => decode({ providers: { "acme-ai": { discovery: { format: "openai", path } } } })).toThrow()
+      }
+      // A config that skipped the schema still sends nothing there.
+      const info = decode({
+        experimental: { gateway_discovery: true },
+        providers: {
+          "acme-ai": acme(acmeGateway.origin, { settings: { baseURL: acmeGateway.origin, apiKey: "sk-secret" } }),
+        },
+      })
+      const provider = info.providers?.["acme-ai"]
+      yield* config.setEntries([
+        new Document(
+          {
+            type: "document",
+            info: {
+              ...info,
+              providers: { "acme-ai": { ...provider, discovery: { format: "openai", path: paths[1] } } },
+            },
+          },
+          { disableChecks: true },
+        ),
+      ])
+      yield* install()
+      yield* drain
+
+      expect(other.state.requests).toEqual([])
+      expect(acmeGateway.state.requests).toEqual([])
+    }),
+  )
+
   it.effect("reads limits, modalities, tool support and prices from an OpenRouter-shaped list", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway

@@ -80,7 +80,7 @@ export const DiscoveryFormat = Schema.Literals(["openai", "openrouter", "litellm
 
 export class Discovery extends Schema.Class<Discovery>("Config.Provider.Discovery")({
   format: DiscoveryFormat,
-  path: Schema.String.check(Schema.isPattern(/^\/[^/]/u))
+  path: Schema.String.check(Schema.isPattern(/^\/(?![/\\])[^\\\s]*$/u))
     .annotate({
       description:
         "Path of the model list on the host of `settings.baseURL`, such as `/v1/models`. Defaults to the base URL's path plus `/models`, or `/v1/model/info` for `litellm`.",

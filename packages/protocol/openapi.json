@@ -22380,7 +22380,7 @@
               },
               "path": {
                 "type": "string",
-                "pattern": "^\\/[^/]",
+                "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$",
                 "description": "Path of the model list on the host of `settings.baseURL`, such as `/v1/models`. Defaults to the base URL's path plus `/models`, or `/v1/model/info` for `litellm`."
               }
             },
