@@ -171,11 +171,17 @@ export const PortkeyPlugin = define({
         if (!named && !apiKey && !explicit && !hasAuthHeader(request.headers))
           return { connection, value: undefined, poll: false }
         const root = explicit ?? cloud
-        // A header that carries the identity's token replaces the bearer token, as in chat.
-        const bearerToken =
-          named && Identity.referenced(request.headers).has(named) ? undefined : (auth.success.token ?? apiKey)
         const headers = new Headers(
-          bearerToken ? Identity.bearer(auth.success.headers, bearerToken) : auth.success.headers,
+          named && auth.success.token !== undefined
+            ? Identity.requestHeaders({
+                identity: named,
+                token: auth.success.token,
+                headers: request.headers,
+                filled: auth.success.headers,
+              })
+            : apiKey
+              ? Identity.bearer(auth.success.headers, apiKey)
+              : auth.success.headers,
         )
         withPortkeyKey(headers)
         // An identity's token changes on every renewal, but the user it names stays the same.
@@ -183,7 +189,12 @@ export const PortkeyPlugin = define({
         const key = `portkey:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, Object.fromEntries(headers), ctx.app) })
+          .get({
+            key,
+            ...options,
+            load: fetchModels(http, root, Object.fromEntries(headers), ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
           .pipe(Effect.result)
         // A rejected key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
         const refused = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
@@ -193,7 +204,8 @@ export const PortkeyPlugin = define({
             connection,
             status: refused ? { status: "needs_auth", message: refused.message } : undefined,
           })
-        if (Result.isFailure(loaded)) return { connection, value: previous, poll: true }
+        // A refused key's models go until a new key works.
+        if (Result.isFailure(loaded)) return { connection, value: refused ? undefined : previous, poll: true }
         return { connection, value: { key, baseURL: `${root}/v1`, models: loaded.success }, poll: true }
       }),
     })

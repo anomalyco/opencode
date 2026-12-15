@@ -91,6 +91,11 @@ fn speed_mark(p: &Pal, speed: &str, offered: &[Speed]) -> El {
         .child(speed_icon(p, bolts_of(speed, offered)))
 }
 
+// Match the serving provider, since the same Claude model can also come from Console or Go.
+fn trigger_account(model: &Model) -> Option<&'static str> {
+    (model.provider() == "claude-agent").then_some("Claude Agent")
+}
+
 /// Composer trigger for the experimental model preset menu (`ModelPresetControl`).
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let open = s.pickers().open() == Some(Kind::Model);
@@ -107,6 +112,12 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     if let (Some(item), Some(sp)) = (item, cur.as_ref().and_then(|c| c.speed.as_deref())) {
         let offered = pk.speeds_for(&item.key);
         words = words.child(speed_mark(p, sp, &offered));
+    }
+    // Fold the account with the chevron before the model name has to truncate.
+    if chevron && let Some(account) = item.and_then(trigger_account) {
+        words = words
+            .child(text("·").key("preset-account-dot").font(BUTTON).color(p.faint))
+            .child(text(account).key("preset-account").font(BUTTON).color(p.faint).shrink().truncate_fade());
     }
     let body = match item {
         Some(item) => row()
@@ -164,7 +175,8 @@ pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [
             w += BOLT_OFFSET;
         }
     }
-    [w, w]
+    let full = item.and_then(trigger_account).map_or(w, |account| w + 6.0 + measure("·") + 6.0 + measure(account));
+    [w, full]
 }
 
 /// Full overlay layer: outside scrim, anchored preset popover, and optional speed submenu.

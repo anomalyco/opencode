@@ -30,7 +30,7 @@ fn is_open(s: &App) -> bool {
         1 => s.kernel.slots.get(&crate::rewind::REWIND).menu.is_some() && s.popup.is_open(),
         4 => s.popup.is_open(),
         2 => s.kernel.slots.get(&crate::subagents::SHELLS).activity.is_open(),
-        _ => *s.kernel.slots.get(&crate::todos::TODO_OPEN),
+        _ => crate::pill_menu::is_open(s, crate::pill_menu::PillMenu::Todos),
     }
 }
 
@@ -47,7 +47,7 @@ fn set(s: &mut App, open: bool, tx: &mut Play<App>) {
         4 if open => right_click(s, tx),
         1 | 4 => crate::popup::dismiss(s, tx),
         2 => crate::subagents::shells::set_open(s, open),
-        _ => *s.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = open,
+        _ => crate::pill_menu::set(s, crate::pill_menu::PillMenu::Todos, open),
     }
     motion::toggled(&s.diag.knobs, tx, open);
 }
@@ -65,8 +65,7 @@ fn start(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     s.close_add_menu(crate::add_menu::Close::Outside, tx);
     s.close_message_menu();
-    crate::subagents::shells::set_open(s, false);
-    *s.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+    crate::pill_menu::dismiss(s);
     match *s.fixture_run.variant {
         2 => crate::stories::composer::capsule::run_thirty(s),
         3 => {

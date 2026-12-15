@@ -368,7 +368,8 @@ fn empty(p: &Pal, can_create: bool) -> El {
     if can_create {
         e = e.child(
             new_session_row(p, "home-empty-new", 11.0, p.text, p.text, UI_MED.lh(20.0))
-                .fill(p.q.neutral).box_shadow(Pal::ring_out(p.q.neutral_ring)).shadow(1.0, 1.5, p.q.neutral_shadow),
+                .fill(p.q.neutral)
+                .elevate(opencode_ui::toast::neutral_lift(p)),
         );
     }
     e

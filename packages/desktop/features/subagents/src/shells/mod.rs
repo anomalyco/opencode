@@ -266,10 +266,14 @@ fn dispatch_with_work(host: &mut dyn SubagentsHost, event: Event, work: Work) {
     for e in effects {
         run(host, e);
     }
+    let open = host.shells().activity.is_open();
     // Closing the list from a detail panel (Panel::Shell/Panel::Script -> Panel::Closed)
     // drops any held count now, instead of leaving the next poll to start a fresh ghost hold.
-    if was_open && !host.shells().activity.is_open() {
+    if was_open && !open {
         capsule::release(host);
+    }
+    if was_open != open {
+        host.on_activity_open_changed(open);
     }
 }
 

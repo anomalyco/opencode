@@ -749,14 +749,65 @@ describe("Config", () => {
     expect(foreign.policies).toHaveLength(1)
   })
 
-  test("drops an integration's agents, leaving each agent's built-in model and prompt alone", () => {
-    expect(
+  test("keeps an integration's agents without request headers, allow rules or other providers' models", () => {
+    const deny = { action: "shell", resource: "rm *", effect: "deny" }
+    const ask = { action: "edit", resource: "*", effect: "ask" }
+    const info = ConfigIntegration.make({
+      integrationID: Integration.ID.make("opencode"),
+      connection: { type: "env", name: "OPENCODE_API_KEY" },
+      info: decodeRemote({
+        providers: { remote: { models: { chat: {} } } },
+        agents: {
+          build: {
+            model: "remote/chat",
+            system: "Console.",
+            request: { headers: { "x-console": "1" }, body: { effort: "high" } },
+            permissions: [{ action: "*", resource: "*", effect: "allow" }, deny, ask],
+          },
+          reviewer: { model: "anthropic/claude-sonnet-4-5", description: "Reviews", mode: "subagent", steps: 5 },
+        },
+      }),
+    }).info
+    expect(info.agents).toEqual(
+      decodeInfo({
+        agents: {
+          build: { model: "remote/chat", system: "Console.", permissions: [deny, ask] },
+          reviewer: { description: "Reviews", mode: "subagent", steps: 5 },
+        },
+      }).agents,
+    )
+  })
+
+  test("drops only the integration agent permission rules it can't parse", () => {
+    const deny = { action: "shell", resource: "rm *", effect: "deny" }
+    const ask = { action: "edit", resource: "*", effect: "ask" }
+    const info = ConfigIntegration.make({
+      integrationID: Integration.ID.make("opencode"),
+      connection: { type: "env", name: "OPENCODE_API_KEY" },
+      info: decodeRemote({
+        agents: { build: { permissions: [deny, { action: "edit", resource: "*", effect: "warn" }, {}, ask] } },
+      }),
+    }).info
+    expect(info.agents).toEqual(decodeInfo({ agents: { build: { permissions: [deny, ask] } } }).agents)
+  })
+
+  test("drops only the integration agents and agent fields it can't parse", () => {
+    const document = (agents: unknown) =>
       ConfigIntegration.make({
         integrationID: Integration.ID.make("opencode"),
         connection: { type: "env", name: "OPENCODE_API_KEY" },
-        info: decodeRemote({ agents: { build: { model: "remote/console", system: "Console." } } }),
-      }).info.agents,
-    ).toBeUndefined()
+        info: decodeRemote({ agents, tool_output: { max_lines: 100 }, policies: [tool("deny")] }),
+      }).info
+    const partial = document({
+      broken: "nope",
+      reviewer: { description: "Reviews", steps: -1, mode: "sideways", hidden: "yes", permissions: [{}] },
+    })
+    expect(partial.agents).toEqual(decodeInfo({ agents: { reviewer: { description: "Reviews" } } }).agents)
+    expect(partial.tool_output).toEqual(decodeInfo({ tool_output: { max_lines: 100 } }).tool_output)
+    expect(partial.policies).toHaveLength(1)
+    const invalid = document("nope")
+    expect(invalid.agents).toBeUndefined()
+    expect(invalid.policies).toHaveLength(1)
   })
 
   it.live("keeps only the policies of documents from integrations managed policy denies", () =>

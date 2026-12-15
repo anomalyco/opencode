@@ -18,6 +18,7 @@ import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SubagentReport } from "@opencode/core/session/execution/subagent-report"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -27,8 +28,10 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Cause, Context, DateTime, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
@@ -564,6 +567,62 @@ describe("SubagentReport settlement", () => {
 })
 
 describe("SubagentReport outbox", () => {
+  for (const failure of ["once", "on every publish"]) {
+    it.effect(`settles a failed child when the terminal transaction fails ${failure}`, () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const jobs = yield* Job.Service
+        const bus = yield* Bus.Service
+        const parent = sessionID("ses_retry_parent")
+        const child = sessionID("ses_retry_child")
+        yield* seedSessions(database, [parent])
+        yield* seedSessions(database, [child], { parent_id: parent })
+
+        // Install the trigger inside the terminal transaction so it rolls back with the outbox update.
+        const started = yield* Deferred.make<void>()
+        let attempts = 0
+        yield* bus.project(SessionEvent.Execution.Failed, () => {
+          attempts++
+          if (failure === "once" && attempts > 1) return Effect.void
+          return database.db
+            .run(sql`CREATE TRIGGER fail_settlement AFTER UPDATE ON job BEGIN SELECT RAISE(ABORT, 'forced'); END`)
+            .pipe(Effect.orDie, Effect.andThen(Deferred.succeed(started, undefined)), Effect.asVoid)
+        })
+        const drains: SessionID[] = []
+        const context = yield* buildExecution(yield* Scope.Scope, ({ sessionID }) => {
+          drains.push(sessionID)
+          return sessionID === child ? Effect.die(new Error("Child failed")) : Effect.void
+        })
+        const execution = Context.get(context, SessionExecution.Service)
+        const job = yield* SubagentJob.start(jobs, execution, {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Check storage",
+        })
+        yield* Deferred.await(started)
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("1 second")
+        yield* jobs.wait({ id: job.id })
+        yield* execution.awaitIdle(parent)
+
+        expect(yield* jobs.pendingBackground).toEqual([])
+        expect(yield* jobs.backgroundJobs).toEqual([])
+        const row = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, child)).get()
+        expect(row?.time_suspended).toBeNull()
+        expect(row?.idle_outcome).toBe("failed")
+        expect(row?.time_idle ?? -1).toBeGreaterThanOrEqual(row?.time_busy ?? 0)
+        const reports = yield* SessionInbox.list(database.db, parent)
+        expect(reports).toMatchObject([{ id: job.notificationID, type: "synthetic" }])
+        expect(text(reports[0])).toContain('state="error"')
+        expect(text(reports[0])).toContain("Child failed")
+        expect(drains).toEqual([child, parent])
+        expect(attempts).toBe(2)
+      }),
+    )
+  }
+
   it.effect("rolls back the idle projection and claim release when the report insert fails", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

@@ -11,7 +11,7 @@ use opencode_kit::json::lenient::{
 };
 use opencode_kit::model::ToolPayload;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::{Number, value::RawValue};
+use serde_json::{Number, Value, value::RawValue};
 
 use super::{FlatCall, FlatCallsPlan};
 use crate::tools::plain::one_line_prefix;
@@ -354,4 +354,9 @@ impl<'de> Deserialize<'de> for InputSummary {
         }
         d.deserialize_any(V)
     }
+}
+
+/// `[k=v, …]` of `input`'s scalar fields, for a call already parsed as a [`Value`].
+pub(in crate::tools) fn call_args_summary(input: &Value) -> Option<String> {
+    InputSummary::deserialize(input).ok()?.summary
 }

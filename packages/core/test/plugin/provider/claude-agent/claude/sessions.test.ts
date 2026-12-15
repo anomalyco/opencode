@@ -31,6 +31,7 @@ describe("Claude sessions", () => {
       expect(TestSessions.text(two)).toBe("COPPER-OTTER")
       const finish = two.find((part) => part.type === "finish")!
       const usage = Recorder.result("text", 1).usage
+      expect(finish.usage.raw?.cache_creation).toEqual({ ...usage.cache_creation })
       expect(finish.usage.inputTokens).toEqual({
         total: usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
         noCache: usage.input_tokens,

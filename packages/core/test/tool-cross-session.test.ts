@@ -107,6 +107,21 @@ describe("cross-session tools", () => {
     }),
   )
 
+  it.effect("prompt refuses a subagent's parent but reaches another top-level session", () =>
+    Effect.gen(function* () {
+      const { root, child, run } = yield* setup
+      const parent = yield* root()
+      const other = yield* root()
+      const subagent = yield* child(parent.id)
+      const prompt = (to: Session.ID) =>
+        run(subagent.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
+      expect(yield* prompt(parent.id)).toContain(
+        `Session ${parent.id} started this subagent. Put the result in your final response instead.`,
+      )
+      expect(JSON.parse(yield* prompt(other.id))).toEqual({ delivered: true })
+    }),
+  )
+
   it.effect("refuses a subagent caller at the subagent depth limit", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup

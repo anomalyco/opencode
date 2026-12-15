@@ -10,9 +10,11 @@ use crate::popup::{self, Item, Menu, MenuButton as _};
 use crate::tabs::groups::{self as tg, Color as Hue, Group, Kind, Mode, RenameEvent, drag};
 use opencode_i18n::t;
 
+mod band;
 pub(crate) mod look;
 pub(crate) mod preview;
 mod row;
+use band::{BandCtx, GROUP_MT, HEAD_H, PITCH, ROW_GAP, ROW_H, band_spacer};
 use look::{color_label, tint};
 use row::{RowCtx, tab_row};
 
@@ -131,8 +133,27 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                     record_rect(s, "list", r, tx);
                     s.strip_laid_out(r);
                 });
+            let band_ctx = BandCtx::new(s, &groups, st, row_ctx.current_tab);
+            let mut y = 0.0_f32;
             for (n, g) in groups.iter().enumerate() {
-                sections = sections.child(section(s, p, g, n == 0, &shortcuts, row_ctx));
+                let first = n == 0;
+                let grouped = g.kind != Kind::Ungrouped;
+                let mt = if grouped && !first { GROUP_MT } else { 0.0 };
+                let section_top = y + mt;
+                let rows_top = section_top + if grouped { HEAD_H + ROW_GAP } else { 0.0 };
+                sections = sections.child(section(s, p, g, first, rows_top, &shortcuts, row_ctx, &band_ctx));
+                let vis_count = g.visible.iter().filter(|&&idx| s.tabs.get(idx).is_some()).count();
+                let rows_h = if vis_count == 0 {
+                    0.0
+                } else {
+                    vis_count as f32 * ROW_H + (vis_count - 1) as f32 * ROW_GAP
+                };
+                let section_h = if grouped {
+                    HEAD_H + if rows_h > 0.0 { ROW_GAP + rows_h } else { 0.0 }
+                } else {
+                    rows_h
+                };
+                y = section_top + section_h;
             }
             if let Some(drag::Indicator::Line { visual_y, indented, color, .. }) = st.drag.indicator() {
                 let line_color = color.map_or(p.interactive, |c| tint(c, p.dark).rail);
@@ -205,14 +226,24 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
     }
 }
 
-fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_ctx: RowCtx<'_>) -> El {
+#[allow(clippy::too_many_arguments)]
+fn section(
+    s: &App,
+    p: &Pal,
+    g: &Group,
+    first: bool,
+    rows_top: f32,
+    nav_order: &[String],
+    row_ctx: RowCtx<'_>,
+    band_ctx: &BandCtx<'_>,
+) -> El {
     let key = g.key.clone();
     let layout_key = format!("section:{key}");
     let grouped = g.kind != Kind::Ungrouped;
     let mut c = col()
         .key(format!("tg-{key}"))
         .w_full()
-        .gap(2.0)
+        .gap(ROW_GAP)
         .motion(GLIDE)
         .transition(block_transition(*s.appearance_state.reduced_motion))
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx));
@@ -220,7 +251,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_c
         c = c.role("group").label(g.name.clone());
     }
     if grouped && !first {
-        c = c.mt(4.0);
+        c = c.mt(GROUP_MT);
     }
     if grouped {
         c = c.child(header(s, p, g));
@@ -231,13 +262,29 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_c
             .role("tablist")
             .label(if grouped { g.name.clone() } else { t!("settings.general.row.interfaceMode.side").to_owned() })
             .w_full()
-            .gap(2.0)
+            .gap(ROW_GAP)
             .motion(GLIDE);
+        let mut run: Option<(usize, usize)> = None;
+        let flush_run = |rows: El, run: &mut Option<(usize, usize)>| -> El {
+            let Some((from, count)) = run.take() else { return rows };
+            let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
+            rows.child(band_spacer(format!("tg-gap-{key}-{from}"), spacer_h))
+        };
+        let mut row_pos = 0usize;
         for &idx in &g.visible {
-            if let Some(tab) = s.tabs.get(idx) {
+            let Some(tab) = s.tabs.get(idx) else { continue };
+            let row_y = rows_top + row_pos as f32 * PITCH;
+            let in_band = band_ctx.band.is_none_or(|(lo, hi)| row_y < hi && row_y + ROW_H > lo);
+            if in_band || band_ctx.keep_tab(tab, idx, row_ctx.current_tab) {
+                rows = flush_run(rows, &mut run);
                 rows = rows.child(tab_row(s, p, g, tab, idx, nav_order, row_ctx));
+            } else {
+                let (from, count) = run.unwrap_or((row_pos, 0));
+                run = Some((from, count + 1));
             }
+            row_pos += 1;
         }
+        rows = flush_run(rows, &mut run);
         c = if grouped {
             // Logical start rail (`pin(Some(8.0), ...)`) so RTL mirrors automatically.
             let rail = el()
@@ -326,15 +373,20 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
     let dots = super::super::home::projects::icon_button(p, &menu_key, t!("common.moreOptions"), &ic::OUTLINE_DOTS, open)
         .menu_button(menu_key.clone(), move |s: &mut App, tx: &mut Tx| open_group_menu(s, &group_key, trigger_key.clone().into(), tx));
     let joining = st.drag.join_group_key() == Some(g.key.as_str());
+    let focus_head = format!("head:{}", g.key);
+    let head_anchor = format!("tg-head-{}", g.key);
     let mut head = row()
-        .key(format!("tg-head-{}", g.key))
+        .key(head_anchor.clone())
         .w_full()
-        .h(26.0)
+        .h(HEAD_H)
         .pr(4.0)
         .gap(6.0)
         .center_y()
         .radius(6.0)
         .hover_group()
+        .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+            tg::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
+        })
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx))
         .on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_group_menu(s, &ctx_key, press.into(), tx))
         .child(toggle)
@@ -521,7 +573,20 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     for g in &groups {
         let grouped = g.kind != Kind::Ungrouped;
         let mid = g.manual_id().map(str::to_owned);
-        if let Some(sr) = lookup_rect(&mut probe, "section:", &g.key) {
+        let section_rect = lookup_rect(&mut probe, "section:", &g.key);
+        let tab_rect = |probe: &mut String, pos: usize, tk: &str| -> Option<[f32; 4]> {
+            let expected = section_rect.map(|sr| {
+                let rows_y = sr[1] + if grouped { HEAD_H + ROW_GAP } else { 0.0 };
+                let indent = if grouped { 16.0 } else { 0.0 };
+                [sr[0] + indent, rows_y + pos as f32 * PITCH, (sr[2] - indent).max(0.0), ROW_H]
+            });
+            match (lookup_rect(probe, "tab:", tk), expected) {
+                (Some(measured), Some(exp)) if (measured[1] - exp[1]).abs() <= 0.5 => Some(measured),
+                (Some(measured), None) => Some(measured),
+                (_, exp) => exp,
+            }
+        };
+        if let Some(sr) = section_rect {
             if grouped {
                 blocks.push(drag::Block::Group {
                     key: g.key.clone(),
@@ -531,9 +596,9 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
                     bottom: sr[1] - top + sr[3],
                 });
             } else {
-                for &i in &g.visible {
+                for (pos, &i) in g.visible.iter().enumerate() {
                     let tk = &items[i].key;
-                    if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
+                    if let Some(tr) = tab_rect(&mut probe, pos, tk) {
                         blocks.push(drag::Block::Tab { key: tk.clone(), top: tr[1] - top, bottom: tr[1] - top + tr[3] });
                     }
                 }
@@ -556,7 +621,7 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
         let vis_len = g.visible.len();
         for (pos, &i) in g.visible.iter().enumerate() {
             let tk = &items[i].key;
-            if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
+            if let Some(tr) = tab_rect(&mut probe, pos, tk) {
                 rows.push(drag::StripRow::Tab {
                     tab_key: tk.clone(),
                     group_key: grouped.then(|| g.key.clone()),

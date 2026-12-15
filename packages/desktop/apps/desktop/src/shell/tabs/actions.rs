@@ -299,7 +299,6 @@ impl App {
         if self.peek_state().due().is_some() {
             tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
         }
-        self.on_docked_sidebar_toggled(tx);
         true
     }
 

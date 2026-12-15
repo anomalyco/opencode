@@ -1490,6 +1490,7 @@ declare module "opencode:plugin" {
       home_memory?: boolean
       project_overlay?: boolean
       opencode_api?: boolean
+      idle_compaction?: boolean
       compaction_jobs?: boolean
       session_tools?: boolean
       sqlite_fts?: boolean

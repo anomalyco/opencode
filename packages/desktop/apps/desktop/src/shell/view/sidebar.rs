@@ -187,24 +187,20 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
     // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
-    // `A11yTree` once settled (matching Desktop's `guardClosingFocus`). On a docked close
-    // (`away && !peek_shown`), apply `.inert()` immediately on Frame 0 so keyboard focus, Tab stops,
-    // and pointer hits clear at once, while deferring `.a11y_hidden()` until `SIDEBAR_SPRING`
-    // settles so Frame 0 avoids a synchronous Windows UIA `StructureChanged` subtree teardown.
-    // A leaving peek (`away && peek_shown`) is still visibly sliding out over the panel, so keep
-    // pointer shielding intact and apply only `.a11y_hidden()` rather than `.inert()`.
+    // `A11yTree` (matching Desktop's `guardClosingFocus`). On a docked close (`away && !peek_shown`),
+    // apply `.inert().a11y_hidden()` together on Frame 0 so `sidebar-inner` prunes at a single root
+    // node instead of flipping `inert` across every descendant node. A leaving peek
+    // (`away && peek_shown`) is still visibly sliding out over the panel, so keep pointer shielding
+    // intact and apply only `.a11y_hidden()` rather than `.inert()`.
     // `contents_region` stays mounted inside `sidebar-inner` while closed so Rune preserves
     // sidebar scrollers' `ScrollState` across close/reopen, `SIDEBAR_SPRING` close slides never
     // clip, and hover-peek slides out the single cached layer without remounting rows.
     if away {
-        if !peek_shown {
-            inner = inner.inert();
-            if !s.sidebar_a11y_deferred() {
-                inner = inner.a11y_hidden();
-            }
+        inner = if !peek_shown {
+            inner.inert().a11y_hidden()
         } else {
-            inner = inner.a11y_hidden();
-        }
+            inner.a11y_hidden()
+        };
     }
     let aside = dock::width(s, aside, w, open);
     if open && dragging {
