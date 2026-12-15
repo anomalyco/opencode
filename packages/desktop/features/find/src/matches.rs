@@ -24,13 +24,21 @@ impl Find {
     pub(crate) fn answered(&self) -> Option<&str> {
         match &self.open()?.answer {
             Answer::None => None,
-            Answer::Waiting { query, .. } | Answer::Partial { query, .. } | Answer::Complete { query, .. } => Some(query),
+            Answer::Waiting { query } | Answer::Partial { query, .. } | Answer::Complete { query, .. } => Some(query),
         }
     }
 
     /// The lit match: its row and its place in the row.
     pub(crate) fn lit(&self) -> Option<(&RowHit, usize)> {
         self.results()?.locate(self.active_index())
+    }
+
+    /// The lit match's `(row_key, start_byte)` anchor for preserving the active highlight across
+    /// query refinements while post-layout geometry confirms visibility.
+    pub(crate) fn lit_start(&self) -> Option<(Box<str>, usize)> {
+        let (hit, local) = self.lit()?;
+        let start = hit.ranges.get(local)?.first()?.start;
+        Some((hit.key.clone(), start))
     }
 
     /// The lit match's place in `row_key`'s row, when it is there.
