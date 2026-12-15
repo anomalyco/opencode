@@ -283,6 +283,9 @@ Alle OpenID Connect-leverandører fungerer. [Okta](#okta) nedenfor er et testet 
 Lever dette som annen konfigurasjon: i systemkonfigurasjonsfilen eller med MDM (se [Rull ut](#deploy)), eller i
 `config` i manifestet ditt (se [Lever konfigurasjon fra domenet ditt](#serve-config-from-your-domain)).
 
+Azure og Vertex trenger ingen identitet. Se [Azure](/providers#azure) og [Vertex](/providers#vertex). Du kan likevel
+angi en identitet på dem.
+
 ### Logg inn
 
 - I `/connect` tilbyr hver leverandør som bruker identiteten, bare **Sign in with Acme SSO**. En ekstern MCP-server som

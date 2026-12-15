@@ -282,6 +282,9 @@ funciona; a configuração do [Okta](#okta) abaixo foi testada.
 Entregue-a como qualquer outra configuração: no arquivo de configuração do sistema ou com MDM (consulte [Implantar](#deploy)), ou em
 `config` do seu manifesto (consulte [Servir a configuração pelo seu domínio](#serve-config-from-your-domain)).
 
+O Azure e o Vertex não precisam de identidade; consulte [Azure](/providers#azure) e [Vertex](/providers#vertex).
+Mesmo assim, é possível indicar uma identidade neles.
+
 ### Entrar
 
 - Em `/connect`, cada provedor que usa a identidade oferece apenas **Sign in with Acme SSO**. Um servidor MCP remoto que

@@ -258,6 +258,8 @@ OpenCode 只會儲存憑證一次，不會再次執行指令。金鑰到期後�
 
 請像其他設定一樣傳遞：放入系統設定檔或使用 MDM（請參閱[部署](#deploy)），也可以放入 manifest 的 `config`（請參閱[從你的網域提供設定](#serve-config-from-your-domain)）。
 
+Azure 與 Vertex 不需要身分；請參閱 [Azure](/providers#azure) 與 [Vertex](/providers#vertex)。你仍可為它們指定身分。
+
 ### 登入
 
 - 在 `/connect` 中，每個使用該身分的供應商只會提供 **Sign in with Acme SSO**。使用該身分的遠端 MCP 伺服器也會在 `/mcps` 中提供相同的登入方式。
