@@ -14,6 +14,7 @@ mod style;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
@@ -27,7 +28,11 @@ const READ_MAX_W: f32 = 820.0;
 const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
+static NEXT_PAGE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Page {
+    /// Monotonic document id avoiding allocator-address ABA across reparsed previews.
+    id: u64,
     runs: Box<[Run]>,
     marks: Box<[SpanMark]>,
     items: Box<[Item]>,
@@ -175,6 +180,7 @@ impl Page {
             slab.push(&run.words);
         }
         Some(Arc::new(Page {
+            id: NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed),
             runs,
             marks,
             items,
@@ -327,8 +333,10 @@ fn paint_run(
         RunKind::Normal | RunKind::CodeBlock | RunKind::TableCell => p.text,
     };
     let words: &str = &run.words;
+    let mut key_buf = [0u8; 32];
+    let run_key = opencode_ui::virtual_key::format_index_key(b"html-run-", n, &mut key_buf);
     text(words)
-        .key(key(n))
+        .key(run_key)
         .w_full()
         .font(run.font)
         .color(ink)
@@ -427,7 +435,13 @@ fn paint_item(
                 grid = grid.child(line);
             }
             let wrapped = if col_count > 4 {
-                el().key(format!("html-table-{id}")).w_full().scroll_x().child(grid)
+                let mut key_buf = [0u8; 32];
+                let table_key = opencode_ui::virtual_key::format_index_key(
+                    b"html-table-",
+                    *id,
+                    &mut key_buf,
+                );
+                el().key(table_key).w_full().scroll_x().child(grid)
             } else {
                 grid
             };
@@ -455,7 +469,7 @@ pub fn pose_layer_id(
         sid,
         path,
         doc_rev,
-        Arc::as_ptr(page).addr(),
+        page.id,
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
@@ -469,6 +483,89 @@ pub fn pose_layer_id(
     RetainedLayerId((u64::from(owner32) << 32) | u64::from(gen32))
 }
 
+#[inline]
+fn color_bits(c: Color) -> [u32; 4] {
+    [c.r.to_bits(), c.g.to_bits(), c.b.to_bits(), c.a.to_bits()]
+}
+
+fn hash_highlights(highlights: &[TextHighlight], h: &mut impl Hasher) {
+    highlights.len().hash(h);
+    for hl in highlights {
+        (
+            hl.start,
+            hl.end,
+            hl.key.as_deref(),
+            color_bits(hl.bg),
+            hl.fg.map(color_bits),
+            hl.ring.map(|(c, w)| (color_bits(c), w.to_bits())),
+            hl.pad.to_bits(),
+        )
+            .hash(h);
+    }
+}
+
+fn item_find_hash(
+    doc: &Arc<Page>,
+    item: &Item,
+    marks: &impl Fn(&Arc<Page>, usize) -> Vec<TextHighlight>,
+) -> u64 {
+    match item {
+        Item::Rule { .. } => 0,
+        Item::Run(run_idx) => {
+            let highlights = marks(doc, *run_idx);
+            if highlights.is_empty() {
+                return 0;
+            }
+            let mut h = DefaultHasher::new();
+            hash_highlights(&highlights, &mut h);
+            h.finish()
+        }
+        Item::Table { rows, .. } => {
+            let mut h: Option<DefaultHasher> = None;
+            for r in rows.iter() {
+                for cell in r.cells.iter() {
+                    let Some(run_idx) = cell.run else { continue };
+                    let highlights = marks(doc, run_idx);
+                    if !highlights.is_empty() {
+                        let hasher = h.get_or_insert_with(DefaultHasher::new);
+                        run_idx.hash(hasher);
+                        hash_highlights(&highlights, hasher);
+                    }
+                }
+            }
+            h.map_or(0, |hasher| hasher.finish())
+        }
+    }
+}
+
+fn format_item_memo_key(scope: u64, n: usize, buf: &mut [u8; 64]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut pos = buf.len();
+    let mut row = n;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (row % 10) as u8;
+        row /= 10;
+        if row == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'-';
+    let mut s = scope;
+    loop {
+        pos -= 1;
+        buf[pos] = HEX[(s & 0xf) as usize];
+        s >>= 4;
+        if s == 0 {
+            break;
+        }
+    }
+    pos -= 7;
+    buf[pos..pos + 7].copy_from_slice(b"html-v-");
+    std::str::from_utf8(&buf[pos..]).unwrap_or("html-v-0-0")
+}
+
 pub(crate) fn view<H: 'static>(
     sid: &str,
     path: &str,
@@ -480,7 +577,25 @@ pub(crate) fn view<H: 'static>(
     let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
     let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
         let doc_v = Arc::clone(doc);
+        let doc_id = doc.id;
         let pal = *p;
+        let memo_scope = {
+            let mut h = DefaultHasher::new();
+            (sid, path).hash(&mut h);
+            h.finish()
+        };
+        let pal_stamp = {
+            let mut h = DefaultHasher::new();
+            (
+                (pal.theme, pal.generation, pal.dark, pal.forced, pal.readable),
+                opencode_ui::readability::stamp(),
+                rune::text::font_epoch(),
+                opencode_i18n::locale().id(),
+                opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
+            )
+                .hash(&mut h);
+            h.finish()
+        };
         col()
             .key("html-document")
             .role("document")
@@ -494,13 +609,19 @@ pub(crate) fn view<H: 'static>(
                 ITEM_EST_H,
                 |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("html-item-", n, emit),
                 move |_: &H, n| {
-                    doc_v.items.get(n).map_or_else(el, |item| {
+                    let Some(item) = doc_v.items.get(n) else {
+                        return el();
+                    };
+                    let item_find = item_find_hash(&doc_v, item, &marks);
+                    let mut key_buf = [0u8; 64];
+                    let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
+                    rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
                         col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
                     })
                 },
             )
             .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version(Arc::as_ptr(doc).addr())
+            .virtual_rows_version(doc_id)
     } else {
         doc.items.iter().fold(
             col()

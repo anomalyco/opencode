@@ -44,6 +44,10 @@ fn doc_bytes(d: &DiffDocState) -> usize {
 #[derive(Default)]
 pub struct NarrowReview {
     open: VecDeque<(String, DiffDocState)>,
+    /// Cached flattened virtual-list plan keyed by `(sr.stamp, sr.meta_rev, touch, open_diffs_rev_stamp)`
+    /// so every frame reuses the sorted `FileSlot` table and encoded file keys without sorting
+    /// `sr.meta` or allocating `2N` heap strings.
+    plan_cache: std::cell::RefCell<Option<((u64, u64, bool, u64), Rc<flat::NarrowPlan>)>>,
 }
 
 impl NarrowReview {
@@ -60,15 +64,62 @@ impl NarrowReview {
         self.open.iter().any(|(p, _)| p == path)
     }
 
+    fn plan(&self, sr: &SessionReview, touch: bool) -> Rc<flat::NarrowPlan> {
+        let key = (sr.stamp, sr.meta_rev, touch, self.open_diffs_rev_stamp());
+        if let Some((cached_key, plan)) = self.plan_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Rc::clone(plan);
+        }
+        let built = Rc::new(flat::NarrowPlan::build(sr, touch));
+        *self.plan_cache.borrow_mut() = Some((key, Rc::clone(&built)));
+        built
+    }
+
+    fn plan_cache_bytes(&self) -> usize {
+        self.plan_cache
+            .borrow()
+            .as_ref()
+            .map_or(0, |(_, plan)| plan.estimated_bytes())
+    }
+
+    fn open_diffs_rev_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.open.len().hash(&mut h);
+        for (path, doc) in &self.open {
+            (
+                path.as_str(),
+                opencode_code_view::diff::view::row_count(doc),
+                doc.keys_rev(),
+            )
+                .hash(&mut h);
+        }
+        h.finish()
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
-        self.open.iter().fold(0usize, |acc, (p, d)| acc.saturating_add(p.len()).saturating_add(doc_bytes(d)))
+        self.open
+            .iter()
+            .fold(0usize, |acc, (p, d)| acc.saturating_add(p.len()).saturating_add(doc_bytes(d)))
+            .saturating_add(self.plan_cache_bytes())
     }
 
     pub(crate) fn estimated_bytes_dedup(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
-        self.open.iter().fold(
-            self.open.capacity().saturating_mul(std::mem::size_of::<(String, DiffDocState)>()),
-            |acc, (p, d)| acc.saturating_add(p.capacity()).saturating_add(d.estimated_bytes_dedup(seen)),
-        )
+        let plan_bytes = self.plan_cache.borrow().as_ref().map_or(0, |(_, plan)| {
+            if seen.insert(Rc::as_ptr(plan).addr()) {
+                plan.estimated_bytes()
+            } else {
+                0
+            }
+        });
+        self.open
+            .iter()
+            .fold(
+                self.open.capacity().saturating_mul(std::mem::size_of::<(String, DiffDocState)>()),
+                |acc, (p, d)| acc.saturating_add(p.capacity()).saturating_add(d.estimated_bytes_dedup(seen)),
+            )
+            .saturating_add(plan_bytes)
     }
 
     pub(crate) fn has_full_texts(&self) -> bool {
@@ -76,27 +127,34 @@ impl NarrowReview {
     }
 
     pub(crate) fn clear_full_texts(&mut self) -> bool {
-        self.open.iter_mut().fold(false, |cleared, (_, d)| cleared | d.clear_full_texts())
+        let cleared = self.open.iter_mut().fold(false, |cleared, (_, d)| cleared | d.clear_full_texts());
+        if cleared {
+            *self.plan_cache.get_mut() = None;
+        }
+        cleared
     }
 
     pub(crate) fn has_heavy_diffs(&self) -> bool {
-        self.open.iter().any(|(_, d)| !d.files().is_empty() || d.full_text_bytes() > 0)
+        self.plan_cache.borrow().is_some()
+            || self.open.iter().any(|(_, d)| !d.files().is_empty() || d.full_text_bytes() > 0)
     }
 
-    /// Drops heavy diff state inside each open narrow accordion off-UI while preserving open paths
-    /// so returning to a still-open tab re-hydrates the same open files.
+    /// Drops heavy diff state inside each open narrow accordion off-UI and clears any cached flat
+    /// plan while preserving open paths so returning to a still-open tab re-hydrates the same open
+    /// files.
     pub(crate) fn release_heavy_diffs(&mut self) -> bool {
+        let cleared_plan = self.plan_cache.get_mut().take().is_some();
         let mut dropped = Vec::new();
         for (_, doc) in &mut self.open {
             if !doc.files().is_empty() || doc.full_text_bytes() > 0 {
                 dropped.push(std::mem::take(doc).into_send_drop());
             }
         }
-        if dropped.is_empty() {
-            return false;
+        if !dropped.is_empty() {
+            drop_off_ui(dropped);
+            return true;
         }
-        drop_off_ui(dropped);
-        true
+        cleared_plan
     }
 
     pub(crate) fn has_pending_highlights(&self) -> bool {
@@ -116,6 +174,7 @@ impl NarrowReview {
     }
 
     fn evict_over_budget(&mut self) {
+        *self.plan_cache.get_mut() = None;
         let mut total = self.retained_bytes();
         let mut evicted = Vec::new();
         while self.open.len() > 1
@@ -133,6 +192,7 @@ impl NarrowReview {
 
     /// Opens `path` shut, or shuts it open.
     pub fn toggle(&mut self, files: &[FileDiff], path: &str) {
+        *self.plan_cache.get_mut() = None;
         if let Some(pos) = self.open.iter().position(|(p, _)| p == path)
             && let Some((_, doc)) = self.open.remove(pos)
         {
@@ -149,6 +209,7 @@ impl NarrowReview {
     /// Expand all opens changed files (in display order, within `NARROW_OPEN_MAX_BYTES`);
     /// Collapse all, shown while any is open, shuts them all (`handleExpandOrCollapseAll`).
     pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[Arc<ReviewFileMeta>]) {
+        *self.plan_cache.get_mut() = None;
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
             drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());
@@ -193,7 +254,7 @@ impl NarrowReview {
                     .map(|f| (path.clone(), DiffDocState::inline(f.clone())))
             })
             .collect();
-        let mut out = Self { open };
+        let mut out = Self { open, plan_cache: std::cell::RefCell::new(None) };
         out.evict_over_budget();
         out
     }
@@ -201,6 +262,7 @@ impl NarrowReview {
     pub fn from_prepared(open: Vec<(String, PreparedDiffDoc)>) -> Self {
         let mut out = Self {
             open: open.into_iter().map(|(p, d)| (p, d.into_state())).collect(),
+            plan_cache: std::cell::RefCell::new(None),
         };
         out.evict_over_budget();
         out

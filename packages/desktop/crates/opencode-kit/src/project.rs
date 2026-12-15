@@ -17,8 +17,9 @@ use serde_json::Value;
 use crate::model::{Project, ProjectIcon};
 use crate::servers::ServerKey;
 pub use wire::{
-    WireProject, parse_active_session_ids_bytes, parse_branches_bytes, parse_location_bytes,
-    parse_location_vcs_bytes, parse_projects_wire_bytes, parse_worktrees_pair_bytes,
+    VCS_TIMEOUT, WireProject, parse_active_session_ids_bytes, parse_branches_bytes,
+    parse_location_bytes, parse_location_dirs_bytes, parse_location_vcs_bytes,
+    parse_projects_wire_bytes, parse_vcs_bytes, parse_worktrees_pair_bytes,
 };
 
 /// What `GET /api/location` resolves a folder to: the folder itself, and the project it belongs

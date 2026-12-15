@@ -465,19 +465,20 @@ pub fn worktree_updated(host: &dyn NewWorktreeHost, project: &str) {
     host.send_request(Request::Projects);
 }
 
-pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: &str, branches: Option<Vec<String>>) -> bool {
-    let generation = {
-        let picker = &host.new_worktree().picker;
-        let generation = picker.typeahead.take_reply_gen(directory, search);
-        if !picker.is_open()
-            || directory != picker.directory
-            || !picker.typeahead.accepts_reply(search, generation, branches.is_some())
-        {
-            return false;
-        }
-        generation
-    };
+pub fn branches_listed(
+    host: &mut dyn NewWorktreeHost,
+    directory: &str,
+    search: &str,
+    generation: u64,
+    branches: Option<Vec<String>>,
+) -> bool {
     let picker = &mut host.new_worktree_mut().picker;
+    if !picker.is_open()
+        || directory != picker.directory
+        || !picker.typeahead.accepts_reply(search, generation, branches.is_some())
+    {
+        return false;
+    }
     picker.typeahead.step(typeahead::Event::Answered { query: search, generation, items: branches.clone() });
     if search.is_empty() && let Some(list) = branches {
         picker.typeahead.step(typeahead::Event::Synced(&list));
@@ -492,7 +493,7 @@ pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: 
 pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
     tx.instant();
     let directory = host.draft_dir().to_owned();
-    let (reval_gen, effects) = {
+    let effects = {
         let picker = &mut host.new_worktree_mut().picker;
         // A new checkout drops the last one's list (`retarget`).
         if picker.directory != directory {
@@ -504,16 +505,10 @@ pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
         picker.search.focused = true;
         picker.active.clear();
         let initial = picker.listed.clone();
-        let effects = picker.typeahead.step(typeahead::Event::Opened { initial: initial.as_deref(), failed: false, now: tx.clock() });
-        let reval_gen = initial.is_some().then(|| picker.typeahead.next_revalidation_gen());
-        (reval_gen, effects)
+        picker.typeahead.step(typeahead::Event::Opened { initial: initial.as_deref(), failed: false, now: tx.clock() })
     };
     host.set_composer_focused(false);
     branch_effects(host, effects, tx);
-    // Every open revalidates the list, keeping the last on screen meanwhile (`branch-machine.ts:159-172`).
-    if let Some(generation) = reval_gen {
-        ask_branches(host, String::new(), generation);
-    }
 }
 
 pub fn close_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
@@ -554,10 +549,8 @@ fn branch_effects(host: &dyn NewWorktreeHost, effects: rune::machine::Effects<ty
 
 /// Asks the server for the checkout's branches matching `search`.
 fn ask_branches(host: &dyn NewWorktreeHost, search: String, generation: u64) {
-    let picker = &host.new_worktree().picker;
-    let directory = picker.directory.clone();
-    picker.typeahead.record_request(directory.clone(), search.clone(), generation);
-    host.send_request(Request::Branches { directory, search });
+    let directory = host.new_worktree().picker.directory.clone();
+    host.send_request(Request::Branches { directory, search, generation });
 }
 
 fn branch_rows(host: &dyn NewWorktreeHost) -> Vec<String> {

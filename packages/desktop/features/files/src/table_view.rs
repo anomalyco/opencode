@@ -2,6 +2,7 @@
 //! Cell content is plain text. The copy button copies that same value, including embedded
 //! quotes and newlines; neither drawing nor copying interprets formulas or markup.
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_MED, UI_SMALL};
 
-use super::delimited::{Table, cell_key, scroll_key};
+use super::delimited::{Table, format_cell_key, scroll_key};
 
 const ROW_H: f32 = 28.0;
 const HEADER_FONT: TextStyle = UI_MED.features("\"tnum\"");
@@ -24,12 +25,43 @@ fn column_width(chars: u8) -> f32 {
 
 /// Flatten embedded line breaks for single-line table cells while preserving 1:1 UTF-8 byte
 /// offsets so Find highlights stay exact and hover Copy still reads the untouched cell text.
-fn display_cell(value: &str) -> String {
+/// Single-line cells borrow directly from the table buffer without heap allocation.
+fn display_cell(value: &str) -> Cow<'_, str> {
     if value.bytes().any(|b| b == b'\n' || b == b'\r') {
-        value.replace(['\n', '\r'], " ")
+        Cow::Owned(value.replace(['\n', '\r'], " "))
     } else {
-        value.to_owned()
+        Cow::Borrowed(value)
     }
+}
+
+/// Formats `"tv-{scope:x}-{n}"` onto a 48-byte stack buffer (`3 + 16 + 1 + 20 = 40 <= 48` bytes).
+#[inline]
+fn format_memo_key(scope: u64, n: usize, buf: &mut [u8; 48]) -> &str {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut pos = buf.len();
+    let mut row = n;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (row % 10) as u8;
+        row /= 10;
+        if row == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'-';
+    let mut s = scope;
+    loop {
+        pos -= 1;
+        buf[pos] = HEX[(s & 0xf) as usize];
+        s >>= 4;
+        if s == 0 {
+            break;
+        }
+    }
+    pos -= 3;
+    buf[pos..pos + 3].copy_from_slice(b"tv-");
+    std::str::from_utf8(&buf[pos..]).unwrap_or("tv-0-0")
 }
 
 /// Search supplies marks in decoded cell bytes for this immutable table. Only mounted cells
@@ -82,7 +114,8 @@ pub(crate) fn view<H: 'static>(
             ROW_H,
             |_: &H, n, emit| opencode_ui::virtual_key::emit_index_key("tr-", n, emit),
             move |_: &H, n| {
-                let memo_key = format!("tv-{scope:x}-{n}");
+                let mut memo_key_buf = [0u8; 48];
+                let memo_key = format_memo_key(scope, n, &mut memo_key_buf);
                 rune::memo(memo_key, (row_ver_base, n), || {
                     if n == doc.shown() {
                         return row().role("note").h(ROW_H).px(16.0).center_y().child(
@@ -130,8 +163,9 @@ pub(crate) fn view<H: 'static>(
                             // `.flex_basis(col_w)` after `.grow(col_w)` sets `flex: col_w 1 col_w`
                             // and `.min_w(col_w)` overrides `min-width: auto` so cell contents
                             // never widen a column in one row past the others.
+                            let mut cell_key_buf = [0u8; 48];
                             let cell = row()
-                                .key(cell_key(n, i))
+                                .key(format_cell_key(n, i, &mut cell_key_buf))
                                 .role(if n == 0 { "columnheader" } else { "cell" })
                                 .w(col_w)
                                 .min_w(col_w)

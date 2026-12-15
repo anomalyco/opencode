@@ -575,6 +575,19 @@ impl SwitcherHost for App {
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
     }
 
+    fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let snap = self.marks_snapshot();
+        ids.iter()
+            .map(|id| {
+                let m = snap.marks_for_root(id);
+                SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+            })
+            .collect()
+    }
+
     fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
         crate::icons::session_avatar(self, p, project, name, open, unread)
     }
