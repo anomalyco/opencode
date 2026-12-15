@@ -2330,6 +2330,8 @@ pub struct SessionInboxUpdateInput {
 pub struct SessionGenerateInput {
     pub session_id: SessionID,
     pub prompt: String,
+    pub files: Option<Vec<PromptInputFileAttachment>>,
+    pub skills: Option<Vec<PromptInputSkillAttachment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
