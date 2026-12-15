@@ -22,6 +22,12 @@ pub enum SubmitMode {
 }
 
 impl App {
+    fn launch_queue_ink(&mut self, session: &str, id: &str, from: &str, tx: &mut Tx) {
+        if let Some((ink, landed)) = crate::queue::view::enqueue_target(self, session, id, tx) {
+            session_view::composer::launch_queued(from, ink, landed, tx);
+        }
+    }
+
     pub fn send(&mut self, tx: &mut Tx) {
         self.submit_mode(SubmitMode::Default, tx);
     }
@@ -110,8 +116,8 @@ impl App {
                             tx.animated();
                             tx.motion(opencode_ui::roll::SLIDE);
                             tx.follow_edge();
-                            if let crate::queue::ConfirmedEdit::Queued { target } = other {
-                                session_view::composer::launch_queued(&from, target, tx);
+                            if let crate::queue::ConfirmedEdit::Queued { id: prompt } = other {
+                                self.launch_queue_ink(&id, &prompt, &from, tx);
                             }
                         } else {
                             tx.instant();
@@ -394,8 +400,8 @@ impl App {
                                 session_view::composer::attachments::file_caption(p, &name, folder)
                             }, tx);
                         }
-                    } else {
-                        session_view::composer::launch_queued(&from, format!("queued-{local}"), tx);
+                    } else if admitted {
+                        self.launch_queue_ink(&id, &local, &from, tx);
                     }
                 } else {
                     tx.instant();

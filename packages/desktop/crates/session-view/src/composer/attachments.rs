@@ -4,7 +4,7 @@ pub mod audio;
 mod chips;
 
 pub use chips::*;
-pub(crate) use chips::card_slot;
+pub(crate) use chips::{card_ink, card_slot, file_subtitle, path_subtitle};
 
 use std::path::Path;
 

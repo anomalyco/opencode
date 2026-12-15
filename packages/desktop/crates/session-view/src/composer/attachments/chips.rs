@@ -208,7 +208,7 @@ fn attachment_chip(
 }
 
 fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
-    card_ink(p, title, subtitle).fill(fill).box_shadow(Pal::ring_in(p.border))
+    card_ink(p, title, subtitle, None).fill(fill).box_shadow(Pal::ring_in(p.border))
 }
 
 /// Also positions the queue label over a single arriving card, even in a narrow row.
@@ -216,11 +216,10 @@ pub(crate) fn card_slot() -> El {
     col().w(160.0).padding(8.0).gap(6.0).radius(6.0)
 }
 
-fn card_ink(p: &Pal, title: &str, subtitle: El) -> El {
-    card_slot()
-        .key("card")
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(subtitle)
+pub(crate) fn card_ink(p: &Pal, title: &str, subtitle: El, opacity: Option<&rune::Tween<f32>>) -> El {
+    let ink = |el: El| match opacity { Some(a) => el.live_opacity(a), None => el };
+    let name = text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full();
+    card_slot().key("card").child(ink(name)).child(ink(subtitle))
 }
 
 fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El {
@@ -232,8 +231,7 @@ fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El 
 /// Card for a path-referenced attachment: directories (`application/x-directory`) render a
 /// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
 pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
-    file_caption(p, &r.name, r.mime == opencode_kit::prompt::DIRECTORY_MIME)
-        .fill(p.hover).box_shadow(Pal::ring_in(p.border))
+    card_frame(p, p.hover, &r.name, path_subtitle(p, &r.name, r.mime == opencode_kit::prompt::DIRECTORY_MIME))
 }
 
 /// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
@@ -254,16 +252,18 @@ pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
     card_frame(p, p.hover, title, file_subtitle(p, subtitle))
 }
 
-fn file_subtitle(p: &Pal, subtitle: String) -> El {
-    row().key("subtitle").w_full().min_h(16.0).center_y()
-        .child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade())
+pub(crate) fn file_subtitle(p: &Pal, subtitle: String) -> El {
+    row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade())
 }
 
 /// Reuse the composer's exact two lines while its surface morphs into a queue row.
 pub fn file_caption(p: &Pal, name: &str, folder: bool) -> El {
-    if !folder { return card_ink(p, name, file_subtitle(p, type_label(name))); }
-    let sub = card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned());
-    card_ink(p, name, sub)
+    card_ink(p, name, path_subtitle(p, name, folder), None)
+}
+
+pub(crate) fn path_subtitle(p: &Pal, name: &str, folder: bool) -> El {
+    if !folder { return file_subtitle(p, type_label(name)); }
+    card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned())
 }
 
 /// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the
