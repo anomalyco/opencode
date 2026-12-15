@@ -1,43 +1,32 @@
 //! Pane tab strip (`tab_bar`), tab triggers, New tab triggers, close button, and strip width layout.
 
 mod trigger;
+mod widths;
 
 use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::{UI, UI_SMALL};
-use rune::{
-    Anim, Color, Drag, El, Live, PointerPress, TextStyle, Tx, WheelEvent, el, icon, row, text,
-};
+use rune::{Anim, Color, Drag, El, Live, PointerPress, Tx, WheelEvent, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::SessionPane;
 use crate::drag::side_tab_gesture;
 use crate::host::PanelsHost;
 use crate::state::{
-    FocusMode, MouseClose, NewTabEntry, ResolvedEntry, SideMenu, StripScroll, close_side_tab,
+    FocusMode, NewTabEntry, ResolvedEntry, SideMenu, StripScroll, close_side_tab,
     release_pane_width_hold, toggle_bottom_region,
 };
 
 use super::pane::pane_slug;
-use trigger::{new_tab_trigger, tab_natural, tab_trigger};
+use trigger::{CloseSpec, new_tab_trigger, tab_trigger};
+pub use widths::TAB_UI;
+use widths::{TAB_MIN_W, TAB_SMALL, new_tab_natural, strip_widths, tab_natural};
 
 const INSTANT: Anim = Anim::INSTANT;
-/// A strip's narrowest tab (`tabs.css:503`).
-const TAB_MIN_W: f32 = 72.0;
 /// Inline-start/end scroll-fade width (`tab-strip-scroll.ts`).
 const FADE: f32 = 24.0;
-
-/// A tab's words: Desktop's trigger sets `font-variant-numeric: tabular-nums` (`tabs.css:554`),
-/// whose `tnum` in Inter changes letters' advances too (`New tab` 50.797 against 50.891).
-pub const TAB_UI: TextStyle = UI.features("\"tnum\"");
-const TAB_SMALL: TextStyle = UI_SMALL.features("\"tnum\"");
-
-/// What a closable tab takes after its label: the wrapper's 8 pt gap, the 20 pt close button and
-/// the 4 pt end padding (`tabs-trigger-wrapper`, `tabs.css`).
-const CLOSE_END: f32 = 8.0 + 20.0 + 4.0;
 
 /// A tab key as an element key.
 pub(crate) fn safe_id(key: &str) -> String {
@@ -127,9 +116,7 @@ fn prepare_tab_bar(
     let slug = pane_slug(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
     let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
-    let new_natural = 10.0
-        + rune::text::measure(opencode_i18n::t!("session.tab.new"), &[], TAB_UI, None).0
-        + CLOSE_END;
+    let new_natural = new_tab_natural();
     let focused = is_pane_focused(host, pane, entries, pane_active);
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -388,25 +375,24 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
     let lead = prep.lead;
     let (wheel_at, laid_at) = (prep.at.clone(), prep.at.clone());
     let (wheel_key, laid_key) = (prep.scroll_key.clone(), prep.scroll_key.clone());
-    let sid = session_id.to_owned();
+    let sid: Rc<str> = Rc::from(session_id);
+    let laid_sid = sid.clone();
     let mut list = tab_list_base(prep.slug)
         // A strip that grows glides to its end, to show the new tab, or to its start when the
         // tab opened at its lead (`nextTabStripScrollLeft`); the first layout of a session's
         // strip only notes where it stands.
         .on_layout_tx(move |_: &mut H, [_, _, w, _]: [f32; 4], tx: &mut Tx| {
-            on_strip_layout(&laid_at, slot, &sid, lead, &laid_key, w, tx);
+            on_strip_layout(&laid_at, slot, &laid_sid, lead, &laid_key, w, tx);
         });
 
     let total_tabs = prep.total_tabs;
     let overflowing = prep.overflowing;
-    let make_close = |closed_w: f32, idx: usize| MouseClose {
-        session_id: session_id.to_owned(),
+    let make_close = |closed_w: f32, idx: usize| CloseSpec {
         pane_w,
         closed_w,
         is_last: idx + 1 == total_tabs,
         overflowing,
         remaining: total_tabs.saturating_sub(1),
-        gap: 8.0,
     };
     let mut widths = prep.widths.into_iter();
     let mut tab_idx = 0usize;
@@ -417,6 +403,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         list = list.child(tab_trigger::<H>(
             p,
             pane,
+            &sid,
             entry,
             lead_el,
             width,
@@ -433,6 +420,7 @@ pub(super) fn tab_bar<H: PanelsHost + 'static>(
         list = list.child(new_tab_trigger::<H>(
             p,
             pane,
+            &sid,
             &nt.id,
             width,
             active,
@@ -588,25 +576,6 @@ fn strip_icon_btn(
         .hover(p.hover)
         .press(p.pressed)
         .hover_motion(INSTANT, INSTANT)
-}
-
-/// How wide a strip's tabs are, given each one's content width and the room they share (the
-/// strip's, less its gaps): Desktop's `flex: 1 1 0; min-width: 72px; max-width: max-content`
-/// (`tabs.css:501`). The room is shared evenly; a tab whose content needs less than its share
-/// keeps to its content and leaves the rest to the others; none is narrower than 72, so past 72
-/// each the strip is wider than its room and scrolls.
-fn strip_widths(naturals: &[f32], room: f32) -> Vec<f32> {
-    let mut order: Vec<usize> = (0..naturals.len()).collect();
-    order.sort_by(|&a, &b| naturals[a].total_cmp(&naturals[b]));
-    let mut out = vec![TAB_MIN_W; naturals.len()];
-    let (mut left, mut rest) = (room, naturals.len());
-    for i in order {
-        let w = naturals[i].min(left / rest as f32).max(TAB_MIN_W);
-        out[i] = w;
-        left -= w;
-        rest -= 1;
-    }
-    out
 }
 
 fn on_strip_layout(
