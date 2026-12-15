@@ -807,9 +807,10 @@ describe("DatabaseMigration", () => {
   })
 
   test.each([
-    ["20261210185440_session_asset", false],
-    ["20261211110435_session_asset", true],
-  ] as const)("upgrades draft %s without losing source data or automation settings", async (id, dropped) => {
+    ["20261210185440_session_asset", "present"],
+    ["20261211110435_session_asset", "dropped"],
+    ["20261211110435_session_asset", "unapplied"],
+  ] as const)("upgrades draft %s with automation timeout %s", async (id, timeout) => {
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
@@ -819,19 +820,25 @@ describe("DatabaseMigration", () => {
         yield* db.run(sql`CREATE TABLE blob_v2 (id text PRIMARY KEY)`)
         yield* db.run(sql`INSERT INTO session_v2 VALUES ('session')`)
         yield* db.run(sql`INSERT INTO blob_v2 VALUES ('blob')`)
-        yield* DatabaseMigration.applyOnly(db, [automationTimeout])
-        if (dropped) yield* db.run(sql`ALTER TABLE automation DROP COLUMN timeout`)
-        else yield* db.run(sql`UPDATE automation SET timeout = '5m'`)
+        yield* DatabaseMigration.applyOnly(db, timeout === "unapplied" ? [] : [automationTimeout])
+        if (timeout === "dropped") yield* db.run(sql`ALTER TABLE automation DROP COLUMN timeout`)
+        if (timeout === "present") yield* db.run(sql`UPDATE automation SET timeout = '5m'`)
         yield* db.run(
-          sql`CREATE TABLE session_asset (id text PRIMARY KEY, session_id text, seq integer, position integer)`,
+          sql`CREATE TABLE session_asset (
+            id text PRIMARY KEY, session_id text REFERENCES session_v2(id) ON DELETE CASCADE,
+            blob_id text REFERENCES blob_v2(id) ON DELETE SET NULL, seq integer, position integer
+          )`,
         )
+        yield* db.run(sql`INSERT INTO session_asset VALUES ('asset', 'session', 'blob', 1, 0)`)
         yield* db.run(sql`CREATE INDEX session_asset_session_seq_idx ON session_asset(session_id, seq, position)`)
         yield* db.run(sql`INSERT INTO migration VALUES (${id}, 1)`)
 
         yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
         yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
         expect(yield* db.all(sql`SELECT environment_id, text FROM session_asset`)).toEqual([])
-        expect(yield* db.all(sql`SELECT * FROM automation`)).toEqual([{ id: "task", timeout: dropped ? null : "5m" }])
+        expect(yield* db.all(sql`SELECT * FROM automation`)).toEqual([
+          { id: "task", timeout: timeout === "present" ? "5m" : null },
+        ])
         expect(yield* db.all(sql`SELECT * FROM session_v2`)).toEqual([{ id: "session" }])
         expect(yield* db.all(sql`SELECT * FROM blob_v2`)).toEqual([{ id: "blob" }])
       }),
