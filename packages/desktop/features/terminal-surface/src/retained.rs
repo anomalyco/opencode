@@ -19,7 +19,7 @@ use std::num::NonZeroU32;
 
 use rune::machine::Effects;
 use rune::{RetainedRegion, Selector, Tx, WakeKey};
-use terminal::{ScrollbarSnapshot, SessionStatus, TerminalSnapshot};
+use terminal::{MouseBtn, ScrollbarSnapshot, SessionStatus, TerminalSnapshot};
 
 use crate::grid::QuoteSource;
 use crate::mount::{Mount, TextDrag};
@@ -240,9 +240,10 @@ pub(crate) struct TabRetained {
     /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
     /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
-    /// True while a terminal-reported mouse button drag (`Phase::Down`..`Phase::Up`) is active,
-    /// suppressing overlapping button-less hover moves from `on_pointer_move_local`.
-    pub(crate) active_report_drag: Cell<bool>,
+    /// Active terminal-reported mouse button (`Phase::Down`..`Phase::Up`), suppressing overlapping
+    /// button-less hover moves and ensuring a matching `MouseKind::Release` is emitted even if
+    /// `Shift` is pressed mid-drag.
+    pub(crate) reporting_drag_btn: Cell<Option<MouseBtn>>,
 }
 
 impl TabRetained {
@@ -277,7 +278,7 @@ impl TabRetained {
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
-        self.active_report_drag.set(false);
+        self.reporting_drag_btn.set(None);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -303,7 +304,7 @@ impl TabRetained {
         if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
             self.last_mouse_cell.set(None);
             if (stamp.flags & FLAG_MOUSE_TRACKING) == 0 {
-                self.active_report_drag.set(false);
+                self.reporting_drag_btn.set(None);
             }
         }
         self.last_outer.set(Some(stamp));

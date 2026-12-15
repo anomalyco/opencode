@@ -376,7 +376,7 @@ impl TerminalPane {
         if changed && !focused {
             for ws in self.workspaces.values() {
                 for tab in &ws.tabs {
-                    tab.retained.active_report_drag.set(false);
+                    tab.retained.reporting_drag_btn.set(None);
                 }
             }
         }
