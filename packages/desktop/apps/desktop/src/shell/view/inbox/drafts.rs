@@ -54,25 +54,43 @@ pub(in super::super) fn restore_stamp(s: &App) -> u64 {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
-    type Key = ((u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), u8);
+    type Key = ([(u64, u64); 7], u64, u8);
     thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
     if !s.shows_sidebar() { return 0; }
-    let is_inbox = s.nav_surface() == crate::tabs::actions::NavSurface::Inbox;
-    let slots = &s.kernel.slots;
+    let (is_inbox, settings_open, slots) = (s.nav_surface() == crate::tabs::actions::NavSurface::Inbox, s.settings_open(), &s.kernel.slots);
+    let r = slots.untracked(&crate::restore::RESTORE);
+    let parked_ver = r.parked_drafts_version();
+    let read_live = settings_open
+        || matches!(rune::Tracked::untracked(&s.route), Route::Draft(_))
+        || r.shown.as_deref().is_some_and(|sh| sh.starts_with("draft_"));
+    let live = if read_live {
+        [
+            (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
+            (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
+            (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
+            (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
+        ]
+    } else {
+        [(0, 0); 4]
+    };
     let key: Key = (
-        (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
-        (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
-        (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
-        (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
-        (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
-        (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
-        (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
-        u8::from(is_inbox),
+        [
+            (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
+            live[0], live[1], live[2], live[3],
+            (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
+            (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
+        ],
+        parked_ver,
+        u8::from(is_inbox) | (u8::from(settings_open) << 1),
     );
     if let Some(hit) = CACHE.with_borrow_mut(|e| { let i = e.iter().position(|(k, _)| *k == key)?; let v = e.remove(i)?; e.push_back(v); Some(v.1) }) {
         return hit;
     }
-    let (mut h, r) = (DefaultHasher::new(), slots.untracked(&crate::restore::RESTORE));
+    let mut h = DefaultHasher::new();
+    let shown_session_draft = settings_open
+        && r.shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
+        && !rune::Tracked::untracked(&s.composer).text.trim().is_empty();
+    (parked_ver, settings_open, shown_session_draft).hash(&mut h);
     if is_inbox { (r.inbox, &r.inbox_server_cutoffs).hash(&mut h); }
     for t in rune::Tracked::untracked(&s.tabs).iter().filter(|t| t.is_draft()) {
         (t.id.as_str(), draft_has_content_untracked(s, &t.id)).hash(&mut h);

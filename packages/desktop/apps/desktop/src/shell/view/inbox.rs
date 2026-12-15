@@ -542,6 +542,7 @@ fn card(
     let highlighted = selected || super::sidebar::selection::is_selected(s, &sel_press);
     let archived = info.is_archived();
     let pinned = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone()));
+    let has_draft = super::sidebar::pins::session_has_draft(s, e.server, &info.id, selected);
     let server_tag = crate::servers::runtime::tag(e.server);
     let min_ms = s.now_minute_ms();
     let live_age = e.status == InboxStatus::Working
@@ -564,7 +565,7 @@ fn card(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
             (e.worktree, e.branch, e.status, e.since, live_age, age_label.as_deref(), e.waiting(), archived),
-            (selected, highlighted, pinned, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
+            (selected, highlighted, pinned, has_draft, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
             (routed, switch_spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         )
             .hash(&mut h);
@@ -586,6 +587,7 @@ fn card(
             el().key("server").absolute(0.0, 0.0).size(16.0, 16.0).center().label(name.clone()).help(name).help_side(rune::Side::Right).child(icon(&SERVER, 16.0).color(p.icon_muted))
         });
         let mut end = row().key("end").gap(6.0).center_y();
+        if has_draft { end = end.child(super::sidebar::pins::draft_mark_right(p)); }
         match e.status {
             InboxStatus::Ready => {}
             InboxStatus::Queued(count) => {
@@ -651,6 +653,7 @@ fn card(
         if let Some((pos, size)) = pos_size {
             card = card.position_in_set(pos, size);
         }
+        if has_draft { card = card.description(super::sidebar::pins::inbox_draft_description(e.status)); }
         if let Some(reduced_motion) = shelf_reduced_motion {
             card = card.transition(super::tab_strip::place_change(reduced_motion));
         }

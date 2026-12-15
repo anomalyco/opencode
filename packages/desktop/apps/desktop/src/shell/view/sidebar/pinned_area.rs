@@ -255,9 +255,11 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
     let rkey = r.key();
     let sel_key = format!("pinned:{rkey}");
     let multi_selected = super::selection::is_selected(s, &sel_key);
+    let has_draft = super::pins::session_has_draft(s, &r.server, &r.session_id, d.active);
     let editing_field = crate::session_menu_view::field(s, p, &target, UI_MED);
     let row_key = format!("pin-{rkey}");
     let build_row = |editing: Option<El>| {
+        let show_draft = has_draft && editing.is_none();
         let avatar = crate::icons::tab_badge(s, p, d.project, &d.title, d.shortcut, ctx.show_hints);
         let mark = match d.status {
             Some(TabItemStatus::Busy) => Some(session_view::style::tab_busy_glyph(&crate::palette::kit(p), 14.0)),
@@ -306,8 +308,11 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
             })
             .child(el().size(16.0, 16.0).center().child(avatar))
             .child(title_el);
-        if d.muted {
-            item = item.description(super::pins::muted_description(d.status));
+        if d.muted || show_draft {
+            item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
+        }
+        if show_draft {
+            item = item.child(el().key("draft").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
         }
         if let Some(m) = mark {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
@@ -324,7 +329,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
-        (r.server.as_str(), r.session_id.as_str(), d.active, multi_selected, marked, d.status, d.muted, d.shortcut, ctx.show_hints),
+        (r.server.as_str(), r.session_id.as_str(), d.active, multi_selected, marked, d.status, d.muted, has_draft, d.shortcut, ctx.show_hints),
         (d.title.as_str(), project_key),
     )
         .hash(&mut h);

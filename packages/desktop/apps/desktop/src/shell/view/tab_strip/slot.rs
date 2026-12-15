@@ -149,14 +149,15 @@ fn attach_tab_label(
     id: &str,
     label: String,
     muted: bool,
+    has_draft: bool,
     has_status: bool,
     active_pill: bool,
     marked: bool,
     max_w: f32,
 ) -> El {
     let touch = session_view::style::hover_none();
-    let muted_pad = if muted { 22.0 } else { 0.0 };
-    let end: f32 = muted_pad + if touch && has_status { 40.0 } else { 24.0 };
+    let marks_pad = sidebar::pins::slot_marks_pad(muted, has_draft);
+    let end: f32 = marks_pad + if touch && has_status { 40.0 } else { 24.0 };
     let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
     let wrap_key = format!("tab-lbl-{strip_key}-{id}");
     let wrap_ver = {
@@ -234,7 +235,7 @@ fn attach_tab_label(
         slot = slot.child(
             row()
                 .key("tab-label-tail-wrap")
-                .pin(None, Some(0.0), Some(muted_pad + 4.0), Some(0.0))
+                .pin(None, Some(0.0), Some(marks_pad + 4.0), Some(0.0))
                 .center_y()
                 .a11y_hidden()
                 .child(hidden(tail.group_opacity(1.0, 0.0))),
@@ -247,10 +248,11 @@ fn attach_tab_label(
 fn decorate_slot(
     slot: El,
     density: TabDensity,
-    bell: Option<El>,
+    pal: Pal,
     mark: Option<TabItemStatus>,
     display_mark: Option<TabItemStatus>,
     muted: bool,
+    has_draft: bool,
     marked: bool,
     label_overlay: Option<(String, Pal, String, String, bool, f32)>,
     nav_ids: Rc<[String]>,
@@ -263,11 +265,11 @@ fn decorate_slot(
     sel_key: String,
     target: Target,
 ) -> El {
-    let slot = if let Some(bell_el) = bell {
+    let slot = if muted || has_draft {
         if density == TabDensity::IconOnly {
-            slot.description(sidebar::pins::muted_description(mark))
+            slot.description(sidebar::pins::row_description(mark, muted, has_draft))
         } else {
-            sidebar::pins::marked_slot(slot, bell_el, mark)
+            sidebar::pins::decorate_slot_marks(slot, &pal, muted, has_draft, mark)
         }
     } else {
         slot
@@ -280,6 +282,7 @@ fn decorate_slot(
             &tab_id,
             lbl,
             muted,
+            has_draft,
             display_mark.is_some(),
             active_pill,
             marked,
@@ -367,7 +370,8 @@ pub(super) fn item<'a>(
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
-    let bell = muted.then(|| sidebar::pins::muted_mark(p));
+    let has_draft = meta.has_draft && !editing;
+    let slot_pal = *p;
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty
     // breaks were supplied without `Sections::push_break` boundary metadata. Include both the full
     // `order_ver`, this tab's underlying `App::tabs` `tab_index`, and its break-bounded
@@ -377,7 +381,7 @@ pub(super) fn item<'a>(
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
+            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
             (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref()),
             (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
@@ -432,10 +436,11 @@ pub(super) fn item<'a>(
                 decorate_slot(
                     slot,
                     density,
-                    bell,
+                    slot_pal,
                     mark,
                     display_mark,
                     muted,
+                    has_draft,
                     marked,
                     label_overlay,
                     nav_ids,
@@ -457,10 +462,11 @@ pub(super) fn item<'a>(
             decorate_slot(
                 slot,
                 density,
-                bell,
+                slot_pal,
                 mark,
                 display_mark,
                 muted,
+                has_draft,
                 marked,
                 label_overlay,
                 nav_ids,
