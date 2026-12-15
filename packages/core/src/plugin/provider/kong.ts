@@ -196,7 +196,12 @@ export const KongPlugin = define({
         const token = resolved.success?.type === "key" ? resolved.success.key : undefined
         const apiKey = token ?? request.apiKey
         const headers = named
-          ? Identity.bearer(filled.success, token ?? "")
+          ? (Identity.requestHeaders({
+              identity: named,
+              token: token ?? "",
+              headers: request.headers,
+              filled: filled.success,
+            }) ?? {})
           : configured.package !== undefined && apiKey
             ? Identity.bearer(filled.success, apiKey)
             : { ...filled.success, ...(apiKey ? { [keyHeader]: apiKey } : {}) }

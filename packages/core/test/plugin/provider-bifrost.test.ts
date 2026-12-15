@@ -23,6 +23,7 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -544,6 +545,29 @@ describe("BifrostPlugin", () => {
       }),
     ),
   )
+
+  for (const headers of identityHeaders("corp-jwt"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const bifrost = yield* gateway
+          const plugin = yield* Plugin.Service
+          yield* configureIdentity({
+            identity: "corp",
+            settings: { baseURL: bifrost.origin },
+            headers: headers.configured,
+          })
+          yield* install()
+          yield* ConfigProviderPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+          yield* discoveredModel("openai/gpt-4o")
+
+          const names = ["authorization", "x-corp-token", "x-bf-vk"]
+          const chat = pick(yield* chatHeaders(providerID, "openai/gpt-4o"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(bifrost.state.headers[0], names)).toEqual(chat)
+        }),
+      ),
+    )
 
   it.live(
     "offers only the identity's sign-in and drops the models while it is signed out, keeping configured ones",

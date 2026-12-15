@@ -17,6 +17,7 @@ import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -67,9 +68,12 @@ const proxy = Effect.acquireRelease(
       fetch: async (request) => {
         const url = new URL(request.url)
         const origin = url.origin
-        const authorized = [...state.keys, state.live.access]
-          .map((key) => `Bearer ${key}`)
-          .includes(request.headers.get("authorization") ?? "")
+        const authorization = request.headers.get("authorization") ?? ""
+        const authorized =
+          [...state.keys, state.live.access].map((key) => `Bearer ${key}`).includes(authorization) ||
+          authorization === "Token corp-token" ||
+          // As a proxy set to read keys from another header does.
+          request.headers.get("x-corp-token") === "corp-token"
         state.requests.push({ path: url.pathname, headers: request.headers })
         if (url.pathname === "/.well-known/litellm-cli-auth")
           return Response.json({
@@ -380,7 +384,7 @@ describe("LiteLLMPlugin", () => {
                 litellm: {
                   identity: "corp",
                   settings: { baseURL: litellm.origin },
-                  headers: { "X-Tenant": "{identity:corp}" },
+                  headers: { "X-Tenant": "platform" },
                 },
               },
             }),
@@ -392,7 +396,7 @@ describe("LiteLLMPlugin", () => {
 
         expect(yield* discoveredModel("claude-sonnet")).toBeDefined()
         expect(litellm.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(litellm.state.requests[0]?.headers.get("x-tenant")).toBe("platform")
       }),
     ),
   )
@@ -438,6 +442,41 @@ describe("LiteLLMPlugin", () => {
       }),
     ),
   )
+
+  for (const headers of identityHeaders("corp-token"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const litellm = yield* proxy
+          const config = yield* Config.Test
+          yield* config.setEntries([
+            new Document({
+              type: "document",
+              info: decode({
+                identities: {
+                  corp: {
+                    type: "command",
+                    name: "Corp SSO",
+                    command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                  },
+                },
+                providers: {
+                  litellm: { identity: "corp", settings: { baseURL: litellm.origin }, headers: headers.configured },
+                },
+              }),
+            }),
+          ])
+          yield* install()
+          yield* installConfig()
+          yield* discoveredModel("claude-sonnet")
+
+          const names = ["authorization", "x-corp-token"]
+          const chat = pick(yield* chatHeaders(providerID, "claude-sonnet"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(litellm.state.requests[0]?.headers, names)).toEqual(chat)
+        }),
+      ),
+    )
 
   it.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
     withEnv(unset, () =>

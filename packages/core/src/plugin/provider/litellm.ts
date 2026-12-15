@@ -325,12 +325,24 @@ export const LiteLLMPlugin = define({
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        // Like a chat request: the provider's headers, then the key's Authorization over them.
+        const sent =
+          named && credential?.type === "key"
+            ? Identity.requestHeaders({
+                identity: named,
+                token: credential.key,
+                headers: request.headers,
+                filled: headers.success,
+              })
+            : apiKey
+              ? Identity.bearer(headers.success, apiKey)
+              : headers.success
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
           .get({
             key,
             ...options,
-            load: fetchModels(client, root, { apiKey, headers: headers.success ?? {} }, ctx.app),
+            load: fetchModels(client, root, sent ?? {}, ctx.app),
             keep: (error) => !(error instanceof Rejected),
           })
           .pipe(Effect.result)
@@ -432,7 +444,7 @@ export const LiteLLMPlugin = define({
 function fetchModels(
   http: HttpClient.HttpClient,
   root: string,
-  auth: { readonly apiKey: string | undefined; readonly headers: Readonly<Record<string, string>> },
+  headers: Readonly<Record<string, string>>,
   app: App.Info,
 ) {
   const get = (path: string) =>
@@ -441,9 +453,7 @@ function fetchModels(
         HttpClientRequest.get(`${root}${path}`).pipe(
           HttpClientRequest.acceptJson,
           HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
-          // Like a chat request: the provider's headers, then the key's Authorization over them.
-          HttpClientRequest.setHeaders(auth.headers),
-          (request) => (auth.apiKey ? HttpClientRequest.bearerToken(request, auth.apiKey) : request),
+          HttpClientRequest.setHeaders(headers),
         ),
       )
       .pipe(

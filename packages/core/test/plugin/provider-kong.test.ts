@@ -23,6 +23,7 @@ import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
+import { chatHeaders, identityHeaders, pick } from "./chat-request"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -565,7 +566,7 @@ describe("KongPlugin", () => {
             kong: {
               identity: "corp",
               settings: { baseURL: kong.route },
-              headers: { "X-Tenant": "{identity:corp}" },
+              headers: { "X-Tenant": "platform" },
             },
           },
           {
@@ -584,11 +585,39 @@ describe("KongPlugin", () => {
 
         expect(yield* model("gpt-test")).toBeDefined()
         expect(kong.state.requests[0]?.headers.get("authorization")).toBe("Bearer corp-token")
-        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("corp-token")
+        expect(kong.state.requests[0]?.headers.get("x-tenant")).toBe("platform")
         expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
       }),
     ),
   )
+
+  for (const headers of identityHeaders("corp-token"))
+    it.live(`sends chat's identity headers in discovery with ${Object.keys(headers.configured)[0]}`, () =>
+      withEnv(unset, () =>
+        Effect.gen(function* () {
+          const kong = yield* gateway
+          yield* configure(
+            { kong: { identity: "corp", settings: { baseURL: kong.route }, headers: headers.configured } },
+            {
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+            },
+          )
+          yield* install({ config: true })
+          yield* model("gpt-test")
+
+          const names = ["authorization", "x-corp-token", "apikey"]
+          const chat = pick(yield* chatHeaders(providerID, "gpt-test"), names)
+          expect(chat).toEqual(headers.sent)
+          expect(pick(kong.state.requests[0]?.headers, names)).toEqual(chat)
+        }),
+      ),
+    )
 
   it.live("drops the discovered models while the provider's identity is signed out", () =>
     withEnv(unset, () =>
