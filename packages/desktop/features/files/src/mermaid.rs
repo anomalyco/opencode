@@ -1,28 +1,63 @@
 //! The .mmd and .mermaid stage. Index the immutable drawing's actual text rather than node
 //! syntax, comments, accessibility descriptions or temporary hover duplicates.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_code_view::CodeDocState;
 use opencode_search::{SlabFind, SlabMatch};
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::markdown_style;
+use opencode_ui::style::{INSTANT, markdown_style};
+use opencode_ui::widgets::{file_diagram_key, zoomable};
 use rune::{El, TextHighlight, Tx, col};
 use rune_kit::MarkdownStyle;
 use rune_kit::mermaid::DrawingModel;
 
-use crate::FilesHost;
 use super::markdown;
+use crate::FilesHost;
 
 pub(crate) fn kind(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mmd") || ext.eq_ignore_ascii_case("mermaid"))
 }
 
+/// A standalone drawing has no fence. Markdown fences are numbered within a slice,
+/// so both the row and the fence index matter even when two drawings are identical.
+#[derive(Hash)]
+pub(super) enum Scope<'a> {
+    File { sid: &'a str, path: &'a str },
+    Fence { pane: u64, row: usize, index: usize },
+}
+
+impl Scope<'_> {
+    pub(super) fn id(self, source: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        (self, source).hash(&mut h);
+        h.finish()
+    }
+}
+
+pub(super) fn preview<H: FilesHost + 'static>(
+    p: &Pal,
+    card: El,
+    id: u64,
+    shown: Option<u64>,
+    source: Rc<str>,
+    style: Rc<MarkdownStyle>,
+) -> El {
+    let card = card
+        .key(file_diagram_key(id))
+        .opacity(if shown == Some(id) { 0.0 } else { 1.0 })
+        .radius(6.0);
+    zoomable(p, card, move |s: &mut H, tx| {
+        s.open_diagram(id, Rc::clone(&source), Rc::clone(&style), tx);
+    })
+}
+
 pub(crate) struct Diagram {
+    id: u64,
     model: DrawingModel,
     source: Rc<str>,
     style: Rc<MarkdownStyle>,
@@ -32,7 +67,7 @@ pub(crate) struct Diagram {
 }
 
 impl Diagram {
-    fn new(model: DrawingModel, source: Rc<str>, style: Rc<MarkdownStyle>) -> Self {
+    fn new(id: u64, model: DrawingModel, source: Rc<str>, style: Rc<MarkdownStyle>) -> Self {
         let mut slab = SlabFind::default();
         let mut keys = Vec::new();
         let mut ids = HashMap::new();
@@ -41,7 +76,7 @@ impl Diagram {
             ids.insert(id.to_owned(), keys.len());
             keys.push(id.to_owned());
         }
-        Self { model, source, style, keys, ids, slab }
+        Self { id, model, source, style, keys, ids, slab }
     }
 
     pub(crate) fn matches(&self, query: &str) -> Vec<SlabMatch> {
@@ -90,42 +125,14 @@ impl Diagram {
         let d = self
             .model
             .draw(|key| self.ids.get(key).map_or_else(Vec::new, |id| paint(*id)));
-        let hidden = s.open_diagram_source().as_deref() == Some(self.source.as_ref());
-        let bounds = Rc::new(Cell::new([0.0f32; 4]));
-        let bounds_layout = Rc::clone(&bounds);
-        let bounds_tap = Rc::clone(&bounds);
-        let source = Rc::clone(&self.source);
-        let source_tap = Rc::clone(&self.source);
-        let style = Rc::clone(&self.style);
-        let style_tap = Rc::clone(&self.style);
-        let figure = d
-            .el
-            .opacity(if hidden { 0.0 } else { 1.0 })
-            .radius(6.0)
-            .role("button")
-            .label(path.to_owned())
-            .focusable(true)
-            .focus_default(p)
-            .cursor(rune::Cursor::ZoomIn)
-            .on_layout_any(move |rect, tx| {
-                bounds_layout.set(rect);
-                tx.live_only();
-            })
-            .on_gesture_arena(
-                |arena| {
-                    arena.add(rune::TapRecognizer::new());
-                },
-                move |s: &mut H, out, tx| {
-                    if matches!(out.output, rune::RecognizerOutput::Tap { .. }) {
-                        s.open_diagram(Rc::clone(&source_tap), bounds_tap.get(), Rc::clone(&style_tap), tx);
-                    }
-                },
-            )
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                if tx.press_point().is_none() {
-                    s.open_diagram(Rc::clone(&source), bounds.get(), Rc::clone(&style), tx);
-                }
-            });
+        let figure = preview::<H>(
+            p,
+            d.el.label(path.to_owned()).opacity_motion(INSTANT),
+            self.id,
+            s.open_diagram_id(),
+            Rc::clone(&self.source),
+            Rc::clone(&self.style),
+        );
         opencode_ui::scroller::scroller(scroll_key(sid, path)).build::<H>(
             p,
             col().w_full().grow(1.0).min_h(0.0).fill(p.bg_base),
@@ -229,9 +236,10 @@ impl Stage {
             return;
         }
         let style = Rc::new(markdown_style(p, p.text, width));
-        let source = Rc::<str>::from(doc.text());
-        let diagram = rune_kit::mermaid::prepare(&source, &style, width)
-            .map(|m| Rc::new(Diagram::new(m, Rc::clone(&source), Rc::clone(&style))));
+        let diagram = rune_kit::mermaid::prepare(doc.text(), &style, width).map(|model| {
+            let id = Scope::File { sid, path }.id(doc.text());
+            Rc::new(Diagram::new(id, model, Rc::from(doc.text()), style))
+        });
         self.0.replace(Some(Layout {
             rev: doc.keys_rev,
             width: width.to_bits(),

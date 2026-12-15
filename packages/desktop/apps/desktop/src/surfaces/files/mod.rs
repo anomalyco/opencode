@@ -133,18 +133,18 @@ impl FilesHost for App {
         session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
     }
 
-    fn open_diagram_source(&self) -> Option<std::rc::Rc<str>> {
-        self.timeline_fx.diagram.open_source()
+    fn open_diagram_id(&self) -> Option<u64> {
+        self.timeline_fx.diagram.open_file_id()
     }
 
     fn open_diagram(
         &mut self,
+        id: u64,
         source: std::rc::Rc<str>,
-        rect: [f32; 4],
         style: std::rc::Rc<rune_kit::MarkdownStyle>,
         tx: &mut Tx,
     ) {
-        crate::diagram::open_at(self, source, rect, style, tx);
+        crate::diagram::open_file(self, id, source, style, tx);
     }
 
     fn fixture_root(&self) -> Option<&Value> {

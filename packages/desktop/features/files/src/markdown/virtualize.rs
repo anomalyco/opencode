@@ -278,7 +278,7 @@ struct PreparedRow {
     row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
-    diagram_shown: Option<Rc<str>>,
+    diagram_shown: Option<u64>,
 }
 
 #[inline(never)]
@@ -325,10 +325,7 @@ fn prepare_virtual_row(
     let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
         .then(|| super::FilePictures::new(host, &ctx.sid))
         .flatten();
-    let diagram_shown = row_slice
-        .is_some_and(|slice| slice.contains("mermaid"))
-        .then(|| host.open_diagram_source())
-        .flatten();
+    let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
     let row_memo_key = vdoc.row_key(row_idx);
     let mut h = DefaultHasher::new();
     (
@@ -347,7 +344,7 @@ fn prepare_virtual_row(
             row_pictures
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(&ctx.sid, &ctx.path))),
-            diagram_shown.as_deref(),
+            diagram_shown,
         ),
     )
         .hash(&mut h);
@@ -532,7 +529,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
                     inherited_dir: prep.row_meta.inherited_dir(),
                     join_outer_selection: true,
                     pictures: prep.row_pictures,
-                    image_scope: row_idx,
+                    row: row_idx,
                     diagram_shown: prep.diagram_shown,
                 },
             )

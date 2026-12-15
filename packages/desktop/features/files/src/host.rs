@@ -167,21 +167,20 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (id, name, directory, src, image, tx);
     }
 
-    /// The source of the Mermaid diagram currently open in the diagram lightbox, if any.
-    fn open_diagram_source(&self) -> Option<std::rc::Rc<str>> {
+    /// The open file diagram's scoped id. Reply diagrams have no file id.
+    fn open_diagram_id(&self) -> Option<u64> {
         None
     }
 
-    /// Opens a Mermaid diagram full size in the app's diagram lightbox (`MEDIA_LIGHTBOX`), flying
-    /// out of `rect`.
+    /// Opens a Mermaid diagram full size from its keyed file card.
     fn open_diagram(
         &mut self,
+        id: u64,
         source: std::rc::Rc<str>,
-        rect: [f32; 4],
         style: std::rc::Rc<rune_kit::MarkdownStyle>,
         tx: &mut Tx,
     ) {
-        let _ = (source, rect, style, tx);
+        let _ = (id, source, style, tx);
     }
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.

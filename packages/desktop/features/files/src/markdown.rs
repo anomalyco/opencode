@@ -17,9 +17,9 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use opencode_code_view::CodeDocState;
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{markdown_mark, markdown_style};
+use opencode_ui::widgets::{diagram_frame, zoomable};
 use rune::{Direction, El, Icon, Tx, col, el, memo};
 use rune_kit::Markdown;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -33,7 +33,7 @@ pub use pictures::{Pictures, ReadPicture};
 pub(crate) use pictures::FilePictures;
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
 
-use crate::{FilesHost, FilesPane, SessionFiles};
+use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
 use cache::PreparedDoc;
 
 /// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
@@ -333,10 +333,17 @@ pub(super) struct MdSliceOpts<M> {
     pub join_outer_selection: bool,
     /// Where its images get their pictures; without it, each shows its alt text.
     pub pictures: Option<FilePictures>,
-    /// Distinguishes identical images across virtualized rows in the same document.
-    pub image_scope: usize,
-    /// Source of the Mermaid diagram currently open in the diagram lightbox, if any.
-    pub diagram_shown: Option<Rc<str>>,
+    /// Distinguishes identical images and diagrams across rows in the same document.
+    pub row: usize,
+    pub diagram_shown: Option<u64>,
+}
+
+// Rune accepts case-insensitive Mermaid tags. Subscribe only slices that can contain fences.
+fn shown_diagram(host: &dyn FilesHost, src: &str) -> Option<u64> {
+    if src.contains("```") || src.contains("~~~") {
+        return host.open_diagram_id();
+    }
+    None
 }
 
 /// Shared `Markdown` configuration used by both [`build_markdown_slice`] and
@@ -423,7 +430,7 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
             let base_frame = Rc::clone(base);
             let sid_frame = sid.to_owned();
             let path_frame = path.to_owned();
-            let scope = opts.image_scope;
+            let scope = opts.row;
             let seen = RefCell::new(FxHashMap::<(String, String), usize>::default());
             md.images(move |src| pictures_read.read(&base_read, src))
                 .image_frame(move |img, f| {
@@ -446,51 +453,18 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
                         f.alt.to_owned()
                     };
                     let fallback = f.image.clone();
-                    let (id_tap, name_tap, dir_tap, src_tap, img_tap) = (
-                        id.clone(),
-                        name.clone(),
-                        dir.clone(),
-                        resolved_src.clone(),
-                        fallback.clone(),
-                    );
-                    el().w_full().child(
-                        img.key("img")
-                            .matched(id.clone())
-                            .token_motion(pictures.flight())
-                            .role("button")
-                            .label(name.clone())
-                            .focusable(true)
-                            .focus_default(&pal)
-                            .cursor(rune::Cursor::ZoomIn)
-                            .on_gesture_arena(
-                                |arena| {
-                                    arena.add(rune::TapRecognizer::new());
-                                },
-                                move |s: &mut H, out, tx| {
-                                    if matches!(out.output, rune::RecognizerOutput::Tap { .. }) {
-                                        s.open_markdown_image(
-                                            &id_tap,
-                                            &name_tap,
-                                            dir_tap.as_deref(),
-                                            &src_tap,
-                                            img_tap.clone(),
-                                            tx,
-                                        );
-                                    }
-                                },
-                            )
-                            .on_press(move |s: &mut H, tx: &mut Tx| {
-                                if tx.press_point().is_none() {
-                                    s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
-                                }
-                            }),
-                    )
+                    let card = img.key("img").matched(id.clone()).token_motion(pictures.flight()).label(name.clone());
+                    el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {
+                        s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                    }))
                 })
         }
         None => md,
     };
     let pal = *p;
     let diagram_style = Rc::new(markdown_style(p, p.text, read_w));
+    let pane = index::pane_tag(sid, path);
+    let row = opts.row;
     let diagram_shown = opts.diagram_shown;
     let diagram_key = (
         pal.theme,
@@ -500,54 +474,25 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
         pal.readable,
         opencode_ui::readability::stamp(),
         opencode_i18n::locale().id(),
-        diagram_shown.clone(),
+        pane,
+        row,
+        diagram_shown,
     );
     let md = md
         .diagram_frame(move |card, d| {
-            let card = el()
-                .key("diagram-scroll")
-                .w_full()
-                .scroll_x()
-                .scroll_edge_fade(16.0)
-                .child(card);
-            let wrap = el().w_full().child(card);
+            let wrap = diagram_frame(card);
             if d.open {
                 return wrap;
             }
-            let hidden = diagram_shown.as_deref() == Some(d.source);
-            let bounds = Rc::new(Cell::new([0.0f32; 4]));
-            let bounds_layout = Rc::clone(&bounds);
-            let bounds_tap = Rc::clone(&bounds);
-            let source = Rc::<str>::from(d.source);
-            let source_tap = Rc::clone(&source);
-            let style = Rc::clone(&diagram_style);
-            let style_tap = Rc::clone(&style);
-            wrap.opacity(if hidden { 0.0 } else { 1.0 })
-                .radius(6.0)
-                .role("button")
-                .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
-                .focusable(true)
-                .focus_default(&pal)
-                .cursor(rune::Cursor::ZoomIn)
-                .on_layout_any(move |rect, tx| {
-                    bounds_layout.set(rect);
-                    tx.live_only();
-                })
-                .on_gesture_arena(
-                    |arena| {
-                        arena.add(rune::TapRecognizer::new());
-                    },
-                    move |s: &mut H, out, tx| {
-                        if matches!(out.output, rune::RecognizerOutput::Tap { .. }) {
-                            s.open_diagram(Rc::clone(&source_tap), bounds_tap.get(), Rc::clone(&style_tap), tx);
-                        }
-                    },
-                )
-                .on_press(move |s: &mut H, tx: &mut Tx| {
-                    if tx.press_point().is_none() {
-                        s.open_diagram(Rc::clone(&source), bounds.get(), Rc::clone(&style), tx);
-                    }
-                })
+            let id = mermaid::Scope::Fence { pane, row, index: d.index }.id(d.source);
+            mermaid::preview::<H>(
+                &pal,
+                wrap.label_static(opencode_i18n::t!("rune.diagram.openFullSize")),
+                id,
+                diagram_shown,
+                Rc::from(d.source),
+                Rc::clone(&diagram_style),
+            )
         })
         .diagram_frame_key(diagram_key);
     let built = md.build_str(&kit(p), src);
@@ -599,11 +544,7 @@ pub fn rendered<H: FilesHost + 'static>(
             let pictures_ver = pictures
                 .as_ref()
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
-            let diagram_shown = doc
-                .text()
-                .contains("mermaid")
-                .then(|| s.open_diagram_source())
-                .flatten();
+            let diagram_shown = shown_diagram(s, doc.text());
             let body = memo(
                 format!("md-body-{sid}-{path}"),
                 (
@@ -618,7 +559,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     paths.map(|c| c.rev),
                     shown,
                     pictures_ver,
-                    diagram_shown.clone(),
+                    diagram_shown,
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -657,7 +598,7 @@ pub fn rendered<H: FilesHost + 'static>(
                             inherited_dir: None,
                             join_outer_selection: false,
                             pictures,
-                            image_scope: 0,
+                            row: 0,
                             diagram_shown,
                         },
                     )
