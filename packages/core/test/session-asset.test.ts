@@ -267,6 +267,34 @@ describe("SessionAsset", () => {
     }),
   )
 
+  it.live("publishes generated media only when the inbox item is delivered", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_inbox")
+      yield* write(environment, "/p/finished.mp4")
+      expect(yield* listed(session)).toEqual([])
+      const { wait, events } = yield* record
+      const bus = yield* Bus.Service
+      const ref = { sessionID: session.id, inboxID: SessionMessage.ID.create() }
+      yield* bus.publish(SessionEvent.InboxEnqueued, {
+        ...ref,
+        item: {
+          type: "synthetic",
+          delivery: "queue",
+          payload: {
+            text: "Saved video: /p/finished.mp4.",
+            metadata: { source: "generate_video", state: "completed" },
+          },
+        },
+      })
+      expect(yield* listed(session)).toEqual([])
+      yield* bus.publish(SessionEvent.InboxDelivered, ref)
+      const added = `session.asset.added ${ref.inboxID}:generated:0`
+      yield* wait(added)
+      expect(events).toEqual([added])
+      expect(yield* listed(session)).toEqual(["file:wrk_inbox:/p/finished.mp4"])
+    }),
+  )
+
   it.live("a cancelled list leaves a queued generation for the worker to publish", () =>
     Effect.gen(function* () {
       const { session, environment } = yield* seed("wrk_cancel")
