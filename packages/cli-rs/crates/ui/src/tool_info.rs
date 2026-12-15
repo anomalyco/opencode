@@ -1,14 +1,12 @@
 //! One-line tool summaries shared by `run`, mini and the full TUI.
 
+use crate::locale::{string_width, truncate_width};
 use indexmap::IndexMap;
 use opencode_api_types::js::{is_whitespace, js_string};
 pub use opencode_api_types::tool::*;
 use opencode_api_types::{SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent};
 use opencode_util::json_object;
 use serde_json::{Map, Value};
-use unicode_width::UnicodeWidthStr;
-
-use crate::locale::truncate_width;
 
 /// The summary of one tool call.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,10 +111,10 @@ pub fn execute_call_summary(call: &ExecuteCall) -> String {
 /// last. A summary that fits, or has no URL argument, is unchanged.
 pub fn fit_execute_call_summary(call: &ExecuteCall, max_width: usize) -> String {
     let full = execute_call_summary(call);
-    let mut overflow = full.width() as i64 - max_width as i64;
-    if max_width == 0 || overflow <= 0 {
+    let Some(mut overflow) = string_width(&full).checked_sub(max_width).filter(|&over| over > 0 && max_width > 0)
+    else {
         return full;
-    }
+    };
     let mut args: Vec<_> = (call.input.iter().flatten())
         .filter(|(_, value)| matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_)))
         .map(|(key, value)| {
@@ -129,7 +127,7 @@ pub fn fit_execute_call_summary(call: &ExecuteCall, max_width: usize) -> String 
     }
     trim(&mut args, Trim::UrlPath, &mut overflow);
     trim(&mut args, Trim::Other, &mut overflow);
-    let url_width: i64 = args.iter().filter(|arg| arg.url.is_some()).map(|arg| arg.value.width() as i64).sum();
+    let url_width: usize = args.iter().filter(|arg| arg.url.is_some()).map(|arg| string_width(&arg.value)).sum();
     if overflow > 0 && overflow < url_width {
         trim(&mut args, Trim::UrlHost, &mut overflow);
     }
@@ -152,29 +150,30 @@ enum Trim {
 
 /// Shortens the URL arguments (`UrlPath` and `UrlHost`) or the others, in order, until nothing overflows. `UrlPath`
 /// keeps each URL's head and a separator; `Other` leaves values of up to 4 cells.
-fn trim(args: &mut [Arg], mode: Trim, overflow: &mut i64) {
+fn trim(args: &mut [Arg], mode: Trim, overflow: &mut usize) {
     for arg in args {
-        if *overflow <= 0 || (mode == Trim::Other) == arg.url.is_some() {
+        if *overflow == 0 || (mode == Trim::Other) == arg.url.is_some() {
             continue;
         }
-        let width = arg.value.width() as i64;
+        let width = string_width(&arg.value);
         let min = match (mode, &arg.url) {
             (Trim::UrlPath, Some(url)) => {
-                let separator = if url.rest.starts_with('/') { 2 } else { i64::from(!url.rest.is_empty()) };
-                width.min(url.head.width() as i64 + separator)
+                let separator = if url.rest.starts_with('/') { 2 } else { usize::from(!url.rest.is_empty()) };
+                width.min(string_width(&url.head) + separator)
             }
             (Trim::Other, _) if width <= 4 => width,
             _ => 1,
         };
-        let limit = min.max(width - *overflow);
+        let limit = min.max(width.saturating_sub(*overflow));
         if limit >= width {
             continue;
         }
         let next = match &arg.url {
-            Some(url) => shorten_url(url, limit as usize),
-            None => truncate_width(&arg.value, limit as usize),
+            Some(url) => shorten_url(url, limit),
+            None => truncate_width(&arg.value, limit),
         };
-        *overflow -= width - next.width() as i64;
+        // Past zero, TypeScript's count goes negative and stops the trimming just as zero does.
+        *overflow = overflow.saturating_sub(width.saturating_sub(string_width(&next)));
         arg.value = next;
     }
 }
@@ -221,7 +220,7 @@ fn parse_http_url(value: &str) -> Option<HttpUrl> {
 /// The URL in `max_width` cells: whole, as `head/…/last` with its query and fragment, or truncated.
 fn shorten_url(url: &HttpUrl, max_width: usize) -> String {
     let base = format!("{}{}", url.head, url.rest);
-    if base.width() <= max_width {
+    if string_width(&base) <= max_width {
         return base;
     }
     if !url.rest.starts_with('/') {
@@ -233,7 +232,7 @@ fn shorten_url(url: &HttpUrl, max_width: usize) -> String {
     let [.., _, last] = segments[..] else { return truncate_width(&base, max_width) };
     let slash = if pathname.ends_with('/') { "/" } else { "" };
     let compact = format!("{}/…/{last}{slash}{}", url.head, &url.rest[cut..]);
-    if compact.width() <= max_width { compact } else { truncate_width(&base, max_width) }
+    if string_width(&compact) <= max_width { compact } else { truncate_width(&base, max_width) }
 }
 
 /// `tool [key=value …]`: a call by its name and the primitive entries of its input, on one line.

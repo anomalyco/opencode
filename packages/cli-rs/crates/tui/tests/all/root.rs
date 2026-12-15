@@ -220,35 +220,54 @@ fn a_home_startup_prompt_is_submitted_once_and_not_refilled_by_a_later_home_view
     drop(tui);
 }
 
-/// `--continue --prompt` with no session to continue lands home, which sends the prompt (`finishStartup`, #71300).
-/// An explicit `--session` wins over `--continue`: the prompt goes to that session.
+/// `--continue --prompt` with no session to continue, or a failed lookup, lands home with the prompt's text unsent
+/// (`finishStartup`, continue-startup.test.tsx): no session is created and nothing is sent. An explicit `--session`
+/// wins over `--continue`, and the prompt goes to that session.
 #[test]
 fn continue_finds_no_session_or_yields_to_session_and_keeps_the_startup_prompt() {
-    let mut routes = routes();
-    routes.push(MemoryRoute::json("POST", "/api/session/ses_b/prompt", 200, &json!({ "data": session("ses_b") })));
-    for (route, session) in [(Route::Home, None), (support::session_route("ses_b"), Some(SessionID("ses_b".into())))] {
+    let failed = MemoryRoute::json("GET", "/api/session", 500, &json!({ "message": "list failed" }));
+    let failing: Vec<_> = std::iter::once(failed).chain(routes()).collect();
+    for routes in [routes(), failing] {
         let app = TestApp::new(100, 30);
-        let memory = Memory::new(routes.clone());
-        let deps = Deps { route, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
-        // Home creates a session for the prompt.
-        let created = session.is_none();
-        let tui =
-            opencode_tui::mount_with(&app, deps, Args { session, prompt: Some("hello".into()), ..Args::default() });
-        let prompt = || writes(&memory).into_iter().find(|write| write.ends_with("/prompt"));
-        assert!(app.wait_until(support::WAIT, || prompt().is_some()), "no prompt: {:?}", writes(&memory));
-        assert_eq!(prompt().unwrap() == "POST /api/session/ses_b/prompt", !created, "{:?}", writes(&memory));
-        assert_eq!(writes(&memory).contains(&"POST /api/session".to_owned()), created, "{:?}", writes(&memory));
+        let memory = Memory::new(routes);
+        let deps =
+            Deps { route: Route::Home, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
+        let tui = opencode_tui::mount_with(&app, deps, Args { prompt: Some("hello".into()), ..Args::default() });
+        assert!(app.wait_until(support::WAIT, || app.text().contains("Demo Model") && app.text().contains("hello")));
+        // Typing lands after it in the composer: the text was neither sent nor cleared.
+        app.type_text("!");
+        assert!(app.wait_until(support::WAIT, || app.text().contains("hello!")), "{}", app.text());
+        assert_eq!(writes(&memory), Vec::<String>::new());
         drop(tui);
     }
+    let mut routes = routes();
+    routes.push(MemoryRoute::json("POST", "/api/session/ses_b/prompt", 200, &json!({ "data": session("ses_b") })));
+    let app = TestApp::new(100, 30);
+    let memory = Memory::new(routes);
+    let deps = Deps {
+        route: support::session_route("ses_b"),
+        continue_: true,
+        events: true,
+        ..support::deps(Arc::new(memory.clone()))
+    };
+    let session = Some(SessionID("ses_b".into()));
+    let tui = opencode_tui::mount_with(&app, deps, Args { session, prompt: Some("hello".into()), ..Args::default() });
+    let sent = || writes(&memory).contains(&"POST /api/session/ses_b/prompt".to_owned());
+    assert!(app.wait_until(support::WAIT, sent), "{:?}", writes(&memory));
+    assert!(!writes(&memory).contains(&"POST /api/session".to_owned()), "{:?}", writes(&memory));
+    drop(tui);
 }
 
-/// `--continue` with nothing to continue ends home, whatever route showed first (`OPENCODE_ROUTE`).
+/// `--continue` mounts no route until it resolves, so the first one (`OPENCODE_ROUTE`) is never read, and with nothing
+/// to continue it ends home.
 #[test]
-fn continue_without_a_session_ends_home() {
+fn continue_reads_no_first_route_and_ends_home() {
     let app = TestApp::new(100, 30);
     let memory = Memory::new(routes());
-    let route = support::session_route("ses_b");
+    let route = support::session_route("ses_missing");
     let deps = Deps { route, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
     let tui = opencode_tui::mount_with(&app, deps, Args::default());
-    assert!(app.wait_until(support::WAIT, || *tui.route() == Route::Home), "{:?}", tui.route());
+    assert!(app.wait_until(support::WAIT, || *tui.route() == Route::Home && app.text().contains("Demo Model")));
+    let read = memory.requests().into_iter().any(|logged| logged.path.contains("ses_missing"));
+    assert!(!read, "{:?}", memory.requests().iter().map(|logged| logged.path.clone()).collect::<Vec<_>>());
 }

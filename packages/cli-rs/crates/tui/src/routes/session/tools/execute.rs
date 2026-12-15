@@ -122,8 +122,9 @@ impl Execute {
         });
 
         let calls = execute_calls(props.metadata.get("toolCalls").unwrap_or(&Value::Null));
-        // A call's summary, after its left padding and icon (`ExecuteCallSummaryRow` measures the same).
-        let width = (content_width(cx) - i64::from(CALL_PADDING + ICON_WIDTH)).max(0) as usize;
+        // A call's summary, after the scrollbar, the row's left padding and its icon (`ExecuteCallSummaryRow` measures
+        // the same).
+        let width = cx.rows_width().saturating_sub(usize::from(CALL_PADDING + ICON_WIDTH));
         let mut rows = inner.rows.borrow_mut();
         // `Index` drops rows from the end; the column is rebuilt when it shrinks.
         if calls.len() < rows.len() {

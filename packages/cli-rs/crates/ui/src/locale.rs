@@ -21,12 +21,18 @@ pub fn duration(input: f64) -> String {
     format!("{}d {}h", input / 86_400_000, input % 86_400_000 / 3_600_000)
 }
 
+/// `stringWidth`: the cells `text` takes, grapheme by grapheme, so it agrees with [`truncate_width`]'s cuts. (A whole
+/// string can measure less: `unicode-width` draws lam-alef, `لا`, as one cell; Bun and the terminal take two.)
+pub fn string_width(text: &str) -> usize {
+    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+}
+
 /// `Locale.truncateWidth`: `text` in `width` cells, cut between graphemes and ending in `…` when cut.
 pub fn truncate_width(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    if text.width() <= width {
+    if string_width(text) <= width {
         return text.to_owned();
     }
     if width == 1 {

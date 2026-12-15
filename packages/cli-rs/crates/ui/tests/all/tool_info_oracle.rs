@@ -109,3 +109,13 @@ fn tool_display_helpers_match_typescript() {
         assert_eq!(actual, str_of(&case["expected"]), "webSearchProviderLabel {}", case["provider"]);
     }
 }
+
+/// A width past `i64::MAX` fits every summary unchanged.
+#[test]
+fn a_huge_width_fits_the_summary_unchanged() {
+    let input = json!({ "url": "https://example.com/a/b/c/d.json" }).as_object().cloned();
+    let call = ExecuteCall { tool: "fetch".to_owned(), status: ExecuteStatus::Completed, input };
+    for width in [usize::MAX, i64::MAX as usize + 1] {
+        assert_eq!(fit_execute_call_summary(&call, width), execute_call_summary(&call));
+    }
+}

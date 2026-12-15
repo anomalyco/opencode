@@ -557,12 +557,14 @@ pub fn mount(tui: &Tui, session: Option<&SessionID>) -> Prompt {
         inner.restore(draft.prompt);
         inner.textarea.set_cursor_offset(cursor.min(inner.text_end()));
     }
-    if let Some(text) = tui.startup.take_prompt(session) {
+    if let Some((text, submit)) = tui.startup.take_prompt(session) {
         let mut prompt = empty_prompt();
         prompt["text"] = Value::String(text.clone());
         inner.restore(prompt);
         inner.textarea.set_cursor_offset(inner.text_end());
-        *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        if submit {
+            *inner.startup.borrow_mut() = Some((text, SessionInboxDelivery::Steer));
+        }
     }
     load_catalog(tui, &inner);
     let local = tui.local.subscribe(bind!(inner, |inner| if let Some(tui) = inner.tui.upgrade() {

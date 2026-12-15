@@ -71,6 +71,8 @@ enum Target {
     Home,
     Session(SessionID),
     Pending,
+    /// `--continue` or `--fork` found nothing to open: home shows the text unsent (`route.prompt`).
+    Draft,
 }
 
 impl Startup {
@@ -92,19 +94,17 @@ impl Startup {
         };
     }
 
-    /// The startup prompt, once, for the prompt of `session` (`None` on home).
-    pub fn take_prompt(&self, session: Option<&SessionID>) -> Option<String> {
+    /// The startup prompt, once, for the prompt of `session` (`None` on home), and whether to submit it.
+    pub fn take_prompt(&self, session: Option<&SessionID>) -> Option<(String, bool)> {
         let mut target = self.prompt.borrow_mut();
-        let matches = match (target.as_ref()?, session) {
+        let submit = match (target.as_ref()?, session) {
             (Target::Home, None) => true,
-            (Target::Session(id), Some(session)) => id == session,
-            _ => false,
+            (Target::Draft, None) => false,
+            (Target::Session(id), Some(session)) if id == session => true,
+            _ => return None,
         };
-        if !matches {
-            return None;
-        }
         *target = None;
-        self.args.prompt.clone()
+        Some((self.args.prompt.clone()?, submit))
     }
 
     /// `--continue` or `--fork` resolved to `route`, so the pending startup prompt goes there. Whether one was pending.
@@ -115,7 +115,7 @@ impl Startup {
         }
         *target = Some(match route {
             Route::Session { id } => Target::Session(id.clone()),
-            _ => Target::Home,
+            _ => Target::Draft,
         });
         true
     }
@@ -210,15 +210,15 @@ fn fork(tui: &Tui, id: SessionID) {
     );
 }
 
-/// `finishStartup`: opens the session `--continue` or `--fork` resolved to; without one, home, where the pending
-/// startup prompt then goes. A route already shown mounts again only to take that prompt.
+/// `finishStartup`: mounts the session `--continue` or `--fork` resolved to, which sends the pending startup prompt;
+/// without one, home, which shows it unsent. A route the reader opened meanwhile mounts again only to take that prompt.
 fn finish(tui: &Tui, session: Option<SessionInfo>) {
     let route = session.map_or(Route::Home, |session| {
         let id = session.id.clone();
         tui.data.remember(session);
         Route::Session { id }
     });
-    if tui.startup.arrive(&route) || *tui.route() != route {
+    if tui.startup.arrive(&route) || !tui.mounted() || *tui.route() != route {
         tui.navigate(route);
     }
 }

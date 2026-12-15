@@ -222,6 +222,11 @@ impl Tui {
         self.navigate(route);
     }
 
+    /// Whether a route is mounted: none is while `--continue` or `--fork` resolves.
+    pub(crate) fn mounted(&self) -> bool {
+        self.view.borrow().is_some()
+    }
+
     pub fn navigate(&self, route: Route) {
         // Going home from home to another location is a navigation, not a remount.
         let remount =
@@ -671,7 +676,10 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     // An explicit `--session`, known or new, wins over `--continue`.
     let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
     tui.startup.aim(&deps.route, continue_);
-    tui.navigate(deps.route);
+    // `--continue`, and `--fork` of a `--session`, mount nothing until the session they open is known (`resolving`).
+    if !continue_ && !(tui.startup.args.fork && tui.startup.args.session.is_some()) {
+        tui.navigate(deps.route);
+    }
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.
     let status = deps.events.then(|| connect(&tui));

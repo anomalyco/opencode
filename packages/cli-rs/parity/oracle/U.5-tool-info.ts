@@ -244,6 +244,9 @@ const helpers = {
       [{ url: "https://example.com/a/b/file.json", note: "👨‍👩‍👧‍👦abcdef" }, 45],
       [{ url: "\uFEFFhttps://example.com/a/b/c/d.json" }, 25],
       [{ url: "https://example.com/a/b/c/d", note: "a\uFEFF\uFEFFb" }, 43],
+      // Lam-alef takes two cells, as Bun measures it, though `unicode-width` gives the pair one.
+      [{ url: "https://example.com/a/b/c/d.json", note: "لالالالالالا" }, 40],
+      [{ url: "https://example.com/a/b/c/d.json", note: "لالالالالالا" }, 47],
     ] as const
   ).map(([input, width]) => ({
     input,

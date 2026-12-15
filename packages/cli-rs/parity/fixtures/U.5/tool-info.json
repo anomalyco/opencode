@@ -127,7 +127,9 @@
    {"input":{"url":"https://example.com","x":"❤️abcdefghij"},"width":38,"expected":"fetch [url=https://example.com, x=❤️…]"},
    {"input":{"url":"https://example.com/a/b/file.json","note":"👨‍👩‍👧‍👦abcdef"},"width":45,"expected":"fetch [url=https://example.com/…, note=👨‍👩‍👧‍👦ab…]"},
    {"input":{"url":"﻿https://example.com/a/b/c/d.json"},"width":25,"expected":"fetch [url=https://exam…]"},
-   {"input":{"url":"https://example.com/a/b/c/d","note":"a﻿﻿b"},"width":43,"expected":"fetch [url=https://example.com/…, note=a b]"}
+   {"input":{"url":"https://example.com/a/b/c/d","note":"a﻿﻿b"},"width":43,"expected":"fetch [url=https://example.com/…, note=a b]"},
+   {"input":{"url":"https://example.com/a/b/c/d.json","note":"لالالالالالا"},"width":40,"expected":"fetch [url=https://example.com…, note=…]"},
+   {"input":{"url":"https://example.com/a/b/c/d.json","note":"لالالالالالا"},"width":47,"expected":"fetch [url=https://example.com/…, note=لالالا…]"}
   ],
   "webSearchProviderLabel": [
    {"provider":"exa","expected":"Web Search via Exa"},
