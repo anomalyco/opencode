@@ -519,13 +519,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 scrolled,
             );
             let toolbar = (!docked || !shell).then(|| {
-                toolbar_frame(
-                    face_tr,
-                    flight.as_deref(),
-                    s.composer_toolbar_items(p, scope, busy && ready),
-                    s.composer_toolbar_trailing(p, scope),
-                    submit,
-                )
+                // `trailing` hands its resolved model/agent meta to `items` through a one-shot
+                // thread-local, so it must run first within this build.
+                let trailing_items = s.composer_toolbar_trailing(p, scope);
+                let items = s.composer_toolbar_items(p, scope, busy && ready);
+                toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit)
             });
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
