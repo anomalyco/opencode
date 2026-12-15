@@ -67,7 +67,7 @@ pub fn changed(app: &mut App, tx: &mut Tx) {
     for s in fresh {
         app.plugins.checking.insert(s.key.clone());
         let deliver = app.deliverer();
-        crate::plugin_host::tasks::run(move || {
+        crate::plugin_host::tasks::run_health(move || {
             let server = opencode_kit::client::Server::new(&s.rec.url).with_password(&s.rec.password);
             let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
@@ -122,7 +122,7 @@ pub fn read_own_version(app: &mut App) {
         server.clone()
     };
     let deliver = app.deliverer();
-    crate::plugin_host::tasks::run(move || {
+    crate::plugin_host::tasks::run_health(move || {
         let version = server.get_json_with("/api/info", parse_info_version_bytes).ok().flatten();
         deliver(Box::new(move |app: &mut App, _: &mut Tx| {
             if let Some(v) = version {
