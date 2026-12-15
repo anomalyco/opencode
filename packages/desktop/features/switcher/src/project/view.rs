@@ -225,7 +225,10 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             .child(icon(&ic::MENU, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))
             .child(text(count.to_string()).font(UI.features("\"tnum\"")).color(p.faint)),
-        RowKind::NoProject => main.child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
+        RowKind::NoProject => main
+            .child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted))
+            .child(title.shrink().min_w(0.0))
+            .children(s.draft_dir().is_some_and(opencode_kit::path::is_scratch).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }
