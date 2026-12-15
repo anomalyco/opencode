@@ -21939,6 +21939,9 @@
               "bifrost": {
                 "type": "boolean"
               },
+              "perplexity_websearch": {
+                "type": "boolean"
+              },
               "identity_status": {
                 "type": "boolean"
               },
