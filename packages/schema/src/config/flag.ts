@@ -71,7 +71,6 @@ export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
   "codemode_wait",
-  "subagent_join",
   "env_secrets",
   "model_speeds",
   "idle_compaction",
