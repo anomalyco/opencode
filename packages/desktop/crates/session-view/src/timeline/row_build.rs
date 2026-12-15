@@ -154,7 +154,7 @@ impl RowSpec {
             ),
             (quotes, fold_spring),
             [fold.viewport.to_bits(), top.to_bits()],
-            (s.user_status_version(id), md_aux),
+            (s.user_status_version(id), md_aux, super::sent_label(id, s.now_minute_ms())),
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);

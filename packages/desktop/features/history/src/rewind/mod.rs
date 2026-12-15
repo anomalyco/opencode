@@ -24,7 +24,7 @@ use opencode_kit::wire_error::WireError;
 use opencode_runtime::{ContextFile, DehydratedFile};
 use opencode_ui::popup::{Align, Item, Menu, MenuButton as _, PopupHost};
 use rune::machine::Attempt;
-use rune::{El, LocalTime, Tx, icon};
+use rune::{El, Tx, icon};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::palette::Pal;
@@ -715,22 +715,7 @@ fn restore_pills(
     (out, pills)
 }
 
-/// When a user message was sent, as its menu names it (`message-content.tsx:313-336`): "Today,
-/// 6:03 AM" or "Yesterday, …" by the local calendar, then "Nov 7, 6:03 AM" this year, then
-/// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms).
+/// When a user message was sent, as its menu names it (`session_view::timeline::sent_label`).
 pub fn sent_label(id: &str, now: i64) -> Option<String> {
-    let ms = mention::user_created(id).or_else(|| {
-        let hex = id.strip_prefix("msg_")?.get(..12)?;
-        u64::from_str_radix(hex, 16).ok().map(|v| (v >> 12) as i64).filter(|&v| v > 1_500_000_000_000)
-    })?;
-    use opencode_i18n::date::{self, Style};
-    let (sent, today) = (session_view::turn_errors::moment(LocalTime::at(ms)), session_view::turn_errors::moment(LocalTime::at(now)));
-    let days = today.days() - sent.days();
-    // Today and Yesterday as `RelativeTimeFormat` names them, capitalised.
-    if let Some(day) = date::relative_day(-days).filter(|_| days >= 0) {
-        let mut word = day.chars();
-        let first = word.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-        return Some(format!("{first}{}, {}", word.as_str(), date::format(Style::Time, sent)));
-    }
-    Some(date::format(if sent.year == today.year { Style::MonthDayTime } else { Style::DateTime }, sent))
+    session_view::timeline::sent_label(id, now)
 }

@@ -188,15 +188,26 @@ pub(super) fn build_bubble_face(
 }
 
 #[inline(never)]
-pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fold: bool) -> El {
+pub(super) fn wrap_bubble_row(
+    face: El,
+    status: Option<El>,
+    sent: Option<El>,
+    over: f32,
+    moving_fold: bool,
+) -> El {
     // A column sizes the bubble to its longest wrapped line instead of
     // shrinking the unwrapped text to the width limit.
-    let lane = col()
+    let mut lane = col()
         .w_frac(0.82)
         .max_w(crate::style::bubble_max())
         .self_end()
         .items_end()
         .child(face.max_w_frac(1.0));
+    // The sent time hangs in the room under the bubble (`rhythm::L`), out of flow, so showing it
+    // never moves a row; a status (Failed to send) takes its place.
+    if let Some(sent) = sent.filter(|_| status.is_none() && !moving_fold) {
+        lane = lane.child(sent.pin(None, None, Some(0.0), Some(-(SENT_GAP + SENT_H))));
+    }
     let c = col().w_full().pt(over).child(lane);
     match status {
         Some(status) => {
@@ -215,6 +226,25 @@ pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fo
         }
         None => c,
     }
+}
+
+/// Room between a bubble's bottom edge and its sent time, and the time's lane (the reply footer's
+/// 20 pt), which together leave the next row's text 6 pt of the 32 pt gap.
+const SENT_GAP: f32 = 6.0;
+const SENT_H: f32 = 20.0;
+
+/// A prompt's sent time ("Today, 6:03 AM"), faint like a reply's "Model · 1s" footer and, like it,
+/// shown while the bubble is hovered: `hover` is the group the bubble shares.
+pub(super) fn sent_meta(p: &Pal, label: String, hover: String) -> El {
+    let item = text(label).key("sent").font(super::META).color(p.faint);
+    row()
+        .key("sent-meta")
+        .h(SENT_H)
+        .center_y()
+        .a11y_hidden()
+        .hover_group_shared(hover)
+        .hover_motion(INSTANT, INSTANT)
+        .child(crate::style::hover_reveal(item))
 }
 
 #[inline(never)]
@@ -268,29 +298,103 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
 thread_local! {
     static ABS_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
         std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
+    /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
+    static SENT_CACHE: std::cell::RefCell<(i64, String, std::collections::HashMap<i64, String>)> =
+        std::cell::RefCell::new((i64::MIN, String::new(), std::collections::HashMap::new()));
 }
 
 pub(super) fn rest_trim() {
-    ABS_CACHE.with(|c| {
-        if let Ok(mut g) = c.try_borrow_mut() {
-            g.2.clear();
-            g.2.shrink_to_fit();
-        }
-    });
+    for cache in [&ABS_CACHE, &SENT_CACHE] {
+        cache.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                g.2.clear();
+                g.2.shrink_to_fit();
+            }
+        });
+    }
 }
 
 pub(super) fn cache_bytes() -> usize {
-    ABS_CACHE.with(|c| {
-        c.try_borrow().map_or(0, |g| {
-            let map =
-                g.2.capacity()
-                    .saturating_mul(std::mem::size_of::<i64>() + std::mem::size_of::<String>() + 1);
-            let vals =
-                g.2.values()
-                    .fold(0usize, |a, s| a.saturating_add(s.capacity()));
-            g.1.capacity().saturating_add(map).saturating_add(vals)
+    [&ABS_CACHE, &SENT_CACHE]
+        .into_iter()
+        .map(|cache| {
+            cache.with(|c| {
+                c.try_borrow().map_or(0, |g| {
+                    let map = g.2.capacity().saturating_mul(
+                        std::mem::size_of::<i64>() + std::mem::size_of::<String>() + 1,
+                    );
+                    let vals =
+                        g.2.values()
+                            .fold(0usize, |a, s| a.saturating_add(s.capacity()));
+                    g.1.capacity().saturating_add(map).saturating_add(vals)
+                })
+            })
         })
-    })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// When user message `id` was sent, as its menu names it (`message-content.tsx:313-336`): "Today,
+/// 6:03 AM" or "Yesterday, …" by the local calendar, then "Nov 7, 6:03 AM" this year, then
+/// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms). Cached per `(sent minute, now minute,
+/// locale)` so a timeline build skips `rune::LocalTime::at` for prompts it already labelled.
+pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
+    let ms = opencode_kit::mention::user_created(id).or_else(|| {
+        let hex = id.strip_prefix("msg_")?.get(..12)?;
+        u64::from_str_radix(hex, 16)
+            .ok()
+            .map(|v| (v >> 12) as i64)
+            .filter(|&v| v > 1_500_000_000_000)
+    })?;
+    let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
+    let locale = opencode_i18n::locale().id();
+    Some(
+        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+            if *cached_min != now_min
+                || cached_locale != locale
+                || (map.len() >= 1024 && !map.contains_key(&at_min))
+            {
+                map.clear();
+                *cached_min = now_min;
+                if cached_locale != locale {
+                    cached_locale.clear();
+                    cached_locale.push_str(locale);
+                }
+            }
+            map.entry(at_min)
+                .or_insert_with(|| format_sent(ms, now))
+                .clone()
+        }),
+    )
+}
+
+fn format_sent(ms: i64, now: i64) -> String {
+    use opencode_i18n::date::{self, Style};
+    let (sent, today) = (
+        crate::turn_errors::moment(rune::LocalTime::at(ms)),
+        crate::turn_errors::moment(rune::LocalTime::at(now)),
+    );
+    let days = today.days() - sent.days();
+    // Today and Yesterday as `RelativeTimeFormat` names them, capitalised.
+    if let Some(day) = date::relative_day(-days).filter(|_| days >= 0) {
+        let mut word = day.chars();
+        let first = word
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_default();
+        return format!(
+            "{first}{}, {}",
+            word.as_str(),
+            date::format(Style::Time, sent)
+        );
+    }
+    date::format(
+        if sent.year == today.year {
+            Style::MonthDayTime
+        } else {
+            Style::DateTime
+        },
+        sent,
+    )
 }
 
 /// Sent-time tooltip on response duration (`SentTimeTooltip`, `message-content.tsx:130-163`, `opencode#67995`).

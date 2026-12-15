@@ -332,7 +332,26 @@ pub fn user_bubble<S: TimelineHost>(
     } else {
         s.user_status(p, id)
     };
-    ui::wrap_bubble_row(face, status, over, moving_fold)
+    // A prompt joined by the next one in its run has 4 pt under it, not room for its time.
+    let sent = (!pending && !below).then(|| sent_label(id, s.now_minute_ms())).flatten();
+    let face = match &sent {
+        Some(_) => face.hover_group_shared(prompt_hover(id)),
+        None => face,
+    };
+    let sent = sent.map(|label| ui::sent_meta(p, label, prompt_hover(id)));
+    ui::wrap_bubble_row(face, status, sent, over, moving_fold)
+}
+
+/// The hover group a prompt's bubble shares with its sent time, which hangs outside its box.
+fn prompt_hover(id: &str) -> String {
+    format!("prompt-hover:{id}")
+}
+
+/// When user message `id` was sent, as its menu and the time under its bubble name it: "Today,
+/// 6:03 AM", "Yesterday, …", "Nov 7, 6:03 AM", then "Nov 7, 2025, 6:03 AM". `now` is the app's
+/// clock (ms); prompt row memos key on the label, so it turns over at midnight.
+pub fn sent_label(id: &str, now: i64) -> Option<String> {
+    ui::sent_label(id, now)
 }
 
 const PENDING_H: f32 = 24.0;
