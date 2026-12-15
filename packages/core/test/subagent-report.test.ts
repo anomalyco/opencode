@@ -609,7 +609,10 @@ describe("SubagentReport outbox", () => {
 
         expect(yield* jobs.pendingBackground).toEqual([])
         expect(yield* jobs.backgroundJobs).toEqual([])
-        expect(yield* claimValue(database, child)).toBeNull()
+        const row = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, child)).get()
+        expect(row?.time_suspended).toBeNull()
+        expect(row?.idle_outcome).toBe("failed")
+        expect(row?.time_idle ?? -1).toBeGreaterThanOrEqual(row?.time_busy ?? 0)
         const reports = yield* SessionInbox.list(database.db, parent)
         expect(reports).toMatchObject([{ id: job.notificationID, type: "synthetic" }])
         expect(text(reports[0])).toContain('state="error"')
