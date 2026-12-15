@@ -370,16 +370,16 @@ pub fn compatible_api() -> Api {
 #[cfg(feature = "openai-compatible")]
 impl LanguageProtocol for OpenAiCompatibleChatProtocol {
     fn id(&self) -> &'static str {
-        ADAPTER
+        OpenAiChatProtocol.id()
     }
 
     fn path(&self) -> &'static str {
-        "/chat/completions"
+        OpenAiChatProtocol.path()
     }
 
     // Some hosts, such as vLLM gateways, only parse tool calls when `tool_choice` is set.
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let mut body = encode_request_with_hooks(request, &LoweringHooks::default())?;
+        let mut body = OpenAiChatProtocol.encode_request(request)?;
         if body
             .get("tools")
             .and_then(Value::as_array)
@@ -392,7 +392,7 @@ impl LanguageProtocol for OpenAiCompatibleChatProtocol {
     }
 
     fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        decode_chat_stream(request, response)
+        OpenAiChatProtocol.decode_stream(request, response)
     }
 }
 
