@@ -10,9 +10,9 @@
 //! trees avoids keeping tens of thousands of pointer-heavy DOM allocations resident after parsing.
 //! `Providers`, `Models`, and `Agents` are additionally slimmed in fixed key order to the exact
 //! field subset read by `crates/session-view/src/pickers/parse_stream.rs`
-//! (`parse_providers_value`, `parse_models_value`, `parse_agents_value`). `Config` keeps only `model`
-//! (for `parse_config_value`) and `plugin_options`/`pluginOptions`/`plugin`/`plugins` (with
-//! `preserve_order` key order intact for `app_meta::update_from_config`). `Integrations` is never projected onto `Pickers` (it is parsed
+//! (`parse_providers_str`, `parse_models_stream`, `parse_agents_str`). `Config` keeps only `model`
+//! (for `parse_config_str`) and `plugin_options`/`pluginOptions`/`plugin`/`plugins` (with
+//! `preserve_order` key order intact for `app_meta::update_from_config_str`). `Integrations` is never projected onto `Pickers` (it is parsed
 //! directly into `Catalogs`), so it stores only a `content_id` marker with zero retained bytes.
 
 mod model;
@@ -118,15 +118,15 @@ impl StoredList {
         Self { payload: StoredPayload::Compact(shared), content_id }
     }
 
-    /// Reconstructs the slim JSON array value (inflating lazily when compressed) on a cold cache
-    /// miss in `Pickers`.
-    pub(crate) fn materialize(&self) -> Value {
+    /// Invokes `f` with the compact UTF-8 JSON slice (inflating lazily when compressed) without
+    /// building an intermediate `serde_json::Value` DOM. Returns `None` for unprojected markers.
+    pub(crate) fn with_str<R>(&self, f: impl FnOnce(&str) -> R) -> Option<R> {
         match &self.payload {
             StoredPayload::Compact(entry) => {
                 let text = entry.payload.as_cow();
-                serde_json::from_str(&text).unwrap_or_else(|_| Value::Array(Vec::new()))
+                Some(f(text.as_ref()))
             }
-            StoredPayload::Unprojected => Value::Array(Vec::new()),
+            StoredPayload::Unprojected => None,
         }
     }
 }
