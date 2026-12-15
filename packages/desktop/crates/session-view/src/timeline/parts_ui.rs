@@ -32,8 +32,6 @@ pub(super) fn user_bubble_shell(
     let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
-        .max_w(crate::style::bubble_max())
-        .shrink()
         .px(12.0)
         .pt(8.0)
         .corners([10.0, top, end, 10.0])
@@ -192,12 +190,15 @@ pub(super) fn build_bubble_face(
 
 #[inline(never)]
 pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fold: bool) -> El {
-    let c = col().w_full().pt(over).child(
-        row()
-            .w_full()
-            .justify_end()
-            .child(row().w_frac(0.82).justify_end().child(face)),
-    );
+    // A column sizes the bubble to its longest wrapped line instead of
+    // shrinking the unwrapped text to the width limit.
+    let lane = col()
+        .w_frac(0.82)
+        .max_w(crate::style::bubble_max())
+        .self_end()
+        .items_end()
+        .child(face.max_w_frac(1.0));
+    let c = col().w_full().pt(over).child(lane);
     match status {
         Some(status) => {
             let act = row()
