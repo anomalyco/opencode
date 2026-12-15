@@ -38,6 +38,7 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     // while the rows overflow.
     let row_w = PROJECTS_W - 12.0 - if wide { session_view::scroller::gutter("home-projects-scroll") } else { 0.0 };
     let mut rows = col().key("home-projects-list").w_full().pr(12.0).gap(4.0);
+    rows = rows.child(all_projects_row(p, "home-all-projects", selected.is_none()));
     if super::servers::grouped(s) {
         rows = rows.child(super::servers::groups(s, p, false, row_w));
     } else if used.is_empty() {
@@ -93,6 +94,16 @@ pub(super) fn utility(p: &Pal, stacked: bool) -> El {
     }
     // `[&>button]:w-auto`: each as wide as its icon and label.
     row().w_full().gap(4.0).justify_between().child(automations).child(settings).child(help)
+}
+
+/// All projects: clears Home's project filter on the focused server, as the narrow picker's
+/// row does, including when Home groups projects by server.
+fn all_projects_row(p: &Pal, key: &str, active: bool) -> El {
+    let row = nav_row(p, key, &ic::FOLDER, t!("home.projects.all")).w_full().on_press(|s: &mut App, tx: &mut Tx| {
+        s.clear_home_project(tx);
+        super::picked(s, tx);
+    });
+    if active { row.fill(p.layer3).hover(p.layer3) } else { row }
 }
 
 /// `HomeProjectNavButton`: 28 tall, `px-1.5 gap-2`, the normal (16 pt) icon in icon-muted, the
@@ -470,20 +481,12 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
     let viewport = col().w_full().max_h(320.0).scroll_fade(rune::ScrollFade::strength(16.0).linear().full_at(1.0));
     let scroll = |viewport: El, rows: El| session_view::scroller::scroller("home-projects-menu-scroll").build::<App>(p, viewport, rows);
     let row_w = width - 12.0 - session_view::scroller::gutter("home-projects-menu-scroll");
-    // Grouped by server, the rows are the whole panel (`view.tsx:236-325`): no All projects, no
-    // Add project row.
-    let (all, body, add) = if super::servers::grouped(s) {
-        // `max-h-[min(60dvh,…)]`: the whole panel is the list.
+    let all = all_projects_row(p, "hpm-all", selected_dir.is_none()).mb(4.0);
+    let (body, add) = if super::servers::grouped(s) {
+        // Reserve 32 pt for the reset row above the scrolling server groups.
         let window_h = rune::memo::layout_with("window", |r| r[3]).unwrap_or(800.0);
-        (None, scroll(viewport.max_h(0.6 * window_h - 12.0), super::servers::groups(s, p, true, row_w)), None)
+        (scroll(viewport.max_h(0.6 * window_h - 44.0), super::servers::groups(s, p, true, row_w)), None)
     } else {
-        let mut all = nav_row(p, "hpm-all", &ic::FOLDER, t!("home.projects.all")).w_full().mb(4.0).on_press(|s: &mut App, tx: &mut Tx| {
-            s.clear_home_project(tx);
-            super::picked(s, tx);
-        });
-        if selected_dir.is_none() {
-            all = all.fill(p.layer3);
-        }
         let mut list = col().key("home-projects-options").w_full().gap(4.0);
         for proj in s.used_projects() {
             let active = selected_dir.as_deref() == Some(opencode_servers::home::same_directory_key(&proj.directory).as_str());
@@ -495,7 +498,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         } else {
             add.on_press(|s: &mut App, tx: &mut Tx| add_project(s, tx))
         };
-        (Some(all), scroll(viewport, list), Some(add))
+        (scroll(viewport, list), Some(add))
     };
     let menu = col()
         .key("home-projects-popover")
@@ -510,7 +513,7 @@ pub(crate) fn home_projects_popover(s: &App, p: &Pal) -> Option<[El; 2]> {
         .transition(rune::Transition::none())
         .motion(Spring::NONE)
         .on_press(|_: &mut App| {})
-        .children(all)
+        .child(all)
         .child(body)
         .children(add);
     let dismiss = el().key("home-projects-dismiss").absolute(0.0, 0.0).w_full().h_full().on_press(|s: &mut App, tx: &mut Tx| {
