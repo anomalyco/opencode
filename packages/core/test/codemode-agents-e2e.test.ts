@@ -524,7 +524,7 @@ describe("agent()", () => {
       }
       const started = yield* Deferred.make<void>()
       yield* h.llm.push(Stream.fromEffect(Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))))
-      const input = { prompt: "Hang until interrupted", agent: "reviewer" }
+      const input = { prompt: "Hang until interrupted", agent: "reviewer", retries: 1 }
       const data = yield* implementation.agent.start(input, execution)
       yield* Deferred.await(started)
 
@@ -537,6 +537,9 @@ describe("agent()", () => {
       const exit = yield* Fiber.await(waitFiber)
       expect(Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)).toBe(true)
       if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(CodeModeAgents.CallError)
+      // The interrupt is not a failed attempt: retries must not prompt the child to start the task again.
+      const prompts = yield* h.sessions.messages({ sessionID: Session.ID.make(data.childSessionID), type: "user" })
+      expect(prompts).toHaveLength(1)
     }),
   )
 })

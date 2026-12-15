@@ -310,6 +310,13 @@ export const Plugin = {
           return yield* attempt()
         })
 
+      // An aborted turn was stopped on purpose (e.g. opencode.session.interrupt): retrying it would start the child
+      // again right after it was told to stop, so reject this call instead.
+      const failedTurn = (error: { readonly message: string; readonly type: string }) =>
+        error.type === "aborted"
+          ? Effect.fail(assistantCallError(childID, error))
+          : failed(assistantCallError(childID, error))
+
       const attempt = (): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           // A failed turn both records the assistant error and fails resume; read the message either way, so retries
@@ -317,7 +324,7 @@ export const Plugin = {
           const resumed = yield* Effect.result(resume().pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)))
           const background = fullCodemode ? yield* awaitScripts() : undefined
           const last = yield* lastAssistant(childID)
-          if (last?.error !== undefined) return yield* failed(assistantCallError(childID, last.error))
+          if (last?.error !== undefined) return yield* failedTurn(last.error)
           if (Result.isFailure(resumed)) return yield* Effect.fail(resumed.failure)
           if (background !== undefined) return yield* Effect.fail(background)
           if (output === undefined) return SubagentCompletion.text(last)
@@ -334,7 +341,7 @@ export const Plugin = {
           if (reminded !== undefined) return reminded.value
           if (Result.isFailure(reminder)) {
             const lastReminder = yield* lastAssistant(childID)
-            if (lastReminder?.error !== undefined) return yield* failed(assistantCallError(childID, lastReminder.error))
+            if (lastReminder?.error !== undefined) return yield* failedTurn(lastReminder.error)
             return yield* Effect.fail(reminder.failure)
           }
           return yield* failed(schemaMissError(childID))
