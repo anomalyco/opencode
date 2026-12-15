@@ -204,16 +204,8 @@ fn tab_status_to_mark(st: TabStatus) -> Mark {
 /// What a collapsed group's header shows of its tabs (`status`, `auto-tab-sections.tsx:121-129`):
 /// one working, else one waiting on a person, else one unread. A permission or a question that
 /// waits in the open tab counts too, as official reads every tab's own state there.
-pub fn mark(s: &App, g: &Group) -> Option<Mark> {
-    if !g.collapsed {
-        return None;
-    }
-    let snap = s.marks_snapshot();
-    mark_with(s, g, &snap)
-}
-
-/// Evaluates a collapsed group's header mark against a caller-owned `MarksSnapshot` so a strip
-/// with multiple collapsed groups shares one `O(M)` pass (`O(groups + M)`) with zero extra cache.
+/// Evaluates against a caller-owned `MarksSnapshot` so a strip with multiple collapsed groups
+/// shares one `O(M)` pass (`O(groups + M)`) with zero extra cache.
 pub(crate) fn mark_with(s: &App, g: &Group, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<Mark> {
     if !g.collapsed {
         return None;
