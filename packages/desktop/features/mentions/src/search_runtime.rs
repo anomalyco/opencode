@@ -4,7 +4,7 @@ use opencode_search::query::percent_encode;
 use rune::Tx;
 
 use crate::list::upsert_sessions;
-use crate::{Mentions, MentionsHost, references, search, skills, subagents};
+use crate::{Mentions, MentionsHost, search, wire};
 
 /// The open list's searches follow its query (`context.changed`, `context.closed`), and the
 /// directory's catalog is read once it opens.
@@ -57,10 +57,16 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     // failed catalog load.
     m.catalog_fetch.request(directory, move |directory| {
         let at = format!("location%5Bdirectory%5D={}", percent_encode(&directory));
-        let agents = server.get(&format!("/api/agent?{at}")).ok().map(|v| subagents(&v));
-        let skills = server.get_ready(&format!("/api/skill?{at}")).ok().map(|v| skills(&v));
-        let references = match server.get(&format!("/api/reference?{at}")) {
-            Ok(v) => Some(references(&v)),
+        let agents = server
+            .get_json_with(&format!("/api/agent?{at}"), wire::parse_subagents_bytes)
+            .ok();
+        let skills = server
+            .get_ready_json_with(&format!("/api/skill?{at}"), wire::parse_skills_bytes)
+            .ok();
+        let references = match server
+            .get_json_with(&format!("/api/reference?{at}"), wire::parse_references_bytes)
+        {
+            Ok(list) => Some(list),
             Err(e) if e.status() == Some(404) => Some(Vec::new()),
             Err(_) => None,
         };
