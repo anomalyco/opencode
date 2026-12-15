@@ -304,7 +304,7 @@ impl Host for Tui {
                 true => client.reply_bytes(call).await.map(|body| Value::String(abi::base64::encode(&body))),
                 false => client.reply(call).await,
             }
-            .map_err(|error| error.tui_message())
+            .map_err(|error| error.fetch_message())
         };
         self.app.spawn(sent, move |_, result| reply(result));
     }

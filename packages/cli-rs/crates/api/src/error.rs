@@ -60,6 +60,17 @@ impl Error {
         }
     }
 
+    /// What a plugin's fetch answers: a declared error as `DeclaredError: <status>: <body>`, as another error
+    /// status answers `UnexpectedStatus: <status>: <body>`, so the TypeScript compatibility layer can hand the
+    /// client the status and body it throws by name. A plugin in process reads the message alone
+    /// ([`Error::tui_message`]): the host decodes this text back for it.
+    pub fn fetch_message(&self) -> String {
+        match self.declared() {
+            Some(declared) => format!("DeclaredError: {}: {}", declared.status, declared.body),
+            None => self.tui_message(),
+        }
+    }
+
     /// What the TUI's `errorMessage` shows: a declared error's message, else its tag, else the error.
     pub fn tui_message(&self) -> String {
         match self.declared() {

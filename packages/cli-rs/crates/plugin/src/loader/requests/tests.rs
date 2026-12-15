@@ -93,3 +93,22 @@ fn a_mount_request_past_the_cap_is_refused_with_its_reply() {
     drop(mount);
     assert_eq!(cancel_closed(key), MOUNT_REQUESTS);
 }
+
+// A plugin in process reads a declared error's message alone: `reply_to` decodes the host's
+// `DeclaredError: <status>: <body>` back for it, and leaves any other error's text as it is.
+#[test]
+fn a_declared_error_decodes_to_its_message() {
+    for (error, want) in [
+        (
+            r#"DeclaredError: 404: {"_tag":"SessionNotFoundError","message":"Session not found: ses_1"}"#,
+            "Session not found: ses_1",
+        ),
+        (r#"DeclaredError: 500: {"name":"Bare"}"#, "Bare"),
+        (r#"DeclaredError: 400: {"data":{"message":"nested"}}"#, "nested"),
+        ("UnexpectedStatus: 404: no such page", "UnexpectedStatus: 404: no such page"),
+        ("DeclaredError: soon: {}", "DeclaredError: soon: {}"),
+        ("DeclaredError: 404: not json", "DeclaredError: 404: not json"),
+    ] {
+        assert_eq!(declared_message(error.to_owned()), want);
+    }
+}

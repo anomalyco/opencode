@@ -1170,8 +1170,17 @@ export function context(base: Base, carrier: Carrier) {
           ? new Response(null, { status: 204 })
           : new Response(JSON.stringify(result.Ok), { status: 200, headers: { "content-type": "application/json" } })
       const error = String(result?.Err ?? "Transport")
-      const status = /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
       if (error.startsWith("Transport")) throw new Error(error)
+      // A declared server error keeps its status and body (`DeclaredError: <status>: <body>`), as another error
+      // status keeps its own (`UnexpectedStatus: <status>: <body>`): the client throws it by name, as in TS,
+      // instead of an `UnexpectedStatus: 500` a plugin cannot tell from a real failure.
+      const declared = /^DeclaredError: (\d+): ([\s\S]*)$/.exec(error)
+      if (declared)
+        return new Response(declared[2], {
+          status: Number(declared[1]),
+          headers: { "content-type": "application/json" },
+        })
+      const status = /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
       return new Response(JSON.stringify({ _tag: "Error", message: error }), {
         status: status ? Number(status) : 500,
         headers: { "content-type": "application/json" },

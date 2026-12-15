@@ -478,7 +478,9 @@ managed service it follows across restarts).
   lives. It is the JSON body of any 2xx, `null` without a body, or with `bytes` a base64 string.
 - **An error is text:** a declared server error's message (else its tag); `UnexpectedStatus: 404: <body>` for another
   status (the body trimmed and cut at 200 characters); `Transport: …` when the request could not be sent or would
-  leave the origin; `MalformedResponse: …` when the body is not JSON.
+  leave the origin; `MalformedResponse: …` when the body is not JSON. A TypeScript plugin's client instead throws
+  the declared error itself, by name, as in TS: over the pipe the host answers it as
+  `DeclaredError: <status>: <body>` and the compatibility layer hands the client that status and body.
 - **A fetch from a failed setup or a dispose callback is not sent.**
 - **IDs.** A fetch gets an ID only when its reply can come, and every ID gets exactly one reply. An ID is never 0.
 - **Refusal.** The effect queue is bounded. While waiting effects fill it, or a dispatch chain is too deep, the host

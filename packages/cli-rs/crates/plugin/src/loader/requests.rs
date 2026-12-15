@@ -510,6 +510,12 @@ pub(crate) trait Answers {
     fn cancel(self: Rc<Self>, request: abi::RequestId);
     /// Whether [`Answers::cancel`] tells it anything, so a mount's close queues a cancel for it at all.
     fn cancels(&self) -> bool;
+    /// Whether a fetch's declared error reaches it as the host answers it, `DeclaredError: <status>: <body>`:
+    /// the JS host's compatibility layer hands the client that status and body. A plugin in process reads the
+    /// error's message alone, as it did before, so [`reply_to`] decodes the text back for it.
+    fn declared_errors(&self) -> bool {
+        false
+    }
     /// Lets go at once of what the host holds for `request`, which its mount's close cancelled: a timer's schedule.
     fn release(&self, _request: abi::RequestId) {}
     /// Its activation, whose timers it asks for; none for the JS host, whose timers are its own.
@@ -548,6 +554,10 @@ pub(crate) fn reply_to(
                 // A mount's request its mount's close cancelled already ([`cancel_closed`]) waits no more.
                 let waiting = mount.is_none() || take_inflight(request);
                 let Some(guest) = guest.upgrade().filter(|_| waiting) else { return };
+                let result = match result {
+                    Err(error) if !guest.declared_errors() => Err(declared_message(error)),
+                    result => result,
+                };
                 match mount.as_ref().is_none_or(|mount| mount.upgrade().is_some()) {
                     true => guest.answer(Request::Reply { id: request, result }),
                     false => guest.cancel(request),
@@ -555,6 +565,26 @@ pub(crate) fn reply_to(
             });
         }),
     );
+}
+
+/// A fetch's error as a plugin in process reads it: a declared error's message, else its tag, decoded from the
+/// `DeclaredError: <status>: <body>` the host answers a fetch with ([`Answers::declared_errors`]). Any other
+/// error is its own text.
+fn declared_message(error: String) -> String {
+    let Some((_, body)) = error
+        .strip_prefix("DeclaredError: ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(status, _)| status.parse::<u16>().is_ok())
+    else {
+        return error;
+    };
+    let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else { return error };
+    let text = |value: Option<&serde_json::Value>| value.and_then(serde_json::Value::as_str).map(str::to_owned);
+    text(body.get("message"))
+        .or_else(|| text(body.get("data").and_then(|data| data.get("message"))))
+        .or_else(|| text(body.get("_tag")))
+        .or_else(|| text(body.get("name")))
+        .unwrap_or(error)
 }
 
 /// The most requests of one instance's mounts that wait for their reply at once: so many cancels fit in one frame's

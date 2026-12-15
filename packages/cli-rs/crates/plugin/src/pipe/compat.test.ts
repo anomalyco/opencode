@@ -460,6 +460,36 @@ test("client.rpc calls a plugin's own server RPC and hears its events", async ()
   expect(() => echo.events.on("unknown", () => {})).toThrow("Unknown RPC event: echo.unknown")
 })
 
+// The host answers a declared server error as `DeclaredError: <status>: <body>`, as it answers another error
+// status as `UnexpectedStatus: <status>: <body>`: the client throws the declared error itself, by name, as in TS.
+test("client.session.get throws a declared error by name, not UnexpectedStatus: 500", async () => {
+  const fake = host()
+  fake.fetch = async () => ({
+    Err: 'DeclaredError: 404: {"_tag":"SessionNotFoundError","sessionID":"ses_missing","message":"Session not found: ses_missing"}',
+  })
+  const ctx = plugin("t.declared", fake)
+  const error = await ctx.client.session.get({ sessionID: "ses_missing" }).then(
+    () => undefined,
+    (caught: Json) => caught,
+  )
+  expect([error.name, error.message, error.sessionID]).toEqual([
+    "SessionNotFoundError",
+    "Session not found: ses_missing",
+    "ses_missing",
+  ])
+  // Another error status keeps its status, and a failure with no status stays a 500.
+  fake.fetch = async () => ({ Err: "UnexpectedStatus: 502: bad gateway" })
+  const unexpected = await ctx.client.session.get({ sessionID: "ses_missing" }).then(
+    () => undefined,
+    (caught: Json) => caught,
+  )
+  expect([unexpected.name, unexpected.message, unexpected.cause]).toEqual([
+    "ClientError",
+    "UnexpectedStatus: 502",
+    { status: 502 },
+  ])
+})
+
 test("a StyledText content draws its chunks", () => {
   const fake = host()
   const ctx = plugin("t.styled", fake)
