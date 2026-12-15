@@ -10,6 +10,7 @@ pub mod layout_editor;
 pub mod list;
 pub mod migrate;
 pub mod model;
+pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
 pub mod source;
@@ -376,6 +377,8 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_slot(&pin_drag::PIN_DRAG);
+        builder.register_slot(&pin_drag::PIN_LIVE);
         builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
@@ -411,6 +414,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= groups::poll_rename(s, tx);
+            changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }
