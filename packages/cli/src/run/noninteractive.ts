@@ -191,7 +191,10 @@ export async function runNonInteractivePrompt(input: Input) {
         if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
         throw error
       })
-    const running = jobs.filter((job) => job.time.started >= since)
+    // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
+    const running = jobs.filter(
+      (job) => job.time.started >= since && !(job.kind === "shell" && job.persistent === true),
+    )
     running.forEach((job) => {
       state.jobSessions.add(job.sessionID)
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)

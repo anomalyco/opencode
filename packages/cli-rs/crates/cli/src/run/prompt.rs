@@ -469,9 +469,13 @@ impl Run {
             Err(ApiError::UnsupportedContentType(_)) => json!([]),
             Err(error) => return Err(error.error_message()),
         };
+        // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
         let running: Vec<Value> = array(&jobs)
             .iter()
-            .filter(|job| job["time"]["started"].as_f64().is_some_and(|started| started >= since))
+            .filter(|job| {
+                job["time"]["started"].as_f64().is_some_and(|started| started >= since)
+                    && !(text(&job["kind"]) == "shell" && job["persistent"].as_bool() == Some(true))
+            })
             .cloned()
             .collect();
         for job in &running {
@@ -1264,5 +1268,94 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    fn run_for_background(client: Client, session_id: &str, since: f64) -> Rc<Run> {
+        let (_tx, signal) = watch::channel(false);
+        Rc::new(Run {
+            input: Input {
+                client,
+                session_id: session_id.to_owned(),
+                directory: "/project".into(),
+                message: String::new(),
+                files: Vec::new(),
+                agent: None,
+                model: None,
+                thinking: false,
+                json: false,
+                auto: false,
+                standalone: false,
+                signal,
+                exit: Rc::new(Cell::new(0)),
+            },
+            message_id: "msg_1".into(),
+            phase: Cell::new(Phase::Running),
+            promoted: Cell::new(false),
+            admission: watch::channel(Admission::Admitted(since)).0,
+            failure: RefCell::default(),
+            outcomes: RefCell::default(),
+            job_sessions: RefCell::new(vec![session_id.to_owned()]),
+            ended: watch::channel(Ok(0)).0,
+            owned: RefCell::new(HashMap::from([(session_id.to_owned(), true)])),
+            consumer: RefCell::default(),
+            render: Renderer {
+                session_id: session_id.to_owned(),
+                directory: "/project".into(),
+                json: false,
+                thinking: false,
+                starts: RefCell::default(),
+                tools: RefCell::default(),
+                steps: RefCell::default(),
+                printed: RefCell::default(),
+            },
+        })
+    }
+
+    #[test]
+    fn persistent_shells_do_not_hold_a_run_open() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::{Memory, Route};
+
+        let routes = |jobs: Value| {
+            Memory::new(vec![
+                Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+                Route::json("GET", "/api/session/:session/inbox", 200, &json!({ "data": [] })),
+                Route::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+            ])
+        };
+        let persistent = json!({
+            "kind": "shell",
+            "id": "sh_serve",
+            "sessionID": "ses_1",
+            "status": "running",
+            "shellID": "sh_serve",
+            "command": "bun dev",
+            "persistent": true,
+            "time": { "started": 2.0 }
+        });
+        let non_persistent = json!({
+            "kind": "shell",
+            "id": "sh_train",
+            "sessionID": "ses_1",
+            "status": "running",
+            "shellID": "sh_train",
+            "command": "python train.py",
+            "time": { "started": 2.0 }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+        let client =
+            Client::with_transport("http://opencode.local", Arc::new(routes(json!([persistent.clone()])))).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        assert_eq!(runtime.block_on(run.background()).unwrap(), None);
+
+        let client =
+            Client::with_transport("http://opencode.local", Arc::new(routes(json!([persistent, non_persistent]))))
+                .unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let pending = runtime.block_on(run.background()).unwrap().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["id"], "sh_train");
     }
 }

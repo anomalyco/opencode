@@ -875,6 +875,57 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stderr).not.toContain("waiting for")
   })
 
+  test("ignores a persistent shell: exits with only one running and waits only for a non-persistent one", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const persistentOnly = await capture({
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [persistent],
+    })
+    expect(persistentOnly.exitCode ?? 0).toBe(0)
+    expect(jsonLines(persistentOnly.stdout).some((event) => event.type === "background_wait")).toBe(false)
+    expect(persistentOnly.stderr).toBe("")
+
+    const lists: ExperimentalJobListOutput[] = [[persistent, shellJob("sh_train", "python train.py")], []]
+    const output = await capture({
+      format: "json",
+      jobs: () => lists.shift() ?? [],
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        {
+          id: "evt_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Training finished." },
+        },
+        settled(),
+      ],
+    })
+    expect(jsonLines(output.stdout).find((event) => event.type === "background_wait")).toMatchObject({
+      jobs: [{ id: "sh_train", kind: "shell" }],
+    })
+    expect(output.stdout).toContain("Training finished.")
+  })
+
+  test("cancelling while waiting leaves this prompt's persistent shell alone", async () => {
+    const controller = new AbortController()
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const all = [persistent, shellJob("sh_train", "python train.py")]
+    let reads = 0
+    const running = run({
+      signal: controller.signal,
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => (controller.signal.aborted && reads++ > 0 ? [persistent] : all),
+    })
+    expect(await Promise.race([running.then(() => "exited"), Bun.sleep(20).then(() => "waiting")])).toBe("waiting")
+    controller.abort()
+    const sdk = await running
+    expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
+    expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_serve" }))
+  })
+
   test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {
     const controller = new AbortController()
     const old = { ...shellJob("sh_dev", "bun dev"), time: { started: 0 } }
