@@ -7,6 +7,8 @@ import { OPENCODE_VERSION } from "../version"
 import "@opencode/tui/component/spinner-renderable"
 import { SPINNER_FRAMES } from "@opencode/tui/component/spinner"
 import { go } from "@opencode/tui/logo"
+import { withProgramResumeToken } from "@opencode/tui/program-resume"
+import { Env } from "../env"
 import { setTimeout } from "node:timers/promises"
 import {
   batch,
@@ -77,22 +79,25 @@ async function open(from?: string): Promise<Session> {
   const [failure, setFailure] = createSignal("")
   const [animating, setAnimating] = createSignal(true)
   let resolveOutcome: (() => void) | undefined
-  const renderer = await createCliRenderer({
-    stdin: process.stdin,
-    useMouse: false,
-    autoFocus: false,
-    openConsoleOnError: false,
-    exitOnCtrlC: false,
-    screenMode: "split-footer",
-    footerHeight: 4,
-    targetFps: 60,
-    useKittyKeyboard: {},
-    consoleOptions: {
-      keyBindings: [{ name: "y", ctrl: true, action: "copy-selection" }],
-    },
-    externalOutputMode: "capture-stdout",
-    consoleMode: "disabled",
-  })
+  // This renderer becomes the TUI's, so it needs the token to report the session to resume.
+  const renderer = await withProgramResumeToken(Env.programResumeToken, () =>
+    createCliRenderer({
+      stdin: process.stdin,
+      useMouse: false,
+      autoFocus: false,
+      openConsoleOnError: false,
+      exitOnCtrlC: false,
+      screenMode: "split-footer",
+      footerHeight: 4,
+      targetFps: 60,
+      useKittyKeyboard: {},
+      consoleOptions: {
+        keyBindings: [{ name: "y", ctrl: true, action: "copy-selection" }],
+      },
+      externalOutputMode: "capture-stdout",
+      consoleMode: "disabled",
+    }),
+  )
   await render(
     () => (
       <UpdateFooter
