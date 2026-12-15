@@ -85,6 +85,13 @@ impl Queue {
     /// Whether `id` has a change running or waiting, which its menu's actions wait for.
     pub fn acting(&self, id: &str) -> bool { self.operations().any(|o| o.id() == id) }
 
+    /// A delivery may beat the server's reply to Remove. The fading row
+    /// still has a presented rect, but no longer owns a launch.
+    pub fn removing(&self, id: &str) -> bool {
+        self.operations().any(|op| matches!(op, Operation::Remove { id: row } if row == id))
+            || (self.requeueing() != Some(id) && self.gone.iter().any(|(row, _)| row == id))
+    }
+
     fn active(&self) -> Option<&Active> { self.state.parts().1.map(|(a, _)| a) }
 
     /// The change in flight, which `Incoming` results must match.
