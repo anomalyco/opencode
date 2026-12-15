@@ -202,6 +202,7 @@ impl TimelineRowCtx {
                 assistive: s.assistive(),
                 springing: crate::disclosure::springing(s),
                 transcript_media: s.transcript_media(),
+                sources_enabled: s.sources_enabled(),
                 has_more_above: s.more_above(session),
                 dynamic_hash,
                 sticky,

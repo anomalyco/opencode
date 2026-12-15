@@ -222,6 +222,7 @@ fn public_settings_json(st: &Settings) -> Value {
         m.insert("modelPresetsList".into(), json!(st.model_presets_list()));
         m.insert("modelRoles".into(), json!(st.model_roles()));
         m.insert("timelineTiles".into(), json!(st.timeline_tiles()));
+        m.insert("sources".into(), json!(st.sources()));
         if let Some(projects) = m.get_mut("permissions").and_then(|p| p.get_mut("projects")).and_then(Value::as_object_mut) {
             projects.retain(|k, _| is_local_project_key(k));
         }

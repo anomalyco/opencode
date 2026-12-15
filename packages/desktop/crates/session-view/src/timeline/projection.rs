@@ -219,7 +219,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     };
     let fold_user = s.fold_user_messages();
     let inp = Inputs::read(s, t);
-    let sources = s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5;
+    let sources = s.sources_enabled();
     let global = Global {
         extras: model::prompt_extras_generation(),
         revert: inp.revert.map(str::to_owned),

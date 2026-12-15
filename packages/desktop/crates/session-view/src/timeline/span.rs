@@ -746,7 +746,7 @@ pub(super) fn project<S: TimelineHost>(
             tiles: inp.timeline_tiles(),
             changed_from: &changed_from,
         },
-        sources_enabled: s.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5,
+        sources_enabled: s.sources_enabled(),
         has_host_waiting,
         inbox,
     };

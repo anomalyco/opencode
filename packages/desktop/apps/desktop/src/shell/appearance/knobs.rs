@@ -92,6 +92,7 @@ fn pref_knob(row: &PreferenceRow) -> Knob {
         "settings-timeline-tiles" => exp_switch("Timeline icon tiles", "Show 22 pt outline timeline icon tiles"),
         "settings-readability" => exp_switch("High-readability timeline", "Narrower prose measure and tuned typography"),
         "settings-snooze-tabs" => exp_switch("Snooze tabs", "Temporarily hide tabs from their menu"),
+        "settings-sources" => SOURCES_ENABLED,
         #[cfg(target_os = "macos")]
         "settings-styled-menus" => exp_switch("Styled menus", "Draw themed menus instead of native macOS"),
         _ => exp_switch(row.title_text(), ""),
@@ -187,7 +188,7 @@ fn other_knobs_hash(knobs: &rune_knobs::Knobs) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (name, val) in &knobs.values {
-        if name != SOURCES_ENABLED.name && name != SOURCES_ICONS.name && find_mirror(name).is_none() {
+        if name != SOURCES_ICONS.name && find_mirror(name).is_none() {
             name.hash(&mut h);
             (if *val == 0.0 { 0u32 } else { val.to_bits() }).hash(&mut h);
         }
@@ -196,7 +197,7 @@ fn other_knobs_hash(knobs: &rune_knobs::Knobs) -> u64 {
 }
 
 fn experimental_group(legacy: bool) -> Group {
-    let mut list = Vec::with_capacity(MIRRORED_LEN + 2);
+    let mut list = Vec::with_capacity(MIRRORED_LEN + 1);
     for m in mirrors() {
         let include = match m.row.map(|r| r.key.target) {
             Some("settings-new-navigation") => crate::settings::new_navigation::available(),
@@ -208,8 +209,7 @@ fn experimental_group(legacy: bool) -> Group {
             list.push(m.knob);
         }
     }
-    // Merge `session_view::knobs::EXPERIMENTS` so the panel has one Experimental group.
-    list.push(SOURCES_ENABLED);
+    // Keep `session_view::knobs::SOURCES_ICONS` in the Experimental group beside the mirrored Sources toggle.
     list.push(SOURCES_ICONS);
     Group::new(EXPERIMENTAL_GROUP, "window", Box::leak(list.into_boxed_slice()))
 }
@@ -517,7 +517,16 @@ fn set_cli_knob(s: &mut App, group: &Group, knob: &Knob, value: f32) {
 /// Out-of-range choice indices (such as options pruned after a bakeoff) stay at `knob.default`
 /// instead of clamping to the last surviving option.
 pub fn restore(s: &mut App) {
-    if let Some(serde_json::Value::Object(map)) = crate::storage::json(crate::storage::DEV, STORAGE_KEY) {
+    if let Some(serde_json::Value::Object(mut map)) = crate::storage::json(crate::storage::DEV, STORAGE_KEY) {
+        let legacy_sources = map.remove(SOURCES_ENABLED.name);
+        if let Some(raw) = &legacy_sources
+            && s.settings.sources.is_none()
+            && let Some(v) = raw.as_f64().map(|v| v as f32)
+            && v.is_finite()
+            && (SOURCES_ENABLED.min..=SOURCES_ENABLED.max).contains(&v)
+        {
+            s.change_settings(|x| x.sources = Some(is_on(v)));
+        }
         for g in groups() {
             for knob in g.knobs {
                 if persists_knob(g, knob)
@@ -531,6 +540,13 @@ pub fn restore(s: &mut App) {
                     }
                     s.diag.knobs.set(knob, v);
                 }
+            }
+        }
+        if legacy_sources.is_some() {
+            if map.is_empty() {
+                crate::storage::delete(crate::storage::DEV, STORAGE_KEY);
+            } else {
+                crate::storage::set_json_owned(crate::storage::DEV, STORAGE_KEY, serde_json::Value::Object(map));
             }
         }
     }

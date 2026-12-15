@@ -341,6 +341,9 @@ impl session_view::TimelineHost for App {
     fn transcript_media(&self) -> bool {
         self.settings.transcript_media()
     }
+    fn sources_enabled(&self) -> bool {
+        self.settings.sources()
+    }
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
     }

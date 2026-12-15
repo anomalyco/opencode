@@ -344,6 +344,11 @@ impl crate::Settings {
     pub fn timeline_tiles(&self) -> bool {
         self.timeline_tiles.unwrap_or(false)
     }
+
+    /// Experimental › Sources (`sources`): show the pages a reply searched or read (off by default).
+    pub fn sources(&self) -> bool {
+        self.sources.unwrap_or(false)
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.
