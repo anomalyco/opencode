@@ -22,6 +22,8 @@ export const registry = {
   full_codemode: "Enable the full Code Mode work in progress.",
   codemode_wait:
     "Offer the wait tool for background jobs. Requires full Code Mode and explicit opt-in on every channel.",
+  subagent_join:
+    "Let subagent work join before it reports: mark a shell persistent to keep it running after its session reports, and stop offering the wait tool.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_shell_timeout:
@@ -68,6 +70,7 @@ export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
   "codemode_wait",
+  "subagent_join",
   "env_secrets",
   "model_speeds",
   "idle_compaction",

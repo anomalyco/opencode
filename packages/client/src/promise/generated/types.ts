@@ -1172,6 +1172,7 @@ export type JobShell = {
   progress?: JobProgress
   shellID: string
   command: string
+  persistent?: boolean
 }
 
 export type JobSubagent = {
@@ -3170,6 +3171,7 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_wait?: boolean
+          subagent_join?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean

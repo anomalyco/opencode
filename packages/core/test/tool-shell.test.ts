@@ -60,6 +60,7 @@ import { Shell } from "@opencode/core/shell"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { ShellResult } from "@opencode/core/shell/result"
 import { ID } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { CallID, Service, durable as durableExecute, durablePhases, node } from "@opencode/core/tool"
@@ -223,6 +224,10 @@ const codeModeIt = testEffect(
   shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode,codemode_shell_timeout"))),
 )
 const noCodeModeTimeoutIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))))
+const subagentJoinIt = testEffect(shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "subagent_join"))))
+const subagentJoinCodeModeIt = testEffect(
+  shellLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode,subagent_join,codemode_shell_timeout"))),
+)
 // On the real process daemon (when its binary is compatible; otherwise this falls back to spawning).
 const daemonIt = testEffect(
   AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
@@ -267,7 +272,7 @@ const permissionIt = testEffect(
   ]).pipe(Layer.provide(noFlagOverrides)),
 )
 
-const call = (input: typeof ShellTool.Input.Type, id = "call-shell") => ({
+const call = (input: typeof ShellTool.Input.Type & { persistent?: boolean }, id = "call-shell") => ({
   sessionID,
   ...toolIdentity,
   call: { type: "tool-call" as const, id, name: "shell", input },
@@ -388,7 +393,7 @@ const runQuietShells = (shell: Shell.Interface) =>
 const durableShell = (
   info: Info,
   context: Context,
-  counters: { starts: number; cancels: number; started: Deferred.Deferred<string> },
+  counters: { starts: number; cancels: number; started: Deferred.Deferred<string>; data?: unknown },
 ) => {
   const durable = durablePhases(info.execute)
   if (durable === undefined) throw new Error("shell is not registered as a durable tool")
@@ -401,6 +406,7 @@ const durableShell = (
         Effect.gen(function* () {
           counters.starts += 1
           const data = yield* durable.start(input, context)
+          counters.data = data
           yield* Deferred.succeed(counters.started, (data as { shellID: string }).shellID)
           return data
         }),
@@ -1163,6 +1169,9 @@ describe("ShellTool", () => {
           expect(pinned[0]!.text).toContain("truncated: boolean")
           expect(pinned[0]!.text).not.toContain("shellID")
           expect(pinned[0]!.text).toContain("there are no separate stdout or stderr fields")
+          expect(pinned[0]!.text).not.toContain("persistent?:")
+          expect(pinned[0]!.text).not.toContain(ShellPersistent.wording.marker)
+          expect(pinned[0]!.text).not.toContain(ShellPersistent.wording.cleanup)
         }),
       )
     }),
@@ -1773,7 +1782,9 @@ describe("ShellTool", () => {
             const definitions = yield* toolDefinitions(registry)
             const definition = definitions.find((tool) => tool.name === "shell")
             expect(definition?.description).toStartWith("Execute a shell command and return its output.")
+            expect(definition?.description).not.toContain(ShellPersistent.wording.cleanup)
             expect(definition?.inputSchema).not.toHaveProperty("properties.timeout.maximum")
+            expect(definition?.inputSchema).not.toHaveProperty("properties.persistent")
             // Code Mode receives the declared output schema, including the command output text and truncation flag.
             expect(definition?.outputSchema).toHaveProperty("properties.output")
             expect(definition?.outputSchema).toHaveProperty("properties.truncated.type", "boolean")
@@ -3886,6 +3897,166 @@ describe("ShellTool stopped", () => {
         }),
       )
     }),
+  )
+})
+
+describe("ShellTool persistent shells", () => {
+  subagentJoinIt.live(
+    "exposes persistent on the direct shell, implies background and ignores an explicit timeout",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const definitions = yield* toolDefinitions(registry)
+            const definition = definitions.find((tool) => tool.name === "shell")
+            expect(definition?.description).toContain(ShellPersistent.wording.cleanup)
+            expect(definition?.inputSchema).toHaveProperty("properties.background")
+            expect(definition?.inputSchema).toHaveProperty(
+              "properties.persistent.description",
+              ShellPersistent.wording.marker,
+            )
+
+            const settled = yield* executeTool(
+              registry,
+              call({ command: idleCommand, timeout: 50, persistent: true }, "call-persistent-direct"),
+            )
+            expect(settled.status).toBe("completed")
+            expect(settled.output).toMatchObject({
+              shellID: expect.stringMatching(/^sh_/),
+              pid: expect.any(Number),
+              fullOutputPath: expect.any(String),
+              truncated: false,
+            })
+            expect(settled.metadata?.status).toBe("running")
+            expect(settled.content?.at(-1)).toEqual({
+              type: "text",
+              text: ShellTool.backgroundInstruction(false),
+            })
+            const shellID = String(settled.metadata?.shellID)
+            const jobs = yield* Job.Service
+            const shell = yield* Shell.Service
+            expect((yield* jobs.get(shellID))?.metadata).toMatchObject({ persistent: true })
+            expect((yield* jobs.backgroundJobs).find((job) => job.id === shellID)).toMatchObject({
+              kind: "shell",
+              persistent: true,
+            })
+            yield* Effect.sleep("200 millis")
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            yield* jobs.cancel(shellID, { quiet: true })
+            yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+          }),
+        )
+      }),
+  )
+
+  subagentJoinIt.live("keeps a direct persistent shell's timeout at 0 in durable data", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const context: Context = {
+            sessionID,
+            ...toolIdentity,
+            id: CallID.make("call-persistent-direct-data"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const phases = durablePhases(info.execute)!
+          const data = yield* phases.start({ command: idleCommand, timeout: 50, persistent: true }, context)
+          expect(data).toMatchObject({ timeout: 0, background: true, persistent: true })
+          const shellID = String((data as { shellID: string }).shellID)
+          const shell = yield* Shell.Service
+          expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+          yield* phases.cancel(data, context)
+        }),
+      )
+    }),
+  )
+
+  subagentJoinCodeModeIt.live(
+    "exposes persistent with no background in Code Mode and returns a handle immediately",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const snapshot = yield* registry.snapshot()
+            const pinned = CodeModeCatalog.build(snapshot.codeModeCatalog!).blocks.filter(
+              (block) => block._tag === "tool",
+            )
+            expect(pinned.map(CodeModeCatalog.key)).toEqual(["tool:shell"])
+            expect(pinned[0]!.text).toContain("persistent?:")
+            expect(pinned[0]!.text).not.toContain("background?:")
+            expect(pinned[0]!.text).toContain("shellID")
+            expect(pinned[0]!.text).toContain(ShellPersistent.wording.marker)
+            expect(pinned[0]!.text).toContain(ShellPersistent.wording.cleanup)
+
+            const result = yield* runScript(registry, "call-persistent-codemode", {
+              code: `return await tools.shell(${JSON.stringify({ command: idleCommand, timeout: 50, persistent: true })})`,
+            })
+            expect(result.status).toBe("completed")
+            const parsed = JSON.parse(result.output.output)
+            expect(parsed.shellID).toMatch(/^sh_/)
+            expect(parsed).toMatchObject({
+              pid: expect.any(Number),
+              fullOutputPath: expect.any(String),
+              truncated: false,
+            })
+            const shellID = String(parsed.shellID)
+            const jobs = yield* Job.Service
+            const shell = yield* Shell.Service
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            expect((yield* jobs.get(shellID))?.metadata).toMatchObject({ persistent: true })
+            yield* Effect.sleep("200 millis")
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            yield* jobs.cancel(shellID, { quiet: true })
+            yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+          }),
+        )
+      }),
+    { timeout: 15_000 },
+  )
+
+  subagentJoinCodeModeIt.live(
+    "keeps a Code Mode persistent shell's timeout at 0 and reconnects immediately",
+    () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+            const context: Context = {
+              sessionID,
+              ...toolIdentity,
+              id: CallID.make("call-persistent-reconnect"),
+              progress: () => Effect.void,
+              tool: noToolCalls,
+              codemode: true,
+            }
+            const phases = durablePhases(info.execute)!
+            const data = yield* phases.start({ command: idleCommand, timeout: 50, persistent: true }, context)
+            expect(data).toMatchObject({ timeout: 0, background: true, persistent: true })
+            const shellID = String((data as { shellID: string }).shellID)
+            const first = yield* phases.wait(data, context)
+            expect(first.output).toMatchObject({ shellID, pid: expect.any(Number), fullOutputPath: expect.any(String) })
+
+            const reconnected = yield* phases.wait(data, context).pipe(Effect.timeout("2 seconds"))
+            expect(reconnected.output).toMatchObject({
+              shellID,
+              pid: expect.any(Number),
+              fullOutputPath: expect.any(String),
+            })
+            const jobs = yield* Job.Service
+            const shell = yield* Shell.Service
+            expect((yield* shell.get(ID.make(shellID))).status).toBe("running")
+            yield* jobs.cancel(shellID, { quiet: true })
+            yield* shell.stop(ID.make(shellID), "killed").pipe(Effect.ignore)
+          }),
+        )
+      }),
+    { timeout: 15_000 },
   )
 })
 

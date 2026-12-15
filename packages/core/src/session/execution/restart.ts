@@ -5,6 +5,7 @@ import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
@@ -38,6 +39,7 @@ import { SessionStore } from "../store.js"
 import { SessionInboxTable, SessionPartTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
+import { waitOffered } from "../../tool/wait-guidance.js"
 import { ToolOutput } from "../../tool-output.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -62,7 +64,7 @@ export interface Options {
 
 const DEFAULT_MAX_ATTEMPTS = 10
 
-type Notices = Pick<Session.Interface, "synthetic">
+type Notices = Pick<Session.Interface, "synthetic" | "get">
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
@@ -135,6 +137,15 @@ export const layer = (options?: Options) =>
         const session = yield* store.get(sessionID)
         if (!session) return false
         return yield* Flag.enabled("full_codemode").pipe(
+          instances.provide(session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
+        )
+      })
+
+      const waitOfferedFor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const session = yield* store.get(sessionID)
+        if (!session) return false
+        return yield* Flag.Service.use((flags) => Effect.succeed(waitOffered(flags))).pipe(
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
@@ -849,6 +860,7 @@ export const layer = (options?: Options) =>
           sessionID: recovery.sessionID,
           info: info.value,
           notificationID: background.notificationID,
+          persistent: ShellPersistent.isMarked(recovery),
         })
       })
 
@@ -871,7 +883,7 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
-        const wait = yield* fullCodemode(sessionID)
+        const wait = yield* waitOfferedFor(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
@@ -894,7 +906,14 @@ export const layer = (options?: Options) =>
             // Backgrounded but stopped before the call was settled: its job row was already reattached (and, for a
             // command that already finished, may even be done).
             if (reattached.has(info.id)) return
-            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info })
+            yield* ShellTool.reattach({
+              shell,
+              jobs,
+              sessions: notices,
+              sessionID,
+              info,
+              persistent: ShellPersistent.isMarked(info.metadata),
+            })
           }),
           { discard: true },
         )
@@ -1124,6 +1143,7 @@ export const layer = (options?: Options) =>
           // Hold notice wakes until every suspended session has counted its attempt, so a woken
           // child cannot settle mid-sweep and wake its parent past that budget.
           const notices: Notices = {
+            get: sessions.get,
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
                 Effect.tap(() => {

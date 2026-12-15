@@ -16,6 +16,7 @@ import { ShellResult } from "@opencode/core/shell/result"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { waitOffered } from "@opencode/core/tool/wait-guidance"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
@@ -118,6 +119,36 @@ describe("WaitTool", () => {
   disabled.it.live("requires explicit opt-in even with full Code Mode", () =>
     Effect.gen(function* () {
       expect(yield* registerWait).toBeUndefined()
+    }),
+  )
+
+  const joinEnv = codemodeEnv("full_codemode,codemode_wait,subagent_join")
+  joinEnv.it.live("is not offered with subagent_join and drops the Code Mode wait hint", () =>
+    Effect.gen(function* () {
+      expect(yield* registerWait).toBeUndefined()
+      const flags = yield* Flag.Service
+      expect(waitOffered(flags)).toBe(false)
+
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute } = yield* joinEnv.run
+      const session = yield* sessions.create({
+        title: "wait-join-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+      const gate = yield* Deferred.make<void>()
+      const job = yield* execute(
+        ctxFor(session.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({ content: [{ type: "text" as const, text: "done" }], output: "done", metadata: {} }),
+          ),
+        { background: true },
+      )
+      const text = String(job.content?.[0]?.type === "text" ? job.content[0].text : "")
+      expect(text).toContain("You'll be notified when it finishes. Don't poll, sleep, or run it again.")
+      expect(text).not.toContain("`wait`")
+      yield* jobs.cancel(String(job.metadata?.jobID), { quiet: true })
     }),
   )
 
@@ -686,6 +717,103 @@ describe("WaitTool", () => {
       const delivered = notices.filter((notice) => notice.metadata?.jobID === id)
       expect(delivered).toHaveLength(1)
       expect(delivered[0]?.text).toContain("delivered-after-interrupt")
+    }),
+  )
+})
+
+describe("ShellTool.notify persistent shells", () => {
+  const env = makeEnv("")
+  const reattachShell = (sessionID: Session.ID, persistent?: boolean) =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const real = yield* Session.Service
+      const recorded: Array<Parameters<Session.Interface["synthetic"]>[0]> = []
+      const sessions = {
+        get: real.get,
+        synthetic: (input: Parameters<Session.Interface["synthetic"]>[0]) =>
+          Effect.sync(() => void recorded.push(input)).pipe(
+            Effect.andThen(real.synthetic({ ...input, resume: false })),
+          ),
+      }
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "serve",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/serve.log",
+        metadata: {},
+        time: { started: 0, completed: 1 },
+        exit: 0,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () => Effect.succeed({ info, capture: { output: "done", truncated: false } }),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      yield* ShellTool.reattach({
+        shell,
+        jobs,
+        sessions,
+        sessionID,
+        info,
+        ...(persistent === undefined ? {} : { persistent }),
+      })
+      return recorded
+    })
+
+  env.it.live("does not wake an already-reported subagent, but still wakes a main session or live subagent", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const dir = yield* tmpdirScoped()
+      const parent = yield* sessions.create({
+        title: "notify-parent",
+        location: { directory: AbsolutePath.make(dir.path) },
+      })
+      const child = yield* sessions.create({ parentID: parent.id, title: "notify-child" })
+
+      const reported = yield* reattachShell(child.id, true)
+      expect(reported).toMatchObject([{ sessionID: child.id, resume: false }])
+
+      const unchanged = yield* reattachShell(child.id)
+      expect(unchanged).toMatchObject([{ sessionID: child.id }])
+      expect(unchanged[0]?.resume).not.toBe(false)
+
+      const main = yield* sessions.create({
+        title: "notify-main",
+        location: { directory: AbsolutePath.make(dir.path) },
+      })
+      const mainResult = yield* reattachShell(main.id, true)
+      expect(mainResult).toMatchObject([{ sessionID: main.id }])
+      expect(mainResult[0]?.resume).not.toBe(false)
+
+      const liveChild = yield* sessions.create({ parentID: parent.id, title: "notify-live-child" })
+      const gate = yield* Deferred.make<void>()
+      const subagentJob = yield* jobs.start({
+        id: liveChild.id,
+        type: "subagent",
+        background: true,
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent.id,
+          childSessionID: liveChild.id,
+          agent: "explore",
+          description: "live child",
+        },
+        run: Deferred.await(gate).pipe(Effect.as("")),
+      })
+      const live = yield* reattachShell(liveChild.id, true)
+      expect(live).toMatchObject([{ sessionID: liveChild.id }])
+      expect(live[0]?.resume).not.toBe(false)
+      yield* jobs.cancel(subagentJob.id, { quiet: true })
+      yield* Deferred.succeed(gate, undefined)
     }),
   )
 })

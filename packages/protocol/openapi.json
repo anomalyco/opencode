@@ -21828,6 +21828,9 @@
               "codemode_wait": {
                 "type": "boolean"
               },
+              "subagent_join": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -25789,6 +25792,10 @@
           },
           "command": {
             "type": "string"
+          },
+          "persistent": {
+            "type": "boolean",
+            "description": "Set persistent: true only when someone will use the process after you finish your task; a process started only to help you complete the task is not persistent."
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],
