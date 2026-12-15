@@ -154,6 +154,7 @@ pub(super) struct Session {
     /// The first projected message's id: where it stands now says how many messages landed
     /// above it (an older page).
     pub(super) top: Option<String>,
+    fork_at: Option<usize>,
     pub(super) rows: Rc<Projection>,
     heights_generation: u64,
     /// A partial projection's spans above, projected a span a frame and landed at once ([`poll`]).
@@ -232,9 +233,10 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     let partial = s.ends().at_end(&t.session);
     let source_id = s.transcript_source_id();
     let lookup = (source_id, t.session.as_str());
+    let fork_at = inp.fork_at();
     if let Some(rows) = SESSIONS.with_borrow_mut(|m| {
         m.get_mut(&lookup as &dyn SessionKey)
-            .filter(|k| k.global == global && k.version == version && k.tail == tail)
+            .filter(|k| k.global == global && k.version == version && k.tail == tail && k.fork_at == fork_at)
             .map(|k| k.rows.clone())
     }) {
         s.record_cache_lookup(true);
@@ -248,7 +250,7 @@ pub fn rows<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
 #[inline(never)]
 fn project_unversioned_cold<S: TimelineHost>(s: &S, t: &Transcript) -> Rc<Projection> {
     let inp = Inputs::read(s, t);
-    let out = span::project(s, t, &inp, 0..inp.shown, true);
+    let out = span::project(s, t, &inp, 0..inp.shown(), true);
     Rc::new(Projection::new(
         out.chunks,
         out.turns,
@@ -336,19 +338,19 @@ fn tail_of<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs) -> Tail {
         | (u16::from(s.session_waiting(sid).is_some()) << 7)
         | (u16::from(s.subagents_awaited(sid) > 0) << 8)
         | (u16::from(inp.hint_footer.is_some()) << 9);
-    Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown), actions: inp.actions, flags }
+    Tail { queued: inp.queued.map(str::to_owned), inbox: inbox_hash(s, t, inp.shown()), actions: inp.actions, flags }
 }
 
 /// A session's projection afresh: its newest span, then older ones, all of them, or (`partial`)
 /// until [`FIRST`] messages show, [`poll`] projecting the rest on the next frame.
 #[allow(clippy::too_many_arguments)]
 fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, version: u64, tail: Tail, partial: bool) -> Session {
-    let messages = &t.messages[..inp.shown];
+    let messages = &t.messages[..inp.shown()];
     let start = newest_start(messages, 0, inp.hint_footer);
-    let newest = (start..inp.shown, span::project(s, t, inp, start..inp.shown, true));
+    let newest = (start..inp.shown(), span::project(s, t, inp, start..inp.shown(), true));
     let mut spans = Vec::new();
     let mut top = start;
-    while top > 0 && (!partial || inp.shown - top < FIRST) {
+    while top > 0 && (!partial || inp.shown() - top < FIRST) {
         let range = older(messages, top, if partial { FIRST } else { SPAN });
         top = range.start;
         spans.push(project_kept(s, t, inp, range));
@@ -357,8 +359,8 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
     stamp_all(t, inp, &mut spans);
     let top = messages.get(top).map(|m| m.id().to_owned());
     let mut newest_shapes = Vec::new();
-    refresh_shapes(t, inp, start..inp.shown, 0, &mut newest_shapes);
-    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, rows: Rc::default(), heights_generation: next_heights_generation(), fill: Fill::Idle })
+    refresh_shapes(t, inp, start..inp.shown(), 0, &mut newest_shapes);
+    assemble(t, inp, Session { global, version, tail, spans, newest, newest_shapes, top, fork_at: inp.fork_at(), rows: Rc::default(), heights_generation: next_heights_generation(), fill: Fill::Idle })
 }
 
 /// The transcript or the newest span's inputs changed: the spans above whose messages didn't
@@ -366,7 +368,7 @@ fn first<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, global: Global, v
 /// A page landing above moves the spans down; messages gone or replaced under them (`Err`)
 /// project the transcript afresh.
 fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, version: u64, tail: Tail) -> Result<Session, Global> {
-    let messages = &t.messages[..inp.shown];
+    let messages = &t.messages[..inp.shown()];
     let mut dirty = usize::MAX;
     let mut moved_rows = false;
     let mut structure_dirty = false;
@@ -382,6 +384,8 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
             None => Some(0),
         };
         let Some(by) = moved else { return Err(k.global) };
+        if k.fork_at.map(|f| f + by) != inp.fork_at() { return Err(k.global); }
+        k.fork_at = inp.fork_at();
         if by > 0 {
             moved_rows = true;
             structure_dirty = true;
@@ -431,6 +435,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         stamp_all(t, inp, &mut k.spans[..1]);
         structure_dirty = true;
     }
+    if k.fork_at != inp.fork_at() { return Err(k.global); }
     // The newest span starts where the spans above end, and splits at each prompt since.
     let mut from = k.spans.last().map_or(k.newest.0.start, |sp| sp.range.end);
     if from > messages.len() || (from > 0 && !span::boundary(messages, from)) {
@@ -448,11 +453,11 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
         k.spans.extend(added);
         structure_dirty = true;
     }
-    let range = start..inp.shown;
+    let range = start..inp.shown();
     let shifted = moved_rows || k.newest.0.start != start;
     // A host without an edit range conservatively reports 0. Historical content edits must
     // invalidate even when they preserve every row key and structural message stamp.
-    if shifted || dirty <= k.newest.0.start || inp.shown < k.newest.0.end
+    if shifted || dirty <= k.newest.0.start || inp.shown() < k.newest.0.end
         || k.tail.is_older() != tail.is_older() || k.tail.is_busy() != tail.is_busy()
         || (!tail.is_busy() && (k.version != version || k.tail != tail))
     {
@@ -463,7 +468,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
     // A streamed word changes what its row draws, not which rows the turn projects. Reuse
     // the rows as well as their keys; each mounted row still reads the current transcript.
     if shifted || changed || k.tail != tail {
-        k.newest = (range, span::project(s, t, inp, start..inp.shown, true));
+        k.newest = (range, span::project(s, t, inp, start..inp.shown(), true));
         structure_dirty = true;
     }
     k.version = version;
@@ -482,7 +487,7 @@ fn update<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session, 
 /// lands them all at once (each landing costs the timeline's list a pass over all its keys).
 /// Returns the session and whether the spans landed.
 fn fill<S: TimelineHost>(s: &S, t: &Transcript, inp: &Inputs, mut k: Session) -> (Session, bool) {
-    let messages = &t.messages[..inp.shown];
+    let messages = &t.messages[..inp.shown()];
     let (mut top, mut climbed) = match std::mem::take(&mut k.fill) {
         Fill::Climbing { top, spans } if top <= k.top() => (top, spans),
         _ => (k.top(), Vec::new()),
@@ -541,13 +546,13 @@ fn hasher() -> impl Hasher { std::hash::BuildHasherDefault::<rustc_hash::FxHashe
 /// One span's stamp: everything about its messages its rows show, the prompts that start the
 /// next span, and the run under way where it starts. Returns `None` when `end <= from`.
 fn span_stamp(t: &Transcript, inp: &Inputs, r: &Range<usize>, from: usize) -> Option<u64> {
-    let messages = &t.messages[..inp.shown];
+    let messages = &t.messages[..inp.shown()];
     let end = if r.end < messages.len() { super::delivery::end(0..0, &[], messages, r.end, &inp.detail) } else { r.end };
     if end <= from { return None; }
     let mut h = hasher();
-    (span::run_at(t, r.start), (r.start == 0).then_some(inp.older())).hash(&mut h);
+    (span::run_at(t, r.start, inp.fork_at()), (r.start == 0).then_some(inp.older())).hash(&mut h);
     for i in r.start..end.min(messages.len()) {
-        shape(t, inp.shown, i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
+        shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode()).hash(&mut h);
     }
     Some(h.finish())
 }
@@ -558,7 +563,7 @@ fn refresh_shapes(t: &Transcript, inp: &Inputs, range: Range<usize>, from: usize
     kept.resize(range.len(), 0);
     let from = from.max(range.start).min(range.start + old_len).min(range.end);
     for i in from..range.end {
-        let value = shape(t, inp.shown, i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode());
+        let value = shape(t, inp.shown(), i, &inp.detail, inp.full_codemode(), inp.flatten_code_mode());
         let slot = &mut kept[i - range.start];
         changed |= *slot != value;
         *slot = value;

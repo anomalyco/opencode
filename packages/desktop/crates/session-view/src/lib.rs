@@ -308,9 +308,9 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Short description of the work an explicit background wait is watching.
     fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
-    fn session_revert(&self, _session: &str) -> Option<&str> {
-        None
-    }
+    fn session_revert(&self, _session: &str) -> Option<&str> { None }
+    fn session_fork(&self, _session: &str) -> Option<(i64, Option<usize>)> { None }
+    fn fork_source(&self, _session: &str) -> Option<timeline::ForkSource> { None }
     fn for_each_tracked_session(&self, mut f: impl FnMut(&str)) {
         if let Some(id) = Self::active_session_id(self) {
             f(id);
