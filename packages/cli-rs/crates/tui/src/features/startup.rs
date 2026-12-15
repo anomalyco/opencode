@@ -2,7 +2,7 @@
 //! created from home.
 
 use indexmap::IndexMap;
-use opencode_api::generated::{SessionForkInput, SessionListInput, SessionListInputOrder};
+use opencode_api::generated::{SessionForkInput, SessionInfo, SessionListInput, SessionListInputOrder};
 use opencode_local::model_pref::Model;
 
 use crate::prelude::*;
@@ -107,12 +107,17 @@ impl Startup {
         self.args.prompt.clone()
     }
 
-    /// `--continue` or `--fork` opens `id`, so the pending startup prompt goes there.
-    fn arrive(&self, id: &SessionID) {
+    /// `--continue` or `--fork` resolved to `route`, so the pending startup prompt goes there. Whether one was pending.
+    fn arrive(&self, route: &Route) -> bool {
         let mut target = self.prompt.borrow_mut();
-        if *target == Some(Target::Pending) {
-            *target = Some(Target::Session(id.clone()));
+        if *target != Some(Target::Pending) {
+            return false;
         }
+        *target = Some(match route {
+            Route::Session { id } => Target::Session(id.clone()),
+            _ => Target::Home,
+        });
+        true
     }
 
     /// `takeNewSessionID`: the first new session created from home takes this ID; later ones mint their own.
@@ -178,29 +183,44 @@ fn continue_latest(tui: &Tui, fork_it: bool) {
         directory: Some(tui.directory.clone().into()),
         ..SessionListInput::default()
     };
-    tui.request(async move { client.session_list(&input).await }, move |tui, response| {
-        let Some(session) = response.data.into_iter().next() else { return };
-        if fork_it {
-            return fork(tui, session.id);
-        }
-        let id = session.id.clone();
-        tui.data.remember(session);
-        tui.startup.arrive(&id);
-        tui.navigate(Route::Session { id });
-    });
+    tui.app.spawn(
+        async move { client.session_list(&input).await },
+        bind!(tui, |tui, _, result| match result.map(|response| response.data.into_iter().next()) {
+            Ok(Some(session)) if fork_it => fork(&tui, session.id),
+            Ok(session) => finish(&tui, session),
+            Err(error) => {
+                tui.toasts.error(error.to_string());
+                finish(&tui, None);
+            }
+        }),
+    );
 }
 
 fn fork(tui: &Tui, id: SessionID) {
     let client = tui.data.client().clone();
-    tui.request(
+    tui.app.spawn(
         async move { client.session_fork(&SessionForkInput { session_id: id, before: None }).await },
-        |tui, session| {
-            let id = session.id.clone();
-            tui.data.remember(session);
-            tui.startup.arrive(&id);
-            tui.navigate(Route::Session { id });
-        },
+        bind!(tui, |tui, _, result| match result {
+            Ok(session) => finish(&tui, Some(session)),
+            Err(error) => {
+                tui.toasts.error(error.to_string());
+                finish(&tui, None);
+            }
+        }),
     );
+}
+
+/// `finishStartup`: opens the session `--continue` or `--fork` resolved to; without one, home, where the pending
+/// startup prompt then goes. A route already shown mounts again only to take that prompt.
+fn finish(tui: &Tui, session: Option<SessionInfo>) {
+    let route = session.map_or(Route::Home, |session| {
+        let id = session.id.clone();
+        tui.data.remember(session);
+        Route::Session { id }
+    });
+    if tui.startup.arrive(&route) || *tui.route() != route {
+        tui.navigate(route);
+    }
 }
 
 /// `Model.parse`: the provider before the first `/`, the model after it; both must be present.

@@ -1,7 +1,8 @@
 use opencode_api_types::{SessionMessageAssistantTool, ToolContent};
 use opencode_tui_ui::tool_info::{
-    ToolInline, execute_call_summary, execute_calls, primitive_input_summary, read_display_text, tool_inline_info,
-    tool_output_text, tool_path, web_search_provider_label,
+    ExecuteCall, ExecuteStatus, ToolInline, execute_call_summary, execute_calls, fit_execute_call_summary,
+    primitive_input_summary, read_display_text, tool_inline_info, tool_output_text, tool_path,
+    web_search_provider_label,
 };
 use serde_json::{Value, json};
 
@@ -96,6 +97,12 @@ fn tool_display_helpers_match_typescript() {
         let actual: Vec<_> = execute_calls(&case["input"]).iter().map(execute_call_summary).collect();
         let expected: Vec<_> = case["expected"].as_array().unwrap().iter().map(str_of).collect();
         assert_eq!(actual, expected, "executeCalls {}", case["input"]);
+    }
+    for case in cases("fitExecuteCallSummary") {
+        let input = case["input"].as_object().cloned();
+        let call = ExecuteCall { tool: "fetch".to_owned(), status: ExecuteStatus::Completed, input };
+        let actual = fit_execute_call_summary(&call, case["width"].as_u64().unwrap() as usize);
+        assert_eq!(actual, str_of(&case["expected"]), "fitExecuteCallSummary {} {}", case["input"], case["width"]);
     }
     for case in cases("webSearchProviderLabel") {
         let actual = web_search_provider_label(&case["provider"]);

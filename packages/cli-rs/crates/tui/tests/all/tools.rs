@@ -748,6 +748,23 @@ fn execute_lists_its_calls_and_opens_the_dialog() {
     }
 }
 
+/// A collapsed call whose URL doesn't fit keeps the host and the file in exactly 71 cells after the padding and icon,
+/// and a cell narrower cuts the URL after its host, refitting as the terminal resizes (`ExecuteCallSummaryRow`,
+/// inline-tool-wrap-snapshot.test.tsx and `fitExecuteCallSummary` at 70).
+#[test]
+fn a_collapsed_execute_call_keeps_its_url_host() {
+    let url = "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts";
+    let calls = json!([{ "tool": "fetch", "status": "completed", "input": { "method": "GET", "url": url } }]);
+    let messages =
+        turn(vec![timed("c1", "execute", running(json!({ "code": "await fetch()" }), json!({ "toolCalls": calls })))]);
+    let h = open(80, 20, messages, Vec::new());
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/…/generate.ts]\n");
+    h.app.resize(79, 20);
+    h.wait_for("   › fetch [method=GET, url=https://raw.githubusercontent.com/opencode-ai…]\n");
+    h.click("fetch [method=GET");
+    h.wait_for("   › fetch\n");
+}
+
 /// A script's changes show below its execute block, one block per change in order, while it runs too; a change without
 /// its diff shows its counts, or only its path (`PatchedFiles`, script-changes.test.ts).
 #[test]

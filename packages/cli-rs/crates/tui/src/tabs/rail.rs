@@ -52,7 +52,7 @@ impl Component for Tooltip {
         let background = theme.background.raised.base;
         let base = theme.background.base;
         let inner = (width as usize).saturating_sub(2);
-        let title = crate::routes::session::messages::skill::truncate_width(&title, inner);
+        let title = opencode_tui_ui::locale::truncate_width(&title, inner);
         let detail: String = take_width(&detail, inner).collect();
         let cells = width as usize;
         painter.text(0, 0, &"▄".repeat(cells), Style::new().fg(background).bg(base));

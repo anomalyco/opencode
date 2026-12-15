@@ -668,7 +668,9 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::dialogs::integration::install(&tui);
     // Mount the route before registering built-ins to preserve palette order.
     let held = tui.keymap.hold(|| crate::plugins::host::install(&tui));
-    tui.startup.aim(&deps.route, deps.continue_);
+    // An explicit `--session`, known or new, wins over `--continue`.
+    let continue_ = deps.continue_ && tui.startup.args.session.is_none() && tui.startup.args.new_session_id.is_none();
+    tui.startup.aim(&deps.route, continue_);
     tui.navigate(deps.route);
     drop(held);
     // Start route reads before the event stream to avoid reading active sessions twice.
@@ -679,7 +681,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
-    crate::features::startup::run(&tui, deps.continue_);
+    crate::features::startup::run(&tui, continue_);
     tui
 }
 

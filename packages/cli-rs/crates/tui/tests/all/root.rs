@@ -219,3 +219,36 @@ fn a_home_startup_prompt_is_submitted_once_and_not_refilled_by_a_later_home_view
     assert_eq!(texts(), ["HOME_ONCE", "NEXT_PROMPT"]);
     drop(tui);
 }
+
+/// `--continue --prompt` with no session to continue lands home, which sends the prompt (`finishStartup`, #71300).
+/// An explicit `--session` wins over `--continue`: the prompt goes to that session.
+#[test]
+fn continue_finds_no_session_or_yields_to_session_and_keeps_the_startup_prompt() {
+    let mut routes = routes();
+    routes.push(MemoryRoute::json("POST", "/api/session/ses_b/prompt", 200, &json!({ "data": session("ses_b") })));
+    for (route, session) in [(Route::Home, None), (support::session_route("ses_b"), Some(SessionID("ses_b".into())))] {
+        let app = TestApp::new(100, 30);
+        let memory = Memory::new(routes.clone());
+        let deps = Deps { route, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
+        // Home creates a session for the prompt.
+        let created = session.is_none();
+        let tui =
+            opencode_tui::mount_with(&app, deps, Args { session, prompt: Some("hello".into()), ..Args::default() });
+        let prompt = || writes(&memory).into_iter().find(|write| write.ends_with("/prompt"));
+        assert!(app.wait_until(support::WAIT, || prompt().is_some()), "no prompt: {:?}", writes(&memory));
+        assert_eq!(prompt().unwrap() == "POST /api/session/ses_b/prompt", !created, "{:?}", writes(&memory));
+        assert_eq!(writes(&memory).contains(&"POST /api/session".to_owned()), created, "{:?}", writes(&memory));
+        drop(tui);
+    }
+}
+
+/// `--continue` with nothing to continue ends home, whatever route showed first (`OPENCODE_ROUTE`).
+#[test]
+fn continue_without_a_session_ends_home() {
+    let app = TestApp::new(100, 30);
+    let memory = Memory::new(routes());
+    let route = support::session_route("ses_b");
+    let deps = Deps { route, continue_: true, events: true, ..support::deps(Arc::new(memory.clone())) };
+    let tui = opencode_tui::mount_with(&app, deps, Args::default());
+    assert!(app.wait_until(support::WAIT, || *tui.route() == Route::Home), "{:?}", tui.route());
+}
