@@ -100,11 +100,8 @@ impl BufferedCmds {
     fn push(&mut self, cmd: WorkerCmd) {
         match cmd {
             WorkerCmd::Nudge => return,
-            WorkerCmd::MouseMove => {
-                if matches!(self.queue.back(), Some(WorkerCmd::MouseMove)) {
-                    return;
-                }
-                self.queue.retain(|c| !matches!(c, WorkerCmd::MouseMove));
+            WorkerCmd::MouseMove(_) => {
+                self.queue.retain(|c| !matches!(c, WorkerCmd::MouseMove(_)));
             }
             WorkerCmd::Resize { .. } => {
                 if let Some(slot) = self.queue.iter_mut().find(|c| matches!(c, WorkerCmd::Resize { .. })) {

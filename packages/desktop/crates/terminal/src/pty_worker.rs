@@ -68,8 +68,8 @@ pub(crate) fn apply_worker_cmd(
             }
             return true;
         }
-        WorkerCmd::MouseMove => {
-            if let Some(mouse) = shared.pending_mouse_move.lock().take() {
+        WorkerCmd::MouseMove(seq) => {
+            if let Some(mouse) = shared.take_pending_mouse_move(seq) {
                 let encoded = screen.core.encode_mouse(mouse);
                 if !encoded.is_empty() {
                     screen.note_user_input(Instant::now());

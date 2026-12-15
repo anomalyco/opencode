@@ -276,10 +276,10 @@ impl MouseEncoder {
         let ev = self.event.as_ptr();
         // SAFETY: `enc`, `ev`, and `term` are live handles (`&mut self` serializes access); when
         // `cfg_changed` is true, `size` has `size` initialized and non-zero cell dimensions for
-        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE` and `track_last_cell` is a 1-byte C99 `_Bool` (`1`);
-        // `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`); `action`, `button`, and `mods`
-        // come from closed Rust enums/masked bits; `position` holds finite coordinates in
-        // `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack storage.
+        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`; `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`);
+        // `action`, `button`, and `mods` come from closed Rust enums/masked bits; `position` holds
+        // finite coordinates in `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack
+        // storage.
         #[allow(unsafe_code)]
         let rc = unsafe {
             if cfg_changed {
@@ -295,12 +295,6 @@ impl MouseEncoder {
                     padding_left: 0,
                 };
                 ffi::ghostty_mouse_encoder_setopt_from_terminal(enc, term.as_ptr());
-                let track_last_cell: u8 = 1;
-                ffi::ghostty_mouse_encoder_setopt(
-                    enc,
-                    GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
-                    (&raw const track_last_cell).cast(),
-                );
                 ffi::ghostty_mouse_encoder_setopt(
                     enc,
                     GHOSTTY_MOUSE_ENCODER_OPT_SIZE,

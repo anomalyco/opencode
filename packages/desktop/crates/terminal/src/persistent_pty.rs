@@ -441,77 +441,69 @@ impl<'a> Worker<'a> {
             };
             match next_cmd {
                 Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
-                Ok(WorkerCmd::MouseMove) => {
-                    if let Some(mouse) = self.shared.pending_mouse_move.lock().take() {
+                Ok(WorkerCmd::MouseMove(seq)) => {
+                    if let Some(mouse) = self.shared.take_pending_mouse_move(seq) {
                         self.handle_mouse_move(mouse, now, &mut input_buf);
                     }
                 }
                 Ok(WorkerCmd::Mouse(mouse)) if mouse.kind == MouseKind::Move => {
                     self.handle_mouse_move(mouse, now, &mut input_buf);
                 }
-                Ok(WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px }) => {
+                Ok(cmd) => {
                     self.flush_paced_move(now, &mut input_buf);
-                    flush_input(&mut input_buf, &mut events);
-                    events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
-                    let mut drained = false;
-                    loop {
-                        match cmd_rx.try_recv() {
-                            Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
-                                return Flow::End(None);
+                    match cmd {
+                        WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px } => {
+                            flush_input(&mut input_buf, &mut events);
+                            events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
+                            let mut drained = false;
+                            loop {
+                                match cmd_rx.try_recv() {
+                                    Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                                        return Flow::End(None);
+                                    }
+                                    Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
+                                        cell_w_px = cw;
+                                        cell_h_px = ch;
+                                        events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
+                                    }
+                                    Ok(other) => {
+                                        pending = Some(other);
+                                        break;
+                                    }
+                                    Err(TryRecvError::Empty) => {
+                                        drained = true;
+                                        break;
+                                    }
+                                }
                             }
-                            Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
-                                cell_w_px = cw;
-                                cell_h_px = ch;
-                                events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
-                            }
-                            Ok(other) => {
-                                pending = Some(other);
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => {
-                                drained = true;
+                            self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
+                            let size = self.grid.size;
+                            self.grid.resize(&mut self.screen.core, size);
+                            dirty.mark_immediate();
+                            if drained {
                                 break;
                             }
                         }
-                    }
-                    self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
-                    let size = self.grid.size;
-                    self.grid.resize(&mut self.screen.core, size);
-                    dirty.mark_immediate();
-                    if drained {
-                        break;
-                    }
-                }
-                Ok(WorkerCmd::SetTheme(theme)) => {
-                    self.screen.core.set_theme(theme);
-                    let _ = self.screen.core.take_pty_writes();
-                    dirty.mark_immediate();
-                }
-                Ok(WorkerCmd::Interact) => {
-                    self.flush_paced_move(now, &mut input_buf);
-                    flush_input(&mut input_buf, &mut events);
-                    self.screen.note_user_input(now);
-                    events.push(Event::Interacted);
-                }
-                Ok(WorkerCmd::Break) if self.console => {
-                    self.flush_paced_move(now, &mut input_buf);
-                    self.screen.note_user_input(now);
-                    input_buf.extend_from_slice(CTRL_BREAK);
-                }
-                Ok(WorkerCmd::Show(reply)) => show.push(reply),
-                Ok(cmd) => {
-                    if matches!(
-                        cmd,
-                        WorkerCmd::WriteRaw(_)
-                            | WorkerCmd::Key(_)
-                            | WorkerCmd::Mouse(_)
-                            | WorkerCmd::Paste(_)
-                            | WorkerCmd::Break
-                    ) {
-                        self.flush_paced_move(now, &mut input_buf);
-                    }
-                    if !apply_worker_cmd(cmd, &mut self.screen, self.shared, &mut input_buf, &mut dirty) {
-                        return Flow::End(None);
+                        WorkerCmd::SetTheme(theme) => {
+                            self.screen.core.set_theme(theme);
+                            let _ = self.screen.core.take_pty_writes();
+                            dirty.mark_immediate();
+                        }
+                        WorkerCmd::Interact => {
+                            flush_input(&mut input_buf, &mut events);
+                            self.screen.note_user_input(now);
+                            events.push(Event::Interacted);
+                        }
+                        WorkerCmd::Break if self.console => {
+                            self.screen.note_user_input(now);
+                            input_buf.extend_from_slice(CTRL_BREAK);
+                        }
+                        WorkerCmd::Show(reply) => show.push(reply),
+                        other => {
+                            if !apply_worker_cmd(other, &mut self.screen, self.shared, &mut input_buf, &mut dirty) {
+                                return Flow::End(None);
+                            }
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => break,
