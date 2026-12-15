@@ -19,6 +19,7 @@ import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import type { ProjectID } from "@opencode/schema/project-id"
 import { Worktree } from "@opencode/schema/worktree"
 import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
@@ -76,7 +77,7 @@ export function buildLocationServiceMap(
         new Error("A global service booted a Location while its host was still building globals; boot it after startup")
       // Resolved once the host's globals exist, so a directory whose project identity changes
       // drops every cached Location graph under it instead of keeping its boot-time snapshot.
-      let refreshResolved: (directory: string) => Effect.Effect<void> = () => Effect.void
+      let refreshResolved: (directory: string, projectID: ProjectID) => Effect.Effect<void> = () => Effect.void
       const host: Effect.Effect<LayerNode.Host> = Effect.suspend(() => {
         if (closed) return Effect.interrupt
         if (deferred) {
@@ -96,7 +97,7 @@ export function buildLocationServiceMap(
           const bus = Context.getUnsafe(context, Bus.Service)
           const unsubscribe = yield* bus.listen((event) => {
             if (!isWorktreeResolved(event)) return Effect.void
-            return refreshResolved(event.data.directory)
+            return refreshResolved(event.data.directory, event.data.projectID)
           })
           yield* Scope.addFinalizer(globalScope, unsubscribe)
           return context
@@ -129,7 +130,7 @@ export function buildLocationServiceMap(
       }
       // Registered when the lookup starts, before any configuration is awaited, so an invalidation that
       // arrives mid-boot detaches it.
-      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void> }>()
+      const builds = MutableHashMap.empty<Key, { close?: Effect.Effect<void>; projectID?: ProjectID }>()
       // Every RcMap entry scope until it closes, including ones invalidation detached while a borrower holds them.
       // Tracking RcMap's own scope (not a child) ensures shutdown also cancels held-warning timers and interrupts
       // detached in-flight builds.
@@ -142,7 +143,7 @@ export function buildLocationServiceMap(
       const inner: LayerMap.LayerMap<Key, LocationServices, Instance.Error> = yield* LayerMap.make(
         (key: Key) => {
           for (const listener of listeners) listener(key.ref)
-          const build: { close?: Effect.Effect<void> } = {}
+          const build: { close?: Effect.Effect<void>; projectID?: ProjectID } = {}
           MutableHashMap.set(builds, key, build)
           const tracked = entryScope(key)
           return Layer.fromBuild((memoMap, scope) =>
@@ -166,6 +167,7 @@ export function buildLocationServiceMap(
                       if (Option.getOrUndefined(MutableHashMap.get(builds, key)) !== build)
                         return yield* lifecycle.shutdown
                       build.close = lifecycle.shutdown
+                      build.projectID = Context.get(exit.value, Location.Service).project.id
                     })
                   }
                   // An explicitly invalidated build must not evict its replacement.
@@ -237,17 +239,17 @@ export function buildLocationServiceMap(
         })
       const evictAll = (keys: readonly Key[]) =>
         Effect.forEach(keys, evict, { discard: true, concurrency: "unbounded" }).pipe(Effect.uninterruptible)
-      refreshResolved = (directory) =>
+      refreshResolved = (directory, projectID) =>
         Effect.gen(function* () {
           const keys = yield* cached
           yield* evictAll(
-            keys.filter(
-              (key) =>
-                key.ref.workspaceID === undefined &&
-                FSUtil.contains(directory, key.ref.directory) &&
-                // A Location booting with this new identity already has the fresh snapshot.
-                Option.getOrUndefined(MutableHashMap.get(builds, key))?.close !== undefined,
-            ),
+            keys.filter((key) => {
+              if (key.ref.workspaceID !== undefined || !FSUtil.contains(directory, key.ref.directory)) return false
+              const build = Option.getOrUndefined(MutableHashMap.get(builds, key))
+              // A Location booting with this identity already has the fresh snapshot, and one
+              // already on it has nothing stale to rebuild.
+              return build?.close !== undefined && build.projectID !== projectID
+            }),
           )
         })
       const map: LocationServiceMap.Interface = {
