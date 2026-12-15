@@ -564,6 +564,53 @@ describe("Job", () => {
     }),
   )
 
+  it.live("does not collect a quiet cancelled job while its cleanup is still running", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>()
+      yield* Effect.gen(function* () {
+        const jobs = yield* Job.Service
+        const entered = yield* Deferred.make<void>()
+        const job = yield* jobs.start({
+          id: "job_quiet_collect",
+          type: "shell",
+          background: true,
+          recovery: {
+            kind: "shell",
+            sessionID: SessionSchema.ID.make("ses_quiet_collect"),
+            shellID: "job_quiet_collect",
+            command: "x",
+          },
+          run: Effect.never,
+          cancel: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        })
+        const cancelling = yield* jobs
+          .cancel(job.id, { quiet: true })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(entered)
+        // The caller already reported this cancel. A wait must not claim it as a finished result too.
+        expect(yield* jobs.collect([job.id], Effect.void)).toEqual([])
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(cancelling)
+        expect(yield* jobs.get(job.id)).toBeUndefined()
+        expect(yield* jobs.pendingBackground).toEqual([])
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+    }),
+  )
+
+  it.live("ignores a cancel for a generation the id no longer belongs to", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const first = yield* jobs.start({ id: "job_stale_generation", type: "test", run: Effect.never })
+      const generation = (yield* jobs.currentGeneration(first.id))?.generation
+      if (generation === undefined) return yield* Effect.die(new Error("generation missing"))
+      yield* jobs.cancel(first.id)
+      const second = yield* jobs.start({ id: first.id, type: "test", run: Effect.never })
+      expect(yield* jobs.cancel(first.id, { quiet: true, generation })).toBeUndefined()
+      expect(yield* jobs.get(first.id)).toMatchObject({ status: "running", started_at: second.started_at })
+      yield* jobs.cancel(second.id)
+    }),
+  )
+
   it.live("cancels running session jobs and removes unacknowledged SQLite job rows on cancelSession", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
@@ -706,7 +753,13 @@ describe("Job", () => {
       const oldWait = yield* jobs.wait({ id: job.id }).pipe(Effect.forkChild({ startImmediately: true }))
 
       expect(yield* jobs.prepareSubagentReport(job.id)).toMatchObject({ mode: "background" })
-      expect(yield* jobs.currentGeneration(job.id)).toEqual({ generation, running: false })
+      expect(yield* jobs.currentGeneration(job.id)).toEqual({
+        generation,
+        running: false,
+        backgrounded: true,
+        subagent: true,
+        sessionID: recovery.parentSessionID,
+      })
 
       const replacementLatch = yield* Deferred.make<string>()
       yield* jobs.start({
@@ -846,7 +899,13 @@ describe("Job", () => {
       yield* jobs.progress(job.id, step1)
       // Identical snapshot must not emit a duplicate update.
       yield* jobs.progress(job.id, { ...step1, previews: ["https://cdn.example/p0.mp4"] })
-      yield* jobs.progress(job.id, { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 })
+      yield* jobs.progress(job.id, {
+        progress: 2,
+        total: 4,
+        message: "Refining 2 of 4",
+        phase: "refining",
+        etaSeconds: 15,
+      })
 
       const listed = yield* jobs.backgroundJobs
       expect(listed).toMatchObject([

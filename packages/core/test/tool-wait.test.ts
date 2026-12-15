@@ -651,4 +651,60 @@ describe("WaitTool", () => {
       expect(delivered[0]?.text).toContain("delivered-after-interrupt")
     }),
   )
+  env.it.live("does not report a quiet cancelled job that is still stopping", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>()
+      yield* Effect.gen(function* () {
+        const waitTool = yield* registerWait
+        if (!waitTool) return yield* Effect.die(new Error("wait tool missing"))
+        const jobs = yield* Job.Service
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({
+          title: "wait-quiet-cancel",
+          location: { directory: AbsolutePath.make("/project") },
+        })
+        const entered = yield* Deferred.make<void>()
+        const stalled = yield* jobs.start({
+          id: "job_wait_stopping",
+          type: "codemode",
+          background: true,
+          recovery: {
+            kind: "codemode",
+            sessionID: session.id,
+            jobID: "job_wait_stopping",
+          },
+          run: Effect.never,
+          cancel: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        })
+        const cancelling = yield* jobs
+          .cancel(stalled.id, { quiet: true })
+          .pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(entered)
+
+        const gate = yield* Deferred.make<void>()
+        const fast = yield* jobs.start({
+          id: "job_wait_fast",
+          type: "codemode",
+          background: true,
+          recovery: { kind: "codemode", sessionID: session.id, jobID: "job_wait_fast" },
+          run: Deferred.await(gate).pipe(Effect.as("fast")),
+        })
+        const holding = yield* Deferred.make<void>()
+        const waiting = yield* Effect.forkChild(
+          waitTool
+            .execute({}, ctxFor(session.id))
+            .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(holding, undefined))),
+          { startImmediately: true },
+        )
+        yield* Deferred.await(holding)
+        yield* Deferred.succeed(gate, undefined)
+        const output = String((yield* Fiber.join(waiting)).output)
+        expect(output).toContain(fast.id)
+        expect(output).not.toContain(stalled.id)
+
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(cancelling)
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)))
+    }),
+  )
 })
