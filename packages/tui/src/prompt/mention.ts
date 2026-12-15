@@ -105,7 +105,8 @@ export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, w
 
 /**
  * Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup. A token counts when it is
- * whitespace-delimited, names a known skill exactly, and does not overlap an existing mention. Ranges are in cells.
+ * whitespace-delimited, names a known skill (ignoring trailing punctuation), and does not overlap an existing mention.
+ * Ranges are in cells.
  */
 export function typedSkillMentions(
   prompt: PromptInput.Prompt,
@@ -121,13 +122,16 @@ export function typedSkillMentions(
   ].flatMap((mention) => (mention ? [{ start: mention.start, end: mention.end }] : []))
   const result: Array<{ id: string; mention: PromptMention }> = []
   for (const match of prompt.text.matchAll(/(?<=^|\s)@(\S+)/g)) {
-    const id = match[1]!
+    // Prose punctuation after the name (`@triage,` or `use @triage.`) is not part of the ID unless a skill is named so.
+    const token = match[1]!
+    const id = known.has(token) ? token : token.replace(/[.,;:!?)\]}'"]+$/u, "")
     if (!known.has(id) || attached.has(id)) continue
+    const text = "@" + id
     const start = measureEditText(prompt.text.slice(0, match.index), { widthMethod })
-    const end = start + measureEditText(match[0], { widthMethod })
+    const end = start + measureEditText(text, { widthMethod })
     if (taken.some((range) => overlaps(range, { start, end }))) continue
     attached.add(id)
-    result.push({ id, mention: { start, end, text: match[0] } })
+    result.push({ id, mention: { start, end, text } })
   }
   return result
 }

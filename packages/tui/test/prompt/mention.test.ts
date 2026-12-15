@@ -127,6 +127,11 @@ test("finds skills typed as @skill-id without the popup", () => {
   ])
   expect(typed("check @audit and @triage, then @audit")).toEqual([
     { id: "audit", mention: { start: 6, end: 12, text: "@audit" } },
+    { id: "triage", mention: { start: 17, end: 24, text: "@triage" } },
+  ])
+  expect(typed("use @triage.")).toEqual([{ id: "triage", mention: { start: 4, end: 11, text: "@triage" } }])
+  expect(typedSkillMentions({ text: "@v1.2 @v1.2." } as PromptInput.Prompt, ["v1.2"], "unicode")).toEqual([
+    { id: "v1.2", mention: { start: 0, end: 5, text: "@v1.2" } },
   ])
   expect(typed("@tri @triagex me@triage @unknown")).toEqual([])
   const picked = {
