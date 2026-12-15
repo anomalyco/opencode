@@ -499,65 +499,6 @@ describe("execute as a durable tool", () => {
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 
-  test("a snapshot whose agent() host data has an old shape stays lost even if the script catches it", async () => {
-    const store = CodeModeSnapshots.memory()
-    const waits: Array<CodeModeAgents.AgentData> = []
-    const cancels: Array<CodeModeAgents.AgentData> = []
-    const waiting = Promise.withResolvers<void>()
-    const implementation: CodeModeAgents.Implementation["agent"] = {
-      start: () => Effect.succeed({ childSessionID: "ses_child" }),
-      wait: (data) =>
-        Effect.suspend(() => {
-          waits.push(data)
-          if (waits.length > 1) return Effect.succeed("stale")
-          waiting.resolve()
-          return Effect.never
-        }),
-      cancel: (data) => Effect.sync(() => void cancels.push(data)),
-    }
-    const agents = (): CodeModeAgents.Interface => ({
-      register: () => Effect.void,
-      current: Effect.succeed({
-        agent: implementation,
-        start: () => Effect.die("agent.start is not used"),
-        llm: () => Effect.die("llm is not used"),
-      }),
-    })
-    const code = 'try { return await agent("task") } catch { return "fallback" }'
-    const { phases } = executeTool([], { agents: agents() })
-    const data = startData(await run(phases.start({ code }, context), store))
-    await waiting.promise
-    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
-    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    // An older AgentData called the child session field something else.
-    const bytes = rewriteHostData(saved.bytes, (record) => ({ ...record, e: ["childID", "ses_child"] }), "agent")
-    await run(store.write(data.runID, saved.header, bytes), store)
-    const exit = await runExit(executeTool([], { agents: agents() }).phases.wait(data, context), store)
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(waits).toHaveLength(1)
-    expect(cancels).toEqual([])
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
-  test("a snapshot whose durable tool host data has an old shape stays lost even if the script catches it", async () => {
-    const store = CodeModeSnapshots.memory()
-    const shell = shellWork()
-    const tool = registration("sh", durableTool)
-    const { phases } = executeTool(tool, { durable: shell.durable })
-    const code = 'try { return await tools.sh({ value: 21 }) } catch { return "fallback" }'
-    const data = startData(await run(phases.start({ code }, context), store))
-    await shell.waited()
-    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
-    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
-    // An older durable tool stored its id under another name.
-    const bytes = rewriteHostData(saved.bytes, (record) => ({ ...record, e: ["oldId", 21] }))
-    await run(store.write(data.runID, saved.header, bytes), store)
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
-    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
-    expect(shell.cancelled).toEqual([{ id: 21 }])
-    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
-  })
-
   test("another session's snapshot is left for its own caller", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()

@@ -710,7 +710,6 @@ export const create = (options: {
       // run waits again, so a result is recorded only then.
       const settledCalls = new Map<string, { name: string; input: unknown; index: number; result: Result }>()
       const lock = Semaphore.makeUnsafe(1)
-      const snapshotError = yield* Ref.make<CodeMode.SnapshotError | undefined>(undefined)
       // Each update replaces the last, so send at most one per 100 ms; a trailing one carries the latest rows.
       // A success drops a pending one when the scope closes, since the result carries the final rows.
       const scope = yield* Scope.make()
@@ -754,12 +753,11 @@ export const create = (options: {
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
-          // A host function whose saved data can't resume fails with a SnapshotError; however the script handles it, the
-          // run can't continue in this build.
+          // A durable host function whose saved data does not match this build rejects the resume with a SnapshotError.
           Effect.flatMap((outcome) =>
-            Effect.flatMap(Ref.get(snapshotError), (error) =>
-              error === undefined ? Effect.succeed(outcome) : Effect.fail(error),
-            ),
+            outcome.ok === false && outcome.error.message.startsWith("SnapshotError: ")
+              ? Effect.fail(new CodeMode.SnapshotError(outcome.error.message))
+              : Effect.succeed(outcome),
           ),
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
@@ -859,22 +857,17 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(
-              record,
-              keys,
-              shown,
-              (call, result) =>
-                Effect.gen(function* () {
-                  const settled = settledCalls.get(call.key)
-                  settledCalls.delete(call.key)
-                  // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
-                  if (result.status !== "interrupted") durableCalls.delete(call.key)
-                  if (settled === undefined || result.status !== "success") return
-                  // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                  yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
-                  yield* collect(settled.index, settled.result)
-                }),
-              (error) => Ref.set(snapshotError, error),
+            hooks: progressHooks(record, keys, shown, (call, result) =>
+              Effect.gen(function* () {
+                const settled = settledCalls.get(call.key)
+                settledCalls.delete(call.key)
+                // A suspend interrupts the wait, and the saved run still needs the call's entry and data.
+                if (result.status !== "interrupted") durableCalls.delete(call.key)
+                if (settled === undefined || result.status !== "success") return
+                // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
+                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* collect(settled.index, settled.result)
+              }),
             ),
           }),
           // A failed or interrupted call keeps its last progress, so send pending rows before it settles.
@@ -1160,8 +1153,6 @@ function progressHooks(
   shown: { chars: number },
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
-  // A host function whose saved data can't resume rejects with a SnapshotError, even if the script catches it.
-  snapshotError: (error: CodeMode.SnapshotError) => Effect.Effect<void>,
 ) {
   const start = (call: { readonly key: string }, entry: ExecuteCall) =>
     record((items) => {
@@ -1174,20 +1165,13 @@ function progressHooks(
       items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
     })
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
-    const stale =
-      result.status === "failure" && result.error instanceof CodeMode.SnapshotError
-        ? snapshotError(result.error)
-        : Effect.void
     const index = keys.get(call.key)
-    if (index === undefined) return stale
+    if (index === undefined) return Effect.void
     const status = result.status === "success" ? "completed" : result.status === "interrupted" ? "interrupted" : "error"
-    return Effect.andThen(
-      stale,
-      record((items) => {
-        if (index >= items.length) return
-        items[index] = { ...items[index], status }
-      }),
-    )
+    return record((items) => {
+      if (index >= items.length) return
+      items[index] = { ...items[index], status }
+    })
   }
   return {
     "tool.before": (call) => {
