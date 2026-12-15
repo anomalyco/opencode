@@ -346,6 +346,12 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         if rule.layout == Layout::Event {
             continue;
         }
+        // A permission decline ends the tool before its command runs. Keep the detail row.
+        if rule.name == "shell" && *t.status == opencode_kit::model::ToolStatus::Error
+            && sum.error() == Some("The user declined this tool call")
+        {
+            continue;
+        }
         if script_steps && rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
@@ -488,4 +494,46 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     }
     cars.extend(buckets.iter().map(shell_car));
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opencode_kit::model::{ToolPayload, ToolStatus, tool_error_metadata};
+    use serde_json::json;
+
+    #[test]
+    fn declined_shell_is_not_counted_as_ran_while_real_errored_shell_is() {
+        let declined_payload = ToolPayload::new(
+            "shell",
+            json!({ "command": "echo hi" }),
+            tool_error_metadata("The user declined this tool call"),
+        );
+        let declined = [Step::Tool {
+            id: "call_declined",
+            name: "shell",
+            status: &ToolStatus::Error,
+            files: &[],
+            payload: &declined_payload,
+        }];
+        assert!(activity(&declined).is_none());
+
+        let failed_payload = ToolPayload::new(
+            "shell",
+            json!({ "command": "exit 1" }),
+            tool_error_metadata("Command exited with code 1"),
+        );
+        let failed = [Step::Tool {
+            id: "call_failed",
+            name: "shell",
+            status: &ToolStatus::Error,
+            files: &[],
+            payload: &failed_payload,
+        }];
+        let act = activity(&failed).expect("errored shell should still produce an activity label");
+        assert!(
+            act.cars.iter().any(|c| c.id == "run" && c.clauses.iter().any(|cl| cl.count == Some(1))),
+            "expected errored shell to count as 1 run, got: {act:?}"
+        );
+    }
 }
