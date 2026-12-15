@@ -6,6 +6,7 @@ import {
   promptMentionsToCells,
   realignPromptInputMentions,
   realignPromptMentions,
+  typedSkillMentions,
 } from "../../src/prompt/mention"
 
 const realign = (content: string, mentions: Parameters<typeof realignPromptMentions>[1]) =>
@@ -116,4 +117,22 @@ test.each([
     files: [{ uri: "file:///f", mention: cells }],
     agents: [{ name: "f", mention: cells }],
   })
+})
+
+test("finds skills typed as @skill-id without the popup", () => {
+  const typed = (text: string, prompt: Partial<PromptInput.Prompt> = {}) =>
+    typedSkillMentions({ text, ...prompt } as PromptInput.Prompt, ["triage", "audit"], "unicode")
+  expect(typed("@triage https://example.com")).toEqual([
+    { id: "triage", mention: { start: 0, end: 7, text: "@triage" } },
+  ])
+  expect(typed("check @audit and @triage, then @audit")).toEqual([
+    { id: "audit", mention: { start: 6, end: 12, text: "@audit" } },
+  ])
+  expect(typed("@tri @triagex me@triage @unknown")).toEqual([])
+  const picked = {
+    skills: [{ id: "triage", mention: { start: 0, end: 7, text: "@triage" } }],
+  } as unknown as Partial<PromptInput.Prompt>
+  expect(typed("@triage @triage", picked)).toEqual([])
+  const file = { files: [{ mention: { start: 0, end: 7, text: "@triage" } }] } as unknown as Partial<PromptInput.Prompt>
+  expect(typed("@triage", file)).toEqual([])
 })
