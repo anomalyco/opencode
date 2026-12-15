@@ -2635,7 +2635,6 @@ dependencies = [
  "rune",
  "wasm-bindgen",
  "web-sys",
- "wgpu",
  "windows",
 ]
 
@@ -2787,7 +2786,6 @@ dependencies = [
  "tar-zst",
  "ureq",
  "ureq-web",
- "wgpu",
  "windows",
 ]
 
