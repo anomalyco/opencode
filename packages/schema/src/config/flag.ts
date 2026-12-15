@@ -43,6 +43,8 @@ export const registry = {
     "Offer Portkey in /connect and load the models a Portkey API key can use from its Model Catalog, with limits, capabilities and prices from models.dev.",
   bifrost:
     "Offer Bifrost in /connect and load the models a Bifrost virtual key can use from the gateway, with its limits and prices and capabilities from models.dev.",
+  gateway_discovery:
+    "Discover a configured provider's models from its gateway's model list when the provider sets `discovery`, authenticated as chat is, with limits and capabilities the gateway or models.dev report.",
   identity_status:
     "Report a provider that signs in through an OpenID Connect identity as needing a sign-in while nobody is signed in to that identity, before the first sign-in and after signing out, so /connect and the desktop app ask for one.",
   browser_stream_tunnel:

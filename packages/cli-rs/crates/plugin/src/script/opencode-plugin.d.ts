@@ -1493,6 +1493,7 @@ declare module "opencode:plugin" {
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
+      gateway_discovery?: boolean
       identity_status?: boolean
       browser_stream_tunnel?: boolean
       rich_media?: boolean
@@ -1607,6 +1608,9 @@ declare module "opencode:plugin" {
     options?: Record<string, unknown>
   }
 
+  /** How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`. */
+  export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
   export type ConfigProviderEncoded = {
     canonical?: ProviderID
     name?: string
@@ -1617,6 +1621,10 @@ declare module "opencode:plugin" {
     headers?: Record<string, string>
     body?: Record<string, unknown>
     identity?: string
+    discovery?: {
+      format: ConfigProviderDiscoveryFormat
+      path?: string
+    }
     models?: Record<string, ConfigModelEncoded>
   }
 

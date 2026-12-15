@@ -21691,6 +21691,9 @@
               "bifrost": {
                 "type": "boolean"
               },
+              "gateway_discovery": {
+                "type": "boolean"
+              },
               "identity_status": {
                 "type": "boolean"
               },
@@ -22262,6 +22265,11 @@
         "required": ["package"],
         "additionalProperties": false
       },
+      "Config.Provider.DiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
+      },
       "Config.Provider.Settings": {
         "type": "object",
         "properties": {
@@ -22363,6 +22371,21 @@
           },
           "identity": {
             "type": "string"
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/Config.Provider.DiscoveryFormat"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/[^/]",
+                "description": "Path of the model list on the host of `settings.baseURL`, such as `/v1/models`. Defaults to the base URL's path plus `/models`, or `/v1/model/info` for `litellm`."
+              }
+            },
+            "required": ["format"],
+            "additionalProperties": false
           },
           "models": {
             "type": "object",
