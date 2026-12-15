@@ -597,6 +597,8 @@
         "@types/bun": "catalog:",
         "@typescript/native": "catalog:",
         "fast-check": "catalog:",
+        "playwright-core": "1.59.1",
+        "sharp": "0.34.5",
       },
     },
     "packages/simulation": {

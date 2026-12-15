@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Surface viewer</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: ui-sans-serif, system-ui, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #0e1014;
+        color: #e7eaf0;
+      }
+      main {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 20px;
+        display: grid;
+        gap: 12px;
+      }
+      header,
+      .row,
+      .modes,
+      .modes label,
+      .stats {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        justify-content: space-between;
+      }
+      h1 {
+        margin: 0;
+        font-size: 18px;
+        font-weight: 600;
+      }
+      .panel {
+        background: #171a21;
+        border: 1px solid #262b36;
+        border-radius: 12px;
+        padding: 12px;
+      }
+      input[type="password"] {
+        flex: 1 1 200px;
+        min-width: 0;
+        padding: 9px 10px;
+        border: 1px solid #303747;
+        border-radius: 8px;
+        background: #0e1014;
+        color: inherit;
+      }
+      .modes {
+        gap: 12px;
+      }
+      .modes label {
+        gap: 6px;
+        cursor: pointer;
+      }
+      button {
+        padding: 9px 13px;
+        border: 1px solid #303747;
+        border-radius: 8px;
+        background: #222836;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        background: #2b3345;
+      }
+      button:disabled,
+      input:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      #status,
+      .stats {
+        font-size: 13px;
+        color: #9aa4b5;
+      }
+      .stats {
+        gap: 18px;
+      }
+      .stats b {
+        color: #e7eaf0;
+        font-weight: 600;
+      }
+      .stage {
+        position: relative;
+        display: grid;
+        place-items: center;
+        min-height: 180px;
+        background: #08090c;
+        border: 1px solid #262b36;
+        border-radius: 12px;
+        overflow: hidden;
+      }
+      #surface-canvas {
+        display: none;
+        max-width: 100%;
+        height: auto;
+        outline: none;
+        touch-action: none;
+        user-select: none;
+      }
+      #surface-img:focus-visible,
+      #surface-canvas:focus-visible {
+        box-shadow: 0 0 0 2px #5b8cff;
+      }
+      .stage.has-frame canvas {
+        display: block !important;
+      }
+      .empty {
+        position: absolute;
+        color: #5f6878;
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .stage.has-frame .empty {
+        display: none;
+      }
+      .err {
+        color: #ff8a8a;
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Surface viewer</h1>
+        <span id="status">Disconnected</span>
+      </header>
+      <div class="panel row">
+        <input id="secret" type="password" placeholder="Secret from terminal" autocomplete="off" spellcheck="false" />
+        <button id="list">List offers</button>
+        <select hidden id="offers" aria-label="Offered surfaces"></select>
+        <button hidden id="watch">Watch</button>
+      </div>
+      <div class="panel row">
+        <button disabled id="take">Take Control</button><button disabled id="release">Hand Back</button>
+        <button disabled id="resize">Resize</button>
+        <span id="stats" class="stats"></span>
+      </div>
+      <div class="stage"><canvas id="surface-canvas" tabindex="0" aria-label="Live surface"></canvas></div>
+      <small>Local prototype · Use sample text only. Reload to change surfaces.</small>
+    </main>
+    <script type="module">
+      const $ = (id) => document.getElementById(id)
+      const canvas = $("surface-canvas"),
+        ctx = canvas.getContext("2d"),
+        offers = $("offers")
+      const status = (text) => ($("status").textContent = text)
+      let auth,
+        socket,
+        caps,
+        lease,
+        renew,
+        generation,
+        seq = 0,
+        frames = 0,
+        latency,
+        lastMove = 0,
+        resizing = false
+      const pending = new Map()
+      const post = async (route, headers = {}) => {
+        const res = await fetch("/api/experimental/surface/" + route, {
+          method: "POST",
+          headers: { authorization: auth, ...headers },
+          redirect: "error",
+        })
+        if (!res.ok) throw Error("Access denied or surface busy")
+        return res.json()
+      }
+      $("list").onclick = async () => {
+        auth = "Basic " + btoa("opencode:" + $("secret").value)
+        $("secret").value = ""
+        try {
+          const rows = await post("list")
+          offers.replaceChildren(...rows.map((row) => new Option(row.label, row.id)))
+          $("list").hidden = $("secret").hidden = true
+          offers.hidden = $("watch").hidden = false
+          status("Choose a surface")
+        } catch (e) {
+          status(e.message)
+        }
+      }
+      const send = (msg) => socket.send(JSON.stringify(msg))
+      function control(value) {
+        lease = value
+        clearInterval(renew)
+        if (lease) renew = setInterval(() => send({ type: "renew", lease }), 3000)
+        $("release").disabled = !lease
+        $("resize").disabled = !lease || !caps.resize
+        $("take").disabled = !!lease || !generation || !Object.values(caps).includes(true)
+        status(lease ? "You have control" : "Watching")
+      }
+      $("watch").onclick = async () => {
+        $("watch").disabled = offers.disabled = true
+        try {
+          const { ticket } = await post("ticket", {
+            "x-surface-id": offers.value,
+            "x-surface-input": "pointer,keyboard,wheel,resize",
+          })
+          auth = null
+          socket = new WebSocket("ws://" + location.host + "/api/experimental/surface/connect", ["surface.v1", ticket])
+          socket.binaryType = "arraybuffer"
+          socket.onclose = () => {
+            clearInterval(renew)
+            canvas.width = 0
+            lease = null
+            $("take").disabled = $("release").disabled = $("resize").disabled = true
+            status("Disconnected · reload to reconnect")
+          }
+          socket.onmessage = async ({ data }) => {
+            if (typeof data === "string") {
+              const msg = JSON.parse(data)
+              if (msg.type === "ready") caps = msg.capabilities
+              if (msg.type === "granted") {
+                control(msg.lease)
+                canvas.focus()
+              }
+              if (msg.type === "watch") control(null)
+              if (msg.type === "applied") {
+                latency = Math.round(performance.now() - pending.get(msg.seq))
+                pending.delete(msg.seq)
+              }
+              return
+            }
+            const head = new DataView(data)
+            const img = await createImageBitmap(new Blob([data.slice(8)])).catch(() => null)
+            if (!img || socket.readyState !== 1) {
+              socket.close()
+              return
+            }
+            canvas.width = img.width
+            canvas.height = img.height
+            ctx.drawImage(img, 0, 0)
+            img.close()
+            canvas.parentNode.classList.add("has-frame")
+            const first = !generation
+            if (generation !== head.getUint32(4)) resizing = false
+            generation = head.getUint32(4)
+            send({ type: "presented", frame: head.getUint32(0) })
+            if (first) control(null)
+            frames++
+          }
+        } catch (e) {
+          status(e.message)
+          $("watch").disabled = offers.disabled = false
+        }
+      }
+      $("take").onclick = () => {
+        $("take").disabled = true
+        send({ type: "take" })
+      }
+      $("release").onclick = () => {
+        send({ type: "release", lease })
+        lease = null
+        clearInterval(renew)
+      }
+      function input(event) {
+        if (!lease || resizing || !caps[event.kind]) return
+        pending.set(++seq, performance.now())
+        send({ type: "input", event, lease, generation, seq })
+        if (event.kind === "resize") resizing = true
+      }
+      $("resize").onclick = () =>
+        input({ kind: "resize", width: canvas.width === 800 ? 1280 : 800, height: canvas.width === 800 ? 800 : 600 })
+      const point = (e) => ({
+        x: Math.min(1, Math.max(0, e.offsetX / canvas.clientWidth)),
+        y: Math.min(1, Math.max(0, e.offsetY / canvas.clientHeight)),
+      })
+      canvas.onpointerdown = (e) => {
+        canvas.focus()
+        canvas.setPointerCapture(e.pointerId)
+        input({ kind: "pointer", action: "down", ...point(e) })
+      }
+      canvas.onpointerup = (e) => input({ kind: "pointer", action: "up", ...point(e) })
+      canvas.onpointercancel = () => socket.close()
+      canvas.onpointermove = (e) => {
+        if (performance.now() - lastMove > 40) {
+          lastMove = performance.now()
+          input({ kind: "pointer", action: "move", ...point(e) })
+        }
+      }
+      canvas.onwheel = (e) => {
+        if (!lease) return
+        e.preventDefault()
+        const limit = (n) => Math.max(-2048, Math.min(2048, n))
+        input({ kind: "wheel", ...point(e), dx: limit(e.deltaX), dy: limit(e.deltaY) })
+      }
+      canvas.onkeydown = (e) => {
+        if (!lease || e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab") return
+        e.preventDefault()
+        input({ kind: "keyboard", key: e.key })
+      }
+      setInterval(() => {
+        if (caps)
+          $("stats").textContent =
+            caps.control_isolation + " · " + frames + " fps · input ack " + (latency ?? "–") + " ms"
+        frames = 0
+      }, 1000)
+      document.onvisibilitychange = () => {
+        if (document.hidden) socket?.close()
+      }
+      window.onpagehide = () => socket?.close()
+    </script>
+  </body>
+</html>

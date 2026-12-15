@@ -38,12 +38,14 @@
     "effect": "catalog:"
   },
   "devDependencies": {
-    "@opencode/pty": "0.6.1",
     "@opencode/client": "workspace:*",
     "@opencode/plugin": "workspace:*",
+    "@opencode/pty": "0.6.1",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
-    "fast-check": "catalog:"
+    "fast-check": "catalog:",
+    "playwright-core": "1.59.1",
+    "sharp": "0.34.5"
   }
 }
