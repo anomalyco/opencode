@@ -153,24 +153,35 @@ pub struct NavigationSettings {
     pub auto_archive: AutoArchive,
 }
 
+/// Rune departs from official's defaults (`model.ts` Tabs, `show: "week"`, Archive) on purpose:
+/// New navigation starts as the mobile apps' drawer (`opencode-mobile/ios/README.md` Sessions),
+/// one list of every session newest first under the sessions you pinned, so pins and their order
+/// read the same on desktop and phone.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             seeded: false,
-            mode: NavMode::Tabs,
+            mode: NavMode::Sessions,
             tab_position: TabPosition::Side,
             group_by: GroupBy::None,
             row_details: RowDetails::Compact,
             row_layout: None,
-            show: ShowWindow::Week,
+            show: ShowWindow::All,
             show_days: SHOW_DAYS_DEFAULT,
-            row_actions: vec![RowAction::Archive],
+            row_actions: vec![RowAction::Pin],
             subagents: false,
             archived: false,
             running_at_bottom: false,
             auto_archive: AutoArchive::Never,
         }
+    }
+}
+
+impl NavigationSettings {
+    /// The mobile drawer's list (see `Default`), keeping the row layout someone already edited.
+    fn mobile(&self) -> Self {
+        Self { enabled: self.enabled, seeded: self.seeded, row_layout: self.row_layout.clone(), ..Self::default() }
     }
 }
 
@@ -235,60 +246,25 @@ impl NavigationSettings {
 }
 
 /// First-enable seeding from legacy sidebar settings (`seedNavigation`, `seed.ts:1-42`).
+///
+/// Differs from official on purpose: everyone starts on the mobile drawer's list
+/// (`NavigationSettings::mobile`), Desktop's default top tabs included, instead of official's
+/// per-sidebar mix. Only someone who picked Consolidated's tabs, an experiment of its own, keeps
+/// them; Settings › Layout › Tabs brings tabs back in one click.
 pub fn seed(
     tab_layout: TabLayout,
     sidebar_organize: Organize,
     prototype_navigation: Navigation,
-    prototype_grouping: TabGrouping,
+    _prototype_grouping: TabGrouping,
     current: &NavigationSettings,
 ) -> NavigationSettings {
     let mut next = current.clone();
     next.enabled = true;
     next.seeded = true;
-    if sidebar_organize.effective() == Organize::Consolidated {
-        if prototype_navigation == Navigation::Tabs {
-            next.mode = NavMode::Tabs;
-            next.tab_position = if tab_layout == TabLayout::Horizontal { TabPosition::Top } else { TabPosition::Side };
-        } else {
-            next.mode = NavMode::Sessions;
-            next.group_by = match prototype_grouping {
-                TabGrouping::None => GroupBy::None,
-                TabGrouping::Project => GroupBy::Project,
-                TabGrouping::Server => GroupBy::Server,
-            };
-            next.show = ShowWindow::Week;
-        }
+    if sidebar_organize.effective() == Organize::Consolidated && prototype_navigation == Navigation::Tabs {
+        next.mode = NavMode::Tabs;
+        next.tab_position = if tab_layout == TabLayout::Horizontal { TabPosition::Top } else { TabPosition::Side };
         return next;
     }
-    match tab_layout {
-        TabLayout::Horizontal => {
-            next.mode = NavMode::Tabs;
-            next.tab_position = TabPosition::Top;
-        }
-        TabLayout::Inbox => {
-            next.mode = NavMode::Sessions;
-            next.group_by = GroupBy::Status;
-            next.row_details = RowDetails::Detailed;
-            next.archived = true;
-            next.running_at_bottom = true;
-            next.row_actions = vec![RowAction::Archive];
-        }
-        TabLayout::Vertical => match sidebar_organize.effective() {
-            Organize::Recent => {
-                next.mode = NavMode::Sessions;
-                next.group_by = GroupBy::None;
-                next.show = ShowWindow::Week;
-                next.row_actions = Vec::new();
-            }
-            Organize::Customize => {
-                next.mode = NavMode::Sessions;
-                next.group_by = GroupBy::Project;
-            }
-            Organize::List | Organize::Projects | Organize::Consolidated => {
-                next.mode = NavMode::Tabs;
-                next.tab_position = TabPosition::Side;
-            }
-        },
-    }
-    next
+    next.mobile()
 }
