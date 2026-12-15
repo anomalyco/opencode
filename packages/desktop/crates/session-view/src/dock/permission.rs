@@ -12,7 +12,7 @@
 //! goes and the next queued request (or the composer with its draft) takes its place
 //! (`permission-machine.ts`).
 
-use opencode_kit::model::Pending;
+use opencode_kit::model::{FileChangeStatus, Pending, PermissionFile};
 use rune::{El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
@@ -33,6 +33,11 @@ const INDENT: f32 = ICON_W + 8.0;
 const PATTERNS_MAX_H: f32 = 240.0;
 /// The tool's arguments scroll past this (`permission-input`'s `max-height`).
 const INPUT_MAX_H: f32 = 160.0;
+/// Diff previews in edit permission requests scroll past this height.
+const FILES_MAX_H: f32 = 240.0;
+/// Card-wide preview budgets so multi-file ACP edit approvals stay bounded per frame.
+const MAX_PREVIEW_FILES: usize = 8;
+const MAX_CARD_PREVIEW_LINES: usize = 240;
 
 /// Single-slot FIFO permission queue state.
 ///
@@ -437,11 +442,109 @@ struct PermissionCardSpec<'a> {
 }
 
 #[inline(never)]
+fn permission_file_card(p: &Pal, idx: usize, f: &PermissionFile, line_budget: usize) -> (El, usize) {
+    let added = f.status == Some(FileChangeStatus::Added);
+    let deleted = f.status == Some(FileChangeStatus::Deleted);
+    let plain_add = added && f.deletions == 0;
+    let mut header = row()
+        .key("file-header")
+        .w_full()
+        .min_h(28.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .corners([6.0, 6.0, 0.0, 0.0])
+        .fill(p.layer1)
+        .border_sides([0.0, 0.0, 1.0, 0.0], p.border)
+        .child(
+            text(f.file.clone())
+                .key("file-path")
+                .font(CODE)
+                .color(p.text)
+                .truncate_fade()
+                .shrink()
+                .min_w(0.0),
+        )
+        .child(spacer().min_w(0.0));
+    if added {
+        header = header.child(
+            text(opencode_i18n::t!("ui.patch.action.created"))
+                .key("file-status")
+                .font(COUNTER)
+                .color(p.diff.add_icon),
+        );
+    } else if deleted {
+        header = header.child(
+            text(opencode_i18n::t!("ui.patch.action.deleted"))
+                .key("file-status")
+                .font(COUNTER)
+                .color(p.diff.del_icon),
+        );
+    } else if f.additions > 0 || f.deletions > 0 {
+        let mut counts = row().key("file-counts").gap(6.0).center_y();
+        if f.additions > 0 {
+            counts = counts.child(text(format!("+{}", f.additions)).font(COUNTER).color(p.diff.add_icon));
+        }
+        if f.deletions > 0 {
+            counts = counts.child(text(format!("-{}", f.deletions)).font(COUNTER).color(p.diff.del_icon));
+        }
+        header = header.child(counts);
+    }
+    let (body, rendered) = crate::tools::diff::preview_patch(
+        p,
+        &f.file,
+        added,
+        deleted,
+        f.preview_patch(),
+        f.preview_omitted,
+        line_budget,
+        plain_add,
+        6.0,
+    );
+    let card = col()
+        .key(format!("perm-file-{idx}"))
+        .w_full()
+        .radius(6.0)
+        .border(1.0, p.border)
+        .child(header)
+        .child(body);
+    (card, rendered)
+}
+
+#[inline(never)]
+fn permission_files_list(p: &Pal, files: &[PermissionFile]) -> (El, El) {
+    let mut remaining_lines = MAX_CARD_PREVIEW_LINES;
+    let mut shown_files = 0usize;
+    let mut cards = Vec::with_capacity(files.len().min(MAX_PREVIEW_FILES));
+    for (i, f) in files.iter().enumerate() {
+        if shown_files >= MAX_PREVIEW_FILES || remaining_lines == 0 {
+            break;
+        }
+        let (card, used) = permission_file_card(p, i, f, remaining_lines);
+        cards.push(card);
+        shown_files += 1;
+        remaining_lines = remaining_lines.saturating_sub(used.max(1));
+    }
+    let mut list = col().key("permission-files-list").w_full().gap(8.0).pb(4.0).children(cards);
+    if shown_files < files.len() {
+        let more = files.len() - shown_files;
+        list = list.child(
+            text(format!("… +{more}"))
+                .key("permission-files-more")
+                .font(HINT)
+                .color(p.muted),
+        );
+    }
+    (col().w_full().max_h(FILES_MAX_H).mt(8.0).mb(4.0), list)
+}
+
+#[inline(never)]
 fn permission_card_frame(
     p: &Pal,
     spec: PermissionCardSpec<'_>,
     input_el: Option<El>,
     patterns_el: Option<El>,
+    files_el: Option<El>,
     actions: (El, Option<El>, El),
 ) -> El {
     let queue_counter = (spec.total > 1)
@@ -539,7 +642,8 @@ fn permission_card_frame(
                 .child(what)
                 .children(message_el)
                 .children(input_el)
-                .children(patterns_el),
+                .children(patterns_el)
+                .children(files_el),
         );
     let footer = row()
         .key("permission-footer")
@@ -582,6 +686,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             resources,
             message,
             input,
+            files,
             can_save,
             ..
         },
@@ -598,6 +703,12 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
     let patterns_el = (!resources.is_empty()).then(|| {
         let (vp, list) = permission_patterns_list(p, &resources);
         crate::scroller::scroller("permission-patterns")
+            .always_visible()
+            .build::<S>(p, vp, list)
+    });
+    let files_el = (!files.is_empty()).then(|| {
+        let (vp, list) = permission_files_list(p, &files);
+        crate::scroller::scroller("permission-files")
             .always_visible()
             .build::<S>(p, vp, list)
     });
@@ -647,6 +758,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         },
         input_el,
         patterns_el,
+        files_el,
         actions,
     );
     Some(vec![card])

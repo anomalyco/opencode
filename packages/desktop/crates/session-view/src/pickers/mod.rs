@@ -262,9 +262,53 @@ impl Pickers {
         }
     }
 
-    /// Resolves `pick` with its model's inherited effort when none was explicitly chosen.
+    fn resolve_acp_alias(&self, provider: &str, id: &str) -> Option<(&str, &str)> {
+        if provider != "antigravity" || self.catalog.providers.has_package(provider) {
+            return None;
+        }
+        let (canonical_id, variant) = self.catalog.models.resolve_acp_alias(provider, id)?;
+        let model = self.catalog.models.find_ref(provider, canonical_id)?;
+        (!model.has_package()).then_some((canonical_id, variant))
+    }
+
+    /// Resolves legacy ACP model IDs (matched via `variants[].settings.acpModelID`) to their
+    /// canonical catalog model ID and implied effort variant, tagging aliased picks with
+    /// `Effort::Chosen` so saved canonical variants never overwrite the alias's implied effort.
+    pub fn resolve_model_choice(&self, m: &ModelRef) -> Choice {
+        if m.id.is_empty() || m.provider.is_empty() {
+            return Choice { model: m.clone(), effort: Effort::Inherited };
+        }
+        let cat = &*self.catalog;
+        if cat.models.find_ref(&m.provider, &m.id).is_some() {
+            return Choice { model: m.clone(), effort: Effort::Inherited };
+        }
+        if let Some((canonical_id, variant)) = self.resolve_acp_alias(&m.provider, &m.id) {
+            return Choice {
+                model: ModelRef {
+                    id: canonical_id.to_owned(),
+                    provider: m.provider.clone(),
+                    variant: variant.to_owned(),
+                },
+                effort: Effort::Chosen,
+            };
+        }
+        Choice { model: m.clone(), effort: Effort::Inherited }
+    }
+
+    /// Resolves legacy ACP model IDs (matched via `variants[].settings.acpModelID`) to their
+    /// canonical catalog model ID and implied effort variant when no exact catalog model matches.
+    pub fn resolve_model_ref(&self, m: &ModelRef) -> ModelRef {
+        self.resolve_model_choice(m).model
+    }
+
+    /// Resolves `pick` with any legacy ACP model alias and its inherited effort when none was
+    /// explicitly chosen.
     pub fn resolve_selection(&self, mut pick: Selection) -> Selection {
-        if pick.effort == Effort::Inherited {
+        let resolved = self.resolve_model_choice(&pick.model);
+        pick.model = resolved.model;
+        if resolved.effort == Effort::Chosen {
+            pick.effort = Effort::Chosen;
+        } else if pick.effort == Effort::Inherited {
             pick.model.variant = self.inherited_effort(&pick.agent, &pick.model.key());
         }
         pick
@@ -322,23 +366,13 @@ impl Pickers {
     /// its id; the groups stay keyed by the id. A list that names nothing leaves
     /// the headers as they are, and a fixture may give one too.
     pub fn load_providers(&mut self, providers: &Value) {
-        let (names, order, integrations) = parse_stream::parse_providers_value(providers);
-        self.install_uncached_providers(names, order, integrations);
+        self.install_uncached_providers(parse_stream::parse_providers_value(providers));
     }
 
-    pub(super) fn install_uncached_providers(
-        &mut self,
-        names: HashMap<String, String>,
-        order: Box<[String]>,
-        integrations: HashMap<String, String>,
-    ) {
-        let empty = names.is_empty();
+    fn install_uncached_providers(&mut self, parsed: shared::ParsedProviders) {
+        let empty = parsed.providers.is_empty();
         let cat = &mut *self.catalog;
-        cat.set_providers_arc(Arc::new(shared::ParsedProviders {
-            providers: names,
-            provider_order: order,
-            provider_integrations: integrations,
-        }));
+        cat.set_providers_arc(Arc::new(parsed));
         cat.cache.active_providers = 0;
         if empty || cat.models.is_empty() {
             return;
@@ -401,21 +435,65 @@ impl Pickers {
             || cat.models.iter().any(|m| connected(m.provider()) && (m.provider() != "opencode" || !m.free()))
     }
 
-    /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
-    /// the configured model, else the most recent pick, else the first model of the first
-    /// connected provider, each only while a connected provider lists it.
-    pub fn fallback_model(&self) -> Option<ModelRef> {
+    /// Alias-aware wrapper around [`Selections::submitted`] that compares normalized legacy ACP
+    /// model IDs while preserving the original `Arc<Selection>` identity.
+    pub fn submitted(&self, scope: &str, agent: Option<&str>, model: Option<&ModelRef>) -> Option<Arc<Selection>> {
+        self.selections.submitted_resolved(scope, agent, model, |m| self.resolve_model_choice(m))
+    }
+
+    /// Whether `m` is served by a built-in ACP backend (explicit `package: ""`) rather than a
+    /// native/custom API provider or an older boot cache where `package` was omitted.
+    pub fn is_acp_model(&self, m: &Model) -> bool {
+        if m.provider() != "antigravity" {
+            return false;
+        }
+        if m.has_package() || self.catalog.providers.has_package(m.provider()) {
+            return false;
+        }
+        m.has_empty_package() || self.catalog.providers.has_empty_package(m.provider())
+    }
+
+    /// Like [`Self::fallback_model`], preserving `Effort::Chosen` when the match came from a
+    /// legacy ACP alias so saved canonical variants do not overwrite the alias's implied effort.
+    pub fn fallback_choice(&self) -> Option<Choice> {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
-        let find = |provider: &str, id: &str| cat.models.iter().find(|m| m.provider() == provider && m.id() == id && connected(provider));
-        let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
-        let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
-        configured
-            .or_else(|| self.prefs.recent.iter().find_map(|k| k.split_once(':').and_then(|(p, id)| find(p, id))).map(pick))
-            .or_else(|| match cat.provider_order.is_empty() {
-                true => cat.models.first().map(pick),
-                false => cat.provider_order.iter().find_map(|p| cat.models.iter().find(|m| m.provider() == p.as_str())).map(pick),
+        let pick = |m: &Model| Choice {
+            model: ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() },
+            effort: Effort::Inherited,
+        };
+        let resolve = |provider: &str, id: &str, variant: &str| -> Option<Choice> {
+            if !connected(provider) {
+                return None;
+            }
+            if let Some(m) = cat.models.find_ref(provider, id) {
+                return Some(Choice {
+                    model: ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: variant.to_owned() },
+                    effort: Effort::Inherited,
+                });
+            }
+            let (canonical_id, implied_variant) = self.resolve_acp_alias(provider, id)?;
+            Some(Choice {
+                model: ModelRef { id: canonical_id.to_owned(), provider: provider.to_owned(), variant: implied_variant.to_owned() },
+                effort: Effort::Chosen,
             })
+        };
+        let configured = cat.configured.as_ref().and_then(|c| resolve(&c.provider, &c.id, &c.variant));
+        configured
+            .or_else(|| self.prefs.recent.iter().find_map(|k| k.split_once(':').and_then(|(p, id)| resolve(p, id, ""))))
+            .or_else(|| match cat.provider_order.is_empty() {
+                true => cat.models.iter().find(|m| !self.is_acp_model(m)).map(pick),
+                false => cat.provider_order.iter().find_map(|p| {
+                    cat.models.iter().find(|m| m.provider() == p.as_str() && !self.is_acp_model(m))
+                }).map(pick),
+            })
+    }
+
+    /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
+    /// the configured model, else the most recent pick, else the first non-ACP model of the first
+    /// connected provider, each only while a connected provider lists it.
+    pub fn fallback_model(&self) -> Option<ModelRef> {
+        self.fallback_choice().map(|c| c.model)
     }
 
     /// Lights the row `key` (Desktop's `list.setActive`).
@@ -461,12 +539,13 @@ impl Pickers {
 
     /// A live server must also support the provider's audio protocol.
     pub fn attachment_input_for_server(&self, m: &ModelRef, version: Option<&str>) -> AttachmentInput {
+        let resolved = self.resolve_model_ref(m);
         let models = &self.catalog.models;
         let mut image = false;
         let mut pdf = false;
         let mut audio = false;
         for x in models {
-            if x.id() == m.id && x.provider() == m.provider {
+            if x.id() == resolved.id && x.provider() == resolved.provider {
                 image |= x.inputs.supports_image();
                 pdf |= x.inputs.supports_pdf();
                 audio |= x.supports_audio_on(version);
@@ -532,14 +611,17 @@ impl Pickers {
         self.catalog.models_loaded
     }
 
-    /// Whether `m` is currently listed in the loaded catalog for a connected provider.
+    /// Whether `m` is currently listed in the loaded catalog (exact ID or legacy ACP variant
+    /// alias) for a connected provider.
     pub fn is_model_available(&self, m: &ModelRef) -> bool {
         if m.id.is_empty() || m.provider.is_empty() {
             return false;
         }
         let cat = &*self.catalog;
         let connected = cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == m.provider.as_str());
-        connected && cat.models.find_ref(&m.provider, &m.id).is_some()
+        connected
+            && (cat.models.find_ref(&m.provider, &m.id).is_some()
+                || self.resolve_acp_alias(&m.provider, &m.id).is_some())
     }
 
     /// Display label for `m` (`packages/app/src/composer/composer.tsx:72-78`): `"Select model"`
@@ -549,9 +631,10 @@ impl Pickers {
         if m.id.is_empty() {
             return opencode_i18n::t!("dialog.model.select.title").to_owned();
         }
-        let std_key = self.standard_key(&m.key());
+        let resolved = self.resolve_model_ref(m);
+        let std_key = self.standard_key(&resolved.key());
         let connected = self.catalog.provider_order.is_empty()
-            || self.catalog.provider_order.iter().any(|p| p == m.provider.as_str());
+            || self.catalog.provider_order.iter().any(|p| p == resolved.provider.as_str());
         if connected && let Some(x) = self.catalog.models.find_key(&std_key) {
             return x.name.to_string();
         }

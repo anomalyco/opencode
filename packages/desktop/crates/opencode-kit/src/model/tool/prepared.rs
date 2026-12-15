@@ -305,7 +305,9 @@ impl ToolPayload {
         let name_ok = progress.scanned_name.as_deref() == Some(name)
             || (progress.scanned_name.is_none()
                 && !wire_scan::splices_file_diff_meta(name)
-                && !wire_scan::splices_tool_calls_meta(name));
+                && !wire_scan::splices_tool_calls_meta(name)
+                && !(progress.prepared.0.summary.has_acp_input()
+                    && wire_scan::scans_acp_input_meta(name)));
         if name_ok && error_ok && content_ok {
             let input = self.0.input.clone();
             let ran = self.0.summary.ran();
@@ -428,7 +430,9 @@ impl ToolPayload {
             let name_ok = finish.scanned_name.as_deref() == Some(name)
                 || (finish.scanned_name.is_none()
                     && !wire_scan::splices_file_diff_meta(name)
-                    && !wire_scan::splices_tool_calls_meta(name));
+                    && !wire_scan::splices_tool_calls_meta(name)
+                    && !(finish.prepared.0.summary.has_acp_input()
+                        && wire_scan::scans_acp_input_meta(name)));
             name_ok && error_ok && content_ok
         } else {
             self.0.metadata.as_plain_str() == Some("null")

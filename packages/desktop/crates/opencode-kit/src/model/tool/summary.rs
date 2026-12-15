@@ -181,14 +181,30 @@ pub(crate) struct MetaFields {
     pub(crate) diagnostics: Box<[ToolDiagnosticSummary]>,
     pub(crate) repeat_count: Option<u64>,
     pub(crate) source_call_id: Option<Box<str>>,
-    pub(crate) loaded_len: Option<usize>,
+    pub(crate) loaded_len: Option<u32>,
     pub(crate) loaded: Box<[Box<str>]>,
-    pub(crate) files_len: Option<usize>,
+    pub(crate) files_len: Option<u32>,
     pub(crate) files: Box<[ToolFileSummary]>,
     pub(crate) execute: Option<Box<ExecuteSummary>>,
     pub(crate) clean_output_lines: u32,
+    pub(crate) acp: Option<Box<AcpMeta>>,
     pub(crate) sources_hash: u64,
 }
+
+/// Boxed cold payload for `metadata.title` and ACP passthrough metadata (`acpBackend`,
+/// `acpInput` flags, and bounded `model=...` / `workspace=...` inline trigger args) so
+/// `MetaFields` stays within its 304 B lock and `ToolSummary` stays within 112 B.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AcpMeta {
+    pub(crate) title: Option<Box<str>>,
+    pub(crate) model: Option<Box<str>>,
+    pub(crate) workspace: Option<Box<str>>,
+    pub(crate) flags: u8,
+}
+
+pub(crate) const ACP_HAS_INPUT: u8 = 1 << 0;
+pub(crate) const ACP_HAS_DETAIL: u8 = 1 << 1;
+pub(crate) const ACP_IS_BACKEND: u8 = 1 << 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum MetaDetail {
@@ -211,6 +227,8 @@ enum MetaDetail {
     Subagent { session_id: Box<str>, status: KnownStatus },
     /// `skill` (`metadata.name`).
     Skill(Box<str>),
+    /// ACP passthrough parent tool (`metadata.title` and/or `metadata.acpInput` flags/args).
+    Title(Box<AcpMeta>),
     /// Simple failed call (`error` only).
     Error(Box<str>),
     /// `execute` (`metadata.toolCalls` and/or `metadata.jobID`, plus `clean_output_lines` in padding).
@@ -358,6 +376,11 @@ impl ToolSummary {
         pub fn job_id_is_non_null(&self) -> bool { MetaDetail::Execute { job_state, .. } => *job_state == JobIdState::NonNull, MetaDetail::ExecuteFiles(ef) => ef.job_state == JobIdState::NonNull, MetaDetail::Overflow(o) => matches!(o.job_id, JobIdField::NonNull(_)); _ => false }
         pub fn meta_status(&self) -> Option<&str> { MetaDetail::Shell { status, .. } | MetaDetail::Synthetic { status, .. } | MetaDetail::Subagent { status, .. } => status.as_str(), MetaDetail::Overflow(o) => o.meta_status.as_deref(); _ => None }
         pub fn meta_name(&self) -> Option<&str> { MetaDetail::Skill(n) => Some(n), MetaDetail::Overflow(o) => o.meta_name.as_deref(); _ => None }
+        pub fn meta_title(&self) -> Option<&str> { MetaDetail::Title(a) => a.title.as_deref(), MetaDetail::Overflow(o) => o.acp.as_deref().and_then(|a| a.title.as_deref()); _ => None }
+        pub fn has_acp_input(&self) -> bool { MetaDetail::Title(a) => a.flags & ACP_HAS_INPUT != 0, MetaDetail::Overflow(o) => o.acp.as_deref().is_some_and(|a| a.flags & ACP_HAS_INPUT != 0); _ => false }
+        pub fn is_acp_backend(&self) -> bool { MetaDetail::Title(a) => a.flags & ACP_IS_BACKEND != 0, MetaDetail::Overflow(o) => o.acp.as_deref().is_some_and(|a| a.flags & ACP_IS_BACKEND != 0); _ => false }
+        pub fn acp_meta_model(&self) -> Option<&str> { MetaDetail::Title(a) => a.model.as_deref(), MetaDetail::Overflow(o) => o.acp.as_deref().and_then(|a| a.model.as_deref()); _ => None }
+        pub fn acp_meta_workspace(&self) -> Option<&str> { MetaDetail::Title(a) => a.workspace.as_deref(), MetaDetail::Overflow(o) => o.acp.as_deref().and_then(|a| a.workspace.as_deref()); _ => None }
         pub fn meta_command(&self) -> Option<&str> { MetaDetail::Overflow(o) => o.meta_command.as_deref(); _ => None }
         pub fn meta_count(&self) -> Option<u64> { MetaDetail::Count { value, kind: CountKind::MetaCount } => Some(*value), MetaDetail::Overflow(o) => o.meta_count; _ => None }
         pub fn meta_matches(&self) -> Option<u64> { MetaDetail::Count { value, kind: CountKind::MetaMatches } => Some(*value), MetaDetail::Overflow(o) => o.meta_matches; _ => None }
@@ -366,9 +389,9 @@ impl ToolSummary {
         pub fn repeat_count(&self) -> Option<u64> { MetaDetail::Synthetic { repeat_count, .. } => repeat_count.map(NonZeroU64::get), MetaDetail::Overflow(o) => o.repeat_count; _ => None }
         /// Raw non-empty `metadata.sourceCallID` regardless of `fromExecute`.
         pub fn raw_source_call_id(&self) -> Option<&str> { MetaDetail::Synthetic { source_call_id, .. } => source_call_id.as_deref(), MetaDetail::Overflow(o) => o.source_call_id.as_deref(); _ => None }
-        pub fn loaded_len(&self) -> Option<usize> { MetaDetail::Loaded { len, .. } => Some(*len), MetaDetail::Overflow(o) => o.loaded_len; _ => None }
+        pub fn loaded_len(&self) -> Option<usize> { MetaDetail::Loaded { len, .. } => Some(*len), MetaDetail::Overflow(o) => o.loaded_len.map(|n| n as usize); _ => None }
         pub fn loaded(&self) -> &[Box<str>] { MetaDetail::Loaded { items, .. } => items, MetaDetail::Overflow(o) => &o.loaded; _ => &[] }
-        pub fn files_len(&self) -> Option<usize> { MetaDetail::Files { len, .. } => Some(*len), MetaDetail::ExecuteFiles(ef) => Some(ef.files_len), MetaDetail::Overflow(o) => o.files_len; _ => None }
+        pub fn files_len(&self) -> Option<usize> { MetaDetail::Files { len, .. } => Some(*len), MetaDetail::ExecuteFiles(ef) => Some(ef.files_len), MetaDetail::Overflow(o) => o.files_len.map(|n| n as usize); _ => None }
         pub fn files(&self) -> &[ToolFileSummary] { MetaDetail::Files { items, .. } => items, MetaDetail::ExecuteFiles(ef) => &ef.files, MetaDetail::Overflow(o) => &o.files; _ => &[] }
         pub fn execute(&self) -> Option<&ExecuteSummary> { MetaDetail::Execute { exec, .. } => exec.as_deref(), MetaDetail::ExecuteFiles(ef) => ef.exec.as_deref(), MetaDetail::Overflow(o) => o.execute.as_deref(); _ => None }
     }
@@ -435,6 +458,17 @@ impl ToolSummary {
             return self.files().iter().any(|f| f.patch_card);
         }
         self.input.input_draws_card
+    }
+
+    /// O(1) check for whether an ACP passthrough parent tool has expandable detail in `input` or
+    /// `metadata.acpInput` without parsing raw JSON.
+    pub fn has_acp_detail(&self) -> bool {
+        let meta_detail = match &self.meta {
+            MetaDetail::Title(a) => a.flags & ACP_HAS_DETAIL != 0,
+            MetaDetail::Overflow(o) => o.acp.as_deref().is_some_and(|a| a.flags & ACP_HAS_DETAIL != 0),
+            _ => false,
+        };
+        meta_detail || self.input.custom().is_some_and(|ci| ci.has_acp_detail)
     }
 
     pub fn execute_has_error_call(&self) -> bool { self.execute().is_some_and(|e| e.has_error_call) }

@@ -88,6 +88,14 @@ pub(crate) fn tool_title_from_scan(name: &str, scan: &InputScanResult) -> String
 pub struct CustomInputSummary {
     pub arg_count: usize,
     pub has_complex_arg: bool,
+    /// Precomputed check for ACP passthrough parent tools (`invoke_subagent`, `manage_subagents`,
+    /// `manage_task`): true when `input` carries non-empty expandable detail (`prompt`,
+    /// `model`, `workspace`, `conversationIds`, or `input`), so collapsed rows never parse `input`.
+    pub has_acp_detail: bool,
+    /// Bounded pre-scanned `model=...` / `workspace=...` inline trigger args for ACP
+    /// `invoke_subagent`, kept separate from `generic_args` so non-ACP plugins stay unchanged.
+    pub acp_model: Option<Box<str>>,
+    pub acp_workspace: Option<Box<str>>,
     pub mcp_args: Box<[(Box<str>, Box<str>)]>,
     pub generic_args: Box<[Box<str>]>,
 }
@@ -98,7 +106,11 @@ impl CustomInputSummary {
         let mcp_s = self.mcp_args.iter().fold(0usize, |a, (k, v)| a.saturating_add(k.len()).saturating_add(v.len()));
         let generic = self.generic_args.len().saturating_mul(std::mem::size_of::<Box<str>>());
         let generic_s = self.generic_args.iter().fold(0usize, |a, s| a.saturating_add(s.len()));
-        mcp.saturating_add(mcp_s).saturating_add(generic).saturating_add(generic_s)
+        mcp.saturating_add(mcp_s)
+            .saturating_add(generic)
+            .saturating_add(generic_s)
+            .saturating_add(opt_str_bytes(&self.acp_model))
+            .saturating_add(opt_str_bytes(&self.acp_workspace))
     }
 }
 

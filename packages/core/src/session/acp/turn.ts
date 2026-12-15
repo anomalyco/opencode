@@ -382,6 +382,7 @@ export const make = Effect.gen(function* () {
                   (id, update, toolInput) =>
                     enqueue(
                       publisher.progress(id, {
+                        acpBackend: input.backend.id,
                         title: update.title ?? null,
                         acpStatus: update.status ?? null,
                         ...(toolInput && Object.keys(toolInput).length > 0 ? { acpInput: toolInput } : {}),
@@ -392,13 +393,17 @@ export const make = Effect.gen(function* () {
                     cwd: input.cwd,
                     fail: (id, _name, result) =>
                       enqueue(
-                        publisher.failTool(id, { type: "tool.execution", message: result.text }, result.metadata),
+                        publisher.failTool(
+                          id,
+                          { type: "tool.execution", message: result.text },
+                          { acpBackend: input.backend.id, ...result.metadata },
+                        ),
                       ),
                     complete: (id, name, result) =>
                       enqueue(
                         publisher.toolExecution(id, name, {
                           content: [{ type: "text", text: result.text }],
-                          ...(result.metadata ? { metadata: result.metadata } : {}),
+                          metadata: { acpBackend: input.backend.id, ...result.metadata },
                         }),
                       ),
                   },

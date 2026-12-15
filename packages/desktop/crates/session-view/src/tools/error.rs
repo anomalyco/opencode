@@ -28,8 +28,6 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
     let open = crate::disclosure::is_open(s, &k, default_open);
     // A fold springing shut keeps its body mounted under the row's clip until it lands.
     let shutting = !open && crate::disclosure::is_shutting(s, &k);
-    let raw = c.summary().error().unwrap_or("");
-    let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let id = format!("tool-{}", c.id);
     let title = name(c);
     let shell = matches!(c.name, "shell" | "bash");
@@ -83,6 +81,8 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
     if !open && !shutting {
         return card;
     }
+    let raw = c.summary().error().unwrap_or("");
+    let cleaned = raw.trim_start().strip_prefix("Error:").unwrap_or(raw).trim().to_owned();
     let copy_key = format!("copy-tool-{}-error", c.id);
     let glyph = crate::copied::glyph_of(s, &copy_key, 16.0, p.text, &rune_theme_opencode::icons::COPY);
     let copy = crate::copied::icon_button::<S>(
@@ -101,6 +101,13 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         let full = col().w_full().max_h(super::console::MAX_H).mb(4.0);
         let words = readable(p, text(t).font(if shell { TOOL_CODE } else { UI.lh(20.0) }).color(p.muted).wrap_anywhere()).selection_style(picked).w_full();
         content = content.child(crate::scroller::scroller("subtitle-full").build::<S>(p, full, words));
+    }
+    if super::lists::is_acp_parent_tool(c)
+        && let Some(detail) = super::lists::acp_parent_detail_text(c)
+    {
+        let box_el = col().w_full().max_h(super::console::MAX_H).mb(6.0);
+        let words = readable(p, text(detail).font(UI.lh(20.0)).color(p.muted).wrap_anywhere()).selection_style(picked).w_full();
+        content = content.child(crate::scroller::scroller("acp-detail").build::<S>(p, box_el, words));
     }
     content = content.child(readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()).child(copy.pin(None, Some(0.0), Some(0.0), None));
     // The error hangs from the nested line like any other row's content; clicking the rail collapses it.
@@ -128,6 +135,9 @@ pub fn shut_width<S: TimelineHost>(s: &S, session: &str, c: &Call) -> f32 {
 fn name(c: &Call) -> String {
     if c.is_script_error() {
         return opencode_i18n::t!("ui.timeline.script.title").to_owned();
+    }
+    if super::lists::is_acp_parent_tool(c) {
+        return super::lists::acp_parent_title(c);
     }
     match c.name {
         // Named by what they did rather than the provider (`error-card.tsx`'s `titles`).
@@ -162,6 +172,11 @@ fn subtitle<S: TimelineHost>(s: &S, session: &str, c: &Call) -> Option<String> {
             n => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
         },
         "subagent" | "task" => non_empty(sum.input.description())?.to_owned(),
+        _ if super::lists::is_acp_parent_tool(c) => {
+            let args = super::lists::acp_parent_args(c);
+            if args.is_empty() { return None; }
+            args.join(" ")
+        }
         _ => return None,
     };
     Some(text).filter(|t| !t.is_empty())

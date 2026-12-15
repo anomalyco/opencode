@@ -294,6 +294,8 @@ export function output(
         if (adapter.waitForInput?.(translated.name, translated.input) !== true) continue
         Object.assign(entry, translated, { published: true })
         emit(StreamEvent.toolCall({ id: entry.id, name: entry.name, providerExecuted: true, input: entry.input }))
+        const title = adapter.title?.(entry.name, entry.update, entry.input)
+        progress(entry.id, title ? { ...entry.update, title } : entry.update)
       }
     },
   }

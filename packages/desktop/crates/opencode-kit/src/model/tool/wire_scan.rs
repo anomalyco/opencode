@@ -6,7 +6,8 @@ use std::borrow::Cow;
 use serde::de::{self, DeserializeSeed, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, value::RawValue};
 
-use super::calls_scan::{ToolCallsScan, ToolCallsScanSeed};
+use super::calls_scan::{ToolCallsScan, ToolCallsScanSeed, acp_invoke_arg_preview, acp_map_has_detail};
+use super::summary::{ACP_HAS_DETAIL, ACP_HAS_INPUT, ACP_IS_BACKEND};
 use super::summary::{
     FileChangeStatus, InputScanResult, JobIdField, MetaSummaryBuilder, ToolDiagnosticSummary,
     ToolFileSummary, is_chainable_patch, summarize_file_entry,
@@ -28,6 +29,10 @@ pub(super) fn splices_file_diff_meta(tool_name: &str) -> bool {
 /// `"output"` and non-flattened `"metadata"` blobs. Custom / MCP tools are excluded.
 pub(super) fn splices_tool_calls_meta(tool_name: &str) -> bool {
     matches!(tool_name, "execute" | "codemode")
+}
+
+pub(super) fn scans_acp_input_meta(tool_name: &str) -> bool {
+    matches!(tool_name, "invoke_subagent" | "manage_subagents" | "manage_task")
 }
 
 /// Two-step `metadata_hash` mixer so worker-prepared settled payloads (`wire_ran = None`) and
@@ -383,6 +388,7 @@ pub(crate) fn scan_metadata_with_input(
     let mut spliced_members: Vec<(usize, usize)> = Vec::new();
 
     struct MetaVisitor<'a> {
+        tool_name: &'a str,
         raw_src: &'a str,
         wire_has_content: bool,
         keep_meta_out: bool,
@@ -459,7 +465,7 @@ pub(crate) fn scan_metadata_with_input(
                             splice_before_after: self.splice_file_diffs,
                             spliced_members: self.spliced_members,
                         })?;
-                        self.meta.f.files_len = flen;
+                        self.meta.f.files_len = flen.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
                         self.meta.f.files = fitems;
                     }
                     "toolCalls" => {
@@ -473,7 +479,7 @@ pub(crate) fn scan_metadata_with_input(
                     }
                     "loaded" => {
                         let LoadedScan(llen, litems) = map.next_value()?;
-                        self.meta.f.loaded_len = llen;
+                        self.meta.f.loaded_len = llen.map(|n| u32::try_from(n).unwrap_or(u32::MAX));
                         self.meta.f.loaded = litems;
                     }
                     "diagnostics" => {
@@ -497,6 +503,29 @@ pub(crate) fn scan_metadata_with_input(
                     }
                     "status" => self.meta.f.meta_status = map.next_value::<Atom<'de>>()?.into_boxed_str(),
                     "name" => self.meta.f.meta_name = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty()),
+                    "title" => {
+                        if let Some(title) = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.trim().is_empty()) {
+                            self.meta.f.acp.get_or_insert_default().title = Some(title);
+                        }
+                    }
+                    "acpBackend" => {
+                        if map.next_value::<Atom<'de>>()?.as_str().is_some_and(|s| !s.is_empty()) {
+                            self.meta.f.acp.get_or_insert_default().flags |= ACP_IS_BACKEND;
+                        }
+                    }
+                    "acpInput" => {
+                        if let Value::Object(obj) = map.next_value::<Value>()? {
+                            let acp = self.meta.f.acp.get_or_insert_default();
+                            acp.flags |= ACP_HAS_INPUT;
+                            if acp_map_has_detail(self.tool_name, &obj) {
+                                acp.flags |= ACP_HAS_DETAIL;
+                            }
+                            if self.tool_name == "invoke_subagent" {
+                                acp.model = acp_invoke_arg_preview(&obj, "model");
+                                acp.workspace = acp_invoke_arg_preview(&obj, "workspace");
+                            }
+                        }
+                    }
                     "command" => {
                         self.meta.f.meta_command = map.next_value::<Atom<'de>>()?.into_boxed_str().filter(|x| !x.is_empty());
                     }
@@ -524,6 +553,7 @@ pub(crate) fn scan_metadata_with_input(
     let mut de = serde_json::Deserializer::from_str(metadata_raw);
     let parsed = de
         .deserialize_any(MetaVisitor {
+            tool_name,
             raw_src: metadata_raw,
             wire_has_content,
             keep_meta_out,

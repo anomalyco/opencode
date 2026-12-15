@@ -11,7 +11,7 @@ pub(crate) use chrome::{byte_lru_cache, byte_lru_cache_bytes, byte_lru_rest_trim
 pub mod codemode;
 mod console;
 mod details;
-mod diff;
+pub(crate) mod diff;
 mod diff_cache;
 pub mod error;
 mod execute;
@@ -275,6 +275,9 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             let opens = !busy(c.status, cx.live) && (output_len(c) > 8192 || websearch_has_urls(c));
             Display::of(s, cx, c, opens).open()
         }
+        "invoke_subagent" | "manage_subagents" | "manage_task" if lists::is_acp_parent_tool(c) => {
+            Display::of(s, cx, c, lists::acp_parent_expandable(c)).open()
+        }
         name if media::media_tool(name).is_some() => media::shows_body(s, cx, c),
         name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
             let sum = c.summary();
@@ -343,6 +346,9 @@ pub(crate) fn view_in<S: TimelineHost>(
             "webfetch" => lists::webfetch(s, p, cx, c),
             "websearch" => lists::websearch(s, p, cx, c),
             "skill" => lists::skill_group(s, p, cx, &[*c]),
+            "invoke_subagent" | "manage_subagents" | "manage_task" if lists::is_acp_parent_tool(c) => {
+                lists::acp_parent(s, p, cx, c)
+            }
             name if media::media_tool(name).is_some() => media::tool(s, p, cx, c),
             name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
                 codemode::mcp_tool(s, p, cx, c)

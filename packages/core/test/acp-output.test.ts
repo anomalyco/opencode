@@ -1048,7 +1048,11 @@ describe("ACP output translation", () => {
         input: {},
       }),
     ])
-    expect(progressed).toEqual([{ title: "Launch subagent · Reviewer (research)" }, { title: "Edit first.txt" }])
+    expect(progressed).toEqual([
+      { title: "Launch subagent · Reviewer (research)" },
+      { title: "Edit first.txt" },
+      { title: "Launch subagent" },
+    ])
     expect(completed).toEqual([
       {
         name: "invoke_subagent",

@@ -94,7 +94,89 @@ fn mcp_inline_preview(v: &Value) -> (Box<str>, bool) {
     }
 }
 
-fn custom_summary(obj: &Map<String, Value>) -> CustomInputSummary {
+/// Maximum characters kept per pre-scanned ACP inline trigger arg (`model` / `workspace`) so
+/// collapsed rows never copy or retain arbitrarily long strings.
+const MAX_ACP_ARG_CHARS: usize = 128;
+
+/// Collapsible whitespace for ACP invoke args (`model` / `workspace`): every Unicode whitespace
+/// character except `\u{00A0}` (NBSP), matching `str::trim` while keeping leading, internal, and
+/// trailing NBSP intact in workspace paths.
+#[inline]
+pub fn is_acp_arg_ws(ch: char) -> bool {
+    ch.is_whitespace() && ch != '\u{00A0}'
+}
+
+/// Trims only [`is_acp_arg_ws`] from both ends of an ACP invoke arg (`model` / `workspace`),
+/// preserving leading, internal, and trailing NBSP (`\u{00A0}`).
+#[inline]
+pub fn trim_acp_arg(s: &str) -> &str {
+    s.trim_matches(is_acp_arg_ws)
+}
+
+fn acp_invoke_arg<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .map(trim_acp_arg)
+        .filter(|s| !s.is_empty() && *s != "inherit")
+}
+
+pub(super) fn acp_invoke_arg_preview(obj: &Map<String, Value>, key: &str) -> Option<Box<str>> {
+    let s = acp_invoke_arg(obj, key)?;
+    let mut out = String::with_capacity(key.len() + 1 + s.len().min(MAX_ACP_ARG_CHARS.saturating_mul(4)));
+    out.push_str(key);
+    out.push('=');
+    let mut count = 0usize;
+    let mut pending_space = false;
+    let mut over = false;
+    for ch in s.chars() {
+        if is_acp_arg_ws(ch) {
+            pending_space = count > 0;
+            continue;
+        }
+        if pending_space {
+            if count >= MAX_ACP_ARG_CHARS {
+                over = true;
+                break;
+            }
+            out.push(' ');
+            count += 1;
+            pending_space = false;
+        }
+        if count >= MAX_ACP_ARG_CHARS {
+            over = true;
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    if over {
+        out.pop();
+        out.push('\u{2026}');
+    }
+    Some(out.into_boxed_str())
+}
+
+pub(super) fn acp_map_has_detail(tool_name: &str, obj: &Map<String, Value>) -> bool {
+    match tool_name {
+        "invoke_subagent" => {
+            obj.get("prompt").and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty())
+                || acp_invoke_arg(obj, "model").is_some()
+                || acp_invoke_arg(obj, "workspace").is_some()
+        }
+        "manage_subagents" => obj
+            .get("conversationIds")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))),
+        "manage_task" => obj.get("input").is_some_and(|v| match v {
+            Value::Null => false,
+            Value::String(s) => !s.trim().is_empty(),
+            _ => true,
+        }),
+        _ => false,
+    }
+}
+
+fn custom_summary(tool_name: &str, obj: &Map<String, Value>) -> CustomInputSummary {
     let arg_count = obj.len();
     let mut any_complex = arg_count > 3;
     let mut mcp_args = Vec::with_capacity(arg_count.min(3));
@@ -123,9 +205,17 @@ fn custom_summary(obj: &Map<String, Value>) -> CustomInputSummary {
         .take(3)
         .collect::<Vec<_>>()
         .into_boxed_slice();
+    let (acp_model, acp_workspace) = if tool_name == "invoke_subagent" {
+        (acp_invoke_arg_preview(obj, "model"), acp_invoke_arg_preview(obj, "workspace"))
+    } else {
+        (None, None)
+    };
     CustomInputSummary {
         arg_count,
         has_complex_arg: any_complex,
+        has_acp_detail: acp_map_has_detail(tool_name, obj),
+        acp_model,
+        acp_workspace,
         mcp_args: mcp_args.into_boxed_slice(),
         generic_args,
     }
@@ -272,7 +362,7 @@ pub(crate) fn scan_input_json(tool_name: &str, raw: &str) -> InputScanResult {
         && !is_always_builtin(tool_name)
         && let Ok(Value::Object(obj)) = crate::json::from_str::<Value>(raw)
     {
-        scan.f.custom = Some(custom_summary(&obj));
+        scan.f.custom = Some(custom_summary(tool_name, &obj));
     }
     scan.input_hash = hash64(raw);
     scan.finish()

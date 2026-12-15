@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use super::ToolStatus;
 pub use bytes::ToolPayloadBytes;
+pub use calls_scan::trim_acp_arg;
 pub use prepared::{
     PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress,
 };

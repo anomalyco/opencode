@@ -338,6 +338,7 @@ fn icon_tiles(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: Vec::new(),
+        files: opencode_kit::model::PermissionFiles::default(),
         can_save: true,
         required: true,
     });
@@ -444,6 +445,7 @@ fn running_stack(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind>) {
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: Vec::new(),
+        files: opencode_kit::model::PermissionFiles::default(),
         can_save: true,
         required: true,
     });
@@ -486,6 +488,7 @@ fn lifecycle_and_rhythm(s: &mut App, parent: &str) -> (Vec<Part>, Vec<NoticeKind
         resources: vec!["cargo check --workspace".into()],
         message: "Allow running cargo check --workspace?".into(),
         input: Vec::new(),
+        files: opencode_kit::model::PermissionFiles::default(),
         can_save: true,
         required: true,
     });

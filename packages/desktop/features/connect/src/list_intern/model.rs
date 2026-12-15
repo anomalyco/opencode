@@ -34,6 +34,12 @@ pub(crate) struct RawPromotion<'a> {
     pub(crate) until: Cow<'a, str>,
 }
 
+/// Shared slim-model variant entry preserving `settings.acpModelID` when present.
+pub(crate) struct RawVariant<'a> {
+    pub(crate) id: Cow<'a, str>,
+    pub(crate) acp_model_id: Option<Cow<'a, str>>,
+}
+
 /// Shared slim-model record written identically from `&Value` and zero-DOM streams.
 pub(crate) struct RawModel<'a> {
     pub(crate) enabled: bool,
@@ -49,7 +55,7 @@ pub(crate) struct RawModel<'a> {
     pub(crate) tools: bool,
     pub(crate) inputs: ModelInputs,
     pub(crate) package: Option<Cow<'a, str>>,
-    pub(crate) variants: Vec<Cow<'a, str>>,
+    pub(crate) variants: Vec<RawVariant<'a>>,
     pub(crate) speed: Option<RawSpeed<'a>>,
     pub(crate) promotion: Option<RawPromotion<'a>>,
 }
@@ -185,11 +191,23 @@ pub(crate) fn write_slim_model_item(arr: &mut ArrWriter<'_>, raw: &RawModel<'_>)
                     cm.field("input", |ibuf| write_arr(ibuf, |ia| raw.inputs.iter().try_for_each(|kind| ia.str(kind))))
                 })?;
             }
-            if raw.inputs.supports_audio() {
-                m.opt_str("package", raw.package.as_deref())?;
-            }
+            // Preserve `package` on all models (including explicit `""` for ACP routes vs non-empty
+            // for native API routes and audio transport detection).
+            m.opt_str("package", raw.package.as_deref())?;
             if !raw.variants.is_empty() {
-                m.field("variants", |vbuf| write_arr(vbuf, |va| raw.variants.iter().try_for_each(|s| va.str(s))))?;
+                m.field("variants", |vbuf| {
+                    write_arr(vbuf, |va| {
+                        raw.variants.iter().try_for_each(|v| match v.acp_model_id.as_deref().filter(|s| !s.is_empty()) {
+                            Some(acp_id) => va.item(|ibuf| {
+                                write_obj(ibuf, |vm| {
+                                    vm.str("id", v.id.as_ref())?;
+                                    vm.obj("settings", |sm| sm.str("acpModelID", acp_id))
+                                })
+                            }),
+                            None => va.str(v.id.as_ref()),
+                        })
+                    })
+                })?;
             }
             write_raw_experimental(m, raw.speed.as_ref(), raw.promotion.as_ref())
         })
@@ -223,7 +241,14 @@ pub(super) fn write_slim_models(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|x| x["id"].as_str().or_else(|| x.as_str()).map(Cow::Borrowed))
+            .filter_map(|x| {
+                let id = x["id"].as_str().or_else(|| x.as_str())?;
+                let acp_model_id = x["settings"]["acpModelID"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(Cow::Borrowed);
+                Some(RawVariant { id: Cow::Borrowed(id), acp_model_id })
+            })
             .collect();
         let raw_model = RawModel {
             enabled: v["enabled"].as_bool().unwrap_or(true),

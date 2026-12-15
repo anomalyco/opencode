@@ -43,7 +43,7 @@ static COLLAPSE_GAP: Icon = Icon {
 /// patches (such as `GET /api/session/:id/diff` full-context diffs) down to `TEXT_CONTEXT`
 /// unchanged lines around each change while keeping source-backed lines for expandable gaps.
 /// Normal narrow-context patches, pure-add/pure-delete files, and bare `@@ ` hunks stay intact.
-pub(super) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -> FileDiff {
+pub(crate) fn parse_patch(path: &str, added: bool, deleted: bool, patch: &str) -> FileDiff {
     let trimmed = patch.trim_start();
     let parsed = if trimmed.starts_with("@@ ") {
         let old_hdr = if added {
@@ -387,6 +387,71 @@ impl VirtualItems {
 /// `fd`'s hunks, each line on its own row; pass `plain_add = true` for newly created files
 /// (`timeline-next.css:89-96`) so code reads plain without green addition washes, `gap_prefix`
 /// scoping expandable unchanged-line disclosures under the enclosing file card, and a per-card
+/// Read-only diff preview for non-timeline surfaces (e.g. the permission dock's ACP edit
+/// approval diff). Takes a parse-time pre-bounded patch prefix (`<= PERMISSION_PREVIEW_MAX_LINES`)
+/// plus its precomputed `pre_omitted` count and the card's remaining `line_budget`, returning
+/// `(element, rendered_lines)` so rendering never re-scans oversized patches.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_patch(
+    p: &Pal,
+    path: &str,
+    added: bool,
+    deleted: bool,
+    pre_bounded_patch: &str,
+    pre_omitted: usize,
+    line_budget: usize,
+    plain_add: bool,
+    bottom_r: f32,
+) -> (El, usize) {
+    let (slice, extra_omitted) = if line_budget < opencode_kit::model::PERMISSION_PREVIEW_MAX_LINES {
+        let (end, extra) = opencode_kit::model::compute_patch_preview_bounds(pre_bounded_patch, line_budget);
+        (&pre_bounded_patch[..end], extra)
+    } else {
+        (pre_bounded_patch, 0)
+    };
+    let base_omitted = pre_omitted.saturating_add(extra_omitted);
+    let fd = Rc::new(parse_patch(path, added, deleted, slice));
+    let look = Look::new(p, &fd, plain_add);
+    let prepared = super::diff_cache::prepare(&fd, language(&fd));
+    let mut out = col().dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
+    if bottom_r > 0.0 {
+        out = out.corners([0.0, 0.0, bottom_r, bottom_r]);
+    }
+    let total_shown: usize = fd.hunks.iter().map(|h| h.lines.len()).sum();
+    let omitted = if base_omitted > 0 {
+        let (_, slice_lines) = opencode_kit::model::compute_patch_preview_bounds(slice, 0);
+        base_omitted.saturating_add(slice_lines.saturating_sub(total_shown))
+    } else {
+        0
+    };
+    let mut rendered = 0usize;
+    for (hi, h) in fd.hunks.iter().enumerate() {
+        if hi > 0 {
+            out = out.child(look.separator_el().key(format!("sep-{hi}")));
+        }
+        for (li, line) in h.lines.iter().enumerate() {
+            rendered += 1;
+            let row_r = if omitted == 0 && rendered == total_shown { bottom_r } else { 0.0 };
+            let highlights = prepared.hunk_line_highlights(hi, h, li);
+            out = out.child(look.line_el(line, highlights, row_r).key(format!("l-{hi}-{li}")));
+        }
+    }
+    if omitted > 0 {
+        let mut foot = row()
+            .key("preview-more")
+            .w_full()
+            .h(ROW)
+            .center_y()
+            .fill(p.diff.separator)
+            .child(text(format!("… +{omitted}")).font(UI.lh(ROW)).color(p.faint).pl(look.numbers + 2.0 * look.ch));
+        if bottom_r > 0.0 {
+            foot = foot.corners([0.0, 0.0, bottom_r, bottom_r]);
+        }
+        out = out.child(foot);
+    }
+    (out, rendered)
+}
+
 /// `scope` identifying this mounted diff instance so virtualized row memos never collide across
 /// cards sharing a [`PreparedDiff`].
 pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {

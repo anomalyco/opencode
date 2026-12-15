@@ -12,6 +12,8 @@ const FLAG_LATEST: u8 = 1 << 2;
 const FLAG_PAID: u8 = 1 << 3;
 const FLAG_TOOLS: u8 = 1 << 4;
 const FLAG_IS_SPEED: u8 = 1 << 5;
+const FLAG_HAS_PACKAGE: u8 = 1 << 6;
+const FLAG_EMPTY_PACKAGE: u8 = 1 << 7;
 
 /// Which server protocol transports audio (`packages/core/src/session/model-request.ts`
 /// `AUDIO_APIS`). Chat Completions rejects it even on models that advertise audio.
@@ -456,6 +458,20 @@ impl Model {
     pub fn set_is_speed(&mut self, v: bool) { self.set_flag(FLAG_IS_SPEED, v); }
     #[inline]
     pub const fn with_is_speed(mut self, v: bool) -> Self { self.flags = set_bit(self.flags, FLAG_IS_SPEED, v); self }
+
+    /// Whether the model carries a non-empty provider/model package (native API route rather than
+    /// a built-in ACP backend that registers with `package: ""`).
+    #[inline]
+    pub const fn has_package(&self) -> bool { self.flags & FLAG_HAS_PACKAGE != 0 }
+    #[inline]
+    pub const fn with_has_package(mut self, v: bool) -> Self { self.flags = set_bit(self.flags, FLAG_HAS_PACKAGE, v); self }
+
+    /// Whether the model explicitly reported `package: ""` (confirmed built-in ACP route),
+    /// distinct from an omitted `package` field in legacy boot caches.
+    #[inline]
+    pub const fn has_empty_package(&self) -> bool { self.flags & FLAG_EMPTY_PACKAGE != 0 }
+    #[inline]
+    pub const fn with_empty_package(mut self, v: bool) -> Self { self.flags = set_bit(self.flags, FLAG_EMPTY_PACKAGE, v); self }
 
     #[inline]
     pub fn with_variants(mut self, variants: ModelVariants) -> Self {

@@ -144,11 +144,28 @@ impl Selections {
     /// agent or model this session's pick holds. A pick that chose no effort holds its model at
     /// whichever effort the prompt went out with.
     pub fn submitted(&self, scope: &str, agent: Option<&str>, model: Option<&ModelRef>) -> Option<Arc<Selection>> {
+        self.submitted_resolved(scope, agent, model, |m| Choice { model: m.clone(), effort: Effort::Inherited })
+    }
+
+    /// Like [`Self::submitted`], normalizing both the held override and the submitted model
+    /// through `resolve` (e.g. legacy ACP model aliases) while returning the original `Arc`
+    /// pointer identity for commit tracking.
+    pub fn submitted_resolved(
+        &self,
+        scope: &str,
+        agent: Option<&str>,
+        model: Option<&ModelRef>,
+        resolve: impl Fn(&ModelRef) -> Choice,
+    ) -> Option<Arc<Selection>> {
         let pick = &self.0.get(scope)?.pick;
+        let held = resolve(&pick.model);
+        let held_effort = if held.effort == Effort::Chosen { Effort::Chosen } else { pick.effort };
         let holds = |m: &ModelRef| {
-            m.id == pick.model.id
-                && m.provider == pick.model.provider
-                && (pick.effort == Effort::Inherited || normalized_variant(&m.variant) == normalized_variant(&pick.model.variant))
+            let sub = resolve(m);
+            sub.model.id == held.model.id
+                && sub.model.provider == held.model.provider
+                && (held_effort == Effort::Inherited
+                    || normalized_variant(&sub.model.variant) == normalized_variant(&held.model.variant))
         };
         ((agent.is_some() || model.is_some())
             && agent.is_none_or(|a| a == pick.agent)

@@ -30,18 +30,19 @@ pub(crate) fn read_providers_array(sc: &mut JsonScanner<'_>, depth: usize) -> Re
     let mut infos = Vec::new();
     let mut arr = ArrWriter::start(&mut out);
     sc.read_array(depth, |sc, d| {
-        let (mut id, mut name, mut integration) = (None, None, None);
+        let (mut id, mut name, mut integration, mut package) = (None, None, None, None);
         sc.read_opt_object(d, |sc, k, fd| {
             match k {
                 "id" => id = sc.read_opt_string(fd)?,
                 "name" => name = sc.read_opt_string(fd)?,
                 "integrationID" => integration = sc.read_opt_string(fd)?,
+                "package" => package = sc.read_opt_string(fd)?,
                 _ => sc.skip_value(fd)?,
             }
             Ok(())
         })?;
         if let Some(id_s) = id.as_deref() {
-            write_slim_provider_item(&mut arr, id_s, name.as_deref(), integration.as_deref())
+            write_slim_provider_item(&mut arr, id_s, name.as_deref(), integration.as_deref(), package.as_deref())
                 .map_err(|e| e.to_string())?;
         }
         infos.push(ProviderInfo {

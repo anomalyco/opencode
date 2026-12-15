@@ -28,6 +28,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         resources: vec!["bun run test".into()],
         message: String::new(),
         input: Vec::new(),
+        files: opencode_kit::model::PermissionFiles::default(),
         can_save: true,
         required: false,
     });
