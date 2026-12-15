@@ -296,17 +296,7 @@ pub fn rows(host: &dyn ProjectSwitcherHost) -> Vec<SwitcherRow> {
         rows.retain(|r| !matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, omit)));
         return rows;
     }
-    let mut rows = step_rows(host, open, q);
-    if open.mode == StepMode::Projects && host.is_draft_route() && host.offers_scratch() {
-        let title = t!("navigation.section.noProject");
-        if matches_query(q, &[title]) {
-            rows.push(SwitcherRow {
-                key: "no-project".into(), title: title.into(), subtitle: String::new(),
-                section: "Actions", kind: RowKind::NoProject,
-            });
-        }
-    }
-    rows
+    step_rows(host, open, q)
 }
 
 /// `sameDirectory`: one folder however its separators and trailing slash are written.
@@ -352,7 +342,7 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             if !q.is_empty() {
                 out.extend(others.into_iter().filter(|p| matches_query(q, &[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
             }
-            servers::push_project_footer_rows(&mut out, q, other_count);
+            servers::push_project_footer_rows(host, &mut out, q, other_count);
             out
         }
     }
@@ -624,6 +614,10 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     let only = matches!(host.project_switcher().state.open_state().map(|open| &open.purpose), Some(Purpose::Worktree { .. }));
     if !only && Bind::OpenProject.matches_tx(ev, tx) {
         add_project(host, tx);
+        return true;
+    }
+    if !only && Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) && host.offers_scratch() {
+        host.choose_scratch(tx);
         return true;
     }
     let (text_len, at_end, at_start) = {

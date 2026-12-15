@@ -40,7 +40,7 @@ impl ProjectSwitcherHost for App {
     }
 
     fn offers_scratch(&self) -> bool {
-        crate::start_location::no_project(self)
+        self.is_draft_route() && crate::start_location::no_project(self)
     }
 
     fn choose_scratch(&mut self, tx: &mut Tx) {

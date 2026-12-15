@@ -90,8 +90,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
             list = list.child(rune::hairline(p.border).key(format!("psw-divider-{idx}")).my(2.0).mx(-6.0));
             content_h += 7.0;
         }
-        let checked = (r.kind == RowKind::NoProject && host.draft_dir().is_some_and(opencode_kit::path::is_scratch))
-            || current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
+        let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
         list = list.child(draw_row(s, p, r, lit.as_deref() == Some(r.key.as_str()), q, w).children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
         content_h += 34.0;
     }
@@ -149,14 +148,16 @@ fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, a
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
     match &r.kind {
-        RowKind::Add if multi => {
+        RowKind::NoProject => {
             let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
-            line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
-                .child(drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx)))
+            let checked = host.draft_dir().is_some_and(opencode_kit::path::is_scratch);
+            line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted)))
+                .child(keycap::chord(p, Bind::NoProject.keycaps(), KeycapSize::Md, tone))
         }
         RowKind::Add => {
             let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
             line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
+                .children(multi.then(|| drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx))))
         }
         RowKind::Other { .. } => line.child(drill(p, "psw-drill-other", t!("session.new.location.otherProjects"), |s: &mut H, tx: &mut Tx| super::choose(s, "other", tx))),
         RowKind::Project { id, drillable: true, server, .. } => {
