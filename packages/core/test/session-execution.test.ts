@@ -23,6 +23,7 @@ import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionStopTree } from "@opencode/core/session/stop-tree"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
@@ -2841,3 +2842,82 @@ function shellNotices(store: SessionStore.Interface, sessionID: Session.ID) {
       ),
     )
 }
+
+describe("SessionRestart cancellation races", () => {
+  it.live("does not replay a snapshotted subagent report after a concurrent cancel", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const parent = Session.ID.make("ses_cancel_snapshot_parent")
+      const child = Session.ID.make("ses_cancel_snapshot_child")
+      const scriptID = "cm_cancel_snapshot"
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      // The child failed while its Code Mode script was still running, leaving a settled report for boot recovery.
+      yield* jobs.start({
+        id: scriptID,
+        type: "codemode",
+        recovery: { kind: "codemode", sessionID: child, jobID: scriptID },
+        background: true,
+        run: Effect.never,
+      })
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        status: "error",
+        error: "boom",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Cancelled child",
+          outstanding: [{ kind: "codemode", sessionID: child, jobID: scriptID }],
+        },
+      })
+
+      const snapshotted = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const gatedJobs: Job.Interface = {
+        ...jobs,
+        pendingBackground: Effect.gen(function* () {
+          const rows = yield* jobs.pendingBackground
+          if (yield* Deferred.isDone(snapshotted)) return rows
+          yield* Deferred.succeed(snapshotted, undefined)
+          yield* Deferred.await(release)
+          return rows
+        }),
+      }
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, gatedJobs)
+      const execution = Context.get(context, SessionExecution.Service)
+      const recovery = yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
+        Effect.forkChild,
+      )
+      yield* Deferred.await(snapshotted)
+
+      // The cancel tool's stop-tree path runs while boot recovery holds the stale snapshot.
+      const base = Context.get(context, Session.Service)
+      const sessions = {
+        ...base,
+        active: execution.active,
+        interrupt: (id: Session.ID, options?: { readonly resume?: boolean }) =>
+          Effect.uninterruptible(execution.interrupt(id, options)),
+        wait: (id: Session.ID) => execution.awaitIdle(id),
+      }
+      yield* SessionStopTree.make(sessions, gatedJobs).stopTree(child)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(recovery)
+
+      // The canceled child's error report and its stopped script stay silent.
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+})
