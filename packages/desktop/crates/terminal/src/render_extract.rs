@@ -22,8 +22,27 @@ use crate::types::{
 const ROW_CACHE_CAP: usize = 256;
 /// Off-screen displaced rows kept warm while pinned to the bottom (keeps immediate 1-notch scroll-up warm).
 const ACTIVE_ROW_CACHE_CAP: usize = 64;
+/// Maximum retained capacity of `VtCore::cells_scratch` between snapshots.
+const MAX_CELLS_SCRATCH_CAP: usize = 512;
+/// Maximum retained capacity of `VtCore::bg_scratch` between snapshots.
+const MAX_BG_SCRATCH_CAP: usize = 256;
+/// Maximum retained capacity of `VtCore::text_scratch` between snapshots.
+const MAX_TEXT_SCRATCH_CAP: usize = 4096;
 /// Maximum retained capacity of `VtCore::grapheme_overflow` between snapshots.
 const MAX_GRAPHEME_SCRATCH_CAP: usize = 4096;
+
+struct RowScratch<'a> {
+    cells: &'a mut Vec<RenderedCell>,
+    bg_spans: &'a mut Vec<BgSpan>,
+    text: &'a mut String,
+    grapheme_overflow: &'a mut Vec<u8>,
+}
+
+struct ExtractedMeta {
+    content_hash: u64,
+    wrapped: bool,
+    ascii_1to1: bool,
+}
 
 /// O(1) lookup of a row with `id` in the previous viewport slice: probes `row_idx` in place,
 /// then `row_idx + scroll_delta` for scrolled viewports, latching `scroll_delta` lazily on the
@@ -76,6 +95,12 @@ impl VtCore {
     /// Clean rows (`dirty == false`), scroll-shifted viewport rows, and re-emitted identical rows
     /// reuse their existing `Arc<TerminalRow>` with zero redundant cloning.
     pub fn snapshot(&mut self) -> Arc<TerminalSnapshot> {
+        let prev_scratch_caps = (
+            self.cells_scratch.capacity(),
+            self.bg_scratch.capacity(),
+            self.text_scratch.capacity(),
+            self.grapheme_overflow.capacity(),
+        );
         let mut frame = self.render.update(&self.term);
         let meta = frame.meta();
         let term_meta = self.term.snapshot_meta();
@@ -103,25 +128,43 @@ impl VtCore {
             let arc_row = match reused {
                 Some(r) => r,
                 None => {
-                    let built = extract_row(
+                    let extracted = extract_row(
                         &mut row,
-                        id,
                         meta.cols,
                         &meta.colors,
                         default_fg,
-                        &mut self.grapheme_overflow,
+                        RowScratch {
+                            cells: &mut self.cells_scratch,
+                            bg_spans: &mut self.bg_scratch,
+                            text: &mut self.text_scratch,
+                            grapheme_overflow: &mut self.grapheme_overflow,
+                        },
                     );
                     let existing = prev_hit.or_else(|| {
                         (!self.has_selection)
                             .then(|| self.row_cache.get(&id))
                             .flatten()
                     });
-                    if let Some(same) = existing
-                        .filter(|e| e.content_hash == built.content_hash && e.as_ref() == &built)
-                    {
+                    if let Some(same) = existing.filter(|e| {
+                        e.id == id
+                            && e.content_hash == extracted.content_hash
+                            && e.wrapped == extracted.wrapped
+                            && e.ascii_1to1 == extracted.ascii_1to1
+                            && e.cells.as_ref() == self.cells_scratch.as_slice()
+                            && e.bg_spans.as_ref() == self.bg_scratch.as_slice()
+                            && e.text.as_ref() == self.text_scratch.as_str()
+                    }) {
                         Arc::clone(same)
                     } else {
-                        let arc = Arc::new(built);
+                        let arc = Arc::new(TerminalRow {
+                            id,
+                            content_hash: extracted.content_hash,
+                            wrapped: extracted.wrapped,
+                            ascii_1to1: extracted.ascii_1to1,
+                            cells: Box::from(self.cells_scratch.as_slice()),
+                            bg_spans: Box::from(self.bg_scratch.as_slice()),
+                            text: Box::from(self.text_scratch.as_str()),
+                        });
                         if !self.has_selection {
                             if !term_meta.viewport_active {
                                 cache_row(
@@ -148,9 +191,29 @@ impl VtCore {
         }
         frame.clean();
 
+        self.cells_scratch.clear();
+        if self.cells_scratch.capacity() > MAX_CELLS_SCRATCH_CAP {
+            self.cells_scratch.shrink_to(0);
+        }
+        self.bg_scratch.clear();
+        if self.bg_scratch.capacity() > MAX_BG_SCRATCH_CAP {
+            self.bg_scratch.shrink_to(0);
+        }
+        self.text_scratch.clear();
+        if self.text_scratch.capacity() > MAX_TEXT_SCRATCH_CAP {
+            self.text_scratch.shrink_to(0);
+        }
         self.grapheme_overflow.clear();
         if self.grapheme_overflow.capacity() > MAX_GRAPHEME_SCRATCH_CAP {
             self.grapheme_overflow.shrink_to(0);
+        }
+        if (
+            self.cells_scratch.capacity(),
+            self.bg_scratch.capacity(),
+            self.text_scratch.capacity(),
+            self.grapheme_overflow.capacity(),
+        ) != prev_scratch_caps
+        {
             self.cache_bytes_dirty = true;
         }
 
@@ -292,18 +355,25 @@ fn cache_row(
 
 fn extract_row(
     row: &mut RowView<'_>,
-    id: u128,
     cols: u16,
     colors: &GhosttyRenderStateColors,
     default_fg: Rgb,
-    grapheme_overflow: &mut Vec<u8>,
-) -> TerminalRow {
+    scratch: RowScratch<'_>,
+) -> ExtractedMeta {
     let (header, mut cell_cursor) = row.open_cells();
-    let mut cells = Vec::with_capacity(usize::from(cols));
-    let mut bg_spans: Vec<BgSpan> = Vec::new();
-    let mut text = String::with_capacity(usize::from(cols));
+    let cols_usize = usize::from(cols);
+    scratch.cells.clear();
+    if scratch.cells.capacity() < cols_usize {
+        scratch.cells.reserve(cols_usize);
+    }
+    scratch.bg_spans.clear();
+    scratch.text.clear();
+    if scratch.text.capacity() < cols_usize {
+        scratch.text.reserve(cols_usize);
+    }
     let mut used_cells = 0usize;
     let mut used_text_len = 0usize;
+    let mut ascii_1to1 = true;
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mix = |h: &mut u64, v: u64| {
         *h = (*h ^ v).wrapping_mul(0x0100_0000_01b3);
@@ -370,18 +440,18 @@ fn extract_row(
         }
 
         // Inline `char` for single-scalar cells, or a slice into `text` for multi-codepoint clusters.
+        let cell_text_start = scratch.text.len();
         let grapheme = if summary.grapheme_len > 0 && !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
             let mut small = [0u8; 15];
-            let s = cell.grapheme_utf8(&mut small, grapheme_overflow);
+            let s = cell.grapheme_utf8(&mut small, scratch.grapheme_overflow);
             for &b in s.as_bytes() {
                 mix(&mut hash, u64::from(b));
             }
-            let start = text.len();
-            text.push_str(s);
-            Grapheme::from_row_slice(s, start, s.len())
+            scratch.text.push_str(s);
+            Grapheme::from_row_slice(s, cell_text_start, s.len())
         } else {
             if !flags.contains(CellFlags::WIDE_SPACER_TAIL) {
-                text.push(' ');
+                scratch.text.push(' ');
                 mix(&mut hash, 0x20);
             }
             Grapheme::EMPTY
@@ -393,6 +463,18 @@ fn extract_row(
         } else {
             1
         };
+        if ascii_1to1 {
+            let cell_ok = !flags.contains(CellFlags::WIDE)
+                && !flags.contains(CellFlags::WIDE_SPACER_TAIL)
+                && width == 1
+                && grapheme.slice_range().is_none()
+                && scratch.text.len() == cell_text_start + 1
+                && scratch.text.as_bytes()[cell_text_start].is_ascii()
+                && (!grapheme.is_empty() || scratch.text.as_bytes()[cell_text_start] == b' ');
+            if !cell_ok {
+                ascii_1to1 = false;
+            }
+        }
 
         mix(
             &mut hash,
@@ -418,13 +500,13 @@ fn extract_row(
 
         let next_col = col.saturating_add(1);
         if bg.is_some() || selected {
-            match bg_spans.last_mut() {
+            match scratch.bg_spans.last_mut() {
                 Some(last)
                     if last.end_col == col && last.color == bg && last.selected == selected =>
                 {
                     last.end_col = next_col;
                 }
-                _ => bg_spans.push(BgSpan {
+                _ => scratch.bg_spans.push(BgSpan {
                     start_col: col,
                     end_col: next_col,
                     color: bg,
@@ -433,7 +515,7 @@ fn extract_row(
             }
         }
 
-        cells.push(RenderedCell {
+        scratch.cells.push(RenderedCell {
             grapheme,
             underline_color,
             flags,
@@ -450,24 +532,22 @@ fn extract_row(
             && underline == UnderlineKind::None
             && underline_color.is_none();
         if !is_default_blank {
-            used_cells = cells.len();
-            used_text_len = text.len();
+            used_cells = scratch.cells.len();
+            used_text_len = scratch.text.len();
         }
         col = next_col;
     }
 
-    cells.truncate(used_cells);
-    text.truncate(used_text_len);
+    scratch.cells.truncate(used_cells);
+    scratch.text.truncate(used_text_len);
+    let ascii_1to1 = ascii_1to1 && scratch.text.len() == scratch.cells.len();
 
     mix(&mut hash, u64::from(header.wrapped));
 
-    TerminalRow {
-        id,
+    ExtractedMeta {
         content_hash: hash,
         wrapped: header.wrapped,
-        cells: cells.into_boxed_slice(),
-        bg_spans: bg_spans.into_boxed_slice(),
-        text: text.into_boxed_str(),
+        ascii_1to1,
     }
 }
 

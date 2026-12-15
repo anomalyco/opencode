@@ -138,6 +138,9 @@ pub struct TerminalRow {
     pub id: u128,
     pub content_hash: u64,
     pub wrapped: bool,
+    /// True iff `text.is_ascii()` and every cell in `cells` maps 1:1 to a single ASCII byte in
+    /// `text` (`text.len() == cells.len()`, width 1, no wide/spacer/multi-codepoint clusters).
+    pub ascii_1to1: bool,
     pub cells: Box<[RenderedCell]>,
     pub bg_spans: Box<[BgSpan]>,
     pub text: Box<str>,
@@ -391,6 +394,7 @@ const _: () = {
     assert!(std::mem::size_of::<CursorSnapshot>() <= 12);
     assert!(std::mem::size_of::<ScrollbarSnapshot>() <= 32);
     assert!(std::mem::size_of::<BgSpan>() <= 10);
+    assert!(std::mem::size_of::<TerminalRow>() <= 80);
     assert!(std::mem::size_of::<FindHit>() <= 8);
     assert!(std::mem::size_of::<KeyInput>() <= 48);
     assert!(std::mem::size_of::<MouseInput>() <= 16);
