@@ -233,7 +233,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
                 (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
                 (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
-                (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
+                (s.kernel.slots.cell_id(&crate::pill_menu::PILL_MENU), s.kernel.slots.version(&crate::pill_menu::PILL_MENU)),
             ),
         );
         let pills_inputs = (native_pills_inputs, plugin_pills_hash);
@@ -486,11 +486,11 @@ fn pills_region(
         (n, &native_pills_inputs, plugin_pills_hash).hash(&mut sh);
         sh.finish().max(1)
     };
-    // Keep enclosing `page` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
+    // Keep enclosing `page` subscribed to `SHELLS` and `PILL_MENU` even on cached-empty
     // early returns so pill openings/toggles always invalidate.
     let _ = (
         s.kernel.slots.get(&crate::subagents::SHELLS),
-        s.kernel.slots.get(&crate::todos::TODO_OPEN),
+        s.kernel.slots.get(&crate::pill_menu::PILL_MENU),
     );
     let mut h = DefaultHasher::new();
     pills_inputs.hash(&mut h);

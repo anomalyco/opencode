@@ -192,9 +192,9 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn open_subagent_session(&mut self, parent: &str, child: &str, title: &str, agent: &str, tx: &mut Tx);
     /// Navigates to session `id` (used when returning from a subagent to its parent).
     fn navigate_to_session(&mut self, id: &str, tx: &mut Tx);
-    /// Called after the activity capsule toggles (e.g. to close sibling composer popovers such
-    /// as the todo list).
-    fn on_activity_toggled(&mut self, open: bool) {
+    /// Called whenever the activity list opens or closes, however it happened (the capsule, a
+    /// console row, Escape, or the work ending), so the host can keep sibling composer lists shut.
+    fn on_activity_open_changed(&mut self, open: bool) {
         let _ = open;
     }
     /// Schedules a background shell/subagent server request (or executes inline when
@@ -342,7 +342,6 @@ pub fn toggle_activity(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     shells::set_open(host, !was_open);
     let open = host.shells().activity.is_open();
     if open != was_open {
-        host.on_activity_toggled(open);
         session_view::popover::motion::toggled(host.knobs(), tx, open);
     }
 }

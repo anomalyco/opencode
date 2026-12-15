@@ -4,7 +4,6 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use opencode_kernel::Slot;
 use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationStatus, AutomationTarget};
 use opencode_kit::servers::ServerKey;
 use rune::{El, Spring, Transition, Tx, col, icon, row, text};
@@ -14,12 +13,10 @@ use session_view::style::{INSTANT, UI, UI_SMALL};
 
 use super::format::{compare_automations, relative_time};
 use super::{AUTOMATIONS, CLOCK, source};
-use crate::App;
+use crate::pill_menu::PillMenu;
+use crate::{App, Route};
 
 pub const OVERLAY_ID: &str = "automations.pill";
-
-/// Whether the open session's automation list is showing.
-pub static PILL_OPEN: Slot<bool> = Slot::new();
 
 const PANEL_MIN_W: f32 = 240.0;
 const PANEL_MAX_W: f32 = 420.0;
@@ -48,24 +45,38 @@ fn pending<'a>(s: &'a App, session: &str) -> Vec<(&'a ServerKey, &'a AutomationI
 }
 
 fn is_open(s: &App) -> bool {
-    *s.kernel.slots.get(&PILL_OPEN)
+    crate::pill_menu::is_open(s, PillMenu::Automations)
+}
+
+/// Whether the session on screen has automations still to run, which the list needs to show.
+fn on_screen(s: &App) -> bool {
+    matches!(&*s.route, Route::Session { id, .. } if !pending(s, id).is_empty())
+}
+
+/// Whether the list is open and showing; Escape closes it only then.
+pub fn shown(s: &App) -> bool {
+    is_open(s) && on_screen(s)
 }
 
 /// Closes the automation list without touching its trigger.
 pub fn close(s: &mut App) {
-    if is_open(s) {
-        *s.kernel.slots.get_mut(&PILL_OPEN) = false;
-    }
+    crate::pill_menu::close(s, PillMenu::Automations);
 }
 
-/// Opens or closes the automation list, closing the sibling composer popovers when it opens.
+/// Closes the list once the session on screen has nothing left to run, so it doesn't stay open
+/// unseen and come back by itself when the session schedules something again.
+pub fn sync(s: &mut App) -> bool {
+    let stale = crate::pill_menu::current_untracked(s) == PillMenu::Automations && !on_screen(s);
+    if stale {
+        close(s);
+    }
+    stale
+}
+
+/// Opens or closes the automation list; opening it closes the other lists over the composer.
 pub fn toggle(s: &mut App, tx: &mut Tx) {
     let open = !is_open(s);
-    if open {
-        *s.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
-        crate::subagents::shells::set_open(s, false);
-    }
-    *s.kernel.slots.get_mut(&PILL_OPEN) = open;
+    crate::pill_menu::set(s, PillMenu::Automations, open);
     session_view::popover::motion::toggled(&s.diag.knobs, tx, open);
 }
 

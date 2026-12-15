@@ -221,7 +221,7 @@ impl Feature<App> for AutomationsFeature {
     }
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
-        builder.register_slot(&AUTOMATIONS).register_slot(&pill::PILL_OPEN);
+        builder.register_slot(&AUTOMATIONS);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",
@@ -267,7 +267,7 @@ impl Feature<App> for AutomationsFeature {
             EscapeLayer::<App>::new(
                 "escape.automations_pill",
                 crate::overlays::escape_band::PAGE_POPOVER,
-                |s| *s.kernel.slots.get(&pill::PILL_OPEN),
+                pill::shown,
                 |s, _, tx| {
                     tx.instant();
                     pill::close(s);
@@ -276,7 +276,8 @@ impl Feature<App> for AutomationsFeature {
             .after("escape.activity"),
         );
         builder.schedule(crate::tick::stage::REACT_SHELL, "automations.poll", |s, now, tx| {
-            source::poll(s, now, tx)
+            let changed = source::poll(s, now, tx);
+            pill::sync(s) || changed
         });
     }
 }

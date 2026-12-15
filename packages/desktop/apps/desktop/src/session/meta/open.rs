@@ -471,10 +471,7 @@ impl App {
         self.close_picker(false);
         self.close_message_menu();
         self.close_fork_dialog(false);
-        crate::subagents::shells::set_open(self, false);
-        if *self.kernel.slots.untracked(&crate::todos::TODO_OPEN) {
-            *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
-        }
+        crate::pill_menu::dismiss(self);
         if route_changed {
             // Read scrolled up, it comes back where it was read; otherwise on its end.
             self.timeline_fx.ends.reopen(id);
