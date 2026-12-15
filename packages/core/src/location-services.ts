@@ -12,11 +12,15 @@ import {
   MutableHashSet,
   Option,
   RcMap,
+  Schema,
   Scope,
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { withoutParentSpan } from "@opencode/util/observability/tracing"
+import { Worktree } from "@opencode/schema/worktree"
+import { Bus } from "./bus.js"
 import { Instance } from "./instance/service.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -28,6 +32,8 @@ export { LocationServiceMap } from "./location-service-map.js"
 export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
+
+const isWorktreeResolved = Schema.is(Worktree.Event.Resolved)
 
 const loadInstance = lazy(() => import("./instance.js"))
 
@@ -68,6 +74,9 @@ export function buildLocationServiceMap(
       const reentrant = () => buildingFiber !== undefined && Fiber.getCurrent() === buildingFiber
       const reentrantError = () =>
         new Error("A global service booted a Location while its host was still building globals; boot it after startup")
+      // Resolved once the host's globals exist, so a directory whose project identity changes
+      // drops every cached Location graph under it instead of keeping its boot-time snapshot.
+      let refreshResolved: (directory: string) => Effect.Effect<void> = () => Effect.void
       const host: Effect.Effect<LayerNode.Host> = Effect.suspend(() => {
         if (closed) return Effect.interrupt
         if (deferred) {
@@ -79,11 +88,18 @@ export function buildLocationServiceMap(
         const build = Effect.gen(function* () {
           buildingFiber = Fiber.getCurrent()
           const { globals } = yield* Effect.promise(loadInstance)
-          return yield* Layer.buildWithMemoMap(
+          const context = yield* Layer.buildWithMemoMap(
             LayerNode.compile(globals(stage1), { replacements: stage1 }),
             memoMap,
             globalScope,
           )
+          const bus = Context.getUnsafe(context, Bus.Service)
+          const unsubscribe = yield* bus.listen((event) => {
+            if (!isWorktreeResolved(event)) return Effect.void
+            return refreshResolved(event.data.directory)
+          })
+          yield* Scope.addFinalizer(globalScope, unsubscribe)
+          return context
         }).pipe(
           // Like a Location's other boot failures, a global that fails to build is a defect.
           Effect.orDie,
@@ -221,6 +237,19 @@ export function buildLocationServiceMap(
         })
       const evictAll = (keys: readonly Key[]) =>
         Effect.forEach(keys, evict, { discard: true, concurrency: "unbounded" }).pipe(Effect.uninterruptible)
+      refreshResolved = (directory) =>
+        Effect.gen(function* () {
+          const keys = yield* cached
+          yield* evictAll(
+            keys.filter(
+              (key) =>
+                key.ref.workspaceID === undefined &&
+                FSUtil.contains(directory, key.ref.directory) &&
+                // A Location booting with this new identity already has the fresh snapshot.
+                Option.getOrUndefined(MutableHashMap.get(builds, key))?.close !== undefined,
+            ),
+          )
+        })
       const map: LocationServiceMap.Interface = {
         get: (ref) => get(at(ref)),
         contextEffect: (ref) => contextEffect(at(ref)),
