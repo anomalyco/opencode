@@ -31,7 +31,7 @@ pub type MenuPick = Box<dyn FnOnce(&mut dyn FilesHost, Option<&str>, &mut Tx)>;
 
 /// Selection update emitted by a rendered Markdown file view.
 pub enum MarkdownSelection<'a> {
-    Cleared { dragging: bool },
+    Cleared,
     Dragging,
     Selected {
         text: std::borrow::Cow<'a, str>,

@@ -106,8 +106,8 @@ impl Toolbar {
 }
 
 pub enum Event<'a> {
-    /// The watched selection cleared; carries `Some(origin)` only when a drag is still active.
-    Cleared { dragging: Option<Origin> },
+    /// The watched selection cleared.
+    Cleared,
     /// Pointer drag started/updated in `Origin`.
     Dragging(Origin),
     /// Selection settled or updated in `Origin` while not dragging.
@@ -131,11 +131,11 @@ pub enum Effect {
 
 pub fn step(seq: &mut Seq, t: &mut Toolbar, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Cleared { dragging: Some(origin) } | Event::Dragging(origin) => {
+        Event::Dragging(origin) => {
             *t = Toolbar::Pressing(origin);
             Effects::none()
         }
-        Event::Cleared { dragging: None } | Event::Reset => {
+        Event::Cleared | Event::Reset => {
             *t = Toolbar::Idle;
             Effects::none()
         }

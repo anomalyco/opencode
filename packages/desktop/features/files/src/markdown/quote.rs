@@ -83,10 +83,10 @@ fn handle_selection_change(host: &mut dyn FilesHost, sid: &str, path: &str, scro
         if change.dragging() {
             MarkdownSelection::Dragging
         } else {
-            resolve_virtual_selection(host, sid, path, vdoc, vr, tx).unwrap_or(MarkdownSelection::Cleared { dragging: false })
+            resolve_virtual_selection(host, sid, path, vdoc, vr, tx).unwrap_or(MarkdownSelection::Cleared)
         }
     } else {
-        MarkdownSelection::Cleared { dragging: change.dragging() }
+        MarkdownSelection::Cleared
     };
     host.on_markdown_selection_change(sid, path, scroll_key, event, tx);
 }

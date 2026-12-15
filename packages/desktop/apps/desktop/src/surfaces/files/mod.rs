@@ -488,7 +488,7 @@ impl FilesHost for App {
 
     fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {
         let update = match selection {
-            MarkdownSelection::Cleared { dragging } => crate::quote::SelectionUpdate::Cleared { dragging },
+            MarkdownSelection::Cleared => crate::quote::SelectionUpdate::Cleared,
             MarkdownSelection::Dragging => crate::quote::SelectionUpdate::Dragging,
             MarkdownSelection::Selected { text, truncated, backward, ident, marks } => {
                 crate::quote::SelectionUpdate::Selected { text, truncated, backward, ident, marks }

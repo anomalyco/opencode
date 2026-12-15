@@ -31,7 +31,7 @@ pub use host::QuoteHost;
 
 /// Update emitted by a watched selectable-text surface (timeline or rendered Markdown file).
 pub enum SelectionUpdate<'a> {
-    Cleared { dragging: bool },
+    Cleared,
     Dragging,
     Selected {
         text: std::borrow::Cow<'a, str>,
@@ -370,12 +370,12 @@ fn valid_session(host: &dyn QuoteHost, filter: Option<&str>, origin: &Origin) ->
 
 fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin: Origin, update: SelectionUpdate<'_>, tx: &mut Tx) {
     let now = tx.clock();
-    if let SelectionUpdate::Cleared { dragging } = update {
+    if matches!(update, SelectionUpdate::Cleared) {
         if !owns_selection(host.quotes(), &origin) { tx.live_only(); return; }
         let q = host.quotes_mut();
         q.selection = None;
         *q.placed.borrow_mut() = None;
-        return q.step(machine::Event::Cleared { dragging: dragging.then_some(origin) }, tx);
+        return q.step(machine::Event::Cleared, tx);
     }
     let Some(session) = valid_session(host, filter, &origin) else {
         if owns_selection(host.quotes(), &origin) { reset_watched(host, tx); } else { tx.live_only(); }
@@ -391,8 +391,8 @@ fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin:
         }
         SelectionUpdate::Selected { text, truncated, backward, ident, marks } => {
             // Virtualized scrolling can re-fire `on_selection_change` for an unchanged logical
-            // range when rows mount or unmount; keep any Escape dismissal and avoid re-settling,
-            // while still reconciling any refreshed text/truncated payload.
+            // range when rows mount or unmount; keep any Escape dismissal and avoid re-settling
+            // when unchanged, while reconciling refreshed payloads (and re-settling from `Idle`).
             if let Some(prev) = q.selection.as_mut()
                 && prev.session == session
                 && prev.origin == origin
@@ -402,24 +402,35 @@ fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin:
             {
                 prev.source = marks;
                 let changed = prev.truncated != truncated || prev.text.as_str() != &*text;
-                if changed {
-                    prev.text = text.into_owned();
-                    prev.truncated = truncated;
-                    if let Some(offer) = q.toolbar.offer_mut() {
-                        let (qt, qt_trunc) = quote_text(&prev.text);
-                        offer.text = qt;
-                        offer.truncated = truncated || qt_trunc;
-                    }
-                } else {
+                if !changed {
                     tx.live_only();
+                    return;
                 }
+                prev.text = text.into_owned();
+                prev.truncated = truncated;
+                if let Some(offer) = q.toolbar.offer_mut() {
+                    let (qt, qt_trunc) = quote_text(&prev.text);
+                    let offer_trunc = truncated || qt_trunc;
+                    if qt.is_empty() && !offer_trunc {
+                        q.step(machine::Event::Reset, tx);
+                    } else {
+                        offer.text = qt;
+                        offer.truncated = offer_trunc;
+                    }
+                    return;
+                }
+                if q.toolbar.is_dismissed() || matches!(q.toolbar, machine::Toolbar::Settling { .. }) {
+                    return;
+                }
+                *q.placed.borrow_mut() = None;
+                q.step(machine::Event::Changed { origin, now }, tx);
                 return;
             }
             *q.placed.borrow_mut() = None;
             q.selection = Some(Heard { session, origin: origin.clone(), text: text.into_owned(), truncated, backward, ident, source: marks });
             q.step(machine::Event::Changed { origin, now }, tx);
         }
-        SelectionUpdate::Cleared { .. } => {}
+        SelectionUpdate::Cleared => {}
     }
 }
 
@@ -427,7 +438,7 @@ fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin:
 /// the toolbar at once, and so does a press making one.
 pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx: &mut Tx) {
     let update = match change.selection() {
-        None => SelectionUpdate::Cleared { dragging: change.dragging() },
+        None => SelectionUpdate::Cleared,
         Some(_) if change.dragging() => SelectionUpdate::Dragging,
         Some(sel) => SelectionUpdate::Selected {
             text: std::borrow::Cow::Borrowed(sel.text()),
