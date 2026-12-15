@@ -264,7 +264,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
     }
 
     /// Places one direct or flattened tool step according to `self.detail` (`turnRows`, `opencode#67341`).
-    fn place_tool(&mut self, (mi, pi): (usize, usize), step: Step<'a>, loc_kind: LocKind) {
+    fn place_tool(&mut self, (mi, pi): (usize, usize), step: Step<'a>, loc_kind: LocKind, group_id: Option<&str>) {
         let Some(t) = step.tool_ref() else { return };
         let sum = t.summary();
         let rule = rules::rule_summary(t.name, sum);
@@ -290,7 +290,7 @@ impl<'a, 'd> GroupAccum<'a, 'd> {
         match placement {
             Placement::Hidden => {}
             Placement::Grouped if rule.layout != rules::Layout::Event || !failed => {
-                self.push_grouped(|| format!("c-{id}"), step, loc);
+                self.push_grouped(|| format!("c-{}", group_id.unwrap_or(&id)), step, loc);
             }
             _ if rule.layout == rules::Layout::Event => {
                 self.flush();
@@ -564,13 +564,14 @@ pub(crate) fn fold_turn<'a>(
                     let (id, name, status, files, payload) = (&*t.id, t.name.as_str(), &t.status, t.files(), &t.payload);
                     if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, payload, files, script_diffs, execute_block) {
                         ends_on_thought = false;
-                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
-                        for p in calls {
-                            let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
-                            acc.place_tool((mi, pi), Step::Synthetic(p), loc_kind);
+                        for p in flat_parts.iter() {
+                            let loc_kind = p.id.rsplit_once(":call:").and_then(|(_, s)| s.parse().ok())
+                                .map_or(LocKind::FlattenedError, LocKind::FlattenedCall);
+                            // A leading report inherits the first call's running disclosure key.
+                            let seed = flat_parts.get(1).filter(|_| loc_kind == LocKind::FlattenedError).map(|call| call.id.as_str());
+                            acc.place_tool((mi, pi), Step::Synthetic(p.clone()), loc_kind, seed);
                         }
                         if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
-                        for p in errors { acc.place_tool((mi, pi), Step::Synthetic(p), LocKind::FlattenedError); }
                         continue;
                     }
                     let sum = payload.summary();
@@ -600,7 +601,7 @@ pub(crate) fn fold_turn<'a>(
                         }
                         continue;
                     }
-                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct);
+                    acc.place_tool((mi, pi), Step::Tool { id, name, status, files, payload }, LocKind::Direct, None);
                     if script_diffs { acc.place_changes((mi, pi), (&a.id, id, name, status, payload)); }
                 }
             }

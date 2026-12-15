@@ -19,7 +19,7 @@ use crate::activity::{BADGE_PX, micro_badge, whisper_tint};
 use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
-use crate::turns::codemode::{script_runtime_error_payload, split_tool_namespace};
+use crate::turns::codemode::split_tool_namespace;
 
 const CHIP_FONT: TextStyle = TextStyle::new(12.0, 440.0).mono().lh(16.0);
 const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
@@ -154,19 +154,14 @@ fn called_chip(p: &Pal, name: &str) -> El {
 
 /// Unflattened `Script` row (`ScriptTool`, `timeline-next/tools/script.tsx`), used for 0-call
 /// pure-JS scripts, streaming scripts, or >10 fan-out loops. Shows title + concise summary +
-/// optional Failed badge + `</>` view-code button; never renders an inline Output row.
+/// optional Failed badge + `</>` view-code button. Only failures show their report inline.
 pub fn script_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, false);
     let sum = c.summary();
-    let summary = script_summary_from(sum, c.status);
-    let failed = script_runtime_error_payload(c.status, c.payload).is_some();
+    let failed = c.script_failed();
+    let summary = script_summary_from(sum, c.status, failed);
     let has_code = sum.input.has_code;
-    let tag = failed.then(|| {
-        (
-            opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(),
-            true,
-        )
-    });
+    let tag = failed.then(|| (opencode_i18n::t!("ui.toolErrorCard.failed").to_owned(), true));
     let view_code = (has_code && *c.status != ToolStatus::Pending)
         .then(|| super::execute::view_code_button::<S>(p, cx.session, c.id).ml(4.0));
     let t = Trigger {
@@ -176,7 +171,12 @@ pub fn script_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         tag,
         ..Default::default()
     };
-    still(trigger(s, p, cx, c, d, t, Press::None, view_code))
+    let row = still(trigger(s, p, cx, c, d, t, Press::None, view_code));
+    // A background job's completion notice owns its report.
+    if !sum.job_id_is_non_null() && let Some(e) = super::execute::error(c) {
+        return row.child(body(super::execute::error_report::<S>(p, &e), false, 2.0));
+    }
+    row
 }
 
 fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option<String> {
@@ -236,9 +236,10 @@ fn format_script_counts(sc: &opencode_kit::model::ExecuteScriptCounts) -> Option
 fn script_summary_from(
     sum: &opencode_kit::model::ToolSummary,
     status: &ToolStatus,
+    failed: bool,
 ) -> Option<String> {
-    if sum.job_id_is_non_null()
-        || (*status == ToolStatus::Completed && sum.meta_background == Some(true))
+    if !failed && (sum.job_id_is_non_null()
+        || (*status == ToolStatus::Completed && sum.meta_background == Some(true)))
     {
         return Some(opencode_i18n::t!("ui.timeline.script.backgrounded").to_owned());
     }
