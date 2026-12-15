@@ -68,7 +68,7 @@ type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
 type IntegrationAttempt = IntegrationOauthConnectOutput["data"]
 type CommandAttempt = IntegrationCommandConnectOutput["data"]
-type OnIntegrationConnected = (integrationID?: string) => void
+type OnIntegrationConnected = (integrationID: string) => void
 const CANCELLED = Symbol("cancelled")
 const CUSTOM = Symbol("custom")
 const OPEN = Symbol("open")
@@ -1448,18 +1448,7 @@ async function connected(
   const added = updated && credentialConnections(updated).find((connection) => !before.has(connection.id))
   const who = added && !added.label.startsWith(integration.name) ? ` as ${added.label}` : ""
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
-  if (onConnected) {
-    // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
-    // model picker that follows lists all of them rather than the first.
-    onConnected(
-      (data.location.provider.list(location) ?? []).some(
-        (provider) => provider.integrationID === integration.id || provider.id === integration.id,
-      )
-        ? integration.id
-        : undefined,
-    )
-    return
-  }
+  if (onConnected) return onConnected(integration.id)
   dialog.clear()
 }
 

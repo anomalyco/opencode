@@ -22,10 +22,10 @@ const signInDefaults = new Map([["google-ai-plan", { modelID: "gemini-4-hydrogen
 export function openAfterSignIn(
   local: ReturnType<typeof useLocal>,
   dialog: ReturnType<typeof useDialog>,
-  integrationID?: string,
+  integrationID: string,
 ) {
-  const preset = integrationID ? signInDefaults.get(integrationID) : undefined
-  const model = integrationID && preset ? { providerID: integrationID, modelID: preset.modelID } : undefined
+  const preset = signInDefaults.get(integrationID)
+  const model = preset ? { providerID: integrationID, modelID: preset.modelID } : undefined
   if (!preset || !model || !local.model.available(model)) {
     dialog.replace(() => <DialogModel integrationID={integrationID} />)
     return
@@ -228,7 +228,7 @@ function DialogConnectedModels(props: {
       "Select model",
   )
 
-  return (
+  const picker = () => (
     <DialogSelect<ReturnType<typeof options>[number]["value"]>
       searchInTitle
       titlePlaceholder="Search models"
@@ -267,5 +267,28 @@ function DialogConnectedModels(props: {
       title={title()}
       current={local.model.current()}
     />
+  )
+
+  // A gateway can publish its providers only once discovery succeeds. Until then it looks just like an
+  // integration without models, so keep the filter but let the user open the full list immediately.
+  const unlisted = createMemo(() => {
+    const id = props.integrationID
+    if (!id || modelOptions().length) return false
+    return !providers()
+      .values()
+      .some((provider) => provider.id === id || provider.integrationID === id)
+  })
+
+  return (
+    <Show when={unlisted()} fallback={picker()}>
+      <DialogSelect
+        title={title()}
+        renderFilter={false}
+        options={[
+          { title: "View all models", value: "all", onSelect: (dialog) => dialog.replace(() => <DialogModel />) },
+        ]}
+        footer={discovering() ? <Spinner>Loading models…</Spinner> : undefined}
+      />
+    </Show>
   )
 }
