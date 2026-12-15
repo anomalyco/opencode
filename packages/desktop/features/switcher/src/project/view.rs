@@ -91,7 +91,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
     content_h -= 2.0;
 
     let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H).max(0.0);
-    let scroll = dlg::compact_listbox_scroll::<H>("project-switcher-scroll", p, scroll_h, list);
+    let scroll = dlg::compact_listbox_scroll::<H>("project-switcher-scroll", placeholder, p, scroll_h, list);
     let card = dlg::CompactCard { dialog: "project-switcher", label: placeholder, search: "project-switcher-search", divider: "project-switcher-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + scroll_h], search, None, scroll).modal(true, |s: &mut H| super::close(s, true));
     dlg::compact_modal_layer("project-switcher-scrim", p, size, win, dialog)

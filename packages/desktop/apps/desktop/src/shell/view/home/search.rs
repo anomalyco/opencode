@@ -7,7 +7,22 @@ use super::*;
 /// `h-9 rounded-[6px] py-1 ps-3 pe-2 gap-2`, `bg-layer-02/60`, `bg-layer-02` hovered or focused.
 pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool, scoped: bool) -> El {
     let open = s.home_search_open();
+    let open_search = open.then(|| {
+        let results = s.home_search_results(selected);
+        let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
+        let active = s.home_search_active(&ids);
+        (results, active)
+    });
+    let active_key = open_search.as_ref().and_then(|(_, active)| active.as_deref()).map(|id| format!("sr-{id}"));
     let placeholder = placeholder(s, selected);
+    let input = session_view::style::field(&s.search, HOME)
+        .key("search-input")
+        // Named by its placeholder, which goes once a letter is typed.
+        .label(placeholder.to_owned());
+    let input = match active_key {
+        Some(key) => input.active_descendant(key),
+        None => input,
+    };
     // Not `search`: that key is the titlebar's and the sidebar's Search sessions button.
     let mut field = row()
         .key("home-search")
@@ -23,10 +38,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
         .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
         .child(
             // The input's 24 line (13/24, `home-sessions`, no negative tracking), which its selection fills.
-            session_view::style::field(&s.search, HOME)
-                .key("search-input")
-                // Named by its placeholder, which goes once a letter is typed.
-                .label(placeholder.to_owned())
+            input
                 .spellcheck(s.settings.spellcheck)
                 .single_line()
                 .grow(1.0)
@@ -79,10 +91,10 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
         field = field.child(super::projects::scope_trigger(s, p, selected));
     }
     let root = col().key("home-search-root").w_full();
-    if !open {
+    let Some((results, active)) = open_search else {
         return root.child(field);
-    }
-    root.child(panel(s, p, selected, width, window_h, narrow)).child(field)
+    };
+    root.child(panel(s, p, selected, &results, active.as_deref(), width, window_h, narrow)).child(field)
 }
 
 /// `search.ts:101-113`: "Search sessions in <project>" for a selected project; with several
@@ -101,10 +113,8 @@ fn placeholder(s: &App, selected: Option<&model::Project>) -> String {
 
 /// The results panel: `rounded-[12px] bg-base`, the floating elevation, 6 out from the field on
 /// every side but the bottom; `pt-9` keeps the field's room, then `pt-4` before the results.
-fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool) -> El {
-    let results = s.home_search_results(selected);
-    let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
-    let active = s.home_search_active(&ids);
+#[allow(clippy::too_many_arguments)]
+fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, results: &[&SessionInfo], active: Option<&str>, width: f32, window_h: f32, narrow: bool) -> El {
     let show_project = selected.is_none();
     // A result: `pl-[18px] pr-6`, the avatar and `gap-1.5`, inside the panel 12 wider than the field.
     let labels_w = (width + 12.0 - 18.0 - 24.0 - 16.0 - if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 }).max(0.0);
@@ -138,7 +148,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
                 let hit = found.as_ref().map(|(rows, at)| &rows[*at]);
                 // A reader hears what matched with the row; the line itself is a picture of it.
                 let desc = hit.map(|h| h.snippet.text.as_str());
-                let r = result_row(s, p, ses, &snap, active.as_deref() == Some(ses.id.as_str()), show_project, labels_w, narrow, desc);
+                let r = result_row(s, p, ses, &snap, active == Some(ses.id.as_str()), show_project, labels_w, narrow, desc);
                 let Some(hit) = hit else { return r };
                 let id = ses.id.clone();
                 let line = row()
@@ -156,7 +166,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .key("home-search-results")
             .w_full()
             // `my-1.5 pl-[18px] pr-6`.
-            .child(row().key("home-search-label").w_full().pl(18.0).pr(24.0).my(6.0).child(text(opencode_i18n::t!("home.sessions.search.sessions")).font(UI).color(p.muted)))
+            .child(row().key("home-search-label").w_full().pl(18.0).pr(24.0).my(6.0).a11y_hidden().child(text(opencode_i18n::t!("home.sessions.search.sessions")).font(UI).color(p.muted)))
             // `max-h-[min(20rem,40dvh)]`.
             // `MenuScroll` (`home/sessions/view.tsx:459`): its thumb shows while the list scrolls.
             .child(
@@ -178,6 +188,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
     col()
         .key("home-search-panel")
         .role("listbox")
+        .label_static(opencode_i18n::t!("home.sessions.search.sessions"))
         .pin(Some(-6.0), Some(-6.0), Some(-6.0), None)
         .pt(36.0 + 16.0)
         .radius(12.0)
@@ -224,6 +235,7 @@ fn result_row(
             .key(row_key)
             .role("option")
             .label(title_of(ses))
+            .focus_selected(selected)
             .w_full()
             .h(if stacked && show_project { 48.0 } else { 40.0 })
             .pl(18.0)
