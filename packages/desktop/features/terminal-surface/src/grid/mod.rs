@@ -336,7 +336,7 @@ fn prepare_viewport(
     };
     // Quote: a settled selection offers to go into the composer, under its last line (above
     // when that's the screen's bottom), as Desktop's `TerminalQuote` does.
-    let quote_pos = matches!(tab.drag.get(), TextDrag::Idle)
+    let quote_pos = (!tab.drag.get().is_selecting())
         .then(|| {
             let selected = tab.session.selected_text()?;
             host.can_quote_terminal_selection(&selected)

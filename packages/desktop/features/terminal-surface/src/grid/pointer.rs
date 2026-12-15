@@ -165,7 +165,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 DragOutcome::LiveOnly
             }
         };
-        let active_report_btn = t.retained.reporting_drag.get().map(|(btn, _, _)| btn);
+        let active_report_btn = t.drag.get().reporting_button();
         let report_drag = match d.phase {
             Phase::Down => input.reports && !mods.shift,
             Phase::Move | Phase::Up => active_report_btn.is_some(),
@@ -185,8 +185,12 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 },
             };
             match d.phase {
-                Phase::Down | Phase::Move => t.retained.reporting_drag.set(Some((button, lx, ly))),
-                Phase::Up => t.retained.reporting_drag.set(None),
+                Phase::Down | Phase::Move => t.drag.set(TextDrag::Reporting {
+                    button,
+                    x_bits: lx.to_bits(),
+                    y_bits: ly.to_bits(),
+                }),
+                Phase::Up => t.drag.set(TextDrag::Idle),
             }
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
@@ -214,10 +218,11 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
             }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
-            t.retained.reporting_drag.set(None);
+            if t.drag.get().reporting_button().is_some() {
+                t.drag.set(TextDrag::Idle);
+            }
             local_outcome(needs_outer, blink_relit)
         } else {
-            t.retained.reporting_drag.set(None);
             let mut follow_link = false;
             let mut held = false;
             match d.phase {
@@ -272,7 +277,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
                     let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
-                    if prev_drag != TextDrag::Idle && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
+                    if prev_drag.is_selecting() && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
                         follow_link = true;
                     } else if t.retained.has_rendered_quote_corner()
                         || super::selection_corner(&t.session.peek()).is_some()
@@ -332,7 +337,7 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         for t in &ws.tabs {
             let Some(mut e) = t.edge_scroll.get() else { continue };
             let drag = t.drag.get();
-            if drag == TextDrag::Idle {
+            if !drag.is_selecting() {
                 t.edge_scroll.set(None);
                 continue;
             }
@@ -433,7 +438,7 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
-        if t.retained.reporting_drag.get().is_some() {
+        if t.drag.get().reporting_button().is_some() {
             tx.live_only();
             return;
         }

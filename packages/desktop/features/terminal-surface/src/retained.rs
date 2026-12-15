@@ -19,7 +19,7 @@ use std::num::NonZeroU32;
 
 use rune::machine::Effects;
 use rune::{RetainedRegion, Selector, Tx, WakeKey};
-use terminal::{MouseBtn, ScrollbarSnapshot, SessionStatus, TerminalSnapshot};
+use terminal::{ScrollbarSnapshot, SessionStatus, TerminalSnapshot};
 
 use crate::grid::QuoteSource;
 use crate::mount::{Mount, TextDrag};
@@ -240,10 +240,6 @@ pub(crate) struct TabRetained {
     /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
     /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
     pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
-    /// Active terminal-reported mouse drag `(button, x_px, y_px)` (`Phase::Down`..`Phase::Up`),
-    /// suppressing overlapping button-less hover moves and ensuring a matching `MouseKind::Release`
-    /// is emitted even if `Shift` is pressed mid-drag or focus is lost before `Phase::Up`.
-    pub(crate) reporting_drag: Cell<Option<(MouseBtn, f32, f32)>>,
 }
 
 impl TabRetained {
@@ -278,7 +274,6 @@ impl TabRetained {
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
         self.last_mouse_cell.set(None);
-        self.reporting_drag.set(None);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -303,8 +298,10 @@ impl TabRetained {
         let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
         if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
             self.last_mouse_cell.set(None);
-            if (stamp.flags & FLAG_MOUSE_TRACKING) == 0 {
-                self.reporting_drag.set(None);
+            if (stamp.flags & FLAG_MOUSE_TRACKING) == 0
+                && tab.drag.get().reporting_button().is_some()
+            {
+                tab.drag.set(TextDrag::Idle);
             }
         }
         self.last_outer.set(Some(stamp));
@@ -381,7 +378,7 @@ pub(crate) fn compute_outer_stamp(
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
-    let quote_corner = if matches!(tab.drag.get(), TextDrag::Idle) {
+    let quote_corner = if !tab.drag.get().is_selecting() {
         crate::grid::selection_corner(snap)
     } else {
         None
@@ -448,7 +445,7 @@ pub(crate) fn compute_outer_stamp(
 pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
     let ime_pos = tab.retained.rendered_ime_pos();
     let a11y = tab.retained.a11y_active.get();
-    let drag_idle = matches!(tab.drag.get(), TextDrag::Idle);
+    let drag_idle = !tab.drag.get().is_selecting();
     let a11y_hover = if a11y {
         tab.hover.get()
     } else {
