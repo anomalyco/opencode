@@ -49,11 +49,12 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
         let att_key = opencode_kit::prompt::inline_attachment_key(f);
         let active = active_att.as_deref() == Some(att_key.as_str());
         let store = s.media_store();
-        let (w, body) = match store.image_sized(f, 160.0).filter(|img| img.error().is_none()) {
-            Some(img) => {
-                let mut thumb = el().key("attachment-thumb").size(THUMB.0, THUMB.1).radius(6.0).fill(p.layer2).pixels_fit(img.pixels(), SurfaceFit::Fill);
+        let (w, body) = match store.image_sized(f, 160.0) {
+            Some(img) if !img.is_ready() => (THUMB.0, thumb_flight(att_epoch, &id)),
+            Some(img) if img.error().is_none() => {
+                let mut thumb = el().key("attachment-thumb").label(f.name.clone()).size(THUMB.0, THUMB.1).radius(6.0).fill(p.layer2).pixels_fit(img.pixels(), SurfaceFit::Fill);
                 if !active {
-                    thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)));
+                    thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)).inert().a11y_hidden());
                 }
                 let inner = if alt_held {
                     with_alt_mention::<S>(thumb, true, &att_key)
@@ -64,7 +65,7 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
                 (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
             }
             None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
-            None => {
+            _ => {
                 let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
                 let face = if f.is_image() { face } else { queue_card(face, &att_key) };
                 (160.0, with_alt_mention::<S>(face, alt_held, &att_key))

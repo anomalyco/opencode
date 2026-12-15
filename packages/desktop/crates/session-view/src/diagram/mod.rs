@@ -1,5 +1,5 @@
-//! A diagram in a reply opens full size: the expand button on its card (shown on hover), a
-//! double-click on it, or Space while the pointer is over it grows the card out of its place in
+//! A diagram in a reply opens full size: clicking anywhere on its card or pressing Space while
+//! the pointer is over it grows the card out of its place in
 //! the reply to fill the window over a scrim. There a mouse wheel, pinch, ⌘+ and ⌘− zoom it, two
 //! fingers or a drag pan it, ⌘0 fits it again, and Esc, Space or a click outside shrinks it back into its
 //! place. In the column a wide diagram shrinks only as far as `DIAGRAM_MIN_SCALE` (so its labels
@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, Icon, Key, KeyEvent, Tx, el, icon};
+use rune::{El, Key, KeyEvent, Tx, el};
 use rune_kit::{DiagramFrame, MarkdownStyle};
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
@@ -23,12 +23,6 @@ use crate::palette::Pal;
 use crate::style::INSTANT;
 
 pub use lightbox::view;
-
-static EXPAND_ICON: Icon = Icon {
-    name: "diagram-expand",
-    view: 16.0,
-    body: r#"<path d="M9.5 2.5H13.5V6.5M13.5 2.5L9 7M6.5 13.5H2.5V9.5M2.5 13.5L7 9" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
 
 /// Points a scrolled diagram's cut edges fade over.
 const SCROLL_FADE: f32 = 16.0;
@@ -116,6 +110,11 @@ impl Diagrams {
         self.open.as_ref().map(|o| o.id)
     }
 
+    /// The source of the diagram currently open full size (reads through `Tracked<Diagrams>`).
+    pub fn open_source(&self) -> Option<Rc<str>> {
+        self.open.as_ref().map(|o| Rc::clone(&o.seen.source))
+    }
+
     /// The open diagram's id, when reply `body` has it: a row memo's version, so its card
     /// hides and comes back.
     pub fn hidden_in(&self, body: &str) -> Option<u64> {
@@ -170,6 +169,20 @@ pub fn open<S: TimelineHost>(s: &mut S, id: u64, tx: &mut Tx) -> bool {
     let phase = if s.reduced_motion() { Phase::Open } else { Phase::Opening };
     s.diagrams_mut().open = Some(Open { id, seen, phase, zoom: 1.0, pan: [0.0, 0.0], gesture: Gesture::Idle });
     true
+}
+
+/// Opens `source` full size from `rect`, using `style` to render it in the lightbox.
+/// Used by file surfaces (rendered Markdown and standalone `.mmd` files) outside the timeline.
+pub fn open_at<S: TimelineHost>(
+    s: &mut S,
+    source: Rc<str>,
+    rect: [f32; 4],
+    style: Rc<MarkdownStyle>,
+    tx: &mut Tx,
+) -> bool {
+    let id = id_of(&source);
+    s.diagrams_mut().seen.insert(id, Seen { rect, source, style });
+    open(s, id, tx)
 }
 
 /// Opens the diagram whose source is `source` (the storybook's and motion gate's way in).
@@ -238,11 +251,10 @@ pub fn key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// The reply's diagram card `card`, with its expand button; `style` draws it again full size.
+/// The reply's diagram card `card`, opening full size on click; `style` draws it again full size.
 pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &Rc<MarkdownStyle>) -> El {
     // Too wide at its least scale, the card takes its drawing's width and the column scrolls
-    // over it (`scroll_x` content is `max-content`, never narrower than the column); the expand
-    // button stays pinned to the column's edge, not the card's.
+    // over it (`scroll_x` content is `max-content`, never narrower than the column).
     let card = el().key("diagram-scroll").w_full().scroll_x().scroll_edge_fade(SCROLL_FADE).child(card);
     // Like packages/session-ui/src/components/markdown-code-machine.ts, a live
     // drawing can be the last good lines, not the source currently arriving.
@@ -254,7 +266,12 @@ pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &R
     let id = id_of(d.source);
     let wrap = wrap.opacity(if SHOWN.get() == Some(id) { 0.0 } else { 1.0 });
     let (source, style) = (Rc::<str>::from(d.source), style.clone());
-    wrap.hover_group_focus()
+    wrap.radius(6.0)
+        .role("button")
+        .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
+        .focusable(true)
+        .focus_default(p)
+        .cursor(rune::Cursor::ZoomIn)
         .on_layout_tx(move |s: &mut S, rect, tx| {
             s.diagrams_mut().seen.insert(id, Seen { rect, source: source.clone(), style: style.clone() });
             tx.live_only();
@@ -267,30 +284,21 @@ pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &R
             }
             tx.live_only();
         })
-        .on_double_press(move |s: &mut S, tx: &mut Tx| {
-            open(s, id, tx);
-        })
-        .child(button::<S>(p, id).pin(None, Some(8.0), Some(8.0), None))
-}
-
-fn button<S: TimelineHost>(p: &Pal, id: u64) -> El {
-    crate::style::hover_reveal(
-        el().key("diagram-open")
-            .size(25.0, 25.0)
-            .radius(5.0)
-            .center()
-            .focus_default(p)
-            .fill(p.bg_base)
-            .border(0.5, p.border_muted)
-            .hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-            .role("button")
-            .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
-            .help(opencode_i18n::t!("rune.diagram.openFullSize"))
-            .on_press(move |s: &mut S, tx: &mut Tx| {
+        .on_gesture_arena(
+            |arena| {
+                arena.add(rune::TapRecognizer::new());
+            },
+            move |s: &mut S, out, tx| {
+                if matches!(out.output, rune::RecognizerOutput::Tap { .. }) {
+                    open(s, id, tx);
+                }
+            },
+        )
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            // Pointer/touch activation is handled by TapRecognizer above so drags and horizontal
+            // scrolls never trigger the lightbox; keep on_press for keyboard/a11y activation.
+            if tx.press_point().is_none() {
                 open(s, id, tx);
-            })
-            .child(icon(&EXPAND_ICON, 13.0).color(p.icon_muted)),
-    )
+            }
+        })
 }

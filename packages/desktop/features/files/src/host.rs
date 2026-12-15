@@ -154,6 +154,36 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         None
     }
 
+    /// Opens a rendered Markdown file's image in the app's image lightbox (`MEDIA_LIGHTBOX`).
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        let _ = (id, name, directory, src, image, tx);
+    }
+
+    /// The source of the Mermaid diagram currently open in the diagram lightbox, if any.
+    fn open_diagram_source(&self) -> Option<std::rc::Rc<str>> {
+        None
+    }
+
+    /// Opens a Mermaid diagram full size in the app's diagram lightbox (`MEDIA_LIGHTBOX`), flying
+    /// out of `rect`.
+    fn open_diagram(
+        &mut self,
+        source: std::rc::Rc<str>,
+        rect: [f32; 4],
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        let _ = (source, rect, style, tx);
+    }
+
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
     fn live_server(&self) -> Option<&Server>;
     /// Fixture JSON root used when [`Self::live_server`] is `None`.

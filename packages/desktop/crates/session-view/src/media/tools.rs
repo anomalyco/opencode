@@ -54,10 +54,7 @@ pub(crate) fn gallery_for_tool<S: TimelineHost>(
                 has_tiles = true;
                 let thumb = base.pixels_fit(img.pixels(), SurfaceFit::Fill).child(ring);
                 let held = el().key(format!("{k}-held")).size(w, h);
-                items = items.child(
-                    opens(s, thumb, held, LightboxStrip::new(key, strip.clone(), i), img, None)
-                        .cursor(rune::Cursor::ZoomIn),
-                );
+                items = items.child(opens(s, thumb, held, LightboxStrip::new(key, strip.clone(), i), img, None));
             }
             TileState::Loading => {
                 has_tiles = true;

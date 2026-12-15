@@ -278,6 +278,7 @@ struct PreparedRow {
     row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
+    diagram_shown: Option<Rc<str>>,
 }
 
 #[inline(never)]
@@ -318,15 +319,16 @@ fn prepare_virtual_row(
     // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
     // in a table cell stays its alt text in a short document's table too (`lift_image` in
     // rune-kit's `markdown/parser/builder.rs`).
-    let row_pictures = (vdoc.images
-        && row_meta.table_piece().is_none()
-        && row_meta.fence_piece().is_none()
-        && vdoc
-            .body_str(doc.text())
-            .and_then(|body| body.get(row_meta.src_range()))
-            .is_some_and(super::index::writes_image))
-    .then(|| super::FilePictures::new(host, &ctx.sid))
-    .flatten();
+    let row_slice = (row_meta.table_piece().is_none() && row_meta.fence_piece().is_none())
+        .then(|| vdoc.body_str(doc.text()).and_then(|body| body.get(row_meta.src_range())))
+        .flatten();
+    let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
+        .then(|| super::FilePictures::new(host, &ctx.sid))
+        .flatten();
+    let diagram_shown = row_slice
+        .is_some_and(|slice| slice.contains("mermaid"))
+        .then(|| host.open_diagram_source())
+        .flatten();
     let row_memo_key = vdoc.row_key(row_idx);
     let mut h = DefaultHasher::new();
     (
@@ -342,7 +344,10 @@ fn prepare_virtual_row(
         active_in_row,
         (
             fence_syntax_state,
-            row_pictures.as_ref().map(super::FilePictures::version),
+            row_pictures
+                .as_ref()
+                .map(|p| (p.version(), p.viewing_for(&ctx.sid, &ctx.path))),
+            diagram_shown.as_deref(),
         ),
     )
         .hash(&mut h);
@@ -353,6 +358,7 @@ fn prepare_virtual_row(
         row_memo_key,
         memo_stamp: h.finish(),
         row_pictures,
+        diagram_shown,
     })
 }
 
@@ -526,6 +532,8 @@ fn render_virtual_row<H: FilesHost + 'static>(
                     inherited_dir: prep.row_meta.inherited_dir(),
                     join_outer_selection: true,
                     pictures: prep.row_pictures,
+                    image_scope: row_idx,
+                    diagram_shown: prep.diagram_shown,
                 },
             )
         },

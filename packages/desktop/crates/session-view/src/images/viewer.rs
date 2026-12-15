@@ -113,6 +113,11 @@ pub struct Viewing {
 }
 
 impl Viewing {
+    /// The viewed image's shared-element id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
     fn for_attachment(
         store: &super::MediaStore,
         id: String,
@@ -229,11 +234,11 @@ impl GalleryStrip {
 }
 
 /// The key of the empty box that holds the viewed image's place: one shows at a time.
-pub(crate) const HELD: &str = "image-viewer-held";
+pub const HELD: &str = "image-viewer-held";
 
 /// Critically damped 0.20 s spring (`bounce = 0.0`, the Timeline knob's default) for flying an
 /// image out of its thumbnail into the viewer and back.
-pub(crate) fn flight<S: TimelineHost>(s: &S) -> Spring {
+pub fn flight<S: TimelineHost>(s: &S) -> Spring {
     Spring::new(s.knobs().get(&crate::knobs::IMAGE_FLIGHT), 0.0)
 }
 
@@ -277,6 +282,9 @@ pub fn opens<S: TimelineHost>(
     thumb
         .matched(id.clone())
         .token_motion(flight(s))
+        .role("button")
+        .focusable(true)
+        .cursor(rune::Cursor::ZoomIn)
         .on_press(move |s: &mut S, tx: &mut Tx| {
             let gallery = reply_strip(s, &id).unwrap_or_else(|| GalleryStrip::from_strip(&strip));
             let v = Viewing::for_attachment(
@@ -368,16 +376,16 @@ fn push_media_images(
     }
 }
 
-fn push_attachments(
+fn push_attachments<'a>(
     key: &str,
-    files: &[Attachment],
+    files: impl IntoIterator<Item = &'a Attachment>,
     idx: &mut usize,
     target_id: &str,
     found: &mut Option<usize>,
     out: &mut Vec<GalleryItem>,
 ) {
     for f in files
-        .iter()
+        .into_iter()
         .filter(|f| super::shows(std::slice::from_ref(f)))
     {
         let id = super::gallery_id(key, *idx);
@@ -614,7 +622,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn open_markdown_image<S: TimelineHost>(
+pub fn open_markdown_image<S: TimelineHost>(
     s: &mut S,
     id: &str,
     name: &str,
