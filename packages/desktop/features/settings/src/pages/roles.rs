@@ -7,13 +7,17 @@
 use std::collections::HashMap;
 
 use opencode_i18n::t;
+use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString, lenient_arms,
+    strict_drain_map, strict_drain_seq, strict_map,
+};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
 use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{header_with, page_with, revealable, section};
 use crate::host::SettingsHost;
@@ -105,25 +109,6 @@ fn non_empty(s: Option<&str>) -> Option<String> {
     s.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// Formats a config `agents.<id>.model` value (string or `{ providerID, model, variant? }`)
-/// into the canonical string form (`formatConfigModelSelection`, `agent-models.ts`).
-fn format_config_value(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.trim().to_owned();
-    }
-    let Some(obj) = v.as_object() else { return String::new() };
-    let (Some(provider), Some(model)) = (obj.get("providerID").and_then(Value::as_str), obj.get("model").and_then(Value::as_str)) else {
-        return String::new();
-    };
-    if provider.is_empty() || model.is_empty() {
-        return String::new();
-    }
-    match obj.get("variant").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(variant) => format!("{provider}/{model}#{variant}"),
-        None => format!("{provider}/{model}"),
-    }
-}
-
 #[derive(Default)]
 struct RawAgent {
     model: Option<String>,
@@ -133,28 +118,7 @@ struct RawAgent {
     disabled: bool,
 }
 
-/// Extracts global agent model assignments and visible subagents from `GET /api/config` entries,
-/// ignoring project-scoped documents (`extractGlobalAgentModels`, `agent-models.ts`).
-pub fn extract_global_agent_models(entries: &[Value]) -> Snapshot {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    let mut agents: HashMap<String, RawAgent> = HashMap::new();
-    for entry in entries[..end].iter().filter(|e| e["type"] == "document") {
-        let Some(map) = entry["info"]["agents"].as_object() else { continue };
-        for (id, item) in map {
-            let cur = agents.entry(id.clone()).or_default();
-            if item.get("disabled").and_then(Value::as_bool) == Some(true) {
-                cur.disabled = true;
-                continue;
-            }
-            cur.disabled = false;
-            let str_of = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
-            cur.model = item.get("model").map(format_config_value).or(cur.model.take());
-            cur.mode = str_of("mode").or(cur.mode.take());
-            cur.description = str_of("description").or(cur.description.take());
-            cur.hidden = item.get("hidden").and_then(Value::as_bool).or(cur.hidden);
-        }
-    }
-
+fn build_snapshot(agents: HashMap<String, RawAgent>) -> Snapshot {
     let models: HashMap<String, String> = agents.iter().filter_map(|(id, a)| Some((id.clone(), non_empty(a.model.as_deref())?))).collect();
     let mut subagents: Vec<SubagentEntry> = BuiltinSubagent::ALL
         .into_iter()
@@ -177,6 +141,181 @@ pub fn extract_global_agent_models(entries: &[Value]) -> Snapshot {
     subagents.extend(custom);
 
     Snapshot { models, subagents }
+}
+
+struct WireModelValue(String);
+
+impl<'de> Deserialize<'de> for WireModelValue {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireModelValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireModelValue(String::new())) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(WireModelValue(v.trim().to_owned()))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireModelValue(String::new()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let (mut provider, mut model, mut variant) = (None, None, None);
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "providerID" => provider = map.next_value::<StrictLenientString>()?.0,
+                        "model" => model = map.next_value::<StrictLenientString>()?.0,
+                        "variant" => variant = map.next_value::<StrictLenientString>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let formatted = match (provider, model) {
+                    (Some(p), Some(m)) if !p.is_empty() && !m.is_empty() => match variant.filter(|s| !s.is_empty()) {
+                        Some(v) => format!("{p}/{m}#{v}"),
+                        None => format!("{p}/{m}"),
+                    },
+                    _ => String::new(),
+                };
+                Ok(WireModelValue(formatted))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct WireAgentPatch {
+    disabled: bool,
+    model: Option<String>,
+    mode: Option<String>,
+    description: Option<String>,
+    hidden: Option<bool>,
+}
+
+strict_map!('de, WireAgentPatch, WireAgentPatch::default(), |map| {
+    let mut out = WireAgentPatch::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "disabled" => out.disabled = map.next_value::<StrictLenientBool>()?.0 == Some(true),
+            "model" => out.model = Some(map.next_value::<WireModelValue>()?.0),
+            "mode" => out.mode = map.next_value::<StrictLenientString>()?.0,
+            "description" => out.description = map.next_value::<StrictLenientString>()?.0,
+            "hidden" => out.hidden = map.next_value::<StrictLenientBool>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+struct WireAgentsMap(HashMap<String, WireAgentPatch>);
+
+strict_map!('de, WireAgentsMap, WireAgentsMap(HashMap::new()), |map| {
+    let mut out = HashMap::new();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        out.insert(k.0.into_owned(), map.next_value::<WireAgentPatch>()?);
+    }
+    Ok(WireAgentsMap(out))
+});
+
+struct WireRolesInfo(HashMap<String, WireAgentPatch>);
+
+strict_map!('de, WireRolesInfo, WireRolesInfo(HashMap::new()), |map| {
+    let mut agents = HashMap::new();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "agents" {
+            agents = map.next_value::<WireAgentsMap>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireRolesInfo(agents))
+});
+
+enum WireRolesConfigEntry {
+    Directory,
+    Document(HashMap<String, WireAgentPatch>),
+    Other,
+}
+
+strict_map!('de, WireRolesConfigEntry, WireRolesConfigEntry::Other, |map| {
+    let mut ty = None;
+    let mut agents = HashMap::new();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "info" => agents = map.next_value::<WireRolesInfo>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(match ty.as_deref() {
+        Some("directory") => WireRolesConfigEntry::Directory,
+        Some("document") => WireRolesConfigEntry::Document(agents),
+        _ => WireRolesConfigEntry::Other,
+    })
+});
+
+struct WireGlobalAgentModels(Option<Snapshot>);
+
+impl<'de> Deserialize<'de> for WireGlobalAgentModels {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireGlobalAgentModels, WireGlobalAgentModels(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireGlobalAgentModels, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireGlobalAgentModels(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireGlobalAgentModels, A::Error> {
+                let mut agents: HashMap<String, RawAgent> = HashMap::new();
+                while let Some(entry) = seq.next_element::<WireRolesConfigEntry>()? {
+                    match entry {
+                        WireRolesConfigEntry::Directory => {
+                            strict_drain_seq(seq)?;
+                            break;
+                        }
+                        WireRolesConfigEntry::Document(map) => {
+                            for (id, patch) in map {
+                                let cur = agents.entry(id).or_default();
+                                if patch.disabled {
+                                    cur.disabled = true;
+                                    continue;
+                                }
+                                cur.disabled = false;
+                                cur.model = patch.model.or(cur.model.take());
+                                cur.mode = patch.mode.or(cur.mode.take());
+                                cur.description = patch.description.or(cur.description.take());
+                                cur.hidden = patch.hidden.or(cur.hidden);
+                            }
+                        }
+                        WireRolesConfigEntry::Other => {}
+                    }
+                }
+                Ok(WireGlobalAgentModels(Some(build_snapshot(agents))))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams `GET /api/config` JSON bytes directly into a global agent models [`Snapshot`] without
+/// building a `serde_json::Value` DOM (returning `None` for non-array roots).
+pub fn parse_global_agent_models_bytes(bytes: &[u8]) -> Result<Option<Snapshot>, String> {
+    opencode_kit::json::from_slice::<WireGlobalAgentModels>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
 }
 
 /// Per-server cached global agent models and visible subagents for Settings > Roles and Models.

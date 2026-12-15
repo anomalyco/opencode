@@ -5,99 +5,15 @@
 //! non-matching entries drain without allocating a `serde_json::Value` DOM while preserving strict
 //! RFC 8259 syntax and lone-surrogate sanitization identically to `crate::json::from_slice`.
 
-use std::marker::PhantomData;
-
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{Entry, Kind, Listing};
 use crate::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientStr, StrictLenientString, lenient_arms, strict_drain_map,
-    strict_drain_seq,
+    DataList, KeyStr, OptDataList, SeqElement, StrictIgnored, StrictLenientStr,
+    StrictLenientString, StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq,
+    strict_map,
 };
 use crate::servers::probe::RequestError;
-
-trait SeqElement: Sized {
-    type Out;
-    fn into_out(self) -> Option<Self::Out>;
-}
-
-/// Strictly validates a JSON array of `I` elements; non-arrays drain strictly into `None`.
-struct StrictSeq<I: SeqElement>(Option<Vec<I::Out>>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqElement + Deserialize<'de>> Deserialize<'de> for StrictSeq<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqElement + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(StrictSeq<I>, StrictSeq(None, PhantomData));
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<StrictSeq<I>, A::Error> {
-                strict_drain_map(map)?;
-                Ok(StrictSeq(None, PhantomData))
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrictSeq<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(StrictSeq(Some(out), PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
-
-/// Decodes either a top-level JSON array (`[...]`) or an object envelope (`{"data": [...]}`).
-struct DataList<I: SeqElement>(Option<Vec<I::Out>>, PhantomData<fn() -> I>);
-
-impl<'de, I: SeqElement + Deserialize<'de>> Deserialize<'de> for DataList<I> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V<I>(PhantomData<fn() -> I>);
-        impl<'de, I: SeqElement + Deserialize<'de>> Visitor<'de> for V<I> {
-            lenient_arms!(DataList<I>, DataList(None, PhantomData));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<DataList<I>, A::Error> {
-                let mut out = Vec::new();
-                while let Some(item) = seq.next_element::<I>()? {
-                    if let Some(v) = item.into_out() {
-                        out.push(v);
-                    }
-                }
-                Ok(DataList(Some(out), PhantomData))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<DataList<I>, A::Error> {
-                let mut out = None;
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "data" {
-                        out = map.next_value::<StrictSeq<I>>()?.0;
-                    } else {
-                        map.next_value::<StrictIgnored>()?;
-                    }
-                }
-                Ok(DataList(out, PhantomData))
-            }
-        }
-        d.deserialize_any(V::<I>(PhantomData))
-    }
-}
-
-macro_rules! strict_map {
-    ($lt:lifetime, $ty:ty, $default:expr, |$map:ident| $body:block) => {
-        impl<$lt> Deserialize<$lt> for $ty {
-            fn deserialize<D: Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
-                struct V;
-                impl<$lt> Visitor<$lt> for V {
-                    lenient_arms!($ty, $default);
-                    fn visit_seq<A: SeqAccess<$lt>>(self, seq: A) -> Result<$ty, A::Error> {
-                        strict_drain_seq(seq)?;
-                        Ok($default)
-                    }
-                    fn visit_map<A: MapAccess<$lt>>(self, mut $map: A) -> Result<$ty, A::Error> $body
-                }
-                d.deserialize_any(V)
-            }
-        }
-    };
-}
 
 /// Decoded `/api/fs/{list,find}` envelope before resolving entry paths against `location`.
 #[derive(Default)]
@@ -174,7 +90,7 @@ strict_map!('de, RawListing, RawListing::default(), |map| {
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
             "location" => location = map.next_value::<LocationDir>()?.0,
-            "data" => entries = map.next_value::<StrictSeq<ListingEntry>>()?.0,
+            "data" => entries = map.next_value::<StrictOptSeq<ListingEntry>>()?.0,
             _ => {
                 map.next_value::<StrictIgnored>()?;
             }
@@ -262,9 +178,7 @@ pub(super) fn parse_find_paths_bytes(
     } else {
         crate::json::from_slice::<DataList<FindItem<false>>>(bytes).map(|r| r.0)
     };
-    paths
-        .map(Option::unwrap_or_default)
-        .map_err(|e| e.to_string())
+    paths.map_err(|e| e.to_string())
 }
 
 struct DirEntry(Option<(String, bool)>);
@@ -295,7 +209,7 @@ strict_map!('de, DirEntry, DirEntry(None), |map| {
 pub(super) fn parse_list_entries_bytes(
     bytes: &[u8],
 ) -> Result<Option<Vec<(String, bool)>>, String> {
-    crate::json::from_slice::<DataList<DirEntry>>(bytes)
+    crate::json::from_slice::<OptDataList<DirEntry>>(bytes)
         .map(|r| r.0)
         .map_err(|e| e.to_string())
 }
