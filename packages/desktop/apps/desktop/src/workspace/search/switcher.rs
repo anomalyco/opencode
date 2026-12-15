@@ -242,8 +242,6 @@ impl SwitcherHost for App {
         fn open_inbox_session(&mut self, id: &str, tx: &mut Tx);
     }
 
-    fn project_filter_enabled(&self) -> bool { self.session_start() }
-
     fn listed_projects(&self) -> (Vec<&Project>, Vec<&Project>) {
         (App::used_projects(self), App::other_projects(self))
     }

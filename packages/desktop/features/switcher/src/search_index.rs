@@ -71,8 +71,6 @@ pub enum Scope {
     /// A typed session search: its sessions, the archived ones among them
     /// (`session-search.tsx:30` `includeArchived`).
     Sessions,
-    /// A session search limited to a project, before applying the result cap.
-    Project(String),
     /// Home: unarchived roots, in the project picked (none: all).
     Home { project: Option<String> },
 }
@@ -130,7 +128,7 @@ impl SessionSearch {
         let built = self.state.try_borrow().ok().and_then(|s| s.built().map(Built::estimated_bytes)).unwrap_or(0);
         let last = self.last.try_borrow().map_or(0, |answers| {
             answers.iter().fold(answers.capacity().saturating_mul(std::mem::size_of::<CachedAnswer>()), |a, (scope, q, rows)| {
-                let scope_b = match scope { Scope::Home { project: Some(p) } | Scope::Project(p) => p.capacity(), _ => 0 };
+                let scope_b = match scope { Scope::Home { project: Some(p) } => p.capacity(), _ => 0 };
                 let rows_b = rows.iter().fold(rows.capacity().saturating_mul(std::mem::size_of::<(i32, i64, Box<str>)>()), |r, (_, _, id)| r.saturating_add(id.len()));
                 a.saturating_add(scope_b).saturating_add(q.capacity()).saturating_add(rows_b)
             })
@@ -167,7 +165,7 @@ fn clear_cached_answers(last: &mut Vec<CachedAnswer>) {
 /// does not accumulate stale entries across every project clicked.
 fn same_surface(a: &Scope, b: &Scope) -> bool {
     match (a, b) {
-        (Scope::Home { .. }, Scope::Home { .. }) | (Scope::Project(_), Scope::Project(_)) => true,
+        (Scope::Home { .. }, Scope::Home { .. }) => true,
         _ => a == b,
     }
 }

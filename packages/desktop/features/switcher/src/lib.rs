@@ -12,7 +12,6 @@ mod actions;
 mod band;
 mod bytes;
 mod entries;
-mod history;
 mod order;
 pub mod poll;
 pub mod project;
@@ -39,7 +38,7 @@ use opencode_ui::palette::Pal;
 use rune::machine::Seq;
 use rune::{Chord, Cx, Direction, El, KeyEvent, Latest, RetainedRegion, TextEdit, Tx, Waker};
 
-pub use actions::{open_project_history, close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
+pub use actions::{close, key, nav, open, open_archived_search, open_command_search, open_file_search, open_mode, open_session_search, open_with_tx, run_action};
 pub(crate) use actions::{nav_or_shortcut, prefetch, row_drag, row_key, row_pointer_move, unhide_and_close};
 pub use entries::{
     ARCHIVED_SEARCH_ID, Action, COMMAND_SEARCH_ID, COMMON, COMMON_VIEW, Entry, HOME_COMMON, MATCHES, Move, RECENT, RECENT_SESSIONS, active, entries, matches, merged_roots, merged_roots_for, move_for, project_label,
@@ -138,7 +137,6 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn push_session(&mut self, session: SessionInfo);
     fn project(&self, id: &str) -> Option<&Project>;
     fn project_for_session(&self, session: &SessionInfo) -> Option<&Project>;
-    fn project_filter_enabled(&self) -> bool { false }
     /// This client's used projects, most recently active first, and the server's others.
     fn listed_projects(&self) -> (Vec<&Project>, Vec<&Project>) { (Vec::new(), Vec::new()) }
     /// Tracked `(id, version)` pair for the host's sessions list.
@@ -168,7 +166,7 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.
     fn remote_server_seeds(&mut self, _archived: bool) -> Vec<RemoteSeed> { Vec::new() }
     /// Shared zero-clone snapshots of other visible servers when opening cross-server search.
-    /// `include_used_projects` includes projects for Quick Open and the session filter.
+    /// `include_used_projects` is true only for Quick Open (`⌘O`).
     fn shared_remote_server_seeds(&mut self, archived: bool, _include_used_projects: bool) -> Vec<SharedRemoteSeed> {
         self.remote_server_seeds(archived).into_iter().map(SharedRemoteSeed::from).collect()
     }
@@ -290,9 +288,6 @@ pub struct Switcher {
     pub phase: SwitcherPhase,
     pub mode: SwitcherMode,
     pub search: TextEdit,
-    pub(crate) history: Vec<history::History>,
-    pub(crate) filter: Option<Box<quick_open::ProjectFilter>>,
-    pub(crate) session_editor: Option<Box<TextEdit>>,
     /// The lit row: the first until the keys or the pointer choose one, and the first again
     /// for each new query (`SearchList`).
     pub(crate) active: Highlight,
@@ -376,10 +371,6 @@ impl Switcher {
         self.active.step(HighlightEvent::QueryChanged);
     }
 
-    pub fn session_query(&self) -> &str {
-        self.session_editor.as_ref().map_or_else(|| self.query(), |e| e.text.trim())
-    }
-
     pub fn query(&self) -> &str {
         self.search.text.trim()
     }
@@ -401,9 +392,6 @@ impl Switcher {
     }
 
     fn reset_searches(&mut self) {
-        self.history = Vec::new();
-        self.filter = None;
-        self.session_editor = None;
         self.fetch.cancel();
         self.files_fetch.cancel();
         self.fixture_find = None;
