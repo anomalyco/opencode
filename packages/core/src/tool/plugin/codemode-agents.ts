@@ -286,10 +286,19 @@ export const Plugin = {
             if (CodeModeAgents.isStopping(id)) continue
             if (id !== sessionID) {
               const info = yield* sessions.get(id).pipe(Effect.orElseSucceed(() => undefined))
-              if (info === undefined || CodeModeAgents.isClosedWorker(info.id, info.metadata)) continue
-              if (!(yield* sessions.active).has(id)) continue
+              if (
+                info === undefined ||
+                CodeModeAgents.isClosedWorker(info.id, info.metadata) ||
+                CodeModeAgents.isOpenWorker(info.id) ||
+                info.revert !== undefined
+              )
+                continue
               actionable++
-              yield* sessions.wait(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+              if ((yield* sessions.active).has(id)) {
+                yield* sessions.wait(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
+                continue
+              }
+              yield* sessions.resume(id).pipe(Effect.ignoreCause)
               continue
             }
             actionable++

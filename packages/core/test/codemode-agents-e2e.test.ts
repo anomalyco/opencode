@@ -1560,4 +1560,197 @@ describe("subagent_join", () => {
       }),
     60_000,
   )
+
+  e2e.live("agent() resumes an idle descendant with a pending resume:false notice before returning", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      yield* addSubagent(h, "descendant")
+      const descendantID = yield* Ref.make<Session.ID | undefined>(undefined)
+      const descendantStarted = yield* Deferred.make<void>()
+      const descendantRelease = yield* Deferred.make<void>()
+      yield* Tool.Service.use((registry) =>
+        registry.transform((editor) => {
+          editor.add({
+            name: "seed_idle_descendant",
+            description: "Seeds an idle descendant with a pending notice",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: (_input, context) =>
+              Effect.gen(function* () {
+                const childID = Session.ID.create()
+                const child = yield* h.sessions.create({
+                  id: childID,
+                  parentID: context.sessionID,
+                  title: "idle descendant",
+                  agent: Agent.ID.make("descendant"),
+                  metadata: { [CodeModeAgents.METADATA_KEY]: { childID, kind: "agent", structured: false } },
+                })
+                yield* Ref.set(descendantID, child.id)
+                yield* h.sessions.synthetic({
+                  sessionID: child.id,
+                  text: "Pending descendant notice",
+                  description: "Pending descendant notice",
+                  resume: false,
+                })
+                return { content: "seeded" }
+              }).pipe(Effect.orDie),
+          })
+          editor.add({
+            name: "hold_descendant",
+            description: "Holds the descendant turn open",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(descendantStarted, undefined).pipe(Effect.ignore)
+                yield* Deferred.await(descendantRelease)
+                return { content: "released" }
+              }).pipe(Effect.orDie),
+          })
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+      const runFiber = yield* Effect.forkChild(
+        h.run('return await agent("Do work", { agent: "reviewer" })', {
+          reviewer: [
+            TestLLM.toolCall("call-seed", "seed_idle_descendant", {}),
+            TestLLM.text("child done", "child-done"),
+          ],
+          descendant: [
+            TestLLM.toolCall("call-hold", "hold_descendant", {}),
+            TestLLM.text("descendant drained", "descendant-drained"),
+          ],
+        }),
+      )
+      const started = yield* withTimeout(Deferred.await(descendantStarted))
+      expect(started.done).toBe(true)
+      if (!started.done) return
+      yield* assertStillRunning(runFiber)
+      yield* Deferred.succeed(descendantRelease, undefined)
+      expect(yield* Fiber.join(runFiber)).toBe("child done")
+      const id = yield* Ref.get(descendantID)
+      expect(id).toBeDefined()
+      if (id === undefined) return
+      expect(yield* h.sessions.inbox(id)).toEqual([])
+      const descendantRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "descendant")
+      expect(descendantRequests).toHaveLength(2)
+      expect(text(descendantRequests[0]!)).toContain("Pending descendant notice")
+      expect(text(descendantRequests[1]!)).toContain("released")
+      const descendantMessages = yield* h.sessions.messages({ sessionID: id })
+      expect(
+        descendantMessages
+          .filter((message) => message.type === "assistant")
+          .flatMap((message) => message.content)
+          .some((part) => part.type === "text" && part.text === "descendant drained"),
+      ).toBe(true)
+    }),
+  )
+
+  e2e.live("agent() skips a stopping descendant's pending inbox and waits for an active descendant", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      yield* addSubagent(h, "stopping")
+      yield* addSubagent(h, "active")
+      const stoppingID = yield* Ref.make<Session.ID | undefined>(undefined)
+      const activeID = yield* Ref.make<Session.ID | undefined>(undefined)
+      const activeStarted = yield* Deferred.make<void>()
+      const activeRelease = yield* Deferred.make<void>()
+      yield* Effect.addFinalizer(() =>
+        Ref.get(stoppingID).pipe(Effect.map((id) => (id === undefined ? undefined : CodeModeAgents.unmarkStopping(id)))),
+      )
+      yield* Tool.Service.use((registry) =>
+        registry.transform((editor) => {
+          editor.add({
+            name: "seed_stopping_and_active",
+            description: "Seeds a stopping inbox row and an active descendant",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: (_input, context) =>
+              Effect.gen(function* () {
+                const stoppingSessionID = Session.ID.create()
+                const stopping = yield* h.sessions.create({
+                  id: stoppingSessionID,
+                  parentID: context.sessionID,
+                  title: "stopping descendant",
+                  agent: Agent.ID.make("stopping"),
+                  metadata: {
+                    [CodeModeAgents.METADATA_KEY]: { childID: stoppingSessionID, kind: "agent", structured: false },
+                  },
+                })
+                const activeSessionID = Session.ID.create()
+                const active = yield* h.sessions.create({
+                  id: activeSessionID,
+                  parentID: context.sessionID,
+                  title: "active descendant",
+                  agent: Agent.ID.make("active"),
+                  metadata: {
+                    [CodeModeAgents.METADATA_KEY]: { childID: activeSessionID, kind: "agent", structured: false },
+                  },
+                })
+                yield* Ref.set(stoppingID, stopping.id)
+                yield* Ref.set(activeID, active.id)
+                CodeModeAgents.markStopping(stopping.id)
+                yield* h.sessions.synthetic({
+                  sessionID: stopping.id,
+                  text: "Pending stopping notice",
+                  description: "Pending stopping notice",
+                  resume: false,
+                })
+                yield* h.sessions.prompt({ sessionID: active.id, text: "Work" })
+                yield* Deferred.await(activeStarted)
+                return { content: "seeded" }
+              }).pipe(Effect.orDie),
+          })
+          editor.add({
+            name: "hold_active_descendant",
+            description: "Holds the active descendant turn open",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: () =>
+              Effect.gen(function* () {
+                yield* Deferred.succeed(activeStarted, undefined).pipe(Effect.ignore)
+                yield* Deferred.await(activeRelease)
+                return { content: "released" }
+              }).pipe(Effect.orDie),
+          })
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+      const runFiber = yield* Effect.forkChild(
+        h.run('return await agent("Do work", { agent: "reviewer" })', {
+          reviewer: [
+            TestLLM.toolCall("call-seed", "seed_stopping_and_active", {}),
+            TestLLM.text("child done", "child-done"),
+          ],
+          active: [
+            TestLLM.toolCall("call-hold", "hold_active_descendant", {}),
+            TestLLM.text("active done", "active-done"),
+          ],
+        }),
+      )
+      const started = yield* withTimeout(Deferred.await(activeStarted))
+      expect(started.done).toBe(true)
+      if (!started.done) return
+      yield* assertStillRunning(runFiber)
+      const stopping = yield* Ref.get(stoppingID)
+      expect(stopping).toBeDefined()
+      if (stopping === undefined) return
+      expect(yield* h.sessions.inbox(stopping)).toHaveLength(1)
+      expect((yield* h.llm.requests()).filter((request) => request.model.id === "stopping")).toEqual([])
+      yield* Deferred.succeed(activeRelease, undefined)
+      expect(yield* Fiber.join(runFiber)).toBe("child done")
+      const requests = yield* h.llm.requests()
+      expect(requests.filter((request) => request.model.id === "stopping")).toEqual([])
+      const activeRequests = requests.filter((request) => request.model.id === "active")
+      expect(activeRequests).toHaveLength(2)
+      const active = yield* Ref.get(activeID)
+      expect(active).toBeDefined()
+      if (active === undefined) return
+      const activeMessages = yield* h.sessions.messages({ sessionID: active })
+      expect(
+        activeMessages
+          .filter((message) => message.type === "assistant")
+          .flatMap((message) => message.content)
+          .some((part) => part.type === "text" && part.text === "active done"),
+      ).toBe(true)
+    }),
+  )
 })
