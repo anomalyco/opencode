@@ -540,23 +540,18 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                 }
             }
         }
+        let mut changed = 0u64;
         if any_sandboxes {
-            let mut changed = false;
-            {
-                let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
-                let store = scoped_entry(&mut outer, scope);
-                for w in &raw {
-                    if w.project.id.is_empty() || w.sandboxes.is_empty() {
-                        continue;
-                    }
-                    if !store.get(&w.project.id).is_some_and(|old| old.as_slice() == w.sandboxes) {
-                        store.insert(w.project.id.clone(), w.sandboxes.clone().into());
-                        changed = true;
-                    }
+            let mut outer = sandbox_store().lock().unwrap_or_else(PoisonError::into_inner);
+            let store = scoped_entry(&mut outer, scope);
+            for w in &raw {
+                if w.project.id.is_empty() || w.sandboxes.is_empty() {
+                    continue;
                 }
-            }
-            if changed {
-                SANDBOX_VERSION.fetch_add(1, Ordering::Release);
+                if !store.get(&w.project.id).is_some_and(|old| old.as_slice() == w.sandboxes) {
+                    store.insert(w.project.id.clone(), w.sandboxes.clone().into());
+                    changed += 1;
+                }
             }
         }
         {
@@ -570,6 +565,9 @@ pub fn commit_projects(mut raw: Vec<WireProject>) -> Vec<Project> {
                     }
                 }
             }
+        }
+        if changed > 0 {
+            SANDBOX_VERSION.fetch_add(changed, Ordering::Release);
         }
     });
     raw.into_iter().map(|w| w.project).collect()

@@ -198,7 +198,7 @@ strict_map!('de, InputLines, InputLines(Vec::new()), |map| {
     let mut entries: Vec<(String, String)> = Vec::new();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         let val = map.next_value::<InputVal>()?.0;
-        let line = format!("{k}: {val}");
+        let line = format!("{}: {val}", &*k);
         if let Some(slot) = entries.iter_mut().find(|(existing, _)| existing.as_str() == &*k) {
             slot.1 = line;
         } else {
