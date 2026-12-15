@@ -100,6 +100,10 @@ impl App {
     }
 }
 
+pub(crate) fn choices_failed(s: &mut App) {
+    crate::status_toast::say(s, opencode_i18n::t!("rune.send.failed"), opencode_i18n::t!("rune.send.choicesFailed"));
+}
+
 /// Each frame: a held send goes through once the session has opened, or ends when its draft or
 /// route changed. True when it went.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -111,12 +115,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             s.queue.submit.step(Event::Cancel);
             return false;
         }
-        if *s.clock >= *deadline || !s.server_connected() {
+        let choices = s.picker_reads().draft_choices(directory);
+        if *s.clock >= *deadline || !s.server_connected() || choices == DraftChoices::Unavailable {
             s.queue.submit.step(Event::Cancel);
-            crate::status_toast::say(s, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
+            choices_failed(s);
             return true;
         }
-        if s.picker_reads().draft_choices(directory) == DraftChoices::Loading {
+        if choices == DraftChoices::Loading {
             return false;
         }
     }
