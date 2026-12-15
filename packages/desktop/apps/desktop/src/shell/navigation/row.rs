@@ -162,23 +162,37 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
 }
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
-    let start = row_start(nesting, more.depth);
-    let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
-    let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
-    let parent_key = more.parent_key.clone();
-    let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
-    el().key(wrap_key).w_full()
-        .child(
-            row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
-                .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
-                })
-                .child(text(label).font(UI_MED).color(p.faint).truncate()),
+    let ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth),
         )
-        .children(guides(p, nesting, more.depth, next_depth, 6.0))
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(wrap_key.as_str(), ver, || {
+        let start = row_start(nesting, more.depth);
+        let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
+        let btn_key = more.element_key();
+        let parent_key = more.parent_key.clone();
+        let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
+        el().key(wrap_key.clone()).w_full()
+            .child(
+                row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
+                    .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
+                    })
+                    .child(text(label).font(UI_MED).color(p.faint).truncate()),
+            )
+            .children(guides(p, nesting, more.depth, next_depth, 6.0))
+    })
 }
 
 /// Pure line-count and avatar-position summary for a detailed row so parent guide stems can be

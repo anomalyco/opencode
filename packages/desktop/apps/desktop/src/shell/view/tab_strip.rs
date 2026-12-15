@@ -9,9 +9,10 @@ mod slot;
 use std::borrow::Cow;
 
 use rune_kit::shell::{
-    TabBreak, TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation,
-    TabSlot, TabStrip, TearOutSpec,
+    TabDragPhase, TabDragState, TabGroupDragPhase, TabItemStatus, TabOrientation, TabSlot,
+    TabStrip, TearOutSpec,
 };
+pub(crate) use slot::TabBreaks;
 
 use super::*;
 use crate::session_menu::{Spot, Target};
@@ -50,13 +51,21 @@ pub(crate) static DRAFT_PENCIL: Icon = Icon {
 pub(crate) struct Sections {
     /// A group's header down the sidebar, a divider between two groups: each before a tab, by
     /// its place in the strip. A drag stays between two of them (`tab-strip.tsx:1205-1206`).
-    pub breaks: Vec<TabBreak>,
+    pub breaks: TabBreaks,
     /// For each tab of the strip, whether its group's header names its project, so the tab
     /// leaves out its avatar (`hideAvatars`).
     pub bare: Vec<bool>,
     /// Vertical only: optional faint trailing label per tab (e.g. its server name in Customize,
     /// `packages/app/src/shell/titlebar/tab-strip.tsx:1027`).
     pub labels: Vec<Option<String>>,
+}
+
+impl Sections {
+    /// Appends a break before tab `before` and records its boundary/length metadata so per-tab
+    /// `slot::item` memoization remains valid while group breaks are present.
+    pub(crate) fn push_break(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
+        self.breaks.push(key, before, el, length);
+    }
 }
 
 /// Narrow stamp of untracked `SessionInfo` display metadata for open tabs (and optionally pinned
@@ -144,7 +153,6 @@ pub(super) struct StripCtx<'a> {
     pub locale_id: &'static str,
     pub vertical: bool,
     pub count: usize,
-    pub breaks_len: usize,
     pub viewport_bits: Option<u32>,
     pub width_lock_bits: Option<u32>,
     pub nav_ids_ver: u64,
@@ -153,6 +161,7 @@ pub(super) struct StripCtx<'a> {
     pub menu_on: Option<&'a Target>,
     pub dragging_idx: Option<usize>,
     pub drag_active: bool,
+    pub drag_pressed: bool,
     pub switching: bool,
     pub spring: Option<Spring>,
     pub routed_session: Option<(&'a opencode_kit::servers::ServerKey, &'a str)>,
@@ -336,7 +345,7 @@ fn strip(
     trailing: Option<El>,
     indices: &[usize],
     hide_avatars: bool,
-    sections: Sections,
+    mut sections: Sections,
     track_layout: bool,
 ) -> El {
     // Every server's tabs mix in one strip, each named by its `Tab::uid`.
@@ -458,13 +467,15 @@ fn strip(
             (ids, h_ids.finish(), h_ord.finish(), None, false)
         }
     };
+    let break_plan = sections.breaks.take_meta().map(|meta| slot::BreakPlan::new(tabs_len, vertical, meta));
     let ctx = StripCtx {
         pal_key, icons_ver, scale_bits, locale_id, vertical, count: tabs_len,
-        breaks_len: sections.breaks.len(), viewport_bits, width_lock_bits, nav_ids_ver,
+        viewport_bits, width_lock_bits, nav_ids_ver,
         order_ver, active_index, menu_on: menus.on.as_ref(), dragging_idx: tab_drag.dragging(),
         // Treat `drag_active` as true only once dragging actually moves (`Dragging`/`Dropping` or
-        // incoming cross-window drag), not during initial `Pressed` on an ordinary mouse click.
-        drag_active: drag_moving, switching, spring, routed_session, routed_on_shelf, show_hints,
+        // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
+        // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
+        drag_active: drag_moving, drag_pressed, switching, spring, routed_session, routed_on_shelf, show_hints,
         sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
     };
     let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
@@ -543,6 +554,7 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
+                    break_plan.as_ref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
             })
