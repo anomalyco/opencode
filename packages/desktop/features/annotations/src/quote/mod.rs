@@ -30,11 +30,10 @@ pub use host::QuoteHost;
 
 /// Update emitted by a watched selectable-text surface.
 enum SelectionUpdate<'a> {
-    Cleared { dragging: bool },
+    Cleared,
     Dragging,
     Selected {
         text: std::borrow::Cow<'a, str>,
-        truncated: bool,
         backward: bool,
         ident: Ident,
         marks: Vec<rune::TextMark>,
@@ -90,7 +89,6 @@ impl Pending {
 struct Heard {
     session: String,
     text: String,
-    truncated: bool,
     backward: bool,
     ident: Ident,
     /// The selected bytes of each text, to light once quoted.
@@ -331,55 +329,30 @@ fn reset_watched(host: &mut dyn QuoteHost, tx: &mut Tx) {
 
 fn selection_changed_for(host: &mut dyn QuoteHost, update: SelectionUpdate<'_>, tx: &mut Tx) {
     let now = tx.clock();
-    if let SelectionUpdate::Cleared { dragging } = update {
+    if matches!(update, SelectionUpdate::Cleared) {
         let q = host.quotes();
         if q.toolbar == machine::Toolbar::Idle && q.selection.is_none() { tx.live_only(); return; }
         let q = host.quotes_mut();
         q.selection = None;
         *q.placed.borrow_mut() = None;
-        return q.step(machine::Event::Cleared { dragging }, tx);
+        return q.step(machine::Event::Cleared, tx);
     }
     let Some(session) = host.quote_session().map(str::to_owned) else {
         return reset_watched(host, tx);
     };
     let q = host.quotes_mut();
+    *q.placed.borrow_mut() = None;
     match update {
         SelectionUpdate::Dragging => {
             if !q.offered() && !q.toolbar.is_dismissed() { tx.live_only(); }
             q.selection = None;
-            *q.placed.borrow_mut() = None;
             q.step(machine::Event::Dragging, tx);
         }
-        SelectionUpdate::Selected { text, truncated, backward, ident, marks } => {
-            // Virtualized scrolling can re-fire `on_selection_change` for an unchanged logical
-            // range when rows mount or unmount; keep any Escape dismissal and avoid re-settling,
-            // while still reconciling any refreshed text/truncated payload.
-            if let Some(prev) = q.selection.as_mut()
-                && prev.session == session
-                && prev.ident == ident
-                && prev.backward == backward
-                && !matches!(q.toolbar, machine::Toolbar::Pressing)
-            {
-                prev.source = marks;
-                let changed = prev.truncated != truncated || prev.text.as_str() != &*text;
-                if changed {
-                    prev.text = text.into_owned();
-                    prev.truncated = truncated;
-                    if let Some(offer) = q.toolbar.offer_mut() {
-                        let (qt, qt_trunc) = quote_text(&prev.text);
-                        offer.text = qt;
-                        offer.truncated = truncated || qt_trunc;
-                    }
-                } else {
-                    tx.live_only();
-                }
-                return;
-            }
-            *q.placed.borrow_mut() = None;
-            q.selection = Some(Heard { session, text: text.into_owned(), truncated, backward, ident, source: marks });
+        SelectionUpdate::Selected { text, backward, ident, marks } => {
+            q.selection = Some(Heard { session, text: text.into_owned(), backward, ident, source: marks });
             q.step(machine::Event::Changed { now }, tx);
         }
-        SelectionUpdate::Cleared { .. } => {}
+        SelectionUpdate::Cleared => {}
     }
 }
 
@@ -387,11 +360,10 @@ fn selection_changed_for(host: &mut dyn QuoteHost, update: SelectionUpdate<'_>, 
 /// the toolbar at once, and so does a press making one.
 pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx: &mut Tx) {
     let update = match change.selection() {
-        None => SelectionUpdate::Cleared { dragging: change.dragging() },
+        None => SelectionUpdate::Cleared,
         Some(_) if change.dragging() => SelectionUpdate::Dragging,
         Some(sel) => SelectionUpdate::Selected {
             text: std::borrow::Cow::Borrowed(sel.text()),
-            truncated: sel.truncated(),
             backward: sel.backward(),
             ident: sel.texts().iter().filter(|t| t.is_selected()).map(|t| (t.path().to_owned(), t.range())).collect(),
             marks: sel.texts().iter().filter(|t| t.is_selected()).map(|t| t.mark()).collect(),
@@ -404,12 +376,7 @@ pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx:
 /// behind.
 pub fn poll(host: &mut dyn QuoteHost, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let stale = {
-        let q = host.quotes();
-        q.offer().is_some_and(|o| Some(o.session.as_str()) != host.quote_session())
-            || q.selection.as_ref().is_some_and(|h| Some(h.session.as_str()) != host.quote_session())
-    };
-    if stale {
+    if host.quotes().offer().is_some_and(|o| Some(o.session.as_str()) != host.quote_session()) {
         reset_watched(host, tx);
         changed = true;
     }
@@ -432,9 +399,8 @@ fn read_selection(host: &mut dyn QuoteHost, session: Option<&str>, tx: &mut Tx) 
     let Some(heard) = host.quotes().selection.clone() else {
         return host.quotes_mut().step(machine::Event::Read { offer: None, ident: &Vec::new() }, tx);
     };
-    let (text, text_truncated) = quote_text(&heard.text);
-    let truncated = heard.truncated || text_truncated;
-    let offer = (session == Some(heard.session.as_str()) && (!text.is_empty() || truncated))
+    let (text, truncated) = quote_text(&heard.text);
+    let offer = (session == Some(heard.session.as_str()) && !text.is_empty())
         .then(|| machine::Offer { session: heard.session.clone(), text, truncated, backward: heard.backward });
     host.quotes_mut().step(machine::Event::Read { offer, ident: &heard.ident }, tx);
 }
@@ -525,7 +491,7 @@ pub fn selected_in(host: &dyn QuoteHost, message: &str) -> Option<String> {
 /// Whether `selected` can go into the composer as a quote now: there's one to take it, and it
 /// isn't too long.
 pub fn can_quote(host: &dyn QuoteHost, selected: &str) -> bool {
-    host.quote_session().is_some() && !exceeds_max_len(selected) && !selected.trim().is_empty()
+    host.quote_session().is_some() && !exceeds_max_len(selected)
 }
 
 /// `selected` becomes a quote in the composer, as the button's click makes one.

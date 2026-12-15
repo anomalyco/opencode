@@ -67,12 +67,6 @@ impl Toolbar {
         }
     }
 
-    pub fn offer_mut(&mut self) -> Option<&mut Offer> {
-        match self {
-            Self::Shown(o) | Self::Settling { prior: Prior::Shown(o), .. } => Some(o),
-            _ => None,
-        }
-    }
 
     pub fn settle_due(&self) -> Option<f64> {
         match self {
@@ -87,8 +81,8 @@ impl Toolbar {
 }
 
 pub enum Event<'a> {
-    /// The selection cleared; `dragging` is true only while a pointer drag is still active.
-    Cleared { dragging: bool },
+    /// The selection cleared.
+    Cleared,
     /// Pointer drag started or updated.
     Dragging,
     /// Selection settled or updated while not dragging.
@@ -112,11 +106,11 @@ pub enum Effect {
 
 pub fn step(seq: &mut Seq, t: &mut Toolbar, event: Event<'_>) -> Effects<Effect> {
     match event {
-        Event::Cleared { dragging: true } | Event::Dragging => {
+        Event::Dragging => {
             *t = Toolbar::Pressing;
             Effects::none()
         }
-        Event::Cleared { dragging: false } | Event::Reset => {
+        Event::Cleared | Event::Reset => {
             *t = Toolbar::Idle;
             Effects::none()
         }
