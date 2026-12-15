@@ -159,7 +159,7 @@ OpenCode는 자격 증명을 한 번 저장하고 명령어를 다시 실행하�
 
 ### 동작
 
-- 구성은 개발자가 로그인한 동안에만 적용됩니다. `opencode auth logout https://ai.company.example`을 실행하면 제거되며, 다시 로그인한 뒤 처음으로 가져오기에 성공하면 돌아옵니다.
+- 구성은 개발자가 로그인한 동안에만 적용됩니다. `opencode auth logout https://ai.company.example`을 실행하면 제거되며, 다시 로그인한 뒤 처음으로 가져오기에 성공하면 돌아옵니다. 대화형 터미널이 없으면 `opencode auth list`에서 확인한 계정의 레이블 또는 자격 증명 ID도 함께 전달하세요.
 - OpenCode는 로그인할 때마다 원격 구성을 가져오며, 약 10분마다 매니페스트와 원격 구성을 다시 가져옵니다.
 - 새로 고침에 실패하면 OpenCode가 마지막으로 해석한 구성이 계속 적용됩니다.
 - 매니페스트에 연결할 수 없으면 다시 시작한 후에도 마지막으로 가져온 매니페스트를 사용합니다.
@@ -307,6 +307,7 @@ Azure와 Vertex에는 ID가 필요하지 않습니다. [Azure](/providers#azure)
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -565,12 +566,15 @@ ngrok 및 Cloudflare Tunnel 같은 다른 터널 서비스도 같은 방식으�
 
 ## 버전
 
-| 작업                                                                           | 필요 버전      |
-| ------------------------------------------------------------------------------ | -------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3          |
-| `websearch.use`                                                                | 2.2.6          |
-| 내장 브라우저의 `tool.use`                                                     | 2.4.0          |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4          |
-| `experimental.server.pair`                                                     | 다음 릴리스    |
+| 기능                                                                                                                         | 필요 버전   |
+| ---------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                               | 2.2.3       |
+| `websearch.use`                                                                                                              | 2.2.6       |
+| 내장 브라우저의 `tool.use`                                                                                                   | 2.4.0       |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                     | 2.4.4       |
+| `experimental.server.pair`                                                                                                   | 2.4.6       |
+| `identities`를 사용하는 [회사 로그인](#company-sign-in)                                                                      | 다음 릴리스 |
+| [LiteLLM](#litellm) 및 [Kong AI Gateway](#kong-ai-gateway)                                                                   | 다음 릴리스 |
+| `experimental.portkey` 및 `experimental.bifrost`로 활성화하는 [Portkey](/providers#portkey) 및 [Bifrost](/providers#bifrost) | 다음 릴리스 |
 
-이전 클라이언트는 이 선언을 무시합니다.
+이전 클라이언트는 이 선언과 설정을 무시합니다.

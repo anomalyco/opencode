@@ -155,7 +155,7 @@ OpenCode сохраняет учётные данные один раз и бо�
 
 ### Поведение
 
-- Конфигурация применяется, только пока разработчик находится в системе. Команда `opencode auth logout https://ai.company.example` удаляет её, а после повторного входа она возвращается при первом успешном получении.
+- Конфигурация применяется, только пока разработчик находится в системе. Команда `opencode auth logout https://ai.company.example` удаляет её, а после повторного входа она возвращается при первом успешном получении. Без интерактивного терминала также передайте метку аккаунта или ID учётных данных из `opencode auth list`.
 - OpenCode получает удалённую конфигурацию после каждого входа, а затем примерно каждые 10 минут повторно получает манифест и удалённую конфигурацию.
 - Если обновление завершается ошибкой, продолжает действовать последняя успешно разрешённая OpenCode конфигурация.
 - Если манифест недоступен, OpenCode использует последний полученный манифест даже после перезапуска.
@@ -303,6 +303,7 @@ Azure и Vertex не требуют удостоверения; см. [Azure](/p
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -569,12 +570,15 @@ rmdir /S /Q "C:\ProgramData\opencode" & mkdir "C:\ProgramData\opencode" ^
 
 ## Версии
 
-| Действие                                                                       | Требуется       |
-| ------------------------------------------------------------------------------ | --------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3           |
-| `websearch.use`                                                                | 2.2.6           |
-| `tool.use` для встроенного браузера                                             | 2.4.0           |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4           |
-| `experimental.server.pair`                                                     | Следующий релиз |
+| Возможность                                                                                                               | Требуется       |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                            | 2.2.3           |
+| `websearch.use`                                                                                                           | 2.2.6           |
+| `tool.use` для встроенного браузера                                                                                       | 2.4.0           |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                  | 2.4.4           |
+| `experimental.server.pair`                                                                                                | 2.4.6           |
+| [Корпоративный вход](#company-sign-in) с `identities`                                                                     | Следующий релиз |
+| [LiteLLM](#litellm) и [Kong AI Gateway](#kong-ai-gateway)                                                                 | Следующий релиз |
+| [Portkey](/providers#portkey) и [Bifrost](/providers#bifrost), за флагами `experimental.portkey` и `experimental.bifrost` | Следующий релиз |
 
-Старые клиенты игнорируют эти правила.
+Старые клиенты игнорируют эти правила и настройки.

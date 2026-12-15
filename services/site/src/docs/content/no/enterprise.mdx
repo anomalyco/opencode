@@ -173,7 +173,8 @@ OpenCode lagrer tilgangsopplysningene én gang og kjører ikke kommandoen igjen.
 ### Virkemåte
 
 - Konfigurasjonen gjelder bare mens utvikleren er logget inn. `opencode auth logout https://ai.company.example` fjerner
-  den, og den kommer tilbake ved første vellykkede henting etter at utvikleren logger inn igjen.
+  den, og den kommer tilbake ved første vellykkede henting etter at utvikleren logger inn igjen. Uten en interaktiv
+  terminal må du også oppgi kontoens etikett eller ID-en til tilgangsopplysningen fra `opencode auth list`.
 - OpenCode henter den eksterne konfigurasjonen etter hver innlogging og henter manifestet og den eksterne konfigurasjonen
   på nytt omtrent hvert 10. minutt.
 - Hvis en oppdatering mislykkes, fortsetter den siste konfigurasjonen OpenCode løste, å gjelde.
@@ -340,6 +341,7 @@ Det kjører uten shell på maskinen som kjører OpenCode. OpenCode beholder toke
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -650,12 +652,15 @@ Behold `mcp.use` i systemfilen for servere som er konfigurert på maskinen.
 
 ## Versjoner
 
-| Handling                                                                       | Krever        |
-| ------------------------------------------------------------------------------ | ------------- |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3         |
-| `websearch.use`                                                                | 2.2.6         |
-| `tool.use` for den innebygde nettleseren                                       | 2.4.0         |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4         |
-| `experimental.server.pair`                                                     | Neste versjon |
+| Funksjon                                                                                                             | Krever        |
+| -------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                       | 2.2.3         |
+| `websearch.use`                                                                                                      | 2.2.6         |
+| `tool.use` for den innebygde nettleseren                                                                             | 2.4.0         |
+| `experimental.tool.auto`, `experimental.permission.save`                                                             | 2.4.4         |
+| `experimental.server.pair`                                                                                           | 2.4.6         |
+| [Bedriftspålogging](#company-sign-in) med `identities`                                                               | Neste versjon |
+| [LiteLLM](#litellm) og [Kong AI Gateway](#kong-ai-gateway)                                                           | Neste versjon |
+| [Portkey](/providers#portkey) og [Bifrost](/providers#bifrost), bak `experimental.portkey` og `experimental.bifrost` | Neste versjon |
 
-Eldre klienter ignorerer disse reglene.
+Eldre klienter ignorerer disse reglene og innstillingene.
