@@ -255,7 +255,10 @@ test.each([true, false])(
   async (newDesigns) => {
     const state = { connected: false, discovered: false }
     const ollama = { id: "ollama", name: "Ollama", activation: "enabled", package: "openai-compatible" }
+    // The discovery window only ends when the test advances this clock.
+    const clock = new ManualClock()
     await using setup = await renderLocal({
+      clock,
       config: { experimental: { "new-designs": newDesigns } },
       fetch: async (url, request) => {
         if (request.method === "POST" && url.pathname === "/api/integration/litellm/connect/key") {
@@ -340,7 +343,8 @@ test("lists every model once an integration that serves none has had time to dis
   expect(setup.captureCharFrame()).toContain("Select model")
 })
 
-// The renderer isn't started, so each check draws a frame, and timers such as the filter's focus get to run.
+// The renderer isn't started, so each check draws a frame. The polling lets real timers outside the renderer's clock
+// run, such as the filter's focus and the data refreshes.
 async function renderUntil(setup: Awaited<ReturnType<typeof renderLocal>>, matches: () => boolean) {
   const deadline = Date.now() + 5_000
   while (true) {
