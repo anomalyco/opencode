@@ -4,10 +4,13 @@ use crate::support::{self, DIRECTORY, Fake, Harness, Log, WAIT, deref_harness, l
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+use opencode_store::Location;
+use opencode_store::location::Catalog;
 use opencode_tui::Deps;
 use opencode_tui_ui::path::Flavor;
 use serde_json::{Value, json};
@@ -747,7 +750,7 @@ fn references(home: bool) -> Fake {
         ("GET", "/api/reference") => (
             200,
             list(
-                DIRECTORY,
+                &seen.param("location[directory]"),
                 json!([
                     { "name": "home", "path": "/refs/home", "source": { "type": "local", "path": "/refs/home" } },
                     { "name": "winref", "path": "C:\\Users\\dev\\docs",
@@ -763,6 +766,9 @@ fn references(home: bool) -> Fake {
         ("GET", "/api/fs/list") => {
             let path = seen.param("path");
             let (directory, data) = match path.as_str() {
+                "/refs/home" if seen.param("location[directory]") == "/project-b" => {
+                    ("/project-b", json!([{ "path": "../refs/home/b-only.md", "type": "file" }]))
+                }
                 "/refs/home" if home => (
                     DIRECTORY,
                     json!([
@@ -800,11 +806,17 @@ fn references(home: bool) -> Fake {
 struct Held {
     fake: Arc<Fake>,
     gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    /// How many held responses went through their gate.
+    served: Arc<AtomicUsize>,
 }
 
 impl Held {
     fn new(fake: Fake) -> Self {
-        Self { fake: Arc::new(fake), gates: Arc::default() }
+        Self { fake: Arc::new(fake), gates: Arc::default(), served: Arc::default() }
+    }
+
+    fn served(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
     }
 
     /// Holds the responses for `key` asked for from now on, until the gate returned gets a permit.
@@ -827,10 +839,11 @@ impl Transport for Held {
         let response = self.fake.send(request);
         Box::pin(async move {
             // The permit goes back, so one opens the gate for good.
-            if let Some(gate) = gate {
-                drop(gate.acquire().await.map_err(|error| error.to_string())?);
-            }
-            response.await
+            let Some(gate) = gate else { return response.await };
+            drop(gate.acquire().await.map_err(|error| error.to_string())?);
+            let response = response.await;
+            self.served.fetch_add(1, Ordering::SeqCst);
+            response
         })
     }
 }
@@ -1017,6 +1030,50 @@ fn another_references_rows_never_show_while_it_lists() {
     assert!(!screen.contains("home/README.md"), "{screen}");
     gate.add_permits(1);
     setup.wait_for("remote/index.ts");
+}
+
+#[test]
+fn a_listing_hidden_in_flight_never_shows_when_the_list_opens_again() {
+    let server = Held::new(references(true));
+    let first = server.hold("/refs/home");
+    let setup = Setup::over(&server);
+    setup.app.type_text("@home/");
+    setup.wait("the first listing", || setup.listed("/refs/home"));
+    setup.app.press("escape");
+    setup.wait_gone("Searching…");
+    // The dropped listing lands while the list is hidden.
+    let second = server.hold("/refs/home");
+    first.add_permits(1);
+    setup.wait("the dropped listing", || server.served() == 1);
+    setup.app.press("backspace");
+    setup.app.type_text("/");
+    setup.wait("the second listing", || setup.listings().len() == 2);
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    second.add_permits(1);
+    setup.wait_for("home/README.md");
+}
+
+#[test]
+fn a_moved_session_lists_its_new_location_and_never_shows_the_old_rows() {
+    let server = Held::new(references(true));
+    let setup = Setup::over(&server);
+    // The new location's references are read already, as after a visit.
+    let moved = Location::new("/project-b");
+    setup.app.app().spawn(setup.tui.data.catalog_sync(Catalog::Reference, Some(&moved)), |_, _| {});
+    let read =
+        || setup.tui.data.read(|state| state.location(Some(&moved)).is_some_and(|data| data.reference.is_some()));
+    setup.wait("the references of /project-b", read);
+    setup.app.type_text("@home/");
+    setup.wait_for("home/README.md");
+    let gate = server.hold("/refs/home");
+    let data = json!({ "sessionID": "ses_a", "location": { "directory": "/project-b" }, "projectID": "project" });
+    setup.tui.data.apply(vec![support::event("ses_a", "session.moved", 1, data)]);
+    setup.wait("the listing in /project-b", || setup.listings().iter().any(|(_, directory)| directory == "/project-b"));
+    let screen = setup.wait_for("Searching…");
+    assert!(!screen.contains("home/README.md"), "{screen}");
+    gate.add_permits(1);
+    setup.wait_for("home/b-only.md");
 }
 
 #[test]

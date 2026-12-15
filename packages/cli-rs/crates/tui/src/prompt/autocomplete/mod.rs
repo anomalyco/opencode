@@ -3,7 +3,7 @@
 pub mod cd;
 pub use opencode_tui_ui::prompt_input::parse;
 pub mod parts;
-mod reference;
+pub(crate) mod reference;
 
 use opencode_api::generated::{
     AgentInfoMode, FileFindInput, FileListInput, FileSystemEntry, FileSystemEntryType, LocationQueryInput,
@@ -301,14 +301,17 @@ struct Results {
     mode: Option<Mode>,
     query: String,
     resolved: bool,
+    /// The location the search ran in.
+    directory: String,
     scope: Scope,
 }
 
 impl Results {
-    /// Whether these results answer `search`. Inside a reference only the same query's do, so a listing of one
-    /// directory never shows, or is picked, while another loads.
+    /// Whether these results answer `search`: only one in the same location does, and inside a reference only the
+    /// same query's, so a listing never shows, or is picked, while another location's or directory's loads.
     fn answers(&self, search: &Search) -> bool {
         self.mode == Some(search.mode)
+            && self.directory == search.directory
             && self.scope == search.scope
             && (search.scope.is_none() || self.query == search.query)
     }
@@ -579,7 +582,7 @@ impl State {
             parts::replace(&prompt.textarea, self.index.get(), cursor, "");
         }
         self.confirming.replace(None);
-        self.requested.replace(None);
+        self.forget();
         self.visible.set(None);
         self.mode.take();
         if let Some(tui) = self.tui.upgrade() {
@@ -594,6 +597,15 @@ impl State {
         self.options.borrow_mut().clear();
         self.popup.visible(false);
         self.request_redraw();
+    }
+
+    /// Drops the search in flight and the input it ran for, as a resource whose source goes away: its answer never
+    /// lands, and the same input searches again.
+    fn forget(&self) {
+        if self.requested.take().is_some() {
+            self.generation.set(self.generation.get() + 1);
+            self.loading.set(false);
+        }
     }
 
     /// Track the prompt's anchor while the popup is open, including the first layout after remount.
@@ -652,13 +664,10 @@ impl State {
             }
         };
         let key = query.map(|(query, scope)| Search { mode, query, directory: location.directory.clone(), scope });
-        if let Some(key) = &key {
-            self.fetch(&tui, key);
-        } else if self.requested.take().is_some() {
-            // As a resource whose source goes away: the answer in flight is dropped, and coming back searches again,
-            // so `@home/` → `@home` → `@home/` retries a failed listing.
-            self.generation.set(self.generation.get() + 1);
-            self.loading.set(false);
+        match &key {
+            Some(key) => self.fetch(&tui, key),
+            // `@home/` → `@home` → `@home/` lists again, and retries a failed listing.
+            None => self.forget(),
         }
         let results = self.results.borrow().clone();
         let results = if key.is_some_and(|key| results.answers(&key)) { results } else { Results::default() };
@@ -706,6 +715,7 @@ impl State {
                     failed: true,
                     mode: Some(key.mode),
                     query: key.query.clone(),
+                    directory: key.directory.clone(),
                     scope: key.scope.clone(),
                     ..Results::default()
                 },
@@ -717,13 +727,14 @@ impl State {
         if search.mode == Mode::Directory {
             let listing = parse::directory_search(Flavor::NATIVE, &search.query, &search.directory, &home());
             let input = FileListInput { location, path: Some(listing.directory.clone()) };
-            let query = search.query.clone();
+            let (query, directory) = (search.query.clone(), search.directory.clone());
             tui.app.spawn(async move { client.file_list(&input).await }, move |_, result| {
                 finish(result.ok().map(|output| Results {
                     items: directory_items(&query, &listing, output, width),
                     mode: Some(Mode::Directory),
                     query,
                     resolved: true,
+                    directory,
                     ..Results::default()
                 }))
             });
@@ -736,6 +747,7 @@ impl State {
                 mode: Some(Mode::Reference),
                 query: search.query,
                 resolved: true,
+                directory: search.directory,
                 scope: search.scope,
                 ..Results::default()
             }

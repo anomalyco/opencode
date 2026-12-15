@@ -8,6 +8,7 @@ use opencode_api::error::Error;
 use opencode_api::generated::{
     FileListOutput, FileNotFoundError, FileSystemEntry, FileSystemEntryType, ReferenceInfo, RelativePath,
 };
+use opencode_api::js;
 use opencode_tui_ui::path::Flavor;
 
 use super::parse;
@@ -33,10 +34,34 @@ pub fn join_server_path(directory: &str, relative: &str) -> String {
     server_path_flavor(directory).join(&[directory, relative])
 }
 
-/// The `file://` URL of an absolute POSIX, drive or UNC path on the server (`serverFileURL`). It sets the URL's
-/// path, whose percent-encode set has `^` too.
+/// The `file://` URL of a server path, as `serverFileURL` builds it through the URL's `pathname` and `hostname`
+/// setters: a POSIX path as the URL's path, with `\` escaped; a drive path by its `/` form; a UNC server as the host.
 pub fn server_file_url(path: &str) -> String {
-    parse::file_url(server_path_flavor(path), path).replace('^', "%5E")
+    let mut url = js::parse_url("file:///").expect("`file:///` is a URL");
+    // `escapeURLPath`: the setters read `%` as an escape and drop tabs and newlines.
+    let escape = |text: &str| text.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A").replace('\r', "%0D");
+    if server_path_flavor(path) == Flavor::Posix {
+        url.set_path(&escape(path).replace('\\', "%5C"));
+        return url.into();
+    }
+    let path = path.replace('\\', "/");
+    let Some(rest) = path.strip_prefix("//") else {
+        url.set_path(&format!("/{}", escape(&path)));
+        return url.into();
+    };
+    let (host, pathname) = rest.find('/').map_or((rest, "/"), |slash| rest.split_at(slash));
+    url.set_path(&escape(pathname));
+    // A file URL's `localhost` is no host.
+    if host.eq_ignore_ascii_case("localhost") {
+        return url.into();
+    }
+    match js::set_host(&mut url, Some(host)) {
+        // Without IDNA (deviation A10-ascii-hosts) the host stays percent-encoded, which a URL parser reads as the
+        // same name.
+        Err(js::UrlError::NonAsciiHost(_)) => format!("file://{}{}", js::encode_component(host), url.path()),
+        // A host the URL refuses, such as the `?` of `\\?\C:\…`, leaves none, as the setter does.
+        _ => url.into(),
+    }
 }
 
 /// The search for an `@` query: without a complete `#start(-end)` suffix, or a bare `#` while a range is typed.
@@ -291,14 +316,45 @@ mod tests {
             assert_eq!(resolve_file(root, "x", path, false), None, "{root} {path}");
         }
 
-        assert_eq!(server_file_url("/srv/docs/a b#1?2%3.md"), "file:///srv/docs/a%20b%231%3F2%253.md");
-        assert_eq!(server_file_url("/srv/docs/tab\tcr\rlf\n.txt"), "file:///srv/docs/tab%09cr%0Dlf%0A.txt");
-        assert_eq!(server_file_url("/srv/docs/back\\slash.txt"), "file:///srv/docs/back%5Cslash.txt");
-        assert_eq!(server_file_url("/srv/a^b'(c)[d]|e"), "file:///srv/a%5Eb'(c)[d]|e");
-        assert_eq!(server_file_url("C:\\refs\\a^b.md"), "file:///C:/refs/a%5Eb.md");
-        assert_eq!(server_file_url("C:\\Users\\dev\\docs\\a b.md"), "file:///C:/Users/dev/docs/a%20b.md");
-        assert_eq!(server_file_url("\\\\server\\share\\docs\\a b.md"), "file://server/share/docs/a%20b.md");
-        assert_eq!(server_file_url("//server/share/docs/a b.md"), "file://server/share/docs/a%20b.md");
+        // Each as Bun's `serverFileURL` gives it.
+        for (path, url) in [
+            ("/srv/docs/a b#1?2%3.md", "file:///srv/docs/a%20b%231%3F2%253.md"),
+            ("/srv/docs/tab\tcr\rlf\n.txt", "file:///srv/docs/tab%09cr%0Dlf%0A.txt"),
+            ("/srv/docs/back\\slash.txt", "file:///srv/docs/back%5Cslash.txt"),
+            ("/srv/a^b.md", "file:///srv/a%5Eb.md"),
+            ("/srv/a'(c)[d]|e", "file:///srv/a'(c)[d]|e"),
+            ("/srv//docs", "file:///srv//docs"),
+            ("/srv/a/.", "file:///srv/a/"),
+            ("/srv/a/../b", "file:///srv/b"),
+            ("/srv/a%2e/b", "file:///srv/a%252e/b"),
+            ("/p/é.md", "file:///p/%C3%A9.md"),
+            ("/a\\..\\b", "file:///a%5C..%5Cb"),
+            ("/refs/home/", "file:///refs/home/"),
+            ("\\refs", "file:///%5Crefs"),
+            ("C:\\Users\\dev\\docs\\a b.md", "file:///C:/Users/dev/docs/a%20b.md"),
+            ("C:\\Users\\dev\\docs\\src\\", "file:///C:/Users/dev/docs/src/"),
+            ("C:\\refs\\a^b.md", "file:///C:/refs/a%5Eb.md"),
+            ("C:\\a\\..\\..\\b", "file:///C:/b"),
+            ("C:\\a|b", "file:///C:/a|b"),
+            ("c:/x/y", "file:///c:/x/y"),
+            ("\\\\?\\C:\\refs\\a.md", "file:///C:/refs/a.md"),
+            ("\\\\?\\UNC\\server\\share\\a", "file:///UNC/server/share/a"),
+            ("\\\\server\\share", "file://server/share"),
+            ("//server/share", "file://server/share"),
+            ("\\\\SERVER\\Share\\docs\\a.md", "file://server/Share/docs/a.md"),
+            ("\\\\server\\share\\docs\\a b.md", "file://server/share/docs/a%20b.md"),
+            ("//server/share/docs/a b.md", "file://server/share/docs/a%20b.md"),
+            ("\\\\server\\share\\a\\..\\..\\..\\x", "file://server/x"),
+            ("\\\\localhost\\share\\a", "file:///share/a"),
+            ("\\\\a b\\share\\x", "file:///share/x"),
+            ("\\\\1.2.3.4\\s\\a", "file://1.2.3.4/s/a"),
+            ("\\\\[::1]\\share\\a", "file://[::1]/share/a"),
+            ("//host", "file://host/"),
+        ] {
+            assert_eq!(server_file_url(path), url, "{path:?}");
+        }
+        // Bun gives `xn--srvr-dpa`; without IDNA the name stays percent-encoded.
+        assert_eq!(server_file_url("\\\\Srvér\\share\\a.md"), "file://Srv%C3%A9r/share/a.md");
     }
 
     /// A server whose listing of a path `answer` gives, else `FileNotFoundError`, logging each path in `calls`.
