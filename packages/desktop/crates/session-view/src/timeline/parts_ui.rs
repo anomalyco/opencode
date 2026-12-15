@@ -7,7 +7,6 @@ use opencode_kit::model::{self, Message, Transcript};
 use rune::{Color, El, col, el, row, text};
 
 use super::{MENU_INSET, PENDING_H, markdown_style};
-use crate::disclosure::Disclosures;
 use crate::palette::Pal;
 use crate::style::INSTANT;
 
@@ -216,29 +215,6 @@ pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fo
         }
         None => c,
     }
-}
-
-#[inline(never)]
-pub(super) fn fade_floor_clearance_extra(
-    expanded: &Disclosures,
-    specs: &super::super::Projection,
-    fold_user: bool,
-) -> Option<f32> {
-    if !fold_user {
-        return None;
-    }
-    let mut tail = (0..specs.len()).rev().filter_map(|i| specs.get(i));
-    let last = tail.next()?;
-    let (row, extra) = if matches!(last.content, super::super::RowContent::PendingFooter) {
-        (tail.next(), PENDING_H)
-    } else {
-        (Some(last), 0.0)
-    };
-    let id = row.and_then(|r| r.key.strip_prefix("u-"))?;
-    expanded
-        .get_prefixed(crate::fold::KEY_PREFIX, id)
-        .is_some()
-        .then_some(extra)
 }
 
 #[inline(never)]
