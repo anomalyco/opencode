@@ -16,6 +16,7 @@ pub(super) struct GroupHeader {
     pub collapsible: bool,
     pub collapsed: bool,
     pub mark: Option<RecentStatus>,
+    pub hidden_draft: bool,
 }
 
 /// Explicit hover-header transition: returns `Some(next)` only when `HOVERED_HEADER` changes.
@@ -28,7 +29,7 @@ fn next_hovered_header(cur: Option<&str>, key: &str, inside: bool) -> Option<Opt
 }
 
 pub(super) fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
-    let (label, count, collapsible, collapsed, mark) = (g.label.as_str(), g.count, g.collapsible, g.collapsed, g.mark);
+    let (label, count, collapsible, collapsed, mark, hidden_draft) = (g.label.as_str(), g.count, g.collapsible, g.collapsed, g.mark, g.hidden_draft);
     let trigger_key = format!("recent-view-trigger-{group_key}");
     let menu_open = s.popup.open_at(&trigger_key);
     let button_key = format!("recent-header-{group_key}");
@@ -43,7 +44,7 @@ pub(super) fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
             hover_none,
-            (group_key, label, count, collapsible, collapsed, mark.map(|m| m as u8), menu_open, hovered, nav_proto),
+            (group_key, label, count, collapsible, collapsed, mark.map(|m| m as u8), hidden_draft, menu_open, hovered, nav_proto),
         )
             .hash(&mut h);
         h.finish()
@@ -102,6 +103,9 @@ pub(super) fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -
                 );
             if let Some(n) = count {
                 btn = btn.child(text(n.to_string()).font(UI_SMALL).color(p.faint));
+            }
+            if hidden_draft {
+                btn = btn.description_static(t!("rune.sidebar.unsentDraft")).child(super::super::pins::draft_mark(p));
             }
             if let Some(m) = mark {
                 let dot = if m == RecentStatus::Attention { session_view::style::Dot::Attention } else { session_view::style::Dot::Unread };

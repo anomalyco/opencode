@@ -21,6 +21,30 @@ use rune::time::Instant;
 
 use crate::App;
 
+const MAX_SESSION_ID_LENGTH: usize = 256;
+
+/// A session link `<scheme>://session/<id>` (`parseSessionLink`, `machine.ts:155-168`,
+/// `opencode#64180`, `opencode#67608`): requires `^ses[A-Za-z0-9._-]+$`, length `<= 256`, and no
+/// `..` traversal segments.
+pub(super) fn link_id<'a>(url: &'a str, schemes: &[&str]) -> Option<&'a str> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if !schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return None;
+    }
+    let path = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (host, id) = path.split_once('/')?;
+    if !host.eq_ignore_ascii_case("session") {
+        return None;
+    }
+    let valid = id.len() <= MAX_SESSION_ID_LENGTH
+        && !id.contains("..")
+        && id.strip_prefix("ses").is_some_and(|tail| {
+            !tail.is_empty()
+                && tail.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        });
+    valid.then_some(id)
+}
+
 /// Overall timeout for resolving a `session/<id>` deep link across servers
 /// (`SESSION_LOOKUP_TIMEOUT_MS`, `packages/app/src/shell/deep-links/session.ts:5`, `opencode#67608`).
 #[cfg(not(target_arch = "wasm32"))]

@@ -1132,6 +1132,77 @@ describe("Job", () => {
   )
 })
 
+describe("Job quiescence helpers", () => {
+  it.live("tracks unacknowledged background jobs and resolves acknowledged on completeBackground and cancel", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const recovery = {
+        kind: "shell" as const,
+        sessionID: SessionSchema.ID.make("ses_ack_shell"),
+        shellID: "sh_ack",
+        command: "bun test",
+      }
+      const job = yield* jobs.start({
+        id: recovery.shellID,
+        type: "shell",
+        recovery,
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("done")),
+      })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
+      const acknowledged = yield* jobs.acknowledged(job.id)
+      expect(acknowledged).toBeDefined()
+      expect(yield* jobs.unacknowledgedBackground).toEqual([{ id: job.id, recovery }])
+      yield* jobs.completeBackground(job.notificationID)
+      expect(yield* Deferred.isDone(acknowledged!)).toBe(true)
+      expect(yield* jobs.unacknowledgedBackground).toEqual([])
+      yield* Deferred.succeed(latch, undefined)
+      yield* jobs.wait({ id: job.id })
+
+      const cancelJob = yield* jobs.start({
+        id: "sh_ack_cancel",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: recovery.sessionID, shellID: "sh_ack_cancel", command: "serve" },
+        background: true,
+        run: Effect.never,
+      })
+      const cancelledAck = yield* jobs.acknowledged(cancelJob.id)
+      expect(cancelledAck).toBeDefined()
+      yield* jobs.cancel(cancelJob.id)
+      expect(yield* Deferred.isDone(cancelledAck!)).toBe(true)
+      expect(yield* jobs.unacknowledgedBackground).toEqual([])
+    }),
+  )
+
+  it.live("keeps a held job running when its run completes until its notification is acknowledged", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const job = yield* jobs.start({
+        id: "sh_held_settle",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: SessionSchema.ID.make("ses_held_settle"),
+          shellID: "sh_held_settle",
+          command: "serve",
+        },
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("")),
+      })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
+      yield* jobs.hold(job.id)
+      yield* Deferred.succeed(latch, undefined)
+      yield* Effect.yieldNow
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      yield* jobs.completeBackground(job.notificationID)
+      yield* jobs.wait({ id: job.id })
+      expect(yield* jobs.get(job.id)).toBeUndefined()
+    }),
+  )
+})
+
 describe("Job shell persistent marker", () => {
   it.live(
     "round-trips persistent through recovery, Job.Shell, listing and markBackground, and decodes legacy rows",

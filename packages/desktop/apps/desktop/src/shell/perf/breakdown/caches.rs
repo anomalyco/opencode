@@ -20,6 +20,7 @@ use crate::App;
 /// prompt-history static caches.
 pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
+    push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
         slots

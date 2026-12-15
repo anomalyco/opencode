@@ -728,5 +728,6 @@
   "rune.settings.server.stopped.title": "{{server}} is stopped",
   "rune.settings.server.stopped.description": "Start {{server}} to view and change its settings.",
   "rune.settings.server.starting.title": "Connecting to {{server}}…",
-  "rune.settings.server.starting.description": "{{server}} is starting. Its settings will appear here once it is ready."
+  "rune.settings.server.starting.description": "{{server}} is starting. Its settings will appear here once it is ready.",
+  "rune.sidebar.unsentDraft": "Unsent draft"
 }

@@ -31,7 +31,7 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
     let dir = s.draft_dir();
     let project = s.draft_project();
-    let projectless = path::is_scratch(dir);
+    let projectless = dir.is_empty() || path::is_scratch(dir);
     let name = if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its

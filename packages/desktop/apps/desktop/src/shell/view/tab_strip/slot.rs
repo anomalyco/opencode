@@ -149,14 +149,15 @@ fn attach_tab_label(
     id: &str,
     label: String,
     muted: bool,
+    has_draft: bool,
     has_status: bool,
     active_pill: bool,
     marked: bool,
     max_w: f32,
 ) -> El {
     let touch = session_view::style::hover_none();
-    let muted_pad = if muted { 22.0 } else { 0.0 };
-    let end: f32 = muted_pad + if touch && has_status { 40.0 } else { 24.0 };
+    let marks_pad = sidebar::pins::slot_marks_pad(muted, has_draft);
+    let end: f32 = marks_pad + if touch && has_status { 40.0 } else { 24.0 };
     let hidden = |e: El| e.transition(rune::Transition::none()).motion_intent(rune::MotionIntent::CUT);
     let wrap_key = format!("tab-lbl-{strip_key}-{id}");
     let wrap_ver = {
@@ -234,7 +235,7 @@ fn attach_tab_label(
         slot = slot.child(
             row()
                 .key("tab-label-tail-wrap")
-                .pin(None, Some(0.0), Some(muted_pad + 4.0), Some(0.0))
+                .pin(None, Some(0.0), Some(marks_pad + 4.0), Some(0.0))
                 .center_y()
                 .a11y_hidden()
                 .child(hidden(tail.group_opacity(1.0, 0.0))),
@@ -247,10 +248,13 @@ fn attach_tab_label(
 fn decorate_slot(
     slot: El,
     density: TabDensity,
-    bell: Option<El>,
+    vertical: bool,
+    hover_none: bool,
+    pal: Pal,
     mark: Option<TabItemStatus>,
     display_mark: Option<TabItemStatus>,
     muted: bool,
+    has_draft: bool,
     marked: bool,
     label_overlay: Option<(String, Pal, String, String, bool, f32)>,
     nav_ids: Rc<[String]>,
@@ -263,11 +267,45 @@ fn decorate_slot(
     sel_key: String,
     target: Target,
 ) -> El {
-    let slot = if let Some(bell_el) = bell {
-        if density == TabDensity::IconOnly {
-            slot.description(sidebar::pins::muted_description(mark))
+    let slot = if muted || has_draft {
+        if !vertical {
+            let s = if muted && density != TabDensity::IconOnly {
+                sidebar::pins::marked_slot(slot, sidebar::pins::muted_mark(&pal), mark)
+                    .description(sidebar::pins::row_description(mark, true, has_draft))
+            } else {
+                slot.description(sidebar::pins::row_description(mark, muted, has_draft))
+            };
+            if has_draft {
+                // Horizontal tabs never steal pill width for drafts: IconOnly pins to bottom-end
+                // (clear of top-end status dots; inactive IconOnly tabs have no close button).
+                // On `hover_none`, `close` stays permanently visible inside `pill`, so muted tabs
+                // place the badge inside the trailing `pr(22)` muted column (`end 1..13`, outside
+                // `pill`) and unmuted Compact pins to `start 2..14` clear of `close`. On hover-capable
+                // pointers, Compact (`9..21`) and muted Full (`10..22`) fade out on hover.
+                let badge = sidebar::pins::corner_draft_badge(&pal);
+                let badge = match density {
+                    TabDensity::IconOnly => badge.pin(None, None, Some(2.0), Some(1.0)),
+                    TabDensity::Compact | TabDensity::Full if hover_none && muted => {
+                        badge.pin(None, None, Some(1.0), Some(1.0))
+                    }
+                    // Permanent status and close slots share the end on touch devices.
+                    // Keep the draft in the opposite corner, outside both hit targets.
+                    TabDensity::Compact if hover_none && display_mark.is_some() => {
+                        badge.size(10.0, 10.0).pin(Some(0.0), None, None, Some(0.0))
+                    }
+                    TabDensity::Compact if hover_none => {
+                        badge.pin(Some(2.0), None, None, Some(1.0))
+                    }
+                    TabDensity::Compact => badge.pin(Some(9.0), None, None, Some(1.0)).group_opacity(1.0, 0.0),
+                    TabDensity::Full if muted => badge.pin(Some(10.0), None, None, Some(1.0)).group_opacity(1.0, 0.0),
+                    TabDensity::Full => badge.pin(Some(10.0), None, None, Some(1.0)),
+                };
+                s.child(badge)
+            } else {
+                s
+            }
         } else {
-            sidebar::pins::marked_slot(slot, bell_el, mark)
+            sidebar::pins::decorate_slot_marks(slot, &pal, muted, has_draft, mark)
         }
     } else {
         slot
@@ -280,6 +318,7 @@ fn decorate_slot(
             &tab_id,
             lbl,
             muted,
+            has_draft,
             display_mark.is_some(),
             active_pill,
             marked,
@@ -367,7 +406,8 @@ pub(super) fn item<'a>(
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
-    let bell = muted.then(|| sidebar::pins::muted_mark(p));
+    let has_draft = meta.has_draft && !editing;
+    let slot_pal = *p;
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty
     // breaks were supplied without `Sections::push_break` boundary metadata. Include both the full
     // `order_ver`, this tab's underlying `App::tabs` `tab_index`, and its break-bounded
@@ -377,7 +417,7 @@ pub(super) fn item<'a>(
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
+            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
             (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref()),
             (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
@@ -391,6 +431,9 @@ pub(super) fn item<'a>(
     });
     let av_key_opt = (!draft || (show_hints && shortcut.is_some())).then(|| format!("tab-av-{strip_key}-{uid}"));
     let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    if !ctx.vertical && has_draft {
+        item = item.help_detail(opencode_i18n::t!("rune.sidebar.unsentDraft"));
+    }
     item = if let Some(av_key) = av_key_opt {
         let av_ver = (
             ctx.pal_key,
@@ -421,7 +464,7 @@ pub(super) fn item<'a>(
     if let Some(field) = editing_field {
         item = item.editor(field);
     }
-    let count = ctx.count;
+    let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
             let slot_key = format!("t-{}", nav_ids[index]);
@@ -432,10 +475,13 @@ pub(super) fn item<'a>(
                 decorate_slot(
                     slot,
                     density,
-                    bell,
+                    vertical,
+                    hover_none,
+                    slot_pal,
                     mark,
                     display_mark,
                     muted,
+                    has_draft,
                     marked,
                     label_overlay,
                     nav_ids,
@@ -457,10 +503,13 @@ pub(super) fn item<'a>(
             decorate_slot(
                 slot,
                 density,
-                bell,
+                vertical,
+                hover_none,
+                slot_pal,
                 mark,
                 display_mark,
                 muted,
+                has_draft,
                 marked,
                 label_overlay,
                 nav_ids,

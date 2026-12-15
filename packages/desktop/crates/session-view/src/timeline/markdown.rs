@@ -237,7 +237,7 @@ fn markdown_view_outlined(
     col_w: f32,
     hooks: &MarkdownViewHooks<'_>,
 ) -> (El, f32, f32) {
-    use row_height::{FLAG_TICK, FLAG_VIDEO};
+    use row_height::FLAG_VIDEO;
     let render_seg = |tag: char, range: Range<usize>, suffix: &str| -> El {
         let prep = prepare_segment(row_key, src, hits, tag, range, suffix);
         let seg_hits = hits.map(|_| (prep.ranges.as_slice(), prep.active));
@@ -266,7 +266,6 @@ fn markdown_view_outlined(
     let media_el = if video_el.is_none()
         && !streaming
         && (hooks.transcript_media)()
-        && scan.is_none_or(|sc| sc.has(FLAG_TICK))
     {
         (hooks.media_reply)(&|range, suffix| render_seg('m', range, suffix))
     } else {
@@ -498,7 +497,8 @@ fn markdown_view_inner<S: TimelineHost>(
                     render_seg(range, suffix)
                 })
             },
-            transcript_media: &|| s.transcript_media(),
+            transcript_media: &|| s.transcript_media() && (scan.is_none_or(|sc| sc.has(FLAG_TICK))
+                || message.is_some_and(|id| s.reply_index(session).is_some_and(|index| index.contains(id)))),
             media_reply: &|render_seg| {
                 let cfg = crate::media::Config::read(true, s.knobs());
                 crate::media::gallery::reply_markdown(
