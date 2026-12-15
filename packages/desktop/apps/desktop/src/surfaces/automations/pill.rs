@@ -79,7 +79,9 @@ pub fn pill(s: &App, p: &Pal, session: &str) -> Option<El> {
                 .min_w(0.0),
         );
     if let Some(at) = next.next_due_at {
-        let when = opencode_i18n::t!("automations.nextRun", time = relative_time(at, s.now_minute_ms()));
+        // The row's words stay until the minute stamp rebuilds the pills; read the live clock so
+        // they are right on that first frame instead of rounding up from the start of the minute.
+        let when = opencode_i18n::t!("automations.nextRun", time = relative_time(at, *s.now_ms));
         chip = chip.child(text(when).key(format!("automation-pill-when-{session}")).font(UI).color(p.muted));
     }
     let more = rows.len() - 1;

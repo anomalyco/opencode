@@ -13,7 +13,7 @@ pub const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: '1', label: "Only the merge check", run: |s, _| seed(s, 1) },
     Trigger { key: 't', label: "Beside subagents and a plan", run: |s, _| beside(s) },
-    Trigger { key: 'c', label: "Finish them all", run: |s, _| seed(s, 0) },
+    Trigger { key: 'c', label: "Finish them all", run: |s, _| clear(s) },
 ];
 
 const DIR: &str = "/workspace/lumen/release";
@@ -53,8 +53,20 @@ fn seed(s: &mut App, n: usize) {
 
 fn beside(s: &mut App) {
     seed(s, 2);
+    // A todo plan shows while the session runs, so the thirty subagents need the parent running too.
+    let session = sid(s);
+    s.running.insert(session);
     crate::stories::composer::capsule::run_thirty(s);
     crate::stories::composer::todo::set_step(s, 2);
+}
+
+/// Finishes the automations, the subagents and the plan, leaving the composer's pill row empty.
+fn clear(s: &mut App) {
+    seed(s, 0);
+    crate::stories::composer::capsule::stop_thirty(s);
+    let session = sid(s);
+    s.running.remove(&session);
+    crate::stories::composer::todo::set_step(s, crate::stories::composer::todo::PLAN.len());
 }
 
 /// The merge check and the daily review.
