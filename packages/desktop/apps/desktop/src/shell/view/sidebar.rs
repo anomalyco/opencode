@@ -341,7 +341,7 @@ fn contents_region(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
 }
 
 /// What the sidebar holds, `w` wide from `top` down: the header line where the traffic lights
-/// share it, Home, Search sessions and New session, then the tabs (or the inbox).
+/// share it, navigation actions, then the tabs (or the inbox).
 fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash::Hash) -> El {
     let chrome = chrome();
     let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions;
@@ -350,22 +350,20 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         let route = rune::Tracked::untracked(&s.route);
         let home = *route == Route::Home && !settings_open;
         let automations_open = *route == Route::Automations && !settings_open;
-        let sessions = s.session_start();
-        let nav_proto = s.settings.navigation_prototype() && !sessions;
-        let proj_nav = s.project_navigation() || sessions;
+        let nav_proto = Route::HAS_HOME && s.settings.navigation_prototype();
         let actions_inputs = (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
             crate::keymap::overrides::version(),
-            (home, automations_open, settings_open, nav_proto, proj_nav),
+            (home, automations_open, settings_open, nav_proto),
         );
         rune::region_with("sidebar-actions", actions_inputs, || {
             col()
                 .key("sidebar-actions")
                 .w_full()
                 .gap(3.0)
-                .children(actions(p, home, automations_open, settings_open, nav_proto, proj_nav))
+                .children(actions(p, home, automations_open, settings_open, nav_proto))
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
@@ -443,9 +441,9 @@ fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
-/// Home, Search sessions and New session; Customize trades Home for Settings at the end;
+/// Desktop shows New session, Search sessions, Automations and Settings. On web,
 /// Consolidated lists New session, Sessions and Settings (`titlebar.tsx`, #64668).
-fn actions(p: &Pal, home: bool, automations_open: bool, settings_open: bool, nav_proto: bool, proj_nav: bool) -> Vec<El> {
+fn actions(p: &Pal, home: bool, automations_open: bool, settings_open: bool, nav_proto: bool) -> Vec<El> {
     let new = || action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
@@ -483,7 +481,7 @@ fn actions(p: &Pal, home: bool, automations_open: bool, settings_open: bool, nav
         out.push(home_row());
         out.push(automations());
         out.push(settings());
-    } else if proj_nav {
+    } else if !Route::HAS_HOME {
         out.push(new());
         out.push(search());
         out.push(automations());

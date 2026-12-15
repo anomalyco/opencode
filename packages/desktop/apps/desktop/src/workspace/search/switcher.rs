@@ -602,10 +602,10 @@ impl SwitcherHost for App {
 impl App {
     pub fn open_switcher(&mut self) { open(self); }
 
-    /// Search sessions (⇧⌘F): opens the session palette, or under Consolidated opens Home with
+    /// Search sessions (⇧⌘F): opens the session palette, or on web under Consolidated opens Home with
     /// its inline search field focused (`titlebar.tsx`'s `session.search.dialog`).
     pub fn open_session_search(&mut self, tx: &mut Tx) {
-        if self.session_start() || !self.settings.home_search() {
+        if !crate::Route::HAS_HOME || !self.settings.home_search() {
             return open_session_search(self, tx);
         }
         if self.route != crate::Route::Home || self.settings_open() {

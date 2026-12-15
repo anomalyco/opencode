@@ -5,16 +5,11 @@
 use opencode_kit::servers::ServerKey;
 
 impl crate::App {
-    pub(crate) fn session_start(&self) -> bool {
-        !cfg!(target_arch = "wasm32")
-            && crate::session::meta::flags::server_flag_state(self, crate::servers::runtime::active(self), "session_start") == Some(true)
-    }
-
     /// Home is still the persisted fallback for an empty window. Resolve it after
     /// restore and first-launch onboarding have had a chance to choose a tab.
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
         if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
-            || self.opening.is_some() || !self.session_start() || crate::launch::waiting(self)
+            || self.opening.is_some() || Route::HAS_HOME || crate::launch::waiting(self)
             || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
         {
             return false;
@@ -31,7 +26,7 @@ impl crate::App {
     }
 
     /// Desktop's `shell/project-navigation.ts` (#64727): Customize's side tabs, with retired
-    /// Projects gone and Consolidated keeping Home. All navigation entry points use the same
+    /// Projects gone. All navigation entry points use the same
     /// predicate, including when the vertical sidebar is collapsed.
     pub(crate) fn project_navigation(&self) -> bool {
         let width = self.layout.narrow.width();
@@ -69,6 +64,9 @@ pub enum Route {
 }
 
 impl Route {
+    /// Web still displays Home. Native windows resolve this route to a tab.
+    pub(crate) const HAS_HOME: bool = cfg!(target_arch = "wasm32");
+
     /// Session `id` on the server the window is working against now (the checkout), the server
     /// every session id this turn reads or hears comes from.
     pub fn here(id: String) -> Route {

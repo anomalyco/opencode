@@ -155,9 +155,6 @@ rune_register::slice!(pub(crate) SCENE_LIST: Scene);
 #[cfg(not(target_arch = "wasm32"))]
 rune_register::register!(SCENE_LIST: Scene = [
     ("home", |_| {}),
-    ("session-start", |s| {
-        crate::session::meta::flags::set_fixture(s, None, "session_start", true);
-    }),
     ("session", open_settled),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.

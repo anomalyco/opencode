@@ -527,7 +527,7 @@ pub fn open_menu(s: &mut App, trigger_key: String, tx: &mut Tx) {
         match id {
             "reset" => update(s, |v| *v = RecentView::default()),
             "view-all" => {
-                if s.session_start() {
+                if !crate::Route::HAS_HOME {
                     s.open_session_search(tx);
                 } else if s.route != crate::Route::Home || s.settings_open() {
                     s.go_home(tx);

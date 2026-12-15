@@ -5,6 +5,8 @@
 use opencode_i18n::t;
 use rune::{El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text};
 
+const WEB: bool = cfg!(target_arch = "wasm32");
+
 /// `sessions-stack` (`packages/ui/src/icons/catalog.ts:393`, `titlebar.tsx:796,879`, `opencode#66594`).
 static SESSIONS_STACK: Icon = Icon {
     name: "sessions-stack",
@@ -39,7 +41,7 @@ fn press_new_session(host: &mut dyn NarrowHost, tx: &mut Tx) {
 }
 
 fn press_home(host: &mut dyn NarrowHost, tx: &mut Tx) {
-    if host.session_start() || !host.is_home_route() {
+    if !WEB || !host.is_home_route() {
         host.toggle_home(tx);
     }
     crate::tabs_drawer(host, TabsEvent::Close, tx);
@@ -83,7 +85,7 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
-        None if s.session_start() => t!("command.session.new").to_owned(),
+        None if !WEB => t!("command.session.new").to_owned(),
         None => t!("home.title").to_owned(),
         Some(t) => t.title.clone(),
     };
@@ -131,9 +133,9 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
     let mut home_row = button(
         "narrow-tabs-home",
         home.then_some(p.pressed),
-        if s.session_start() { &ic::MAGNIFYING_GLASS } else { &SESSIONS_STACK },
+        if WEB { &SESSIONS_STACK } else { &ic::MAGNIFYING_GLASS },
         16.0,
-        if s.session_start() { t!("command.session.search") } else { t!("home.title") },
+        if WEB { t!("home.title") } else { t!("command.session.search") },
         if home { p.text } else { p.faint },
         if home { p.icon } else { p.icon_faint },
     )

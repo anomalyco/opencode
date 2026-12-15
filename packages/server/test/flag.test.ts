@@ -38,7 +38,6 @@ it.live("reports full_codemode on by default in dev builds", () =>
       location: expect.objectContaining({ directory: result.project }),
       data: {
         full_codemode: true,
-        session_start: true,
         mcp_apps: true,
         env_secrets: false,
         sidebar_multi_select: true,
@@ -53,7 +52,6 @@ it.live("reports full_codemode off by default in releases", () =>
     const result = yield* request({ channel: "latest" })
     expect(result.body.data).toEqual({
       full_codemode: false,
-      session_start: false,
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
@@ -68,7 +66,6 @@ it.live("follows the project's opencode.json", () =>
     const off = yield* request({ channel: "dev", project: { experimental: { full_codemode: false } } })
     expect(on.body.data).toEqual({
       full_codemode: true,
-      session_start: false,
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
@@ -76,7 +73,6 @@ it.live("follows the project's opencode.json", () =>
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
-      session_start: true,
       mcp_apps: true,
       env_secrets: false,
       sidebar_multi_select: true,
@@ -95,7 +91,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     const off = yield* request({ channel: "dev", overrides: "-full_codemode" })
     expect(on.body.data).toEqual({
       full_codemode: true,
-      session_start: false,
       mcp_apps: false,
       env_secrets: false,
       sidebar_multi_select: false,
@@ -103,7 +98,6 @@ it.live("lets OPENCODE_FLAGS override config", () =>
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
-      session_start: true,
       mcp_apps: true,
       env_secrets: false,
       sidebar_multi_select: true,
@@ -117,7 +111,6 @@ it.live("only reports allowlisted flags", () =>
     const result = yield* request({ channel: "dev", overrides: "all" })
     expect(Object.keys(result.body.data)).toEqual([
       "full_codemode",
-      "session_start",
       "mcp_apps",
       "env_secrets",
       "sidebar_multi_select",

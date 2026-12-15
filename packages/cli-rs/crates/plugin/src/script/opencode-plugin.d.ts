@@ -1499,7 +1499,6 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
-      session_start?: boolean
       no_project?: boolean
       sidebar_multi_select?: boolean
       env_secrets?: boolean

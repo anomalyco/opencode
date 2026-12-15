@@ -269,15 +269,11 @@ impl App {
         self.tab_at(key).map(|i| &self.tabs[i])
     }
 
-    /// Home's button and ⌘B: Home, or back to the tab that opened Home if it's still here.
+    /// ⌘B opens session search on Desktop. Web toggles between Home and the previous tab.
     pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
-        if self.session_start() {
+        if !Route::HAS_HOME {
             self.open_session_search(tx);
             return false;
-        }
-        if self.project_navigation() {
-            crate::view::home::browse::open(self, tx);
-            return true;
         }
         if self.route == Route::Home && !self.settings_open() {
             if let Some(uid) = self.gestures.home_return_tab.take()

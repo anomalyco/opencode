@@ -272,7 +272,7 @@ impl App {
         *self.opening = None;
         *self.route = Route::Home;
         // Consolidated navigation has no search dialog, so Home's search field starts focused (#64668).
-        if arrived && self.settings.navigation_prototype() {
+        if Route::HAS_HOME && arrived && self.settings.navigation_prototype() {
             self.focus_home_search(tx);
         }
         tx.settle();

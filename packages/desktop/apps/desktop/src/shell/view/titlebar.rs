@@ -131,10 +131,9 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     }
     // `-me-0.5`: the first tab's avatar 10 from Search, past the row's gap and the tab's own inset (#63108).
     let proto = s.settings.navigation_prototype();
-    let sessions = s.session_start();
-    let home = (!sessions).then(|| home_button(s, p));
-    let search = (sessions || !proto).then(|| search_button(p));
-    let settings = sessions.then(|| {
+    let home = crate::Route::HAS_HOME.then(|| home_button(s, p));
+    let search = (!crate::Route::HAS_HOME || !proto).then(|| search_button(p));
+    let settings = (!crate::Route::HAS_HOME).then(|| {
         nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, s.settings_open())
             .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
             .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx))
