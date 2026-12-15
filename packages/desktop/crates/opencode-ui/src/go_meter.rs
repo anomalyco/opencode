@@ -6,7 +6,6 @@ use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientBool, StrictLenientF64, strict_map,
 };
 use rune::{El, LocalTime, TextStyle, Transition, Tx, col, el, row, text};
-use serde_json::Value;
 
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
@@ -61,29 +60,6 @@ const POPOVER_MIN_W: f32 = 288.0;
 const TRIGGER_TEXT: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\", \"lnum\"");
 const RESET_TEXT: TextStyle = TextStyle::new(11.0, 530.0).lh(16.0).tracking(0.05);
 const PERCENT_TEXT: TextStyle = TextStyle::new(11.0, 530.0).lh(11.0).features("\"tnum\", \"lnum\"");
-
-fn parse_window(v: &Value) -> Option<GoWindow> {
-    Some(GoWindow {
-        percent: v.get("percent")?.as_f64()?,
-        limited: v.get("limited")?.as_bool()?,
-        resets_at: v.get("resetsAt")?.as_f64()? as i64,
-    })
-}
-
-/// Parses the `go` allowance object from a `GET /api/experimental/usage/limits` response.
-pub fn parse_go_usage(raw: &Value) -> Option<GoUsage> {
-    let body = if raw.get("workspace").is_none() {
-        raw.get("data").unwrap_or(raw)
-    } else {
-        raw
-    };
-    let go = body.get("go")?;
-    Some(GoUsage {
-        rolling: parse_window(go.get("rolling")?)?,
-        weekly: parse_window(go.get("weekly")?)?,
-        monthly: parse_window(go.get("monthly")?)?,
-    })
-}
 
 struct WireGoWindow(Option<GoWindow>);
 

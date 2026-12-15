@@ -461,6 +461,56 @@ pub fn parse_location_bytes(bytes: &[u8]) -> Result<Option<LocationInfo>, String
     }))
 }
 
+#[derive(Default)]
+struct WireRawLocationProject {
+    directory: Option<String>,
+}
+
+strict_map!('de, WireRawLocationProject, WireRawLocationProject::default(), |map| {
+    let mut directory = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "directory" {
+            directory = map.next_value::<StrictLenientString>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireRawLocationProject { directory })
+});
+
+#[derive(Default)]
+struct WireRawLocationDirs {
+    directory: Option<String>,
+    project_directory: Option<String>,
+}
+
+strict_map!('de, WireRawLocationDirs, WireRawLocationDirs::default(), |map| {
+    let mut out = WireRawLocationDirs::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "directory" => out.directory = map.next_value::<StrictLenientString>()?.0,
+            "project" => {
+                out.project_directory = map.next_value::<WireRawLocationProject>()?.directory;
+            }
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+/// Streams raw top-level `(directory, project.directory)` from `GET /api/location` JSON bytes
+/// without building a `serde_json::Value` DOM, without unwrapping `"data"`, and without
+/// synthesizing missing directories from `"project"` or `"canonical"`.
+pub fn parse_location_dirs_bytes(bytes: &[u8]) -> Result<(Option<String>, Option<String>), String> {
+    let raw = crate::json::from_slice::<WireRawLocationDirs>(bytes).map_err(|e| e.to_string())?;
+    Ok((
+        raw.directory.filter(|s| !s.is_empty()),
+        raw.project_directory.filter(|s| !s.is_empty()),
+    ))
+}
+
 /// Streams `GET /api/location` JSON bytes directly into [`LocationVcsInfo`] (`project.{id,canonical,vcs}`)
 /// without building a `serde_json::Value` DOM.
 pub fn parse_location_vcs_bytes(bytes: &[u8]) -> Result<LocationVcsInfo, String> {
@@ -595,6 +645,35 @@ strict_map!('de, WireVcsFields, WireVcsFields::default(), |map| {
 struct WireVcsRoot(VcsHeadInfo);
 
 strict_map!('de, WireVcsRoot, WireVcsRoot::default(), |map| {
+    let mut data = WireVcsFields::default();
+    let mut flat = WireVcsFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "data" => data = map.next_value::<WireVcsFields>()?,
+            "branch" => flat.branch = map.next_value::<WireVcsBranch>()?,
+            "provider" => flat.provider = map.next_value::<StrictLenientString>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireVcsRoot(VcsHeadInfo {
+        branch_current: data.branch.current.or(flat.branch.current),
+        branch_default: data.branch.default.or(flat.branch.default),
+        provider: data.provider.or(flat.provider),
+    }))
+});
+
+pub(super) fn parse_vcs_head_bytes(bytes: &[u8]) -> Result<VcsHeadInfo, String> {
+    crate::json::from_slice::<WireVcsRoot>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct WireVcsEnvelope(Option<String>, bool);
+
+strict_map!('de, WireVcsEnvelope, WireVcsEnvelope::default(), |map| {
     let mut data: Option<WireVcsFields> = None;
     let mut flat = WireVcsFields::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
@@ -608,26 +687,16 @@ strict_map!('de, WireVcsRoot, WireVcsRoot::default(), |map| {
         }
     }
     let body = data.unwrap_or(flat);
-    Ok(WireVcsRoot(VcsHeadInfo {
-        branch_current: body.branch.current,
-        branch_default: body.branch.default,
-        provider: body.provider,
-    }))
+    let branch = body.branch.current.filter(|b| !b.is_empty());
+    let detached = branch.is_none() && body.provider.as_deref() == Some("git");
+    Ok(WireVcsEnvelope(branch, detached))
 });
-
-pub(super) fn parse_vcs_head_bytes(bytes: &[u8]) -> Result<VcsHeadInfo, String> {
-    crate::json::from_slice::<WireVcsRoot>(bytes)
-        .map(|r| r.0)
-        .map_err(|e| e.to_string())
-}
 
 /// Streams `(branch_current, is_git_detached)` from `/api/vcs` response bytes without building a
 /// `serde_json::Value` DOM while preserving `v.get("data").unwrap_or(&v)`, last-duplicate-wins,
 /// and strict RFC 8259 / lone-surrogate parity.
 pub fn parse_vcs_bytes(bytes: &[u8]) -> Result<(Option<String>, bool), String> {
-    parse_vcs_head_bytes(bytes).map(|vcs| {
-        let branch = vcs.branch_current.filter(|b| !b.is_empty());
-        let detached = branch.is_none() && vcs.provider.as_deref() == Some("git");
-        (branch, detached)
-    })
+    crate::json::from_slice::<WireVcsEnvelope>(bytes)
+        .map(|v| (v.0, v.1))
+        .map_err(|e| e.to_string())
 }

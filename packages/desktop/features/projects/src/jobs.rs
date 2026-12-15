@@ -76,18 +76,15 @@ pub fn execute_remote(srv: &Server, request: RemoteRequest) -> ProjectsReply {
     match request {
         RemoteRequest::Locate { attempt } => {
             // `bootstrapGlobal`: the home is inferred from the server's location or its project's.
-            let loc = srv
-                .get_json_with("/api/location", opencode_kit::project::LocationInfo::parse_json_bytes)
+            let (location, project_dir) = srv
+                .get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes)
                 .ok()
-                .flatten();
-            let location = loc.as_ref().map(|l| l.directory.clone()).filter(|s| !s.is_empty());
-            let home = loc.as_ref().and_then(|l| {
-                [l.directory.as_str(), l.project_directory.as_str()]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .map(remote_picker::infer_home)
-                    .find(|h| !h.is_empty())
-            });
+                .unwrap_or((None, None));
+            let home = [location.as_deref(), project_dir.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(remote_picker::infer_home)
+                .find(|h| !h.is_empty());
             ProjectsReply::RemoteLocated { attempt, home, location }
         }
         RemoteRequest::ListDirs { location, dir, attempt } => {

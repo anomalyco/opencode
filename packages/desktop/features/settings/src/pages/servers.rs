@@ -25,7 +25,6 @@ use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, rule, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{ghost_menu_button, header_with, page_with, select_cb};
 use crate::host::{HttpServer, SettingsHost};
@@ -86,18 +85,6 @@ pub fn load(s: &mut dyn SettingsHost) {
             request: SettingsRequest::LoadServerShells { key },
         });
     }
-}
-
-/// The shell the global config sets: the last document's before the first folder's.
-pub fn global_shell(entries: &[Value]) -> String {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .next_back()
-        .unwrap_or_default()
-        .to_owned()
 }
 
 struct WireShell(Option<(String, String, bool)>);

@@ -32,6 +32,9 @@ pub(crate) struct Typeahead {
     pub stale: bool,
     /// The field's text, trimmed.
     input: String,
+    /// Latest dispatched request generation per query in the active open session; prevents an
+    /// older reply arriving after a newer request settled from overwriting fresher cached rows.
+    latest_gen: FxHashMap<String, u64>,
     /// Monotonic counter bumped on open, close, and every request dispatch.
     request_gen: u64,
     /// Generation of the active open session; replies with older generations are rejected.
@@ -46,6 +49,7 @@ impl Default for Typeahead {
             shown: Vec::new(),
             stale: false,
             input: String::new(),
+            latest_gen: FxHashMap::default(),
             request_gen: 0,
             session_gen: 0,
         }
@@ -91,10 +95,15 @@ impl Typeahead {
             && self.shown.capacity() == 0
             && self.input.is_empty()
             && self.input.capacity() == 0
+            && self.latest_gen.is_empty()
+            && self.latest_gen.capacity() == 0
     }
 
     fn bump_gen(&mut self) -> u64 {
-        self.request_gen = self.request_gen.wrapping_add(1).max(1);
+        self.request_gen = self.request_gen.wrapping_add(1);
+        if self.request_gen == 0 {
+            self.request_gen = 1;
+        }
         self.request_gen
     }
 
@@ -104,10 +113,21 @@ impl Typeahead {
         self.shown = Vec::new();
         self.stale = false;
         self.input = String::new();
+        self.latest_gen = FxHashMap::default();
+    }
+
+    fn record_dispatched(&mut self, query: &str, generation: u64) {
+        if let Some(slot) = self.latest_gen.get_mut(query) {
+            *slot = generation;
+        } else {
+            self.latest_gen.insert(query.to_owned(), generation);
+        }
     }
 
     pub(crate) fn accepts_reply(&self, query: &str, generation: u64, has_items: bool) -> bool {
-        if generation < self.session_gen {
+        if !gen_at_least(generation, self.session_gen)
+            || self.latest_gen.get(query).copied() != Some(generation)
+        {
             return false;
         }
         match &self.phase {
@@ -132,6 +152,7 @@ impl Typeahead {
                         // Every open revalidates the list, keeping the last on screen meanwhile
                         // (`branch-machine.ts:159-172`).
                         let generation = self.bump_gen();
+                        self.record_dispatched("", generation);
                         Effects::one(Effect::Request { query: String::new(), generation })
                     }
                     None => self.load(String::new(), now),
@@ -191,13 +212,15 @@ impl Typeahead {
                 Effects::none()
             }
             Event::Answered { query, generation, items } => {
-                if generation < self.session_gen {
+                if !gen_at_least(generation, self.session_gen)
+                    || self.latest_gen.get(query).copied() != Some(generation)
+                {
                     return Effects::none();
                 }
                 if matches!(&self.phase, Phase::Loading { query: q, generation: want, .. } if q == query && *want != generation) {
                     return Effects::none();
                 }
-                // Every current-session answer fills the cache; only the matching pending query settles the list.
+                // Every latest-generation answer fills the cache; only the matching pending query settles the list.
                 if let Some(items) = &items {
                     self.cache.insert(query.to_owned(), items.clone());
                 }
@@ -212,7 +235,7 @@ impl Typeahead {
             }
             Event::Closed => {
                 self.reset_session();
-                let _ = self.bump_gen();
+                self.session_gen = self.bump_gen();
                 Effects::none()
             }
         }
@@ -221,6 +244,7 @@ impl Typeahead {
     fn load(&mut self, query: String, now: f64) -> Effects<Effect> {
         let due = now + TIMEOUT;
         let generation = self.bump_gen();
+        self.record_dispatched(&query, generation);
         self.phase = Phase::Loading { query: query.clone(), due, generation };
         Effects::two(Effect::Request { query, generation }, Effect::WakeAt(due))
     }
@@ -246,8 +270,21 @@ impl Typeahead {
         for item in &self.shown {
             total = total.saturating_add(item.capacity());
         }
+        total = total.saturating_add(
+            self.latest_gen
+                .capacity()
+                .saturating_mul(size_of::<String>() + size_of::<u64>() + 1),
+        );
+        for k in self.latest_gen.keys() {
+            total = total.saturating_add(k.capacity());
+        }
         total
     }
+}
+
+/// Wraparound-safe ordering check that `a` is at least as recent as `b` (`a >= b` mod `2^64`).
+fn gen_at_least(a: u64, b: u64) -> bool {
+    a.wrapping_sub(b) < (u64::MAX / 2)
 }
 
 /// `hay.to_lowercase().contains(lower)`, where `lower` is already lowercased. An ASCII branch

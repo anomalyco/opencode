@@ -18,7 +18,6 @@ use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
 use rune::{Align, Color, El, TextStyle, Tx, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{header_with, page_with, revealable, section};
 use crate::host::SettingsHost;
@@ -110,25 +109,6 @@ fn non_empty(s: Option<&str>) -> Option<String> {
     s.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
-/// Formats a config `agents.<id>.model` value (string or `{ providerID, model, variant? }`)
-/// into the canonical string form (`formatConfigModelSelection`, `agent-models.ts`).
-fn format_config_value(v: &Value) -> String {
-    if let Some(s) = v.as_str() {
-        return s.trim().to_owned();
-    }
-    let Some(obj) = v.as_object() else { return String::new() };
-    let (Some(provider), Some(model)) = (obj.get("providerID").and_then(Value::as_str), obj.get("model").and_then(Value::as_str)) else {
-        return String::new();
-    };
-    if provider.is_empty() || model.is_empty() {
-        return String::new();
-    }
-    match obj.get("variant").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        Some(variant) => format!("{provider}/{model}#{variant}"),
-        None => format!("{provider}/{model}"),
-    }
-}
-
 #[derive(Default)]
 struct RawAgent {
     model: Option<String>,
@@ -136,31 +116,6 @@ struct RawAgent {
     description: Option<String>,
     hidden: Option<bool>,
     disabled: bool,
-}
-
-/// Extracts global agent model assignments and visible subagents from `GET /api/config` entries,
-/// ignoring project-scoped documents (`extractGlobalAgentModels`, `agent-models.ts`).
-pub fn extract_global_agent_models(entries: &[Value]) -> Snapshot {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    let mut agents: HashMap<String, RawAgent> = HashMap::new();
-    for entry in entries[..end].iter().filter(|e| e["type"] == "document") {
-        let Some(map) = entry["info"]["agents"].as_object() else { continue };
-        for (id, item) in map {
-            let cur = agents.entry(id.clone()).or_default();
-            if item.get("disabled").and_then(Value::as_bool) == Some(true) {
-                cur.disabled = true;
-                continue;
-            }
-            cur.disabled = false;
-            let str_of = |key: &str| item.get(key).and_then(Value::as_str).map(str::to_owned);
-            cur.model = item.get("model").map(format_config_value).or(cur.model.take());
-            cur.mode = str_of("mode").or(cur.mode.take());
-            cur.description = str_of("description").or(cur.description.take());
-            cur.hidden = item.get("hidden").and_then(Value::as_bool).or(cur.hidden);
-        }
-    }
-
-    build_snapshot(agents)
 }
 
 fn build_snapshot(agents: HashMap<String, RawAgent>) -> Snapshot {
