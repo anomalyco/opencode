@@ -3,22 +3,24 @@ title: Go
 description: Un accès fiable à des modèles ouverts pour le développement, avec trois offres pour une personne ou toute une équipe.
 ---
 
-OpenCode Go vous donne un accès fiable aux modèles ouverts populaires pour le développement, avec trois offres mensuelles :
+OpenCode Go vous donne un accès fiable aux modèles ouverts populaires pour le développement, avec trois offres :
 
-| Offre | Prix | Utilisation incluse |
-| --- | --- | --- |
-| **Go** | **10 $ par mois** | Accès à moindre coût aux modèles ci-dessous |
-| **Go Plus** | **40 $ par mois** | Limites d’utilisation plus élevées pour les modèles ci-dessous |
-| **Go Teams** | **20 $ par membre et par mois**, minimum 2 membres | Chaque membre dispose de ses propres limites, supérieures de 5 $ par mois à celles de Go pour chaque modèle |
+| Offre        | Prix                 | Utilisation incluse                                                                                     |
+| ------------ | -------------------- | ------------------------------------------------------------------------------------------------------- |
+| **Go**       | **10 $/mois**        | Accès à moindre coût aux modèles ci-dessous                                                             |
+| **Go Plus**  | **40 $/mois**        | Limites d’utilisation plus élevées pour les modèles ci-dessous                                          |
+| **Go Teams** | **20 $/membre/mois** | Chaque membre dispose de ses propres limites, supérieures de 5 $/mois à celles de Go pour chaque modèle |
 
-Go fonctionne comme n’importe quel autre fournisseur dans OpenCode. Vous vous abonnez à OpenCode Go et obtenez votre clé d’API. C’est **entièrement facultatif** et vous n’en avez pas besoin pour utiliser OpenCode.
+Go et Go Plus sont également proposés en formules de 3, 6 et 12 mois, jusqu’à 10 % moins chères par mois. Consultez [Cycles de facturation](#billing-cycles).
+
+Go fonctionne comme n’importe quel autre fournisseur dans OpenCode. C’est **entièrement facultatif** et vous n’en avez pas besoin pour utiliser OpenCode.
 
 Le service est conçu principalement pour les utilisateurs internationaux et offre un accès mondial stable.
 
 ## Fonctionnement
 
-1. Connectez-vous à l’[OpenCode Console](https://opencode.ai/console), abonnez-vous à Go, Go Plus ou Go Teams, ajoutez vos informations de facturation et copiez votre clé d’API.
-2. Lancez `/connect` dans le TUI, sélectionnez **OpenCode Go** et collez votre clé d’API.
+1. Connectez-vous à l’[OpenCode Console](https://opencode.ai/console), abonnez-vous à Go, Go Plus ou Go Teams et ajoutez vos informations de facturation.
+2. Lancez `/connect` dans le TUI, sélectionnez **OpenCode** et connectez-vous avec votre compte OpenCode.
 
    ```text
    /connect
@@ -31,9 +33,12 @@ Le service est conçu principalement pour les utilisateurs internationaux et off
    ```
 
 <Callout>
-  Go et Go Plus couvrent le membre qui s’abonne et les clés d’API de l’espace de travail. Les autres membres que vous invitez
-  utilisent les modèles gratuits ou le solde de l’espace de travail. Vous pouvez passer de l’une ou l’autre offre à Go Teams à tout moment. La part inutilisée de votre quota mensuel vous est créditée. Go Teams couvre chaque membre de l’espace de travail
-  à 20 $ par membre et par mois, avec un minimum de 2 membres (40 $/mois). La deuxième place est déjà comprise dans l’abonnement : le prochain membre rejoint donc l’espace sans frais supplémentaires. Au-delà de deux membres, toute personne qui rejoint l’espace en cours de période est facturée 20 $ et bénéficie d’un quota mensuel complet. Les comptes de service ne sont pas couverts par Go Teams.
+  Go et Go Plus couvrent le membre qui s’abonne et les clés d’API de l’espace de travail. Les autres membres que vous
+  invitez utilisent les modèles gratuits ou le solde de l’espace de travail. Vous pouvez passer de l’une ou l’autre
+  offre à Go Teams à tout moment. La part inutilisée du mois en cours ainsi que le montant payé par mois pour chaque
+  mois non entamé de la période vous sont crédités. Go Teams couvre chaque membre de l’espace de travail à 20 $ par
+  membre et par mois, dès le premier membre. Toute personne qui rejoint l’espace en cours de période est facturée 20 $
+  et bénéficie d’un quota mensuel complet. Les comptes de service ne sont pas couverts par Go Teams.
 </Callout>
 
 Consultez la [liste actuelle des modèles](https://opencode.ai/console/go#models). Elle peut changer au fil de nos tests et de nos ajouts.
@@ -47,6 +52,7 @@ Dans **Settings › Privacy**, un propriétaire ou administrateur peut activer 
 - **DeepSeek V4.1 Flash et V4 Pro :** sélectionnez **Global** sous **Regions**.
 - **LongCat 2.5 :** sélectionnez **Global** sous **Regions**.
 - **Muse Spark 1.3 Contributor et Muse Spark 1.2 Contributor :** activez **Allow paid endpoints that train on request data**.
+- **Beam Contributor :** activez **Allow paid endpoints that train on request data**.
 
 Consultez [Confidentialité](#privacy) pour connaître les conditions d’entraînement et de conservation des données de chaque modèle.
 
@@ -58,6 +64,23 @@ Les propriétaires et administrateurs peuvent payer Go, y compris les renouvelle
 - Le montant du renouvellement est déduit de votre solde à la fin de la période. Si le solde est insuffisant, Go reste actif et le paiement est retenté 1, 3 et 7 jours après la fin de la période, ainsi que dès que le solde est suffisant. Si la dernière tentative échoue, l’abonnement prend fin.
 - Les espaces de travail en [paiement sur facture](/console/billing#invoiced-billing) ne peuvent pas payer Go avec des crédits.
 - Si un paiement Go effectué avec des crédits est remboursé, le montant revient sur votre solde et la période d’abonnement concernée prend fin.
+
+## Cycles de facturation
+
+Go Teams est uniquement mensuel. Go et Go Plus sont également proposés en formules de 3, 6 et 12 mois, soit 5 %, 7,5 % et 10 % moins chères que le paiement mensuel :
+
+| Offre       | 1 mois | 3 mois                | 6 mois                | 12 mois           |
+| ----------- | ------ | --------------------- | --------------------- | ----------------- |
+| **Go**      | 10 $   | 28,50 $ (9,50 $/mois) | 55,50 $ (9,25 $/mois) | 108 $ (9 $/mois)  |
+| **Go Plus** | 40 $   | 114 $ (38 $/mois)     | 222 $ (37 $/mois)     | 432 $ (36 $/mois) |
+
+- Vos limites d’utilisation se réinitialisent chaque mois ; une période plus longue ne les modifie donc pas.
+- Vous pouvez changer de durée de facturation à tout moment. La nouvelle durée prend effet à la fin de votre période payée en cours.
+- La résiliation annule le prochain renouvellement et maintient l’accès jusqu’à la fin de la période payée.
+- Le passage à Go Plus ou Go Teams vous crédite la part inutilisée du mois en cours ainsi que le montant payé par mois pour chaque mois non entamé de la période.
+- En Inde, une formule Go Plus de 6 ou 12 mois dépasse la limite de 15 000 ₹ (taxes comprises) d’UPI AutoPay ; vous payez donc en une seule fois et la période ne se renouvelle pas automatiquement.
+- Au Brésil, Pix renouvelle tous les mois, trimestres, semestres ou ans, selon la durée de votre formule.
+- Nous envoyons un rappel par e-mail 3 jours avant un renouvellement mensuel, 7 jours avant un renouvellement de 3 ou 6 mois, et 30 jours avant un renouvellement de 12 mois.
 
 ## Où puis-je l’utiliser ?
 
@@ -77,27 +100,27 @@ Consultez [Harnesses](/console/harnesses) pour configurer Go dans Claude Code, C
 
 Outre OpenCode, les clients suivants ont été validés pour fonctionner correctement avec OpenCode Go, sans garantie qu’ils continuent de fonctionner à l’avenir.
 
-| Client | Prise en charge des sessions |
-| --- | --- |
-| **Hermes** | Mettez à jour vers **v0.21.6 ou ultérieur**, qui envoie l’en-tête sur les requêtes OpenCode principales et auxiliaires ([PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)). |
-| **Claude Code** | Go reconnaît son en-tête de session natif. Aucun wrapper d’en-tête personnalisé n’est nécessaire. |
-| **Codex** | Go reconnaît son en-tête de session natif. Certaines versions et configurations de proxy l’omettent encore ; préservez l’en-tête de session lors du transfert des requêtes. |
-| **ZCode** | Go reconnaît son en-tête de session natif. Notre [demande pour `x-opencode-session`](https://github.com/zai-org/feedback/issues/492) reste ouverte, mais il n’est plus nécessaire d’envoyer cet en-tête précis. |
-| **Pi** | Les versions actuelles envoient les informations de session pour OpenCode. Mettez à jour les installations plus anciennes. |
-| **jcode** | Mettez à jour vers **v0.81.6 ou ultérieur**, qui inclut le [correctif d’en-tête de session](https://github.com/1jehuang/jcode/issues/1167). |
-| **OpenClaw** | Les versions actuelles envoient `x-opencode-session` sur les requêtes Go. La connexion par navigateur nécessite **2026.11.7 ou ultérieur**. |
+| Client            | Prise en charge des sessions                                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Hermes**        | Mettez à jour vers **v0.21.6 ou ultérieur**, qui envoie l’en-tête sur les requêtes OpenCode principales et auxiliaires ([PR #101864](https://github.com/NousResearch/hermes-agent/pull/101864)).                                                                          |
+| **Claude Code**   | Go reconnaît son en-tête de session natif. Aucun wrapper d’en-tête personnalisé n’est nécessaire.                                                                                                                                                                         |
+| **Codex**         | Go reconnaît son en-tête de session natif. Certaines versions et configurations de proxy l’omettent encore ; préservez l’en-tête de session lors du transfert des requêtes.                                                                                               |
+| **ZCode**         | Go reconnaît son en-tête de session natif. Notre [demande pour `x-opencode-session`](https://github.com/zai-org/feedback/issues/492) reste ouverte, mais il n’est plus nécessaire d’envoyer cet en-tête précis.                                                           |
+| **Pi**            | Les versions actuelles envoient les informations de session pour OpenCode. Mettez à jour les installations plus anciennes.                                                                                                                                                |
+| **jcode**         | Mettez à jour vers **v0.81.6 ou ultérieur**, qui inclut le [correctif d’en-tête de session](https://github.com/1jehuang/jcode/issues/1167).                                                                                                                               |
+| **OpenClaw**      | Les versions actuelles envoient `x-opencode-session` sur les requêtes Go. La connexion par navigateur nécessite **2026.11.7 ou ultérieur**.                                                                                                                               |
 | **Kilo Code CLI** | Les versions contenant la [PR #13752](https://github.com/Kilo-Org/kilocode/pull/13752) restaurent les en-têtes de session OpenCode. Ce correctif couvre le CLI, pas l’extension VS Code. Consultez [le ticket #13723](https://github.com/Kilo-Org/kilocode/issues/13723). |
-| **MiMo Code** | Passez à la **v0.1.16 ou à une version ultérieure** pour que `x-opencode-session` soit envoyé dans les requêtes Go ([PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)). |
+| **MiMo Code**     | Passez à la **v0.1.16 ou à une version ultérieure** pour que `x-opencode-session` soit envoyé dans les requêtes Go ([PR #2655](https://github.com/XiaomiMiMo/MiMo-Code/pull/2655)).                                                                                       |
 
 ### Clients problématiques connus
 
 Dans les versions que nous avons examinées, ces clients ne prennent pas en charge les sessions ou ne les prennent en charge que partiellement. Les tickets ci-dessous recensent les correctifs et les solutions de contournement.
 
-| Client | État et suivi |
-| --- | --- |
-| **DeepSeek Harness** | Les informations de session arrivent sur certains chemins de modèles, mais manquent sur d’autres. Nous reconnaissons son en-tête natif ; il reste à l’envoyer sur tous les adaptateurs. [Discussion #5495](https://github.com/deepseek-ai/deepseek-harness/discussions/5495). |
-| **GitHub Copilot Chat** | La prise en charge automatique de l’en-tête de session est demandée dans [le ticket VS Code #334186](https://github.com/microsoft/vscode/issues/334186). |
-| **Kimi Code** | La demande d’en-tête de session dans [le ticket #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) a été fermée comme non prévue. |
+| Client                  | État et suivi                                                                                                                                                                                                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **DeepSeek Harness**    | Les informations de session arrivent sur certains chemins de modèles, mais manquent sur d’autres. Nous reconnaissons son en-tête natif ; il reste à l’envoyer sur tous les adaptateurs. [Discussion #5495](https://github.com/deepseek-ai/deepseek-harness/discussions/5495). |
+| **GitHub Copilot Chat** | La prise en charge automatique de l’en-tête de session est demandée dans [le ticket VS Code #334186](https://github.com/microsoft/vscode/issues/334186).                                                                                                                      |
+| **Kimi Code**           | La demande d’en-tête de session dans [le ticket #3506](https://github.com/MoonshotAI/kimi-code/issues/3506) a été fermée comme non prévue.                                                                                                                                    |
 
 ## Limites d’utilisation
 
@@ -105,7 +128,7 @@ Les modèles payants que vous utilisez sur Go partagent un seul quota. Sur Go Te
 
 - La **limite de 5 heures** représente 20 % de votre quota mensuel. La fenêtre commence dès que vous entamez votre quota et dure cinq heures.
 - La **limite hebdomadaire** représente 50 % de votre quota mensuel. Elle se réinitialise le lundi à 00:00 UTC.
-- Votre **quota mensuel** se réinitialise au début de chaque nouvelle période payante.
+- Votre **quota mensuel** se réinitialise chaque mois de votre cycle de facturation.
 
 Même si vous changez de modèle, les requêtes restent imputées au même quota. Si vous atteignez une limite, vous pouvez utiliser un modèle gratuit ou activer l’option [Extra Usage](#usage-beyond-limits) pour utiliser vos crédits Console jusqu’à ce que vous disposiez à nouveau d’un quota.
 
@@ -115,7 +138,9 @@ Les [prix des tokens](https://opencode.ai/console/go#pricing) sont par million d
 
 Les modèles de [décision](#decision-models) et d’[embedding](#embedding-models) sont au prix catalogue, sans remise Go : leur limite mensuelle correspond à ce que vous payez, 10 $ sur Go et 40 $ sur Go Plus. Sur Go Teams, elle est de 15 $, soit 5 $ de plus que Go comme sur chaque modèle.
 
-**Beam Free :** Gratuit pour une durée limitée. Non disponible en Angola, en Biélorussie, au Cambodge, en Chine (y compris Hong Kong et Macao), à Cuba, en République démocratique du Congo, en Guinée équatoriale, en Iran, en Irak, au Laos, en Libye, au Nigéria, en Corée du Nord, en Russie, en Syrie, au Turkménistan, en Ouzbékistan, au Venezuela, ni dans les régions de Crimée, de Donetsk et de Louhansk en Ukraine.
+**Beam Contributor :** Gratuit. Non disponible en Angola, en Biélorussie, au Cambodge, en Chine (y compris Hong Kong et Macao), à Cuba, en République démocratique du Congo, en Guinée équatoriale, en Iran, en Irak, au Laos, en Libye, au Nigéria, en Corée du Nord, en Russie, en Syrie, au Turkménistan, en Ouzbékistan, au Venezuela, ni dans les régions de Crimée, de Donetsk et de Louhansk en Ukraine.
+
+**SubQ Savant 1.4 Free :** Gratuit pour une durée limitée.
 
 ### Requêtes estimées
 
@@ -123,7 +148,9 @@ La page Go de Console [estime le nombre de requêtes par tranche de 5 heures](ht
 
 Vous pouvez suivre votre utilisation actuelle dans la [console](https://opencode.ai/console), ou avec l’[endpoint d’utilisation](#usage).
 
-<Callout type="tip">Si vous atteignez la limite d’utilisation, vous pouvez continuer à utiliser les modèles gratuits.</Callout>
+<Callout type="tip">
+  Si vous atteignez la limite d’utilisation, vous pouvez continuer à utiliser les modèles gratuits.
+</Callout>
 
 Les limites d’utilisation peuvent évoluer en fonction des premières données d’utilisation et de vos retours.
 
@@ -188,12 +215,12 @@ curl https://opencode.ai/inference/go/systemone/v1/systemone \
   }'
 ```
 
-| Modèle | ID de modèle | Entrée | Sortie | Lecture en cache | Écriture en cache |
-| --- | --- | --- | --- | --- | --- |
-| Jev 1.14 | jev-1.14 | 0,042 $ | Gratuit | - | - |
-| Gemini Decision 1 | gemini-decision-1 | 0,10 $ | Gratuit | - | - |
-| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | 0,10 $ | Gratuit | 0,01 $ | 0,125 $ |
-| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | 0,20 $ | Gratuit | 0,02 $ | 0,25 $ |
+| Modèle                              | ID de modèle        | Entrée  | Sortie  | Lecture en cache | Écriture en cache |
+| ----------------------------------- | ------------------- | ------- | ------- | ---------------- | ----------------- |
+| Jev 1.14                            | jev-1.14            | 0,042 $ | Gratuit | -                | -                 |
+| Gemini Decision 1                   | gemini-decision-1   | 0,10 $  | Gratuit | -                | -                 |
+| GPT 6 Luna Decision (≤ 272K tokens) | gpt-6-luna-decision | 0,10 $  | Gratuit | 0,01 $           | 0,125 $           |
+| GPT 6 Luna Decision (> 272K tokens) | gpt-6-luna-decision | 0,20 $  | Gratuit | 0,02 $           | 0,25 $            |
 
 - Les prix sont par million de tokens.
 - Les requêtes au format Decisions d’OpenAI fonctionnent à `https://opencode.ai/inference/go/openai/v1/decisions`.
@@ -213,11 +240,11 @@ curl https://opencode.ai/inference/go/openai/v1/embeddings \
   }'
 ```
 
-| Modèle | ID de modèle | Entrée |
-| --- | --- | --- |
+| Modèle                 | ID de modèle           | Entrée |
+| ---------------------- | ---------------------- | ------ |
 | text-embedding-3-small | text-embedding-3-small | 0,02 $ |
-| Qwen3 Embedding 8B | qwen3-embedding-8b | 0,01 $ |
-| Gemini Embedding 2 | gemini-embedding-2 | 0,20 $ |
+| Qwen3 Embedding 8B     | qwen3-embedding-8b     | 0,01 $ |
+| Gemini Embedding 2     | gemini-embedding-2     | 0,20 $ |
 
 - Les prix sont par million de tokens d’entrée.
 - La requête accepte aussi `dimensions` et `encoding_format`. Consultez [Modèles d’embedding](/console/models#embedding-models).
@@ -245,10 +272,10 @@ La réponse contient un compteur par limite : `rolling` pour la limite de 5 heu
 }
 ```
 
-| Champ | Signification |
-| --- | --- |
-| `status` | `ok`, ou `rate-limited` une fois la limite épuisée. |
-| `percent` | La part de la limite utilisée, sous forme d’entier de `0` à `100`. |
+| Champ      | Signification                                                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`   | `ok`, ou `rate-limited` une fois la limite épuisée.                                                                                                                                                  |
+| `percent`  | La part de la limite utilisée, sous forme d’entier de `0` à `100`.                                                                                                                                   |
 | `resetsAt` | Date et heure de réinitialisation de la limite, au format ISO 8601. Si la fenêtre de 5 heures n’a pas encore commencé, la réinitialisation de `rolling` est indiquée à cinq heures après la requête. |
 
 Les requêtes sans clé valide renvoient un HTTP `401`. Les clés que Go ne couvre pas renvoient un HTTP `403` avec un message qui explique pourquoi, par exemple lorsque l’espace de travail n’a pas d’abonnement Go actif.
@@ -261,37 +288,38 @@ Les requêtes sans clé valide renvoient un HTTP `401`. Les clés que Go ne couv
 
 Vérifiez pour chaque modèle si [vos données servent à l’entraîner](https://opencode.ai/console/go#privacy).
 
-| Modèle | Conservation des données |
-| --- | --- |
-| Grok 4.7 | 30 jours |
-| GPT 6 Luna | 30 jours |
-| GPT 5.6 Luna | 30 jours |
-| Claude Haiku 5.5 | 30 jours |
-| Gemini 4 Argon | 55 jours |
-| GLM-5.3-Flash | 0 jour |
-| GLM-5.4 | 0 jour |
-| GLM-5.3 | 0 jour |
-| Kimi K3.1 Pro | 0 jour |
-| Kimi K3 | 0 jour |
-| LongCat 2.5 | 0 jour |
-| MiMo-V2.6-Pro | 0 jour |
-| MiMo-V2.6-Flash | 0 jour |
-| Qwen4 Max | 0 jour |
-| Qwen3.8 Max | 0 jour |
-| Qwen3.8 Flash | 0 jour |
-| Qwen3.7 Plus | 0 jour |
-| MiniMax M4 | 0 jour |
-| MiniMax M3.1 Flash | 0 jour |
-| MiniMax M3 | 0 jour |
-| Muse Spark 1.3 Contributor | Pas de ZDR |
-| Muse Spark 1.2 Contributor | Pas de ZDR |
-| DeepSeek V4.1 Flash | 0 jour\* |
-| DeepSeek V4 Pro | 0 jour\* |
-| Hy4 | 0 jour |
-| Step 5 | 0 jour |
-| Beam Free | 30 jours |
-| Iceman Contributor Free | Pas de ZDR |
-| Hy4 flash      | 0 jour |
+| Modèle                     | Conservation des données |
+| -------------------------- | ------------------------ |
+| Grok 4.7                   | 30 jours                 |
+| GPT 6 Luna                 | 30 jours                 |
+| GPT 5.6 Luna               | 30 jours                 |
+| Claude Haiku 5.5           | 30 jours                 |
+| Gemini 4 Argon             | 55 jours                 |
+| GLM-5.3-Flash              | 0 jour                   |
+| GLM-5.4                    | 0 jour                   |
+| GLM-5.3                    | 0 jour                   |
+| Kimi K3.1 Pro              | 0 jour                   |
+| Kimi K3                    | 0 jour                   |
+| LongCat 2.5                | 0 jour                   |
+| MiMo-V2.6-Pro              | 0 jour                   |
+| MiMo-V2.6-Flash            | 0 jour                   |
+| Qwen4 Max                  | 0 jour                   |
+| Qwen3.8 Max                | 0 jour                   |
+| Qwen3.8 Flash              | 0 jour                   |
+| Qwen3.7 Plus               | 0 jour                   |
+| MiniMax M4                 | 0 jour                   |
+| MiniMax M3.1 Flash         | 0 jour                   |
+| MiniMax M3                 | 0 jour                   |
+| Muse Spark 1.3 Contributor | Pas de ZDR               |
+| Muse Spark 1.2 Contributor | Pas de ZDR               |
+| DeepSeek V4.1 Flash        | 0 jour\*                 |
+| DeepSeek V4 Pro            | 0 jour\*                 |
+| Hy4                        | 0 jour                   |
+| Step 5                     | 0 jour                   |
+| Beam Contributor           | 30 jours                 |
+| Iceman Contributor Free    | Pas de ZDR               |
+| SubQ Savant 1.4 Free       | Pas de ZDR               |
+| Hy4 flash                  | 0 jour                   |
 
 - **Grok 4.7 :** ZDR désactive d’importantes fonctionnalités d’API qui dépendent de données stockées, notamment l’API Responses avec état, Files et Collections, et l’API Batch. [En savoir plus](https://docs.x.ai/developers/faq/security#what-is-zero-data-retention-zdr).
 - **GPT 6 Luna / GPT 5.6 Luna :** Des journaux de surveillance des abus sont générés pour toute utilisation des fonctionnalités d’API et conservés jusqu’à 30 jours. [En savoir plus](https://developers.openai.com/api/docs/guides/your-data#data-retention-controls-for-abuse-monitoring).
@@ -300,6 +328,8 @@ Vérifiez pour chaque modèle si [vos données servent à l’entraîner](https:
 - **Muse Spark 1.3 Contributor :** Tarif par token fortement réduit en échange de votre autorisation à utiliser vos prompts et les réponses générées pour entraîner de futurs modèles Meta. La disponibilité est limitée aux régions autorisées par la [Politique d’utilisation géographique](https://ai.developer.meta.com/legal/geographic-use-policy) de Meta. [En savoir plus](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Muse Spark 1.2 Contributor :** Tarif par token fortement réduit en échange de votre autorisation à utiliser vos prompts et les réponses générées pour entraîner de futurs modèles Meta. La disponibilité est limitée aux régions autorisées par la [Politique d’utilisation géographique](https://ai.developer.meta.com/legal/geographic-use-policy) de Meta. [En savoir plus](https://dev.meta.ai/docs/pricing-rate-limits#contributor-tier).
 - **Iceman Contributor Free :** Gratuit pour une durée limitée, en échange de l’autorisation d’utiliser vos prompts et les réponses générées pour améliorer le modèle.
+- **SubQ Savant 1.4 Free :** Gratuit pour une durée limitée. Aucun entraînement sur les données : vos prompts et les réponses générées ne sont pas utilisés pour entraîner des modèles, mais les requêtes sont conservées et peuvent être examinées par le fournisseur pour détecter les abus.
+- **Beam Contributor :** Gratuit en échange de l’autorisation d’utiliser vos prompts et les réponses générées pour entraîner des modèles. Les données sont conservées pendant 30 jours conformément aux [Conditions d’utilisation de Reflection](https://reflection.ai/legal/commercial-terms-of-service).
 - **LongCat 2.5 :** Hébergé en Chine. Sélectionnez **Global** dans les réglages de confidentialité de votre espace de travail pour l’utiliser.
 - **DeepSeek :** L’accord ZDR est renouvelé chaque mois. L’accord actuel est valable jusqu’au 31 décembre 2026.
 
@@ -309,7 +339,9 @@ Les modèles ouverts ont beaucoup progressé. En programmation, leurs performanc
 
 Cependant, y accéder de manière fiable et avec une faible latence peut être difficile. Les fournisseurs varient en qualité et en disponibilité.
 
-<Callout type="tip">Nous avons testé un groupe restreint de modèles et de fournisseurs qui fonctionnent bien avec OpenCode.</Callout>
+<Callout type="tip">
+  Nous avons testé un groupe restreint de modèles et de fournisseurs qui fonctionnent bien avec OpenCode.
+</Callout>
 
 Pour corriger cela, nous avons fait plusieurs choses :
 

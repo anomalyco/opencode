@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use opencode_api::generated::{SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent};
-use opencode_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer};
-use opencode_ui::tool_info::tool_display_metadata;
+use opencode_tui_ui::dialog::{DIALOG_INSET, DialogCx, FooterAction, FooterProps, footer};
+use opencode_tui_ui::tool_info::{ToolInput, tool_metadata};
 use opentui::syntax::SyntaxTheme;
 
-use opencode_ui::locale::duration;
+use opencode_tui_ui::locale::duration;
 use opentui::input::strip_ansi_sequences;
 
 use crate::prelude::*;
@@ -121,7 +121,7 @@ fn open(tui: &Tui, live: Live) -> Weak<Live> {
 
 fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View {
     let app = &cx.app;
-    let syntax = opencode_ui::code::syntax_theme(&page);
+    let syntax = opencode_tui_ui::code::syntax_theme(&page);
     let max_height = (u32::from(app.size().1) * 7 / 10).saturating_sub(6).max(3);
 
     let copy: Rc<dyn Fn(Copied)> = {
@@ -257,7 +257,7 @@ fn view(cx: &Rc<DialogCx>, tui: Weak<Tui>, live: &Rc<Live>, page: Theme) -> View
         ]));
     }
 
-    opencode_ui::dialog::layout_view(cx, &head, &body, Some(&foot), DIALOG_INSET, 0)
+    opencode_tui_ui::dialog::layout_view(cx, &head, &body, Some(&foot), DIALOG_INSET, 0)
 }
 
 #[derive(Clone)]
@@ -278,13 +278,7 @@ struct Shown {
 impl Shown {
     fn new(part: &SessionMessageAssistantTool) -> Self {
         let state = &part.state;
-        let input = serde_json::to_value(state).unwrap_or_default();
-        let code = input
-            .get("input")
-            .and_then(|input| input.get("code"))
-            .and_then(Value::as_str)
-            .filter(|code| !code.is_empty())
-            .map(str::to_owned);
+        let code = ToolInput::of(state).get("code").non_empty().map(str::to_owned);
         let text = match state {
             SessionMessageAssistantToolState::Error(state) => {
                 Some(strip_ansi_sequences(&state.error.message)).filter(|text| !text.is_empty())
@@ -307,7 +301,7 @@ impl Shown {
         let failed = match state {
             SessionMessageAssistantToolState::Error(_) => true,
             SessionMessageAssistantToolState::Streaming(_) => false,
-            state => tool_display_metadata(state).get("error") == Some(&Value::Bool(true)),
+            state => tool_metadata(state).get("error") == Some(&Value::Bool(true)),
         };
         let took = part
             .time
@@ -409,7 +403,7 @@ pub(crate) fn guttered(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let code = opencode_ui::code::view(app, theme, syntax, Some(filetype), content)
+    let code = opencode_tui_ui::code::view(app, theme, syntax, Some(filetype), content)
         .wrap(WrapMode::Char)
         .grow(1.0)
         .shrink(1.0)

@@ -1,8 +1,8 @@
 import { internal } from "../src/api-internal.js"
 import { describe, expect } from "bun:test"
-import { Effect, Schema, Stream } from "effect"
+import { Cause, Effect, Exit, Schema, Stream } from "effect"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
-import { ai, AIError, HttpContext, InvalidProviderOutputError, LanguageModel } from "../src/effect.js"
+import { ai, AIError, HttpContext } from "../src/effect.js"
 import { Anthropic } from "../src/providers/anthropic.js"
 import { Api } from "../src/api.js"
 import { Framing } from "../src/route/framing.js"
@@ -10,9 +10,10 @@ import { HttpTransport } from "../src/route/transport/index.js"
 import { fixedResponse, truncatedStream } from "./lib/http.js"
 import { sseEvents } from "./lib/sse.js"
 import { it } from "./lib/effect.js"
+import { languageModel } from "./lib/model.js"
 
 describe("Stream diagnostics", () => {
-  const model = LanguageModel.make({
+  const model = languageModel({
     id: "test",
     provider: "openai",
     api: OpenAIChat.api.with({ baseURL: "https://provider.test/v1" }),
@@ -27,7 +28,7 @@ describe("Stream diagnostics", () => {
         .generate(request)
         .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.reason.body).toBe(frame)
       expect(error.reason.cause).toMatchObject({ _tag: "SchemaError" })
       expect(error.reason.http).toEqual(
@@ -74,7 +75,7 @@ describe("Stream diagnostics", () => {
               step: (_state, event) =>
                 Effect.fail(
                   new AIError({
-                    reason: new InvalidProviderOutputError({
+                    reason: new AIError.InvalidOutput({
                       message: "Parser failed",
                       body: body ?? JSON.stringify(event),
                       http,
@@ -87,7 +88,7 @@ describe("Stream diagnostics", () => {
         }).with({ baseURL: "https://provider.test/v1" })
         const error = yield* ai
           .generate(
-            ai.request({ model: LanguageModel.make({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
+            ai.request({ model: languageModel({ id: "test", provider: "test", api: failing }), prompt: "Hello" }),
           )
           .pipe(Effect.provide(fixedResponse(sseEvents(frame), { headers })), Effect.flip)
 
@@ -97,6 +98,32 @@ describe("Stream diagnostics", () => {
         expect(error.reason.http).toBe(http)
       }),
     ),
+  )
+
+  it.effect("leaves a protocol defect a defect instead of reporting invalid provider output", () =>
+    Effect.gen(function* () {
+      const defect = new TypeError("protocol bug")
+      const broken = Api.http({
+        name: "broken",
+        kind: "language",
+        path: OpenAIChat.api.path,
+        framing: Framing.sse,
+        protocol: {
+          ...OpenAIChat.protocol,
+          stream: {
+            event: Schema.fromJsonString(Schema.Struct({ type: Schema.String })),
+            initial: () => undefined,
+            step: () => Effect.die(defect),
+          },
+        },
+      }).with({ baseURL: "https://provider.test/v1" })
+      const exit = yield* ai
+        .generate(ai.request({ model: languageModel({ id: "test", provider: "test", api: broken }), prompt: "Hello" }))
+        .pipe(Effect.provide(fixedResponse(sseEvents({ type: "delta" }), { headers })), Effect.exit)
+
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect)
+      expect(Exit.isFailure(exit) && Cause.hasFails(exit.cause)).toBe(false)
+    }),
   )
 
   it.effect("retains malformed assembled Anthropic hosted-tool arguments", () =>
@@ -133,7 +160,7 @@ describe("Stream diagnostics", () => {
           Effect.flip,
         )
 
-      expect(error.reason._tag).toBe("InvalidProviderOutput")
+      expect(error.reason._tag).toBe("InvalidOutput")
       expect(error.message).toContain("Invalid JSON input for anthropic-messages tool call web_search")
       expect(error.reason.body).toBe(body)
       expect(error.reason.cause).toBeInstanceOf(Error)
@@ -145,18 +172,18 @@ describe("Stream diagnostics", () => {
     Effect.gen(function* () {
       const cause = new Error("frame checksum mismatch")
       const failure = new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.InvalidOutput({
           message: "Invalid frame",
           body: "original frame representation",
           cause,
         }),
       })
-      const failing = LanguageModel.make({
+      const failing = languageModel({
         id: "test",
         provider: "openai",
         api: {
           ...internal(model.api),
-          transport: HttpTransport.httpJson({ framing: { id: "failure", frame: () => Stream.fail(failure) } }),
+          transport: HttpTransport.httpJson({ framing: { frame: () => Stream.fail(failure) } }),
         },
       })
       const error = yield* ai
@@ -176,7 +203,7 @@ describe("Stream diagnostics", () => {
       const cause = new Error("socket disconnected")
       const error = yield* ai.generate(request).pipe(Effect.provide(truncatedStream([], cause)), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", operation: "read" })
+      expect(error.reason).toMatchObject({ _tag: "Network", operation: "read" })
       expect(error.reason.cause).toBe(cause)
       expect(error.reason.http?.status).toBe(200)
       expect(error.reason.body).toBeUndefined()
@@ -187,7 +214,7 @@ describe("Stream diagnostics", () => {
     Effect.gen(function* () {
       const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse("", { headers })), Effect.flip)
 
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput", classification: "incomplete-stream" })
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
       expect(error.reason.http?.headers).toEqual(headers)
       expect(error.reason.body).toBeUndefined()
     }),

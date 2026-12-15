@@ -120,7 +120,7 @@ export async function readKeptAttachments<T extends KeptFile>(
       const content = await readFileBounded(file.path, MAX_LOCAL_ATTACHMENT_BYTES).catch(() => undefined)
       if (!content) return name
       const type = Bun.file(file.path).type
-      const mime = type.startsWith("video/") ? type : `video/${path.extname(file.path).slice(1).toLowerCase()}`
+      const mime = /^(video|image)\//.test(type) ? type : `video/${path.extname(file.path).slice(1).toLowerCase()}`
       return { ...file, uri: `data:${mime};base64,${content.toString("base64")}` }
     }),
   )
@@ -164,7 +164,7 @@ const mimeTypes: Record<string, string> = {
   ".webp": "image/webp",
 }
 
-/** The extension history and the stash name a kept video's file with; `readKeptAttachments` reads the type back. */
+/** The extension history and the stash name a kept image's or video's file with; `readKeptAttachments` reads the type back. */
 export function keptVideoExtension(mime: string) {
   const type = mime.toLowerCase()
   const known = Object.keys(mimeTypes).find((key) => mimeTypes[key] === type)

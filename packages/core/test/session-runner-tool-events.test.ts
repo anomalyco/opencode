@@ -22,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Snapshot } from "@opencode/core/snapshot"
 import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
+import { HOSTED_JSON_RESULT_KEY } from "@opencode/core/session/runner/to-llm-message"
 import { SessionUsage } from "@opencode/core/session/usage"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { it, testEffect } from "./lib/effect"
@@ -173,6 +174,63 @@ test("provider-executed success derives content and retains provider result stat
       { type: "file", uri: `data:image/png;base64,${base64}`, mime: "image/png" },
     ],
     native: { result: { type: "content" } },
+  })
+})
+
+test("provider-executed JSON success encodes canonical JSON once and marks native for replay", async () => {
+  const { published, publisher } = capture()
+  const item = { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "Paris" } }
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolCall({
+        id: "ws_1",
+        name: "web_search",
+        input: item.action,
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "ws_1",
+        name: "web_search",
+        result: { type: "json", value: item },
+        providerExecuted: true,
+        native: { anthropic: { itemId: "ws_1" } },
+      }),
+    ),
+  )
+  const success = published.find((event) => event.type === "session.tool.success.2")
+  expect(success?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: JSON.stringify(item) }],
+    native: { itemId: "ws_1", [HOSTED_JSON_RESULT_KEY]: true },
+  })
+  expect(JSON.stringify(success).split("web_search_call")).toHaveLength(2)
+
+  // JSON string values must stay JSON-quoted so replay restores a string instead of failing to parse.
+  await Effect.runPromise(
+    publisher.publish(StreamEvent.toolCall({ id: "str_1", name: "clock", input: {}, providerExecuted: true })),
+  )
+  await Effect.runPromise(
+    publisher.publish(
+      StreamEvent.toolResult({
+        id: "str_1",
+        name: "clock",
+        result: { type: "json", value: "2026-12-12T00:00:00Z" },
+        providerExecuted: true,
+      }),
+    ),
+  )
+  const strSuccess = published.find(
+    (event) => event.type === "session.tool.success.2" && (event.data as { id?: string }).id === "str_1",
+  )
+  expect(strSuccess?.data).toMatchObject({
+    executed: true,
+    content: [{ type: "text", text: '"2026-12-12T00:00:00Z"' }],
+    native: { [HOSTED_JSON_RESULT_KEY]: true },
   })
 })
 

@@ -195,6 +195,24 @@ pub fn view(
     conceal: bool,
     streaming: bool,
 ) -> Markdown {
+    let markdown = view_without_hook(app, theme, syntax, renderers, conceal, streaming);
+    if renderers.math.is_some() {
+        inline_hook(&markdown, renderers, |spans, _| spans);
+    }
+    markdown
+}
+
+/// [`view`] without its inline hook, for text that may never need one. With a hook, every changed paragraph is read
+/// out of OpenTUI, passed through it and written back, and kept twice more to tell what changed; without, a paragraph
+/// stays on OpenTUI's own path. Install the hook with [`inline_hook`] once [`may_hold_math`] holds for the text.
+pub fn view_without_hook(
+    app: &App,
+    theme: &Theme,
+    syntax: &Arc<SyntaxTheme>,
+    renderers: &CodeBlockRenderers,
+    conceal: bool,
+    streaming: bool,
+) -> Markdown {
     crate::grammars::register();
     let markdown = Markdown::new(app)
         .colors(view_colors(theme, syntax))
@@ -209,9 +227,14 @@ pub fn view(
     }
     if renderers.math.is_some() {
         markdown.extensions(&[MarkdownExtension::Math]);
-        inline_hook(&markdown, renderers, |spans, _| spans);
     }
     markdown
+}
+
+/// Whether `text` may hold inline math that `renderers` renders: the inline hook of a [`view`] draws `$…$` and
+/// `\(…\)`, and nothing else. Block math reaches the `math` code-block renderer without it.
+pub fn may_hold_math(text: &str, renderers: &CodeBlockRenderers) -> bool {
+    renderers.math.is_some() && (text.contains('$') || text.contains("\\("))
 }
 
 /// The colors [`view`] gives its Markdown in `theme`: [`colors`] with Core's rule, the `conceal` scope's color, else

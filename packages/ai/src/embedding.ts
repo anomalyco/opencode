@@ -1,5 +1,5 @@
 import { Effect, Schema } from "effect"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -9,6 +9,7 @@ import {
   NativeMetadata,
   NativeOptions,
   Usage,
+  type NativeOptionsOf,
 } from "./schema/index.js"
 
 // ---------------------------------------------------------------------------
@@ -41,8 +42,6 @@ export const EmbeddingModelSchema = Schema.declare((value): value is EmbeddingMo
   expected: "Embedding.Model",
 })
 
-export type EmbeddingModelOptions<Model> = Model extends EmbeddingModel<infer Options> ? Options : never
-
 // ---------------------------------------------------------------------------
 // Request and response
 // ---------------------------------------------------------------------------
@@ -59,7 +58,7 @@ const EmbeddingRequestSchema = Schema.Struct({
 
 /** A normalized embedding request, the plain object `ai.embedding.request(...)` returns. */
 export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, EmbeddingModelOptions<Model>> {
+  extends BaseRequest<Model, NativeOptionsOf<Model>> {
   readonly values: ReadonlyArray<EmbeddingValue>
   /** Requested vector length, for models that can shorten their output. */
   readonly dimensions?: number
@@ -68,7 +67,7 @@ export interface EmbeddingRequest<Model extends EmbeddingModel = EmbeddingModel>
 
 /** Input accepted by `ai.embedding.request` and `generate`. An `EmbeddingRequest` is also a valid input. */
 export interface EmbeddingRequestInput<Model extends EmbeddingModel = EmbeddingModel>
-  extends BaseRequest<Model, NoInfer<EmbeddingModelOptions<Model>>> {
+  extends BaseRequest<Model, NoInfer<NativeOptionsOf<Model>>> {
   readonly values: ReadonlyArray<EmbeddingValueInput>
   readonly dimensions?: number
   readonly inputType?: EmbeddingInputType
@@ -97,9 +96,9 @@ const parseRequest = requestParser(EmbeddingRequestSchema)
 
 export function generate<const Model extends EmbeddingModel>(
   input: EmbeddingRequestInput<Model>,
-): Effect.Effect<EmbeddingResponse, AIError, AI.Service> {
+): Effect.Effect<EmbeddingResponse, AIError, AIService> {
   return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.embedding.generate(request))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.embedding.generate(request))),
   )
 }
 

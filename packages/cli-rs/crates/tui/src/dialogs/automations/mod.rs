@@ -1,6 +1,5 @@
-//! `/automations`, behind the `automations` experiment: the current directory's project's automations in one list,
-//! each row with its schedule, its last run and its next run in columns, and one automation opened in the same frame
-//! with what it does and its last output. Pause, resume, run now and delete act on the row in both.
+//! `/automations`: the current directory's project's automations in one list, each row with its schedule, its last run
+//! and its next run in columns, and one automation opened in the same frame with what it does and its last output. Pause, resume, run now and delete act on the row in both.
 
 pub mod format;
 
@@ -11,9 +10,11 @@ use opencode_api::generated::{
     ExperimentalAutomationDeleteInput, ExperimentalAutomationListInput, ExperimentalAutomationPauseInput,
     ExperimentalAutomationResumeInput, ExperimentalAutomationRunInput, LocationQueryInput,
 };
-use opencode_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view};
-use opencode_ui::motion::Spinner;
-use opencode_ui::select::{ActionDisabled, ActionRun, Gutter, Select, SelectAction, Truncate};
+use opencode_tui_ui::dialog::{
+    DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, FooterAction, FooterProps, footer, layout_view,
+};
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::select::{ActionDisabled, ActionRun, Gutter, Select, SelectAction, Truncate};
 use opencode_util::time::{self, Zone};
 
 use crate::dialogs::execute::{self, guttered};
@@ -610,7 +611,7 @@ impl Automations {
                         *last = format!("{}…", select::truncate(last, room.saturating_sub(1)).trim_end_matches('…'));
                     }
                     cut |= source.len() > shown;
-                    let syntax = opencode_ui::code::syntax_theme(theme);
+                    let syntax = opencode_tui_ui::code::syntax_theme(theme);
                     let block = View::new(app)
                         .child(&heading("Code".to_owned(), source.len(), shown))
                         .child(&guttered(app, theme, &syntax, &preview.join("\n"), "typescript", digits, room));

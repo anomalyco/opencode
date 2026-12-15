@@ -80,7 +80,7 @@ export const ArtifactEndpoints = [
     query: LocationQuery,
     payload: Artifact.UpdateInput,
     success: Location.response(Artifact.Info),
-    error: [InvalidRequestError, SessionNotFoundError, ...itemErrors],
+    error: [InvalidRequestError, ProviderNotFoundError, SessionNotFoundError, ...itemErrors],
   })
     .annotateMerge(locationQueryOpenApi)
     .annotateMerge(annotations("update", "Update artifact", "Replace an artifact's files at the same ID and URL.")),

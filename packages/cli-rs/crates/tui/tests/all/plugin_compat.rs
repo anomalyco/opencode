@@ -564,7 +564,7 @@ fn a_dialog_set_right_after_sizes_and_centers_the_dialog() {
     let (pipe, log) = probe(config);
     let (app, tui) = (&pipe.harness.app, &pipe.harness.tui);
     let presented = || (tui.dialogs.size(), tui.dialogs.centered());
-    let xlarge = (opencode_ui::dialog::DialogSize::XLarge, true);
+    let xlarge = (opencode_tui_ui::dialog::DialogSize::XLarge, true);
     tui.keymap.dispatch("v2probe.centered", None);
     pipe.harness.wait_for("Turn 1");
     assert_eq!(presented(), xlarge);
@@ -664,9 +664,11 @@ fn a_dialog_of_its_own_shows_its_jsx_and_closes() {
     let (pipe, log) = probe(config);
     let tui = &pipe.harness.tui;
     tui.keymap.dispatch("v2probe.show", None);
-    pipe.settle();
-    let screen = pipe.harness.app.text();
-    assert!(screen.contains("Own dialog") && screen.contains("shown 0"), "{screen}");
+    // The open dialog's first tree may come after a settle.
+    pipe.until("the dialog shows its JSX", || {
+        let screen = pipe.harness.app.text();
+        screen.contains("Own dialog") && screen.contains("shown 0")
+    });
     tui.keymap.dispatch("v2probe.base", None);
     pipe.settle();
     let (x, y) = pipe.harness.find("bump it");

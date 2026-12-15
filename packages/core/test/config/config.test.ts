@@ -1,10 +1,11 @@
 import path from "path"
 import fs from "fs/promises"
 import { describe, expect, test } from "bun:test"
-import { Duration, Arbitrary, Clock, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
+import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Schema, Stream, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
+import { ConfigHost } from "@opencode/core/config/host"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -87,6 +88,24 @@ function testLayer(
 }
 
 const tool = (effect: "allow" | "deny") => ({ action: "tool.use", resource: "shell:*", effect })
+
+const decodeRemote = Schema.decodeUnknownSync(ConfigIntegration.Remote)
+// The settings an integration's config may change, as it would send them, and as a person would set them instead.
+const remoteSettings = ["model", "default_agent", "compaction", "tool_output", "media"] as const
+const consoleSettings = {
+  model: "remote/console",
+  default_agent: "console",
+  compaction: { auto: false, buffer: "20%" },
+  tool_output: { max_lines: 100 },
+  media: { image: { max_width: 512 } },
+}
+const userSettings = {
+  model: "remote/project",
+  default_agent: "project",
+  compaction: { auto: true },
+  tool_output: { max_lines: 5000 },
+  media: { image: { max_width: 2048 } },
+}
 
 const provider = {
   package: "native",
@@ -395,17 +414,45 @@ describe("Config", () => {
   )
 
   test("resolves the system configuration directory per platform", () => {
-    expect(ConfigDiscovery.systemDirectory("darwin", {})).toBe(
-      AbsolutePath.make("/Library/Application Support/opencode"),
-    )
-    expect(ConfigDiscovery.systemDirectory("linux", {})).toBe(AbsolutePath.make("/etc/opencode"))
-    expect(ConfigDiscovery.systemDirectory("win32", { ProgramData: "D:\\ProgramData" })).toBe(
-      AbsolutePath.make(path.join("D:\\ProgramData", "opencode")),
-    )
-    expect(ConfigDiscovery.systemDirectory("win32", {})).toBe(
-      AbsolutePath.make(path.join("C:\\ProgramData", "opencode")),
-    )
+    expect(ConfigDiscovery.systemDirectory("darwin")).toBe(AbsolutePath.make("/Library/Application Support/opencode"))
+    expect(ConfigDiscovery.systemDirectory("linux")).toBe(AbsolutePath.make("/etc/opencode"))
   })
+
+  it.effect("resolves the Windows system directory from the Windows directory, never the environment", () =>
+    withEnv({ ProgramData: "D:\\Redirected", ALLUSERSPROFILE: "D:\\Redirected", SystemDrive: "D:" }, () =>
+      Effect.sync(() =>
+        expect(ConfigDiscovery.systemDirectory("win32", () => "E:\\WINDOWS")).toBe(
+          AbsolutePath.make("E:\\ProgramData\\opencode"),
+        ),
+      ),
+    ),
+  )
+
+  test("checks per-user managed preferences only for a name that is one path segment", () => {
+    const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+    expect(ConfigDiscovery.preferencePaths("alex")).toEqual([
+      AbsolutePath.make("/Library/Managed Preferences/alex/ai.opencode.managed.plist"),
+      machine,
+    ])
+    for (const user of ["", ".", "..", "../../tmp/evil", "a/b", "a\0b"]) {
+      expect(ConfigDiscovery.preferencePaths(user)).toEqual([machine])
+    }
+  })
+
+  // Only macOS reads the account, from its user database. Bun reads $USER at launch, so a child process gets a forged one.
+  ;(process.platform === "darwin" ? test : test.skip)(
+    "reads the managed preferences account from the effective user, never $USER",
+    async () => {
+      const script = `const { ConfigHost } = await import("#config-host"); console.log(ConfigHost.userName())`
+      const forged = { ...process.env, USER: "../../tmp/evil", LOGNAME: "../../tmp/evil" }
+      expect(
+        await Bun.$`${process.execPath} -e ${script}`
+          .cwd(path.join(import.meta.dirname, "../.."))
+          .env(forged)
+          .text(),
+      ).toBe(await Bun.$`/usr/bin/id -un`.text())
+    },
+  )
 
   test("strips MDM payload metadata from managed preferences", () => {
     expect(
@@ -423,6 +470,42 @@ describe("Config", () => {
         ),
       ),
     ).toEqual({ share: "disabled" })
+  })
+
+  test("reads the Config value from reg.exe output", () => {
+    expect(
+      ConfigHost.parseRegistryConfig(
+        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {\r\n  "share": "disabled"\r\n}\r\n\r\n',
+      ),
+    ).toBe('{\r\n  "share": "disabled"\r\n}')
+    expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
+  })
+
+  // Writes HKLM, so it runs only on Windows CI runners, never on a developer's machine.
+  describe.skipIf(process.platform !== "win32" || !process.env.CI)("Windows policy registry", () => {
+    test("reads the Config value in the Bun and Node builds", async () => {
+      const native = await import("@opencode/core/config/host.bun")
+      const reg = (...args: string[]) =>
+        Bun.spawnSync([path.join(native.ConfigHost.windowsDirectory(), "System32", "reg.exe"), ...args])
+      const remove = () => reg("delete", "HKLM\\SOFTWARE\\Policies\\opencode", "/f", "/reg:64")
+      const write = (text: string) =>
+        expect(
+          reg("add", "HKLM\\SOFTWARE\\Policies\\opencode", "/v", "Config", "/t", "REG_SZ", "/d", text, "/f", "/reg:64")
+            .exitCode,
+        ).toBe(0)
+      remove()
+      try {
+        expect(await native.ConfigHost.registryConfig()).toBeUndefined()
+        expect(await ConfigHost.registryConfig()).toBeUndefined()
+        write('{"username":"Zoë 日本"}')
+        expect(await native.ConfigHost.registryConfig()).toBe('{"username":"Zoë 日本"}')
+        // reg.exe writes in the console code page, so the Node build reads non-ASCII text inexactly.
+        write('{"username":"Zoe"}')
+        expect(await ConfigHost.registryConfig()).toBe('{"username":"Zoe"}')
+      } finally {
+        remove()
+      }
+    })
   })
 
   it.live("loads explicit file and content overrides in priority order", () =>
@@ -595,6 +678,86 @@ describe("Config", () => {
       }),
     ),
   )
+
+  it.live("layers an integration's settings below user and project config", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const bare = path.join(tmp.path, "bare")
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(bare, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify(userSettings))
+        })
+        const merged = (directory: string) =>
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            const integration = Integration.ID.make("opencode")
+            yield* config.integration!(
+              integration,
+              ConfigIntegration.make({
+                integrationID: integration,
+                connection: { type: "env", name: "OPENCODE_API_KEY" },
+                info: decodeRemote({ ...consoleSettings, providers: { remote: {} } }),
+              }),
+            )
+            const entries = yield* config.entries()
+            return encodeInfo(
+              new Info(Object.fromEntries(remoteSettings.map((key) => [key, Config.latest(entries, key)]))),
+            )
+          }).pipe(Effect.provide(testLayer(directory, global, directory)))
+        expect(yield* merged(bare)).toEqual(encodeInfo(decodeInfo(consoleSettings)))
+        expect(yield* merged(project)).toEqual(encodeInfo(decodeInfo(userSettings)))
+      }),
+    ),
+  )
+
+  test("drops only the integration config keys it can't parse", () => {
+    const valid = { ...consoleSettings, policies: [tool("deny")] }
+    const invalid = {
+      model: "no-provider",
+      default_agent: 1,
+      compaction: { buffer: "100%" },
+      tool_output: { max_lines: -1 },
+      media: { image: { max_width: "wide" } },
+    }
+    for (const [key, value] of Object.entries(invalid)) {
+      expect(decodeRemote({ ...valid, [key]: value })).toEqual(
+        decodeRemote(Object.fromEntries(Object.entries(valid).filter(([name]) => name !== key))),
+      )
+    }
+  })
+
+  test("keeps an integration's model only when it names one of the integration's own providers", () => {
+    const document = (model: string) =>
+      ConfigIntegration.make({
+        integrationID: Integration.ID.make("opencode"),
+        connection: { type: "env", name: "OPENCODE_API_KEY" },
+        info: decodeRemote({
+          model,
+          providers: { remote: { models: { chat: {} } } },
+          tool_output: { max_lines: 100 },
+          policies: [tool("deny")],
+        }),
+      }).info
+    expect(document("remote/chat").model).toEqual(selection("remote/chat"))
+    const foreign = document("anthropic/claude-sonnet-4-5")
+    expect(foreign.model).toBeUndefined()
+    expect(Object.keys(foreign.providers ?? {})).toEqual(["remote"])
+    expect(foreign.tool_output).toEqual(decodeInfo({ tool_output: { max_lines: 100 } }).tool_output)
+    expect(foreign.policies).toHaveLength(1)
+  })
+
+  test("drops an integration's agents, leaving each agent's built-in model and prompt alone", () => {
+    expect(
+      ConfigIntegration.make({
+        integrationID: Integration.ID.make("opencode"),
+        connection: { type: "env", name: "OPENCODE_API_KEY" },
+        info: decodeRemote({ agents: { build: { model: "remote/console", system: "Console." } } }),
+      }).info.agents,
+    ).toBeUndefined()
+  })
 
   it.live("keeps only the policies of documents from integrations managed policy denies", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
@@ -839,26 +1002,64 @@ describe("Config", () => {
     ),
   )
 
-  const countReloads = () => {
+  // Counts Config reloads, and `settled` waits out the watches' readiness reloads, so later counts only see what the test
+  // triggers. Each watch requests a reload once it is ready, after resolving its path, so a late one can land after the
+  // debounce and reload a second time: settled waits for every watch to be ready and for a reload that started after the
+  // last of them to end.
+  const countReloads = (watcher: Layer.Layer<Watcher.Service | Watcher.Test> = Watcher.testLayer) => {
     const counter = { reloads: 0 }
-    let finished = () => {}
-    const first = new Promise<void>((resolve) => (finished = resolve))
+    // Config subscribes to every planned target again on each reload, and keeps only the first: count targets, not calls.
+    const state = { subscribed: new Set<string>(), ready: new Set<string>(), step: 0, lastReady: 0, covered: false }
+    const done = Promise.withResolvers<void>()
+    const check = () => {
+      if (state.subscribed.size > 0 && state.ready.size === state.subscribed.size && state.covered) done.resolve()
+    }
     const tracer = Tracer.make({
       span: (options) => {
         const span = Tracer.nativeTracer.span(options)
         if (options.name !== "Config.reload") return span
         counter.reloads++
+        const started = ++state.step
         const end = span.end.bind(span)
         span.end = (time, exit) => {
           end(time, exit)
-          finished()
+          if (started > state.lastReady) state.covered = true
+          check()
         }
         return span
       },
     })
-    // The watches' readiness reload; later counts only see what the test triggers.
-    const settled = Effect.promise(() => first).pipe(Effect.timeout("3 seconds"))
-    return { counter, tracer, settled }
+    const counted = Layer.effectContext(
+      Effect.gen(function* () {
+        const context = yield* Layer.build(watcher)
+        const inner = Context.get(context, Watcher.Service)
+        return context.pipe(
+          Context.add(
+            Watcher.Service,
+            Watcher.Service.of({
+              subscribe: (input, onReady = Effect.void) => {
+                const key = JSON.stringify(input)
+                state.subscribed.add(key)
+                return inner.subscribe(
+                  input,
+                  onReady.pipe(
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        state.ready.add(key)
+                        state.lastReady = ++state.step
+                        state.covered = false
+                      }),
+                    ),
+                  ),
+                )
+              },
+            }),
+          ),
+        )
+      }),
+    )
+    const settled = Effect.promise(() => done.promise).pipe(Effect.timeout("10 seconds"))
+    return { counter, tracer, settled, watcher: counted }
   }
 
   it.live("does not reload when an unrelated file under a config root changes", () =>
@@ -873,7 +1074,7 @@ describe("Config", () => {
             await fs.mkdir(project, { recursive: true })
             await fs.writeFile(file, JSON.stringify({ shell: "one" }))
           })
-          const { counter, tracer, settled } = countReloads()
+          const { counter, tracer, settled, watcher: counted } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
@@ -895,10 +1096,7 @@ describe("Config", () => {
             yield* Effect.sleep("50 millis")
             expect(counter.reloads).toBe(before)
             expect(Config.latest(yield* config.entries(), "shell")).toBe("one")
-          }).pipe(
-            Effect.provide(testLayer(project, global, project, undefined, Watcher.testLayer)),
-            Effect.withTracer(tracer),
-          )
+          }).pipe(Effect.provide(testLayer(project, global, project, undefined, counted)), Effect.withTracer(tracer))
         }),
       ),
     ),
@@ -930,7 +1128,7 @@ describe("Config", () => {
             ),
           ),
         ).pipe(Layer.provideMerge(Watcher.testLayer))
-        const { tracer, settled } = countReloads()
+        const { tracer, settled, watcher: counted } = countReloads(canonical)
         return yield* Effect.gen(function* () {
           const config = yield* Config.Service
           const watcher = yield* Watcher.Test
@@ -946,7 +1144,7 @@ describe("Config", () => {
           yield* watcher.emit({ type: "delete", path: real })
           yield* Fiber.join(deleted).pipe(Effect.timeout("3 seconds"))
           expect(Config.latest(yield* config.entries(), "shell")).toBeUndefined()
-        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, canonical)), Effect.withTracer(tracer))
+        }).pipe(Effect.provide(testLayer(tmp.path, link, tmp.path, undefined, counted)), Effect.withTracer(tracer))
       }),
     ),
   )
@@ -970,7 +1168,7 @@ describe("Config", () => {
               : {
                   content: JSON.stringify({ shell: "{file:alias/work.json}" }),
                 }
-          const { tracer, settled } = countReloads()
+          const { tracer, settled, watcher: counted } = countReloads()
           return yield* Effect.gen(function* () {
             const config = yield* Config.Service
             const watcher = yield* Watcher.Test
@@ -982,7 +1180,7 @@ describe("Config", () => {
             yield* Fiber.join(changed).pipe(Effect.timeout("3 seconds"))
             expect(Config.latest(yield* config.entries(), "shell")).toBe("two")
           }).pipe(
-            Effect.provide(testLayer(tmp.path, global, tmp.path, undefined, undefined, undefined, undefined, options)),
+            Effect.provide(testLayer(tmp.path, global, tmp.path, undefined, counted, undefined, undefined, options)),
             Effect.withTracer(tracer),
           )
         }),

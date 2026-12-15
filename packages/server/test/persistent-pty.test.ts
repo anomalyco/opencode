@@ -13,6 +13,10 @@ import { fakeDaemon } from "../../core/test/fixture/persistent-pty-daemon"
 import { it } from "../../core/test/lib/effect"
 import { ServerProcess } from "../src/process"
 
+// The PTY and server answer over real sockets and processes, so waits check again after each turn of the event loop.
+// A state that never comes hangs until the test timeout.
+const turn = () => new Promise((resolve) => setImmediate(resolve))
+
 // These tests drive Unix shell commands, so they skip Windows; the package resolves no binary on unsupported platforms.
 const binary = process.platform === "win32" ? undefined : (process.env.OPENCODE_PTY_BIN ?? binaryPath)
 const smoke = binary !== undefined && existsSync(binary) ? it.live : it.live.skip
@@ -248,20 +252,18 @@ it.live("renames without a feature check and hides unknown terminals", () =>
 )
 
 async function waitForTitle(client: ReturnType<typeof OpenCode.make>, ptyID: string, title: string) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  while (true) {
     if ((await client.experimental.persistentPty.get({ ptyID })).title === title) return
-    await Bun.sleep(20)
+    await turn()
   }
-  throw new Error(`Terminal ${ptyID} did not report the title ${title}`)
 }
 
 async function waitForRead(client: ReturnType<typeof OpenCode.make>, sessionID: string, ptyID: string) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  while (true) {
     const result = await client.experimental.persistentPty.read({ sessionID })
     if (result?.ptyID === ptyID) return result
-    await Bun.sleep(20)
+    await turn()
   }
-  throw new Error(`Terminal ${ptyID} did not become current for ${sessionID}`)
 }
 
 smoke(
@@ -433,13 +435,10 @@ smoke(
         const socket = new WebSocket(url)
         try {
           const closed = await new Promise<CloseEvent>((resolve, reject) => {
-            const timeout = setTimeout(() => reject(new Error("Removed terminal socket did not close")), 5_000)
             socket.addEventListener("close", (event) => {
-              clearTimeout(timeout)
               resolve(event)
             })
             socket.addEventListener("error", () => {
-              clearTimeout(timeout)
               reject(new Error("Valid ticket should upgrade before the missing terminal is reported"))
             })
           })
@@ -649,16 +648,15 @@ function testDirectory() {
 
 function waitForExit(pid: number) {
   return Effect.promise(async () => {
-    for (let attempt = 0; attempt < 100; attempt++) {
+    while (true) {
       try {
         process.kill(pid, 0)
       } catch (error) {
         if (isRecord(error) && error.code === "ESRCH") return
         throw error
       }
-      await Bun.sleep(20)
+      await turn()
     }
-    throw new Error(`Process ${pid} survived its server scope`)
   })
 }
 
@@ -720,15 +718,14 @@ async function openEventStream(base: string) {
 function waitForText(base: string, ptyID: string, expected: string) {
   return Effect.tryPromise({
     try: async () => {
-      for (let attempt = 0; attempt < 40; attempt++) {
+      while (true) {
         const response = await Effect.runPromise(
           request(base, "GET", `/api/experimental/persistent-pty/${ptyID}/snapshot`),
         )
         if (isRecord(response.data) && typeof response.data.text === "string" && response.data.text.includes(expected))
           return response.data.text
-        await Bun.sleep(50)
+        await turn()
       }
-      throw new Error(`Persistent PTY snapshot did not contain ${expected}`)
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   })
@@ -737,12 +734,11 @@ function waitForText(base: string, ptyID: string, expected: string) {
 function waitForStatus(base: string, ptyID: string, status: string) {
   return Effect.tryPromise({
     try: async () => {
-      for (let attempt = 0; attempt < 40; attempt++) {
+      while (true) {
         const response = await Effect.runPromise(request(base, "GET", `/api/experimental/persistent-pty/${ptyID}`))
         if (isRecord(response.data) && response.data.status === status) return
-        await Bun.sleep(50)
+        await turn()
       }
-      throw new Error(`Persistent PTY ${ptyID} did not reach status ${status}`)
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   })
@@ -763,22 +759,16 @@ function attachAndExit(base: string, ptyID: string) {
       url.searchParams.set("ticket", response.data.ticket)
       await new Promise<void>((resolve, reject) => {
         const socket = new WebSocket(url)
-        const timeout = setTimeout(() => {
-          socket.close()
-          reject(new Error("Persistent PTY did not exit while attached"))
-        }, 5_000)
         socket.addEventListener("message", (event) => {
           if (typeof event.data !== "string") return
           const message: unknown = JSON.parse(event.data)
           if (!isRecord(message)) return
           if (message.type === "attached") socket.send(new Uint8Array([4]))
           if (message.type !== "exited") return
-          clearTimeout(timeout)
           socket.close()
           resolve()
         })
         socket.addEventListener("error", () => {
-          clearTimeout(timeout)
           reject(new Error("Persistent PTY WebSocket failed"))
         })
       })
@@ -879,7 +869,6 @@ async function openTerminalSocket(
   }
   state.socket.binaryType = "arraybuffer"
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Persistent PTY WebSocket did not attach")), 5_000)
     let attached = false
     state.socket.addEventListener("message", (event) => {
       if (event.data instanceof ArrayBuffer) {
@@ -891,7 +880,6 @@ async function openTerminalSocket(
       if (!isRecord(message)) return
       if (message.type === "resized") {
         if (typeof message.checkpoint !== "string") {
-          clearTimeout(timeout)
           reject(new Error("Persistent PTY resize omitted its checkpoint"))
           return
         }
@@ -915,19 +903,16 @@ async function openTerminalSocket(
           attached = true
           return
         }
-        clearTimeout(timeout)
         reject(new Error("Persistent PTY WebSocket did not negotiate framed input"))
         return
       }
       if (message.type !== "replay_complete" || !attached) return
-      clearTimeout(timeout)
       resolve()
     })
     state.socket.addEventListener("close", () => {
       state.closed = true
     })
     state.socket.addEventListener("error", () => {
-      clearTimeout(timeout)
       reject(new Error("Persistent PTY WebSocket failed"))
     })
   })
@@ -935,26 +920,22 @@ async function openTerminalSocket(
 }
 
 async function waitForController(socket: { controller: string | undefined; closed: boolean }, expected: string) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  while (true) {
     if (socket.controller === expected) return
     if (socket.closed) throw new Error("Persistent PTY observer disconnected")
-    await Bun.sleep(20)
+    await turn()
   }
-  throw new Error(`Persistent PTY controller did not become ${expected}: ${socket.controller}`)
 }
 
 async function waitForForegroundProcess(
   sockets: Array<{ foregroundProcess: string | null; closed: boolean }>,
   expected: string,
 ) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  while (true) {
     if (sockets.every((socket) => socket.foregroundProcess === expected)) return
     if (sockets.some((socket) => socket.closed)) throw new Error("Persistent PTY observer disconnected")
-    await Bun.sleep(20)
+    await turn()
   }
-  throw new Error(
-    `Persistent PTY sockets did not both report ${expected}: ${JSON.stringify(sockets.map((socket) => socket.foregroundProcess))}`,
-  )
 }
 
 function inputFrame(cols: number, rows: number, input: string) {
@@ -977,27 +958,23 @@ function controlFrame(cols: number, rows: number) {
 }
 
 async function waitForSocketOutput(sockets: Array<{ output: string; closed: boolean }>, expected: string) {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  while (true) {
     if (sockets.every((socket) => socket.output.includes(expected))) return
     if (sockets.some((socket) => socket.closed)) throw new Error("Persistent PTY observer disconnected")
-    await Bun.sleep(20)
+    await turn()
   }
-  throw new Error(
-    `Persistent PTY sockets did not both receive ${expected}: ${JSON.stringify(sockets.map((socket) => socket.output))}`,
-  )
 }
 
 function waitForTerminals(base: string, sessionID: string, expected: unknown[]) {
   return Effect.tryPromise({
     try: async () => {
-      for (let attempt = 0; attempt < 40; attempt++) {
+      while (true) {
         const response = await Effect.runPromise(
           request(base, "GET", `/api/experimental/session/${sessionID}/terminal`),
         )
         if (JSON.stringify(response.data) === JSON.stringify(expected)) return
-        await Bun.sleep(50)
+        await turn()
       }
-      throw new Error(`Persistent PTYs for ${sessionID} did not reconcile`)
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   })

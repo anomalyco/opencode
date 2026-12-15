@@ -3,6 +3,27 @@ import { Result, Schema } from "effect"
 import { Agent } from "../src/agent.js"
 import { Automation } from "../src/automation.js"
 
+test("subagent targets accept an optional model and leave the old shape unchanged", () => {
+  const helper = Agent.ID.make("helper")
+  const decode = Schema.decodeUnknownSync(Automation.Target)
+  const encode = Schema.encodeSync(Automation.Target)
+  expect(decode({ subagent: helper, model: "provider/model#low" })).toStrictEqual({
+    subagent: helper,
+    model: "provider/model#low",
+  })
+  expect(decode({ subagent: helper, model: "openrouter/openai/gpt-5#high" })).toStrictEqual({
+    subagent: helper,
+    model: "openrouter/openai/gpt-5#high",
+  })
+  expect(decode({ subagent: helper })).toStrictEqual({ subagent: helper })
+  expect(encode({ subagent: helper, model: undefined })).toStrictEqual({ subagent: helper })
+
+  const rejected = Schema.decodeUnknownResult(Automation.Target)
+  for (const model of ["", "model", "provider/", "/model", "provider/model#", "provider/model#x#y", "pro#vider/model"])
+    expect(Result.isFailure(rejected({ subagent: helper, model }))).toBe(true)
+  expect(Result.isFailure(rejected({ session: "ses_other", model: "provider/model" }))).toBe(true)
+})
+
 test("event triggers round-trip producer arguments and omit absent ones", () => {
   const event = { type: "event", server: "ci", event: "build.changed" } as const
   const encode = Schema.encodeSync(Automation.Trigger)
@@ -22,7 +43,7 @@ test("code results independently keep JSON state, stop, or hand off one prompt",
     {
       state: { nested: [1, "two"] },
       done: false,
-      send: { prompt: "triage", to: { subagent: Agent.ID.make("reviewer") } },
+      send: { prompt: "triage", to: { subagent: Agent.ID.make("reviewer"), model: "provider/model#low" } },
     },
   ])
     expect(Result.getOrThrow(Automation.decodeCodeResult(value))).toEqual(value)
@@ -40,6 +61,7 @@ test("code results reject unsupported destinations and malformed sends instead o
     { prompt: "x", to: {} },
     { prompt: "x", to: { session: "ses_other" } },
     { prompt: "x", to: { subagent: "helper", session: "ses_other" } },
+    { prompt: "x", to: { subagent: "helper", model: "" } },
     { prompt: "x", to: { subagent: "" } },
     { prompt: "x", to: { newSession: true } },
   ])

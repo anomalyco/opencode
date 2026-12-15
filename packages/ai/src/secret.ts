@@ -1,5 +1,8 @@
 const REDACTED = "<redacted>"
 
+/** An API key: a plain string, or a `Secret` that never prints itself. */
+export type ApiKeyInput = string | Secret
+
 /**
  * A credential that never prints itself: `String`, `JSON.stringify` and `console.log` all give `"<redacted>"`.
  * `Secret.value` is the only way to read it.
@@ -15,8 +18,9 @@ export class Secret {
     return new Secret(value)
   }
 
-  static value(secret: Secret) {
-    return secret.#value
+  /** The key itself; a plain string is its own value. */
+  static value(key: ApiKeyInput) {
+    return typeof key === "string" ? key : key.#value
   }
 
   /** Whether the secret is the `"<redacted>"` placeholder a printed one leaves, not a credential. */

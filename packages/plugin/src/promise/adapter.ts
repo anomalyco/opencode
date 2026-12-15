@@ -29,6 +29,9 @@ interface CompiledEndpoint {
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
+const isMissingSession = Schema.is(
+  Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
+)
 
 interface HostRpcCallContext {
   readonly error: (type: string, message: string, data?: unknown) => unknown
@@ -220,8 +223,12 @@ export function fromPromise(plugin: Plugin) {
     id: plugin.id,
     effect: (host) =>
       Effect.gen(function* () {
-        const [{ ClientApi }, { OpenCodeEvent }] = yield* Effect.promise(() =>
-          Promise.all([import("@opencode/protocol/client"), import("@opencode/protocol/groups/event")]),
+        const [{ ClientApi }, { OpenCodeEvent }, { SessionNotFoundError }] = yield* Effect.promise(() =>
+          Promise.all([
+            import("@opencode/protocol/client"),
+            import("@opencode/protocol/groups/event"),
+            import("@opencode/protocol/errors"),
+          ]),
         )
         const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
@@ -312,7 +319,16 @@ export function fromPromise(plugin: Plugin) {
                   Effect.flatMap(Schema.decodeUnknownEffect(JsonInput)),
                 )
                 const decoded = yield* Effect.forEach(compiled.decode, (decode) => decode(normalized))
-                const result = yield* method(Object.assign({}, ...decoded) as never)
+                const result = yield* method(Object.assign({}, ...decoded) as never).pipe(
+                  Effect.mapError((error) =>
+                    isMissingSession(error)
+                      ? new SessionNotFoundError({
+                          sessionID: error.sessionID,
+                          message: `Session not found: ${error.sessionID}`,
+                        })
+                      : error,
+                  ),
+                )
                 if (compiled.noContent) return undefined
                 return yield* compiled.encode(result)
               }),
@@ -390,6 +406,10 @@ export function fromPromise(plugin: Plugin) {
               text: adaptApiMethod(GenerateEndpoints["generate.text"], host.experimental.generate.text),
               image: adaptApiMethod(GenerateEndpoints["generate.image"], host.experimental.generate.image),
               decisions: adaptApiMethod(GenerateEndpoints["generate.decisions"], host.experimental.generate.decisions),
+              transcription: adaptApiMethod(
+                GenerateEndpoints["generate.transcription"],
+                host.experimental.generate.transcription,
+              ),
             },
             artifact: {
               reload: () => run(host.experimental.artifact.reload()),
