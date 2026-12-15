@@ -635,5 +635,30 @@ pub fn flip<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
         // Opening at the timeline's end holds the prompt's top too: its start stays where the
         // reader pressed while its words grow below it.
         crate::disclosure::anchor_grow(s, tx, true, &row, &header);
+    } else if crate::disclosure::is_shutting(s, &k) {
+        // The sticky veil can unpin in one frame. Pass its coverage to the
+        // moving fade even on a reversal, before the last line can flash.
+        let height = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let previous = height.clone();
+        tx.read_presented(format!("{row}/bubble/fold/fold-fade"), move |_: &mut S, drawn, tx| {
+            if let Some((rect, _)) = drawn { previous.set(rect[3]); }
+            tx.live_only();
+        });
+        let veil = format!("{row}/bubble/fold-band/fold-veil");
+        tx.read_presented(veil, move |s: &mut S, drawn, tx| {
+            tx.live_only();
+            let Some((_, opacity)) = drawn else { return };
+            // A partial pin must never shorten a fade still opening.
+            if opacity * FADE <= height.get() || !crate::disclosure::is_shutting(s, &k) { return; }
+            let mask = s.expanded().fold_mask(&k, true);
+            mask.snap(opacity);
+            if opacity < 1.0 {
+                // Start at the partial pin, then let the usual spring finish.
+                tx.read_presented(row, move |s: &mut S, _, tx| {
+                    tx.live_only();
+                    if crate::disclosure::is_shutting(s, &k) { mask.set(1.0); }
+                });
+            }
+        });
     }
 }
