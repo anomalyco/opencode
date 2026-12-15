@@ -168,8 +168,10 @@ paste a token into chat:
   no `--port` flag: after printing a one-time code, pressing Enter starts
   polling so the user can complete sign-in at <https://github.com/login/device>
   in a browser on another device.
-- **Token via environment variable:** set `GH_TOKEN` in their own shell to run
-  `gh` there (the method `gh` recommends for headless use and fine-grained
-  personal access tokens; see `gh help environment`).
+- **Token via environment variable:** export `GH_TOKEN` before starting opencode
+  (a value exported in a separate shell will not reach `gh` processes spawned by
+  an already-running opencode process), or run `gh issue create` directly in
+  that shell. `gh` recommends `GH_TOKEN` for headless use and fine-grained
+  personal access tokens (see `gh help environment`).
 - **Stored classic PAT via stdin:** `gh auth login --with-token < <token-file>`
   (classic PAT with minimum scopes `repo`, `read:org`, and `gist`).
