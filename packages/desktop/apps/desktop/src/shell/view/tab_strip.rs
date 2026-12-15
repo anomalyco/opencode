@@ -230,6 +230,7 @@ fn compute_tab_meta<'a>(
     t: &'a crate::tabs::Tab,
     uid: &str,
     ctx: StripCtx<'a>,
+    marks_snap: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
 ) -> TabMeta<'a> {
     let draft = t.is_draft();
     let face = tab_face(s, t);
@@ -237,7 +238,10 @@ fn compute_tab_meta<'a>(
     let multi = ctx.sel_on && super::sidebar::selection::is_selected(s, &format!("tab:{uid}"));
     let menu_open = ctx.menu_on == Some(&tgt);
     let marked = menu_open || multi;
-    let mark = status(s, t);
+    let mark = match marks_snap {
+        Some(snap) => status_with(s, t, snap),
+        None => status(s, t),
+    };
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
         && mark != Some(TabItemStatus::Busy);
@@ -487,7 +491,8 @@ fn strip(
         // offscreen metadata lazy per visible tab inside `lazy_tabs`.
         let metas = can_memo_strip.then(|| {
             let tabs = tabs_opt.get_or_insert_with(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
-            tabs.iter().map(|&t| compute_tab_meta(s, t, t.uid_str(), ctx)).collect::<Vec<_>>()
+            let marks_snap = s.marks_snapshot();
+            tabs.iter().map(|&t| compute_tab_meta(s, t, t.uid_str(), ctx, Some(&marks_snap))).collect::<Vec<_>>()
         });
         let ver = metas.as_deref().map(|all| {
             let tabs = tabs_opt.as_deref().expect("tabs populated with metas");
@@ -527,6 +532,7 @@ fn strip(
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
+        let lazy_marks = metas.is_none().then(|| s.marks_snapshot());
         let mut strip = TabStrip::new(key, orientation)
             .words(tab_words())
             .lazy_tabs(slots, move |index| {
@@ -537,7 +543,7 @@ fn strip(
                 let meta = match metas.as_deref() {
                     Some(all) => &all[index],
                     None => {
-                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx);
+                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx, lazy_marks.as_ref());
                         &computed
                     }
                 };
@@ -740,15 +746,28 @@ pub(crate) fn tab_words() -> rune_kit::shell::TabWords {
     }
 }
 
-/// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
-/// the open tab, then attention, then the unread dot, red when the run failed.
-pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
-    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
-    Some(match mark? {
+fn map_tab_status(mark: TabStatus) -> TabItemStatus {
+    match mark {
         TabStatus::Busy => TabItemStatus::Busy,
         TabStatus::Attention => TabItemStatus::Attention,
         TabStatus::Unread => TabItemStatus::Unread,
         TabStatus::Failed => TabItemStatus::Failed,
-    })
+    }
+}
+
+fn status_with(
+    s: &App,
+    t: &crate::tabs::Tab,
+    snap: &crate::session::meta::status::MarksSnapshot<'_>,
+) -> Option<TabItemStatus> {
+    let mark = if t.is_draft() { s.tab_status_with(&t.id, snap) } else { s.tab_status_of_with(t, snap) };
+    mark.map(map_tab_status)
+}
+
+/// Desktop's tab mark (`tab-nav.tsx`'s `status`): busy while the family runs, then nothing on
+/// the open tab, then attention, then the unread dot, red when the run failed.
+pub(crate) fn status(s: &App, t: &crate::tabs::Tab) -> Option<TabItemStatus> {
+    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
+    mark.map(map_tab_status)
 }
 
