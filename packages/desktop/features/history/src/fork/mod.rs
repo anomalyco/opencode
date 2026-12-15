@@ -681,7 +681,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
         (el, dlg::compact_rows_height(list_items.len()))
     };
     let scroll_h = content_h.min(max_h - dlg::COMPACT_HEAD_H - dlg::COMPACT_SECTION_H).max(0.0);
-    let scroll = dlg::compact_listbox_scroll::<H>("fork-scroll", p, scroll_h, list);
+    let scroll = dlg::compact_listbox_scroll::<H>("fork-scroll", opencode_i18n::t!("command.session.fork"), p, scroll_h, list);
     let section = dlg::compact_section_bar(p, "fork-desc", opencode_i18n::t!("dialog.fork.description"), None);
     let card = dlg::CompactCard { dialog: "fork-dialog", label: opencode_i18n::t!("command.session.fork"), search: "fork-search", divider: "fork-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)
