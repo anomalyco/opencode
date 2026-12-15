@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} መስመሮችን ወደ ተርሚናሉ ይለጥፉ?",
   "rune.terminal.paste.titleOne": "የቁጥጥር ቁምፊዎችን ወደ ተርሚናሉ ይለጥፉ?",
   "rune.textRendering.default.mac": "ነባሪ (antialiased)",
+  "rune.tips.mobile.description": "በዓለም ላይ ከየትኛውም ቦታ OpenCodeን በስልክዎ ይጠቀሙ።",
+  "rune.tips.mobile.title": "በስልክዎ ይቀጥሉ",
   "rune.toast.renameFailed": "የክፍለ ጊዜውን ስም መቀየር አልተቻለም",
   "rune.toast.renameNoAnswer": "አገልጋዩ አዲሱን ርዕስ በጊዜ አላረጋገጠም፣ ስለዚህ የመጨረሻው የተቀበለው ርዕስ ተመልሷል። ከትንሽ ቆይታ በኋላ እንደገና ይሞክሩ።",
   "rune.tool.failed": "{{tool}} አልተሳካም",

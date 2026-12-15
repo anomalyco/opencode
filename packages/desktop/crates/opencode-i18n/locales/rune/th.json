@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "วาง {{count}} บรรทัดลงในเทอร์มินัลหรือไม่",
   "rune.terminal.paste.titleOne": "วางอักขระควบคุมลงในเทอร์มินัลหรือไม่",
   "rune.textRendering.default.mac": "ค่าเริ่มต้น (แอนติเอเลียส)",
+  "rune.tips.mobile.description": "เข้าถึง OpenCode บนโทรศัพท์ได้จากทุกที่ในโลก",
+  "rune.tips.mobile.title": "ทำงานต่อบนโทรศัพท์",
   "rune.toast.renameFailed": "เปลี่ยนชื่อเซสชันไม่ได้",
   "rune.toast.renameNoAnswer": "เซิร์ฟเวอร์ไม่ได้ยืนยันชื่อใหม่ทันเวลา จึงกลับไปใช้ชื่อที่ยอมรับล่าสุด ลองอีกครั้งในอีกสักครู่",
   "rune.tool.failed": "{{tool}} ไม่สำเร็จ",

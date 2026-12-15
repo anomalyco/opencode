@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} сатр ба терминал гузошта шавад?",
   "rune.terminal.paste.titleOne": "Аломатҳои идоракунӣ ба терминал гузошта шаванд?",
   "rune.textRendering.default.mac": "Пешфарз (канорҳои ҳамвор)",
+  "rune.tips.mobile.description": "Аз ҳар гӯшаи ҷаҳон тавассути телефон ба OpenCode дастрасӣ пайдо кунед.",
+  "rune.tips.mobile.title": "Дар телефон идома диҳед",
   "rune.toast.renameFailed": "Иваз кардани номи сессия нашуд",
   "rune.toast.renameNoAnswer": "Сервер унвони навро сари вақт тасдиқ накард, бинобар ин унвоне, ки охирин бор қабул карда буд, баргашт. Пас аз лаҳзае дубора кӯшиш кунед.",
   "rune.tool.failed": "{{tool}} иҷро нашуд",

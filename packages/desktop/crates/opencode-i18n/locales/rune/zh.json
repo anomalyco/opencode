@@ -478,6 +478,8 @@
   "rune.textRendering.windfoilChromium": "Windfoil，Chromium 字重",
   "rune.textRendering.windfoilRgb": "Windfoil RGB 子像素（类 ClearType）",
   "rune.timeline.mcpTool": "MCP 工具",
+  "rune.tips.mobile.description": "无论身在世界何处，都能用手机访问 OpenCode。",
+  "rune.tips.mobile.title": "在手机上继续",
   "rune.toast.renameFailed": "无法重命名会话",
   "rune.toast.renameNoAnswer": "服务器未及时确认新标题，因此已恢复为它最后接受的标题。请稍后重试。",
   "rune.tool.failed": "{{tool}} 失败",

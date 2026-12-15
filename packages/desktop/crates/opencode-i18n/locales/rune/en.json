@@ -566,6 +566,8 @@
   "rune.textRendering.windfoilChromium": "Windfoil, Chromium weight",
   "rune.textRendering.windfoilRgb": "Windfoil RGB subpixel (ClearType-like)",
   "rune.timeline.mcpTool": "MCP tool",
+  "rune.tips.mobile.description": "Access OpenCode on your phone from anywhere in the world.",
+  "rune.tips.mobile.title": "Continue on your phone",
   "rune.toast.renameFailed": "Failed to rename session",
   "rune.toast.renameNoAnswer": "The server didn't confirm the new title in time, so the title it last accepted is back. Try again in a moment.",
   "rune.tool.failed": "{{tool}} failed",

@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "terminal ထဲသို့ စာကြောင်း {{count}} ကြောင်း ကူးထည့်မလား။",
   "rune.terminal.paste.titleOne": "terminal ထဲသို့ ထိန်းချုပ်စာလုံးများ ကူးထည့်မလား။",
   "rune.textRendering.default.mac": "မူလ (antialiased)",
+  "rune.tips.mobile.description": "ကမ္ဘာပေါ်ရှိ မည်သည့်နေရာမှမဆို သင့်ဖုန်းဖြင့် OpenCode ကို အသုံးပြုပါ။",
+  "rune.tips.mobile.title": "ဖုန်းတွင် ဆက်လုပ်ပါ",
   "rune.toast.renameFailed": "အပိုင်းအမည်ကို ပြောင်း၍ မရပါ",
   "rune.toast.renameNoAnswer": "ဆာဗာက ခေါင်းစဉ်အသစ်ကို အချိန်မီ အတည်မပြုသဖြင့် နောက်ဆုံးလက်ခံထားသော ခေါင်းစဉ် ပြန်ရောက်လာပါပြီ။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။",
   "rune.tool.failed": "{{tool}} မအောင်မြင်ပါ",

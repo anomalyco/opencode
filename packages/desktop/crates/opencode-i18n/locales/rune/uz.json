@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Terminalga {{count}} qator joylansinmi?",
   "rune.terminal.paste.titleOne": "Terminalga boshqaruv belgilari joylansinmi?",
   "rune.textRendering.default.mac": "Standart (silliqlangan qirralar)",
+  "rune.tips.mobile.description": "Dunyoning istalgan joyidan telefoningiz orqali OpenCode’ga kiring.",
+  "rune.tips.mobile.title": "Telefoningizda davom eting",
   "rune.toast.renameFailed": "Sessiya nomini o‘zgartirib bo‘lmadi",
   "rune.toast.renameNoAnswer": "Server yangi sarlavhani o‘z vaqtida tasdiqlamadi, shuning uchun u oxirgi qabul qilgan sarlavha qaytarildi. Birozdan keyin qayta urinib ko‘ring.",
   "rune.tool.failed": "{{tool}} muvaffaqiyatsiz",

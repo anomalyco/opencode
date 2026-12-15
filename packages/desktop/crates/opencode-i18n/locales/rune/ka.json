@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ჩაისვას {{count}} სტრიქონი ტერმინალში?",
   "rune.terminal.paste.titleOne": "ჩაისვას მართვის სიმბოლოები ტერმინალში?",
   "rune.textRendering.default.mac": "ნაგულისხმევი (გასწორებული კიდეები)",
+  "rune.tips.mobile.description": "გამოიყენეთ OpenCode ტელეფონზე მსოფლიოს ნებისმიერი წერტილიდან.",
+  "rune.tips.mobile.title": "გააგრძელეთ ტელეფონზე",
   "rune.toast.renameFailed": "სესიის გადარქმევა ვერ მოხერხდა",
   "rune.toast.renameNoAnswer": "სერვერმა ახალი სათაური დროულად არ დაადასტურა, ამიტომ დაბრუნდა მის მიერ ბოლოს მიღებული სათაური. სცადეთ ხელახლა ცოტა ხანში.",
   "rune.tool.failed": "{{tool}} ვერ შესრულდა",

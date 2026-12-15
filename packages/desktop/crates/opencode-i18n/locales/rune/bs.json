@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Zalijepiti {{count}} redova u terminal?",
   "rune.terminal.paste.titleOne": "Zalijepiti kontrolne znakove u terminal?",
   "rune.textRendering.default.mac": "Zadano (zaglađene ivice)",
+  "rune.tips.mobile.description": "Pristupite OpenCodeu na telefonu s bilo kojeg mjesta na svijetu.",
+  "rune.tips.mobile.title": "Nastavite na telefonu",
   "rune.toast.renameFailed": "Preimenovanje sesije nije uspjelo",
   "rune.toast.renameNoAnswer": "Server nije na vrijeme potvrdio novi naslov, pa je vraćen naslov koji je posljednji prihvatio. Pokušajte ponovo za trenutak.",
   "rune.tool.failed": "{{tool}} nije uspio",

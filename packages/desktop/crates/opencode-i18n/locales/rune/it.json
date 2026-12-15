@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Incollare {{count}} righe nel terminale?",
   "rune.terminal.paste.titleOne": "Incollare caratteri di controllo nel terminale?",
   "rune.textRendering.default.mac": "Predefinito (antialiasing)",
+  "rune.tips.mobile.description": "Accedi a OpenCode dal telefono ovunque ti trovi nel mondo.",
+  "rune.tips.mobile.title": "Continua sul telefono",
   "rune.toast.renameFailed": "Impossibile rinominare la sessione",
   "rune.toast.renameNoAnswer": "Il server non ha confermato il nuovo titolo in tempo, quindi è tornato l’ultimo titolo che aveva accettato. Riprova tra un momento.",
   "rune.tool.failed": "{{tool}} non riuscito",

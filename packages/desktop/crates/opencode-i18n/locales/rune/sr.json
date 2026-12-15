@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Налепити {{count}} редова у терминал?",
   "rune.terminal.paste.titleOne": "Налепити контролне знакове у терминал?",
   "rune.textRendering.default.mac": "Подразумевано (заглађене ивице)",
+  "rune.tips.mobile.description": "Приступите апликацији OpenCode на телефону са било ког места на свету.",
+  "rune.tips.mobile.title": "Наставите на телефону",
   "rune.toast.renameFailed": "Преименовање сесије није успело",
   "rune.toast.renameNoAnswer": "Сервер није на време потврдио нови наслов, па је враћен наслов који је последњи прихватио. Покушајте поново за тренутак.",
   "rune.tool.failed": "{{tool}} није успео",

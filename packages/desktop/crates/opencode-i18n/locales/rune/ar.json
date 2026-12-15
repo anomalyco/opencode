@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "هل تريد لصق {{count}} أسطر في الطرفية؟",
   "rune.terminal.paste.titleOne": "هل تريد لصق أحرف تحكم في الطرفية؟",
   "rune.textRendering.default.mac": "افتراضي (حواف مُنعَّمة)",
+  "rune.tips.mobile.description": "استخدم OpenCode على هاتفك من أي مكان في العالم.",
+  "rune.tips.mobile.title": "تابع على هاتفك",
   "rune.toast.renameFailed": "تعذّرت إعادة تسمية الجلسة",
   "rune.toast.renameNoAnswer": "لم يؤكد الخادم العنوان الجديد في الوقت المناسب، لذا عاد العنوان الذي قبله آخر مرة. حاول مرة أخرى بعد قليل.",
   "rune.tool.failed": "فشل {{tool}}",
