@@ -60,12 +60,9 @@ struct Member {
     unpolled_batches: u64,
     view: View,
     resync_owed: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for
-    /// `session.tool.progress` metadata; updated on `join`, `leave`, and `heard`.
-    wants_tool_progress_meta: bool,
-    /// Whether this window's plugins (or fixture recorder) currently listen for lossless
-    /// `session.tool.{called,success,failed}` wire payloads; updated on `join`, `leave`, and `heard`.
-    wants_tool_event_data: bool,
+    /// Whether this window's plugins (or fixture recorder) currently listen for zero-DOM SSE
+    /// event payloads; updated on `join`, `leave`, and `heard`.
+    wants_event_data: crate::events::EventDataWants,
 }
 
 /// The server's event stream, while windows hold it (`ServerPeer`'s lifecycle: it opens with
@@ -442,8 +439,7 @@ fn push_member(
     peer: &ServerPeer,
     token: u64,
     wake: Option<rune::Waker>,
-    wants_tool_progress_meta: bool,
-    wants_tool_event_data: bool,
+    wants_event_data: crate::events::EventDataWants,
 ) {
     if let Some(w) = &wake { peer.wakers.lock().unwrap_or_else(|e| e.into_inner()).push((token, w.clone())); }
     peer.members.borrow_mut().push(Member {
@@ -453,8 +449,7 @@ fn push_member(
         unpolled_batches: 0,
         view: View::Current,
         resync_owed: false,
-        wants_tool_progress_meta,
-        wants_tool_event_data,
+        wants_event_data,
     });
 }
 
@@ -524,10 +519,9 @@ pub fn leave(s: &mut App) {
         let Some(peer) = link.peer.clone() else { return };
         (peer, link.token)
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
+    let wants = s.event_data_wants_cached();
     if let Some(m) = peer.members.borrow_mut().iter_mut().find(|m| m.token == token) {
-        m.wants_tool_progress_meta = wants_meta;
-        m.wants_tool_event_data = wants_tool_data;
+        m.wants_event_data = wants;
     }
     let mut vault = peer.vault.borrow_mut();
     match vault.at {
@@ -607,8 +601,8 @@ pub fn join(s: &mut App, wake: Option<rune::Waker>) {
             peer
         }
     };
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    push_member(&peer, token, wake, wants_meta, wants_tool_data);
+    let wants = s.event_data_wants_cached();
+    push_member(&peer, token, wake, wants);
     **s.store = Link { peer: Some(peer), token, edit: Edit::Dirty, ..Default::default() };
 }
 

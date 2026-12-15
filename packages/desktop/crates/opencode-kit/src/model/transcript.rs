@@ -1,6 +1,7 @@
 //! Live session transcript state, page merging, gap barrier, and `/api/event` application.
 
 mod append_proof;
+mod delta_events;
 mod eq;
 pub(super) mod order;
 mod retained;
@@ -17,8 +18,8 @@ use std::collections::HashSet;
 use serde_json::Value;
 
 use self::streaming::{
-    clear_streaming_message, clear_streaming_messages, clear_streaming_transcript, is_streaming,
-    mark_streaming, retain_streaming_parts, stream_ordinal, unmark_streaming,
+    clear_streaming_message, clear_streaming_messages, clear_streaming_transcript, mark_streaming,
+    retain_streaming_parts, stream_ordinal, unmark_streaming,
 };
 
 use self::eq::message_eq;
@@ -641,49 +642,8 @@ impl Transcript {
                 Some(msg_at)
             }
             "session.text.delta" | "session.reasoning.delta" => {
-                let (msg_at, a) = self.assistant_at(&mid)?;
                 let delta = d["delta"].as_str().unwrap_or("");
-                let want_text = ty == "session.text.delta";
-                let ord = stream_ordinal(&a.parts, want_text, ordinal);
-                let at = slot(&a.parts, want_text, ordinal).or_else(|| slot(&a.parts, want_text, None));
-                if let Some(k) = at {
-                    let (before_gen, before_len) = match a.parts.get(k) {
-                        Some(Part::Text { text }) => {
-                            // A part read mid-stream came back empty and missed earlier deltas; wait
-                            // for `session.text.ended`'s full text (`data.ts:1239`, `opencode#68097`).
-                            if !is_streaming(&mid, want_text, ord) && text.is_empty() { return None; }
-                            (a.part_gen(k), text.len())
-                        }
-                        Some(Part::Reasoning { text, .. }) => {
-                            if !is_streaming(&mid, want_text, ord) && text.is_empty() { return None; }
-                            (a.part_gen(k), text.len())
-                        }
-                        _ => unreachable!(),
-                    };
-                    a.parts.update(k, |part| match part {
-                        Part::Text { text } => text.push_str(delta),
-                        Part::Reasoning { text, .. } => text.push_str(delta),
-                        Part::Tool(_) => {}
-                    });
-                    if let Some(after_gen) = a.part_gen(k) {
-                        self.append_proofs.step(AppendEvent::Append {
-                            msg_id: &mid, part_idx: k, before_gen, before_len, after_gen, after_len: before_len + delta.len(),
-                        });
-                    }
-                } else {
-                    if !is_streaming(&mid, want_text, ord) { return None; }
-                    let idx = a.parts.len();
-                    a.push_part(new_stream_part(want_text, delta.to_owned(), now, OptTimestamp::NONE));
-                    if let Some(part_gen) = a.part_gen(idx) {
-                        self.append_proofs.step(AppendEvent::Start { msg_id: &mid, part_idx: idx, part_gen, len: delta.len() });
-                    }
-                }
-                if want_text {
-                    self.index.get_mut().on_assistant_text_changed(true, msg_at, &self.messages, self.structural_rev);
-                } else {
-                    self.index.get_mut().on_meta_only(true, &self.messages, self.structural_rev);
-                }
-                Some(msg_at)
+                self.apply_delta_hot(&mid, ty == "session.text.delta", ordinal, delta, now)
             }
             "session.text.ended" | "session.reasoning.ended" => {
                 let (msg_at, a) = self.assistant_at(&mid)?;

@@ -2,16 +2,17 @@
 //! shared application, deferred lossless cross-window `Value` materialization, fallback metadata
 //! stripping, and deduplicated `Heard` heap accounting for `memory.breakdown`.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 #[cfg(feature = "perf-monitor")]
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "perf-monitor")]
 use opencode_kit::client::Incoming;
-use opencode_kit::client::{EventLocation, PreparedToolEvent};
+use opencode_kit::client::{EventLocation, PreparedToolEvent, StreamDelta, StreamStep};
 use opencode_kit::model::PreparedToolProgress;
 use serde_json::{Map, Value};
 
@@ -21,6 +22,20 @@ use crate::pickers;
 use crate::{App, Source};
 
 const LARGE_RAW_META_DROP_BYTES: usize = 64 * 1024;
+
+static NULL_EVENT_DATA: OnceLock<Arc<Value>> = OnceLock::new();
+
+#[inline]
+pub(super) fn null_event_data() -> Arc<Value> {
+    Arc::clone(NULL_EVENT_DATA.get_or_init(|| Arc::new(Value::Null)))
+}
+
+#[inline]
+pub(super) fn is_null_event_data(data: &Arc<Value>) -> bool {
+    NULL_EVENT_DATA
+        .get()
+        .is_some_and(|shared| Arc::ptr_eq(data, shared))
+}
 
 /// Deferred raw `session.tool.progress` payload carried on [`StreamEvent`] when at least one
 /// window sharing the server peer may need full plugin or fixture event data. Each window
@@ -145,11 +160,40 @@ struct ToolWantsKey {
     project_navigation: bool,
 }
 
-/// Per-window O(1) cache for `(wants_tool_progress_meta, wants_tool_event_data)` so `peer::heard`
-/// and `peer::leave` read 2 booleans instead of scanning dormant/running plugin event prefixes.
+/// Per-window cached flags for whether a running/dormant plugin or fixture recorder wants full
+/// JSON `Value` payloads materialized for zero-DOM SSE event families.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EventDataWants {
+    pub tool_progress_meta: bool,
+    pub tool_event_data: bool,
+    pub delta_data: bool,
+    pub step_data: bool,
+}
+
+impl EventDataWants {
+    pub(crate) const ALL: Self = Self {
+        tool_progress_meta: true,
+        tool_event_data: true,
+        delta_data: true,
+        step_data: true,
+    };
+
+    #[inline]
+    pub(crate) const fn merge(self, other: Self) -> Self {
+        Self {
+            tool_progress_meta: self.tool_progress_meta | other.tool_progress_meta,
+            tool_event_data: self.tool_event_data | other.tool_event_data,
+            delta_data: self.delta_data | other.delta_data,
+            step_data: self.step_data | other.step_data,
+        }
+    }
+}
+
+/// Per-window O(1) cache for [`EventDataWants`] so `peer::heard` and `peer::leave` read cached
+/// booleans instead of scanning dormant/running plugin event prefixes on every frame.
 #[derive(Default)]
 struct ToolWantsCache {
-    entry: Cell<Option<(ToolWantsKey, bool, bool)>>,
+    entry: Cell<Option<(ToolWantsKey, EventDataWants)>>,
 }
 
 static TOOL_WANTS_CACHE: opencode_kernel::Slot<ToolWantsCache> = opencode_kernel::Slot::new();
@@ -204,74 +248,225 @@ impl ToolWantsKey {
     }
 }
 
-fn compute_tool_wants(app: &App) -> (bool, bool) {
-    let wants_meta = crate::plugin_host::wants_event_for_active_server(app, "session.tool.progress");
-    let wants_data = [
+fn compute_event_data_wants(app: &App) -> EventDataWants {
+    let tool_progress_meta =
+        crate::plugin_host::wants_event_for_active_server(app, "session.tool.progress");
+    let tool_event_data = [
         "session.tool.called",
         "session.tool.success",
         "session.tool.failed",
     ]
     .into_iter()
     .any(|ty| crate::plugin_host::wants_event_for_active_server(app, ty));
-    (wants_meta, wants_data)
+    let delta_data = ["session.text.delta", "session.reasoning.delta"]
+        .into_iter()
+        .any(|ty| crate::plugin_host::wants_event_for_active_server(app, ty));
+    let step_data =
+        crate::plugin_host::wants_event_for_active_server(app, "session.step.streamed");
+    EventDataWants {
+        tool_progress_meta,
+        tool_event_data,
+        delta_data,
+        step_data,
+    }
 }
 
 impl App {
-    /// O(1) cached `(wants_tool_progress_meta, wants_tool_event_data)` pair for this window on
-    /// the checked-out server; initializes the untracked per-window cache slot on first call.
-    pub(crate) fn tool_wants_cached(&mut self) -> (bool, bool) {
+    /// O(1) cached [`EventDataWants`] for this window on the checked-out server; initializes the
+    /// untracked per-window cache slot on first call.
+    pub(crate) fn event_data_wants_cached(&mut self) -> EventDataWants {
         if matches!(rune::Tracked::untracked(&self.source), Source::Fixture) {
-            return (true, true);
+            return EventDataWants::ALL;
         }
         let key = ToolWantsKey::capture(self);
-        if let Some((cached, wants_meta, wants_data)) = self
+        if let Some((cached, wants)) = self
             .kernel
             .slots
             .try_untracked(&TOOL_WANTS_CACHE)
             .and_then(|slot| slot.entry.get())
             && cached == key
         {
-            return (wants_meta, wants_data);
+            return wants;
         }
-        let (wants_meta, wants_data) = compute_tool_wants(self);
+        let wants = compute_event_data_wants(self);
         self.kernel
             .slots
             .get_or_default_untracked(&TOOL_WANTS_CACHE)
             .entry
-            .set(Some((key, wants_meta, wants_data)));
-        (wants_meta, wants_data)
+            .set(Some((key, wants)));
+        wants
     }
 
-    fn tool_wants_ref(&self) -> (bool, bool) {
+    fn event_data_wants_ref(&self) -> EventDataWants {
         if matches!(rune::Tracked::untracked(&self.source), Source::Fixture) {
-            return (true, true);
+            return EventDataWants::ALL;
         }
         let key = ToolWantsKey::capture(self);
         if let Some(slot) = self.kernel.slots.try_untracked(&TOOL_WANTS_CACHE) {
-            if let Some((cached, wants_meta, wants_data)) = slot.entry.get()
+            if let Some((cached, wants)) = slot.entry.get()
                 && cached == key
             {
-                return (wants_meta, wants_data);
+                return wants;
             }
-            let (wants_meta, wants_data) = compute_tool_wants(self);
-            slot.entry.set(Some((key, wants_meta, wants_data)));
-            return (wants_meta, wants_data);
+            let wants = compute_event_data_wants(self);
+            slot.entry.set(Some((key, wants)));
+            return wants;
         }
-        compute_tool_wants(self)
+        compute_event_data_wants(self)
     }
 
     /// Whether this window needs full `session.tool.progress` metadata (either fixture recording,
     /// a dormant plugin subscription, or a currently running plugin listening on the checked-out
     /// server).
     pub(crate) fn wants_tool_progress_meta(&self) -> bool {
-        self.tool_wants_ref().0
+        self.event_data_wants_ref().tool_progress_meta
     }
 
     /// Whether this window needs lossless raw wire JSON for `session.tool.{called,success,failed}`
     /// events (either fixture recording, a dormant plugin subscription, or a currently running
     /// plugin listening on the checked-out server).
     pub(crate) fn wants_tool_event_data(&self) -> bool {
-        self.tool_wants_ref().1
+        self.event_data_wants_ref().tool_event_data
+    }
+
+    /// Whether this window needs materialized wire JSON for `session.text.delta` or
+    /// `session.reasoning.delta` events.
+    pub(crate) fn wants_delta_data(&self) -> bool {
+        self.event_data_wants_ref().delta_data
+    }
+
+    /// Whether this window needs materialized wire JSON for `session.step.streamed` events.
+    pub(crate) fn wants_step_data(&self) -> bool {
+        self.event_data_wants_ref().step_data
+    }
+
+    /// Applies a zero-DOM `Incoming::Delta` frame directly against `Transcript` without
+    /// constructing a `serde_json::Value` tree. Retains `delta` in `raw_delta` ONLY when
+    /// `keep_delta_data` is true for at least one peer window.
+    pub(super) fn apply_delta_shared(
+        &mut self,
+        delta: StreamDelta,
+        keep_delta_data: bool,
+    ) -> Heard {
+        let ty = delta.event_type();
+        let now = *self.now_ms;
+        let is_running = rune::Tracked::untracked(&self.running).contains(&delta.session_id);
+        let want_text = delta.kind.is_text();
+        let ordinal = delta.ordinal.map(|o| o as usize);
+        let ((transcript, reread), child_summary) = self
+            .transcript_edits
+            .edit_delta_with_gap(&mut self.transcripts, &delta, is_running, |t, gapped| {
+                let (dirty, reread) = match gapped {
+                    Some(gapped) => t.apply_caught_delta_direct(
+                        &delta.session_id,
+                        &delta.assistant_message_id,
+                        want_text,
+                        ordinal,
+                        &delta.delta,
+                        now,
+                        gapped,
+                    ),
+                    None => (
+                        t.apply_delta_direct(
+                            &delta.session_id,
+                            &delta.assistant_message_id,
+                            want_text,
+                            ordinal,
+                            &delta.delta,
+                            now,
+                        ),
+                        false,
+                    ),
+                };
+                (dirty, (dirty.is_some(), reread))
+            })
+            .unwrap_or(((false, false), false));
+        if reread {
+            self.reload_session(&delta.session_id);
+        }
+        let hub_at = want_text
+            .then(|| delta.hub_at_us.and_then(opencode_kit::client::heard_at_us))
+            .flatten();
+        let (session_id, raw_delta) = if keep_delta_data {
+            (Box::from(delta.session_id.as_str()), Some(Box::new(delta)))
+        } else {
+            let StreamDelta { session_id, delta: text, .. } = delta;
+            if text.len() >= LARGE_RAW_META_DROP_BYTES {
+                opencode_ui::drop_off_ui(text);
+            }
+            (session_id.into_boxed_str(), None)
+        };
+        Heard::Event(StreamEvent {
+            ty: Cow::Borrowed(ty),
+            session_id,
+            hub_at,
+            data: null_event_data(),
+            raw_progress: None,
+            prepared_tool: None,
+            raw_delta,
+            raw_step: None,
+            done: Done {
+                transcript,
+                child_summary,
+                ..Done::default()
+            },
+            notice: Cell::default(),
+            sound: Cell::default(),
+        })
+    }
+
+    /// Applies a zero-DOM `Incoming::StepStreamed` frame directly against `Transcript` without
+    /// constructing a `serde_json::Value` tree. Retains `step` in `raw_step` ONLY when
+    /// `keep_step_data` is true for at least one peer window.
+    pub(super) fn apply_step_streamed_shared(
+        &mut self,
+        step: StreamStep,
+        keep_step_data: bool,
+    ) -> Heard {
+        let ty = step.event_type();
+        let now = *self.now_ms;
+        let is_running = rune::Tracked::untracked(&self.running).contains(&step.session_id);
+        let (transcript, child_summary) = self
+            .transcript_edits
+            .edit_event(
+                &mut self.transcripts,
+                &step.session_id,
+                ty,
+                &Value::Null,
+                is_running,
+                |t| {
+                    let dirty = t.apply_step_streamed_direct(
+                        &step.session_id,
+                        &step.assistant_message_id,
+                        now,
+                    );
+                    (dirty, dirty.is_some())
+                },
+            )
+            .unwrap_or((false, false));
+        let hub_at = step.hub_at_us.and_then(opencode_kit::client::heard_at_us);
+        let (session_id, raw_step) = if keep_step_data {
+            (Box::from(step.session_id.as_str()), Some(Box::new(step)))
+        } else {
+            (step.session_id.into_boxed_str(), None)
+        };
+        Heard::Event(StreamEvent {
+            ty: Cow::Borrowed(ty),
+            session_id,
+            hub_at,
+            data: null_event_data(),
+            raw_progress: None,
+            prepared_tool: None,
+            raw_delta: None,
+            raw_step,
+            done: Done {
+                transcript,
+                child_summary,
+                ..Done::default()
+            },
+            notice: Cell::default(),
+            sound: Cell::default(),
+        })
     }
 
     /// Applies a zero-DOM `Incoming::ToolProgress` frame directly against `Transcript` without
@@ -320,8 +515,6 @@ impl App {
             child_summary,
             ..Done::default()
         };
-        let mut map = Map::with_capacity(1);
-        map.insert("sessionID".to_owned(), Value::String(session_id));
         let raw_progress = if keep_meta {
             Some(Box::new(RawToolProgress {
                 assistant_message_id,
@@ -336,10 +529,14 @@ impl App {
             None
         };
         Heard::Event(StreamEvent {
-            ty: "session.tool.progress".to_owned(),
-            data: Arc::new(Value::Object(map)),
+            ty: Cow::Borrowed("session.tool.progress"),
+            session_id: session_id.into_boxed_str(),
+            hub_at: None,
+            data: null_event_data(),
             raw_progress,
             prepared_tool: None,
+            raw_delta: None,
+            raw_step: None,
             done,
             notice: Cell::default(),
             sound: Cell::default(),
@@ -384,6 +581,7 @@ impl App {
             child_summary,
             ..Done::default()
         };
+        let session_id = Box::from(ev.session_id.as_str());
         let data = Arc::new(ev.lightweight_event_data());
         let prepared_tool = if keep_tool_event_data {
             Some(Box::new(RawPreparedTool::new(ev)))
@@ -398,10 +596,14 @@ impl App {
             None
         };
         Heard::Event(StreamEvent {
-            ty: ty.to_owned(),
+            ty: Cow::Borrowed(ty),
+            session_id,
+            hub_at: None,
             data,
             raw_progress: None,
             prepared_tool,
+            raw_delta: None,
+            raw_step: None,
             done,
             notice: Cell::default(),
             sound: Cell::default(),
@@ -436,7 +638,12 @@ impl Heard {
                 } else {
                     0
                 };
-                e.ty.capacity()
+                let ty_bytes = match &e.ty {
+                    Cow::Owned(s) => s.capacity(),
+                    Cow::Borrowed(_) => 0,
+                };
+                ty_bytes
+                    .saturating_add(e.session_id.len())
                     .saturating_add(data_bytes)
                     .saturating_add(
                         e.raw_progress
@@ -448,6 +655,12 @@ impl Heard {
                             .as_deref()
                             .map_or(0, |ev| ev.heap_bytes_dedup(seen)),
                     )
+                    .saturating_add(e.raw_delta.as_deref().map_or(0, |d| {
+                        std::mem::size_of::<StreamDelta>().saturating_add(d.heap_bytes())
+                    }))
+                    .saturating_add(e.raw_step.as_deref().map_or(0, |s| {
+                        std::mem::size_of::<StreamStep>().saturating_add(s.heap_bytes())
+                    }))
                     .saturating_add(
                         e.done
                             .deleted

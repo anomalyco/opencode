@@ -42,23 +42,20 @@ pub fn heard(
     let max_react = max_react.max(1);
     let max_apply_cap = max_react.clamp(64, 256);
     let max_raw_drain = max_apply_cap.saturating_mul(8);
-    let (wants_meta, wants_tool_data) = s.tool_wants_cached();
-    let (already_queued, keep_meta, keep_tool_data) = {
+    let wants = s.event_data_wants_cached();
+    let (already_queued, keep) = {
         let mut members = peer.members.borrow_mut();
         let mut queued = 0usize;
-        let mut any_meta = wants_meta;
-        let mut any_tool_data = wants_tool_data;
+        let mut any = wants;
         for m in members.iter_mut() {
             if m.token == token {
-                m.wants_tool_progress_meta = wants_meta;
-                m.wants_tool_event_data = wants_tool_data;
+                m.wants_event_data = wants;
                 queued = m.heard.len();
             } else {
-                any_meta |= m.wants_tool_progress_meta;
-                any_tool_data |= m.wants_tool_event_data;
+                any = any.merge(m.wants_event_data);
             }
         }
-        (queued, any_meta, any_tool_data)
+        (queued, any)
     };
     let mut more = false;
 
@@ -100,6 +97,7 @@ pub fn heard(
     }
     if dropped.iter().any(|m| {
         matches!(m, Incoming::ToolProgress { raw_metadata, .. } if raw_metadata.len() >= LARGE_DROP_BYTES)
+            || matches!(m, Incoming::Delta(d) if d.delta.len() >= LARGE_DROP_BYTES)
             || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
     }) {
         opencode_ui::drop_off_ui(dropped);
@@ -135,7 +133,7 @@ pub fn heard(
                 item
             };
             let Some(m) = next else { break };
-            applied.push(Rc::new(s.apply_shared_for_peer(m, keep_meta, keep_tool_data)));
+            applied.push(Rc::new(s.apply_shared_for_peer(m, keep)));
         }
     } else if !peer.stream.pending.borrow().is_empty() {
         more = true;

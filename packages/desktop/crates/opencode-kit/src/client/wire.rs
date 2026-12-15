@@ -34,6 +34,129 @@ impl EventLocation {
     }
 }
 
+/// Hot SSE delta stream kind decoded without a `serde_json::Value` DOM.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaKind {
+    Text,
+    Reasoning,
+}
+
+impl DeltaKind {
+    #[inline]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "session.text.delta",
+            Self::Reasoning => "session.reasoning.delta",
+        }
+    }
+
+    #[inline]
+    pub const fn is_text(self) -> bool {
+        matches!(self, Self::Text)
+    }
+}
+
+/// Zero-DOM `session.text.delta` / `session.reasoning.delta` SSE frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamDelta {
+    pub kind: DeltaKind,
+    pub session_id: String,
+    pub assistant_message_id: String,
+    pub ordinal: Option<u64>,
+    pub part_id: Option<String>,
+    pub delta: String,
+    pub location: Option<EventLocation>,
+    pub hub_at_us: Option<u64>,
+}
+
+impl StreamDelta {
+    #[inline]
+    pub const fn event_type(&self) -> &'static str {
+        self.kind.as_str()
+    }
+
+    /// Materializes the exact wire JSON `data` object lazily for subscribing plugins or fixtures.
+    pub fn to_value(&self) -> Value {
+        let cap = 3
+            + usize::from(self.ordinal.is_some())
+            + usize::from(self.part_id.is_some())
+            + usize::from(self.location.is_some())
+            + usize::from(self.hub_at_us.is_some());
+        let mut map = serde_json::Map::with_capacity(cap);
+        map.insert("sessionID".to_owned(), Value::String(self.session_id.clone()));
+        map.insert(
+            "assistantMessageID".to_owned(),
+            Value::String(self.assistant_message_id.clone()),
+        );
+        if let Some(ord) = self.ordinal {
+            map.insert("ordinal".to_owned(), Value::Number(ord.into()));
+        }
+        if let Some(pid) = &self.part_id {
+            map.insert("partID".to_owned(), Value::String(pid.clone()));
+        }
+        map.insert("delta".to_owned(), Value::String(self.delta.clone()));
+        if let Some(loc) = &self.location {
+            map.insert("eventLocation".to_owned(), loc.to_value());
+        }
+        if let Some(hub_at) = self.hub_at_us {
+            map.insert(super::hub::HUB_AT.to_owned(), hub_at.into());
+        }
+        Value::Object(map)
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.session_id
+            .capacity()
+            .saturating_add(self.assistant_message_id.capacity())
+            .saturating_add(self.part_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.delta.capacity())
+            .saturating_add(self.location.as_ref().map_or(0, EventLocation::heap_bytes))
+    }
+}
+
+/// Zero-DOM `session.step.streamed` SSE frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StreamStep {
+    pub session_id: String,
+    pub assistant_message_id: String,
+    pub location: Option<EventLocation>,
+    pub hub_at_us: Option<u64>,
+}
+
+impl StreamStep {
+    #[inline]
+    pub const fn event_type(&self) -> &'static str {
+        "session.step.streamed"
+    }
+
+    /// Materializes the exact wire JSON `data` object lazily for subscribing plugins or fixtures.
+    pub fn to_value(&self) -> Value {
+        let cap = 2
+            + usize::from(self.location.is_some())
+            + usize::from(self.hub_at_us.is_some());
+        let mut map = serde_json::Map::with_capacity(cap);
+        map.insert("sessionID".to_owned(), Value::String(self.session_id.clone()));
+        map.insert(
+            "assistantMessageID".to_owned(),
+            Value::String(self.assistant_message_id.clone()),
+        );
+        if let Some(loc) = &self.location {
+            map.insert("eventLocation".to_owned(), loc.to_value());
+        }
+        if let Some(hub_at) = self.hub_at_us {
+            map.insert(super::hub::HUB_AT.to_owned(), hub_at.into());
+        }
+        Value::Object(map)
+    }
+
+    pub fn heap_bytes(&self) -> usize {
+        self.session_id
+            .capacity()
+            .saturating_add(self.assistant_message_id.capacity())
+            .saturating_add(self.location.as_ref().map_or(0, EventLocation::heap_bytes))
+    }
+}
+
 /// Worker-prepared SSE `session.tool.called` / `session.tool.success` / `session.tool.failed`
 /// event carrying pre-scanned summaries, pre-compressed `ColdStr` fields, and parsed
 /// `Vec<Attachment>` so the UI thread installs `ToolPayload` in O(1) without `Value` DOMs or
@@ -154,6 +277,10 @@ pub enum Incoming {
     Children { parent: String, sessions: Vec<SessionInfo> },
     Messages { session: String, messages: Vec<Message> },
     Event { ty: String, data: Value },
+    /// Zero-DOM `session.text.delta` / `session.reasoning.delta` SSE fast path.
+    Delta(StreamDelta),
+    /// Zero-DOM `session.step.streamed` SSE fast path.
+    StepStreamed(StreamStep),
     /// Zero-DOM `session.tool.progress` SSE fast path carrying raw JSON `metadata` in one
     /// contiguous `Arc<str>` alongside its event-owned pre-scanned `PreparedToolProgress`
     /// (coalesced and dropped together with zero global cache retention).
@@ -265,6 +392,8 @@ impl Incoming {
                     .saturating_add(meta)
                     .saturating_add(prep)
             }
+            Self::Delta(delta) => delta.heap_bytes(),
+            Self::StepStreamed(step) => step.heap_bytes(),
             Self::ToolEvent(ev) => PreparedToolEvent::heap_bytes_dedup(ev, seen),
             Self::Event { ty, data } => {
                 ty.capacity().saturating_add(crate::json::value_heap_bytes_capped(data, 65_536))
