@@ -3,6 +3,7 @@ export * as CrossSessionTools from "./cross-session.js"
 import { Message, ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import { MessageOrigin } from "@opencode/schema/message-origin"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Effect, Option, Schema } from "effect"
@@ -17,7 +18,7 @@ import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
 
-/** Message metadata key naming the session a prompt was sent from. */
+/** The metadata key prompts sent from another session carried before `metadata.origin`, read only for old rows. */
 export const originKey = "sessionOrigin"
 
 const Origin = Schema.Struct({ [originKey]: Schema.Struct({ sessionID: Session.ID }) })
@@ -54,13 +55,14 @@ export const Plugin = {
     const environment = yield* Environment.Service
     const enabled = () => flags.current().session_tools.enabled
 
-    // A prompt from another session reads like one from the user, so say where it came from and that it needs no reply.
-    // https://github.com/anomalyco/opencode/pull/67208 (`metadata.origin`) replaces this note and key once it lands.
+    // New prompts carry `metadata.origin`, which the runner frames itself. Rows written before it only carry the legacy
+    // key, so say where those came from and that they need no reply.
     const notice = (event: SessionHooks["context"]) =>
       Effect.sync(() => {
         if (!enabled()) return
         event.messages = event.messages.flatMap<SessionRequestMessage>((message) => {
           if (message.role !== "user") return [message]
+          if (MessageOrigin.parse(message.metadata?.[MessageOrigin.Key]) !== undefined) return [message]
           const origin = Schema.decodeUnknownOption(Origin)(message.metadata)
           if (Option.isNone(origin)) return [message]
           return [
@@ -85,7 +87,9 @@ export const Plugin = {
           })
         return session
       })
-    const metadata = (sessionID: Session.ID) => ({ [originKey]: { sessionID } })
+    const metadata = (sessionID: Session.ID) => ({
+      [MessageOrigin.Key]: { type: "session", sessionID } satisfies MessageOrigin.Session,
+    })
 
     yield* ctx.tool
       .transform((editor) => {
