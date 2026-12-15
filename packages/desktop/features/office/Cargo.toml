@@ -26,9 +26,6 @@ wgpu = { version = "30", default-features = false }
 ureq.workspace = true
 tar-zst = { path = "../../crates/tar-zst" }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 getrandom = "0.4"
 
