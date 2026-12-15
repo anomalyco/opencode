@@ -540,10 +540,10 @@ pub fn chip_with_knobs(knobs: &Knobs, p: &Pal, key: &str, label: String, open: b
         .center_y()
         .radius(knobs.get(&CAPSULE_RADIUS))
         .fill(bg.alpha(bg.a * solid))
-        .box_shadow(thin(edge))
-        .box_shadow(ring)
-        .box_shadow(thin(near))
         .box_shadow(thin(far))
+        .box_shadow(thin(near))
+        .box_shadow(ring)
+        .box_shadow(thin(edge))
         .hover_motion(INSTANT, INSTANT);
     if open { chip } else { chip.hover(p.hover).press(p.pressed) }
 }

@@ -778,6 +778,19 @@ describe("Config", () => {
     )
   })
 
+  test("drops only the integration agent permission rules it can't parse", () => {
+    const deny = { action: "shell", resource: "rm *", effect: "deny" }
+    const ask = { action: "edit", resource: "*", effect: "ask" }
+    const info = ConfigIntegration.make({
+      integrationID: Integration.ID.make("opencode"),
+      connection: { type: "env", name: "OPENCODE_API_KEY" },
+      info: decodeRemote({
+        agents: { build: { permissions: [deny, { action: "edit", resource: "*", effect: "warn" }, {}, ask] } },
+      }),
+    }).info
+    expect(info.agents).toEqual(decodeInfo({ agents: { build: { permissions: [deny, ask] } } }).agents)
+  })
+
   test("drops only the integration agents and agent fields it can't parse", () => {
     const document = (agents: unknown) =>
       ConfigIntegration.make({
