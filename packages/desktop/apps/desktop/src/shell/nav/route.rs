@@ -9,18 +9,24 @@ impl crate::App {
     /// restore and first-launch onboarding have had a chance to choose a tab.
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
         if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
-            || self.opening.is_some() || Route::HAS_HOME || crate::launch::waiting(self)
+            || self.opening.is_some() || crate::launch::waiting(self)
             || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
         {
             return false;
         }
-        if let Some(uid) = self.tabs.iter().rev().find(|t| self.tab_visible(t)).map(|t| t.uid()) {
-            self.select_tab(&uid, tx);
-        } else {
-            self.new_draft_tab(tx);
-            if crate::auto_focus_composer(tx) {
-                self.composer.focused = true;
-            }
+        if let Some(tab) = self.tabs.iter().rev().find(|t| self.tab_visible(t)) {
+            self.select_tab(&tab.uid(), tx);
+            return true;
+        }
+        if crate::view::home::connection_required(self) {
+            return false;
+        }
+        if self.default_dir.is_empty() && let Some(dir) = crate::start_location::server_directory(self) {
+            *self.default_dir = dir.to_owned();
+        }
+        self.new_draft_tab(tx);
+        if crate::auto_focus_composer(tx) {
+            self.composer.focused = true;
         }
         true
     }
@@ -52,6 +58,7 @@ impl crate::App {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
+    /// Empty window, including restored legacy Home routes and server setup.
     #[default]
     Home,
     /// Automations screen (`/automations`, opencode#66393).
@@ -64,9 +71,6 @@ pub enum Route {
 }
 
 impl Route {
-    /// Web still displays Home. Native windows resolve this route to a tab.
-    pub(crate) const HAS_HOME: bool = cfg!(target_arch = "wasm32");
-
     /// Session `id` on the server the window is working against now (the checkout), the server
     /// every session id this turn reads or hears comes from.
     pub fn here(id: String) -> Route {

@@ -35,17 +35,18 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     }
     let server = crate::servers::runtime::current();
     let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
-    // Only backfill drafts on this server that defaulted to `$HOME` before this server's first
-    // `DefaultDirectory` reply arrived; never rewrite another server's drafts or an intentional
-    // `$HOME` draft picked after initial connect.
-    if prev.is_none() && s.projects.is_empty() && crate::arg("--directory").is_none() {
+    // Web has no local home. Its first draft can open without a directory before the
+    // server replies, even when that server already lists projects.
+    if prev.is_none() && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
-        if *s.default_dir == home && !s.tabs.iter().any(|t| t.server != server) {
+        let fallback = s.projects.is_empty();
+        let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);
+        if pending(&s.default_dir) && !s.tabs.iter().any(|t| t.server != server) {
             (*s.default_dir).clone_from(&directory);
         }
         let mut updated = false;
         for tab in s.tabs.iter_mut() {
-            if tab.server == server && tab.is_draft() && tab.directory == home {
+            if tab.server == server && tab.is_draft() && pending(&tab.directory) {
                 tab.directory.clone_from(&directory);
                 updated = true;
             }

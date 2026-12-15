@@ -269,24 +269,6 @@ impl App {
         self.tab_at(key).map(|i| &self.tabs[i])
     }
 
-    /// ⌘B opens session search on Desktop. Web toggles between Home and the previous tab.
-    pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
-        if !Route::HAS_HOME {
-            self.open_session_search(tx);
-            return false;
-        }
-        if self.route == Route::Home && !self.settings_open() {
-            if let Some(uid) = self.gestures.home_return_tab.take()
-                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
-            {
-                self.select_tab(&uid, tx);
-            }
-            return false;
-        }
-        self.go_home(tx);
-        true
-    }
-
     /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
         if !self.shows_sidebar() {

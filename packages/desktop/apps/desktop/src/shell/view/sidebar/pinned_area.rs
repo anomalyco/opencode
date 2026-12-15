@@ -13,21 +13,6 @@ use crate::tabs::pins::{self, HiddenMark, PinColor, PinGroup, PinItem, PinRef};
 use opencode_i18n::t;
 use session_view::style::{DOT, DOT_BADGE, Dot, dot_color, status_dot};
 
-/// `sessions-stack` (`packages/ui/src/icons/catalog.ts:393`): Home's glyph in every layout
-/// (`packages/app/src/shell/titlebar/titlebar.tsx:427,438`, `opencode#66594`).
-pub(crate) static SESSIONS_STACK: Icon = Icon {
-    name: "sessions-stack",
-    view: 16.0,
-    body: r#"<path d="M3.5 3.5H12.5M1.5 5.5V12.5H14.5V5.5H12.5H3.5H1.5Z" stroke-linecap="round" stroke-linejoin="round" stroke="currentColor"/>"#,
-};
-
-/// Home's label and glyph (`homeLabel`, `titlebar.tsx:405-445`, `opencode#66594`):
-/// Sessions under Consolidated, Home otherwise; always uses `sessions-stack`.
-pub(crate) fn home_label(s: &App) -> (&'static str, &'static Icon) {
-    let label = if s.settings.navigation_prototype() { t!("sidebar.sessions") } else { t!("home.title") };
-    (label, &SESSIONS_STACK)
-}
-
 /// Group marker colors matching `pinned-area.css` (`--pinned-group-bg` / `--pinned-group-border`)
 /// and `tab-groups.css` (`--tab-group-pill-border`).
 fn group_colors(c: PinColor, dark: bool) -> (Color, Color, Color) {
