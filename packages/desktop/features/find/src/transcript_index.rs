@@ -205,12 +205,6 @@ impl Index {
         (rows.len() <= limit).then_some(rows)
     }
 
-    /// The first row in timeline order holding a match, among the first `limit` that can: a
-    /// query that matches nearly every row finds it in the first rows.
-    pub fn first_match(&self, query: &str, fold: Fold, limit: usize) -> Option<usize> {
-        self.candidate_rows(query).take(limit).find(|&r| !self.matches(r, query, fold).is_empty())
-    }
-
     /// [`Self::candidates`] in order, found as they're asked for: one letters scan from the
     /// start, a hit a row however many it holds, outlines always.
     fn candidate_rows<'a>(&'a self, query: &str) -> Box<dyn Iterator<Item = usize> + 'a> {
@@ -371,6 +365,31 @@ impl Results {
     /// Where match `local` of row `key` is among all of them.
     pub fn place(&self, key: &str, local: usize) -> Option<usize> {
         self.get(key).filter(|h| local < h.ranges.len()).map(|h| h.first + local)
+    }
+
+    /// Like [`Self::place`], also verifying that occurrence `local` still spans `ranges` so a
+    /// pending reveal does not adopt a shifted occurrence after an earlier hit disappears.
+    pub fn place_matching(&self, key: &str, local: usize, ranges: &[Range<usize>]) -> Option<usize> {
+        self.get(key)
+            .filter(|h| h.ranges.get(local).is_some_and(|r| r.as_slice() == ranges))
+            .map(|h| h.first + local)
+    }
+
+    /// Match in row `key` starting at (or covering) `start_byte`, used to pre-seed a refined
+    /// query on the surviving visible occurrence while post-layout geometry confirms visibility.
+    pub fn at_byte(&self, key: &str, start_byte: usize) -> Option<usize> {
+        let hit = self.get(key)?;
+        hit.ranges
+            .iter()
+            .position(|rs| rs.first().is_some_and(|r| r.start == start_byte))
+            .or_else(|| {
+                hit.ranges.iter().position(|rs| {
+                    rs.first().is_some_and(|first| {
+                        rs.last().is_some_and(|last| first.start <= start_byte && start_byte < last.end)
+                    })
+                })
+            })
+            .map(|local| hit.first + local)
     }
 
     /// Approximate owned heap bytes retained by these match results.

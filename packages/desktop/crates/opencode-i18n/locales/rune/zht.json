@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "要將 {{count}} 行貼到終端機嗎？",
   "rune.terminal.paste.titleOne": "要將控制字元貼到終端機嗎？",
   "rune.textRendering.default.mac": "預設（反鋸齒）",
+  "rune.tips.mobile.description": "無論身在世界何處，都能用手機存取 OpenCode。",
+  "rune.tips.mobile.title": "在手機上繼續",
   "rune.toast.renameFailed": "無法重新命名工作階段",
   "rune.toast.renameNoAnswer": "伺服器未及時確認新標題，因此已恢復為它最後接受的標題。請稍後再試。",
   "rune.tool.failed": "{{tool}} 失敗",

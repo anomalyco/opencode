@@ -208,7 +208,7 @@ fn tool_body_height<S: TimelineHost>(
                 .map_or(0, |e| e.script.valid);
             let (_, limit) = crate::tools::shown_calls(s, flat_c.id);
             let has_err = crate::tools::execute_has_error(&flat_c);
-            let call_rows = if valid_calls > 0 { valid_calls.min(limit) } else { usize::from(has_err) };
+            let call_rows = valid_calls.min(limit) + usize::from(has_err);
             let out_h = if has_err || after_changes || !crate::tools::has_script_output(&flat_c) {
                 0.0
             } else if !crate::tools::is_execute_output_open(s, flat_c.id) {
@@ -224,6 +224,7 @@ fn tool_body_height<S: TimelineHost>(
             };
             call_rows as f32 * CALL_H + out_h
         }
+        "execute" if c.script_failed() => CALL_H,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => {
             (crate::tools::script::estimate_file_calls_height(s, cx.session, &[*c]) - ROW_MIN_H).max(0.0)
         }

@@ -214,7 +214,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                 let mut seen_data = false;
                 let mut seen_location = false;
                 let mut seen_id = false;
-                let mut seen_created = false;
+                let mut created = None;
                 let mut seen_durable = false;
 
                 while let Some(BorrowedStr(key)) = map.next_key::<BorrowedStr<'de>>()? {
@@ -251,9 +251,8 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                             seen_id = true;
                             map.next_value::<IdField>()?;
                         }
-                        "created" if !seen_created => {
-                            seen_created = true;
-                            map.next_value::<CreatedField>()?;
+                        "created" if created.is_none() => {
+                            created = Some(map.next_value::<CreatedField>()?);
                         }
                         "durable" if !seen_durable => {
                             seen_durable = true;
@@ -406,6 +405,7 @@ impl<'de> Deserialize<'de> for BorrowedEvent<'de> {
                             return Err(de::Error::custom("missing required step.streamed field"));
                         };
                         Ok(BorrowedEvent::StepStreamed(BorrowedStepStreamed {
+                            event_created: created.and_then(|c| c.0),
                             location,
                             session_id,
                             assistant_message_id,

@@ -18,7 +18,16 @@ if dry_run && [[ "${OPENCODE_UPDATE_BASE_URL:-}" =~ ^http://127\.0\.0\.1:[0-9]+$
 fi
 feed_url="$update_base/api/$wire_channel/desktop/opencode"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+entries_dir="" out_dir=""
+merge_entries() {
+  if [ -n "$entries_dir" ] && [ -d "$entries_dir" ] && [ -n "$out_dir" ]; then
+    shopt -s nullglob
+    local -a files=("$entries_dir"/*.json)
+    [ "${#files[@]}" -eq 0 ] || { jq -s 'add // []' "${files[@]}" > "$out_dir/patches.json.tmp" && mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"; }
+  fi
+  rm -rf "$work"
+}
+trap merge_entries EXIT
 
 if [ "${1:-}" = --preflight ]; then
   feed_kind=$(read_desktop_feed "$feed_url" "$work/feed.json" "$wire_channel" "$OPENCODE_VERSION")
@@ -41,8 +50,6 @@ js=$(command -v node || command -v bun) || die "node or bun is required"
 mkdir -p "$out_dir"
 printf '[]\n' > "$out_dir/patches.json.tmp"
 mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
-
-
 
 unpack_zst() {
   local key=$1 arc=$2 dest=$3
@@ -112,25 +119,33 @@ priors=$(jq -c --arg cur "$OPENCODE_VERSION" --argjson k "$history_k" '
 target_specs=(
   "macos-arm64-zst=$in_dir/sign-desktop-macos-arm64/opencode-desktop-mac-arm64.tar.zst"
   "macos-x64-zst=$in_dir/sign-desktop-macos-x64/opencode-desktop-mac-x64.tar.zst"
-  "windows-x64-zst=$in_dir/sign-desktop-windows-app/opencode-desktop-win-x64.tar.zst"
-  "windows-arm64-zst=$in_dir/sign-desktop-windows-app/opencode-desktop-win-arm64.tar.zst"
+  "windows-x64-zst=$in_dir/sign-desktop-windows-zst-x64/opencode-desktop-win-x64.tar.zst"
+  "windows-arm64-zst=$in_dir/sign-desktop-windows-zst-arm64/opencode-desktop-win-arm64.tar.zst"
   "linux-x64-zst=$in_dir/build-desktop-linux-x64/opencode-desktop-linux-x86_64.tar.zst"
   "linux-arm64-zst=$in_dir/build-desktop-linux-arm64/opencode-desktop-linux-arm64.tar.zst"
 )
 
-for spec in "${target_specs[@]}"; do
-  key=${spec%%=*} arc=${spec#*=}
-  [ -s "$arc" ] || { echo "deltas: missing $arc for $key; skipping" >&2; continue; }
+entries_dir="$work/entries"
+mkdir -p "$entries_dir"
+
+process_target() {
+  local idx=$1 key=$2 arc=$3
+  local entry_file="$entries_dir/$idx-$key.json"
+  printf '[]\n' > "$entry_file"
+  [ -s "$arc" ] || { echo "deltas: missing $arc for $key; skipping" >&2; return 0; }
+  local tdir="$work/t-$key" to_sha to_size new_root seen_shas
+  mkdir -p "$tdir"
   to_sha=$(sha256 "$arc" | cut -c1-64)
   to_size=$(size "$arc")
-  new_root=$(unpack_zst "$key" "$arc" "$work/new-$key") || { echo "deltas: could not unpack $arc; skipping" >&2; continue; }
+  new_root=$(unpack_zst "$key" "$arc" "$tdir/new") || { echo "deltas: could not unpack $arc; skipping" >&2; rm -rf "$tdir"; return 0; }
   seen_shas=" $to_sha "
 
+  local from_ver from_url from_size from_sha rem dl_cap old_arc old_root step_cap patch verify_dir psize psha fname
   while IFS=$'\t' read -r from_ver from_url from_size from_sha; do
     rem=$((deadline - $(date +%s)))
     if [ "$rem" -le 15 ]; then
-      echo "::warning::deltas: reached total time budget (${total_budget}s); keeping verified patches" >&2
-      break 2
+      echo "::warning::deltas: reached total time budget (${total_budget}s) on $key; keeping verified patches" >&2
+      break
     fi
     [ -n "$from_ver" ] || continue
     [[ "$from_sha" =~ ^[0-9a-f]{64}$ && "$from_size" =~ ^[1-9][0-9]*$ && "$from_url" =~ $url_re ]] || continue
@@ -138,28 +153,28 @@ for spec in "${target_specs[@]}"; do
     seen_shas+="$from_sha "
 
     dl_cap=$((rem < 90 ? rem : 90))
-    old_arc="$work/old.tar.zst"
+    old_arc="$tdir/old.tar.zst"
     if ! curl -fsSL --retry 1 --connect-timeout 15 --max-time "$dl_cap" -o "$old_arc" "$from_url"; then
       echo "::warning::deltas: failed/timed out downloading $key base $from_ver ($from_url); skipping" >&2; rm -f "$old_arc"; continue
     fi
     if [ "$(size "$old_arc")" != "$from_size" ] || [ "$(sha256 "$old_arc" | cut -c1-64)" != "$from_sha" ]; then
       echo "::warning::deltas: checksum/size mismatch for $key base $from_ver; skipping" >&2; rm -f "$old_arc"; continue
     fi
-    old_root=$(unpack_zst "$key" "$old_arc" "$work/old-$key") || { rm -f "$old_arc"; continue; }
+    old_root=$(unpack_zst "$key" "$old_arc" "$tdir/old") || { rm -f "$old_arc"; continue; }
     rm -f "$old_arc"
 
     rem=$((deadline - $(date +%s)))
     if [ "$rem" -le 15 ]; then
-      echo "::warning::deltas: reached total time budget (${total_budget}s) before diff; keeping verified patches" >&2
-      rm -rf "$work/old-$key"; break 2
+      echo "::warning::deltas: reached total time budget (${total_budget}s) before diff on $key; keeping verified patches" >&2
+      rm -rf "$tdir/old"; break
     fi
     step_cap=$((rem < 180 ? rem : 180))
-    patch="$work/patch.ocpatch"
-    verify_dir="$work/verify-$key"
+    patch="$tdir/patch.ocpatch"
+    verify_dir="$tdir/verify"
     rm -rf "$patch" "$verify_dir"
-    if ! RAYON_NUM_THREADS=2 run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
-        --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level 19 --zstd-threads 2 --partitions 1; then
-      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$work/old-$key"; continue
+    if ! RAYON_NUM_THREADS=3 run_bounded "$step_cap" "$delta_bin" diff "$old_root" "$new_root" "$patch" \
+        --format ocpatch-v1 --from-sha256 "$from_sha" --to-sha256 "$to_sha" --level 19 --zstd-threads 3 --partitions 1; then
+      echo "::warning::deltas: diff failed/timed out for $key ($from_ver -> $OPENCODE_VERSION); skipping" >&2; rm -rf "$patch" "$tdir/old"; continue
     fi
     psize=$(size "$patch")
     psha=$(sha256 "$patch" | cut -c1-64)
@@ -172,7 +187,7 @@ for spec in "${target_specs[@]}"; do
         || ! verify_tree "$new_root" "$verify_dir"; then
       echo "::warning::deltas: self-verify failed for $key ($from_ver -> $OPENCODE_VERSION); discarding" >&2; rm -rf "$patch" "$verify_dir"; continue
     fi
-    rm -rf "$verify_dir" "$work/old-$key"
+    rm -rf "$verify_dir" "$tdir/old"
 
     fname="opencode-desktop-${key%-zst}-${from_sha:0:12}-to-${to_sha:0:12}.ocpatch"
     cp -f "$patch" "$out_dir/$fname.tmp"
@@ -181,10 +196,18 @@ for spec in "${target_specs[@]}"; do
     jq --arg target_key "$key" --arg file "$fname" --arg from_version "$from_ver" \
       --arg from_sha256 "$from_sha" --arg to_sha256 "$to_sha" --argjson size "$psize" --arg sha256 "$psha" \
       '. + [{target_key: $target_key, file: $file, from_version: $from_version, from_sha256: $from_sha256, to_sha256: $to_sha256, size: $size, sha256: $sha256}]' \
-      "$out_dir/patches.json" > "$out_dir/patches.json.tmp"
-    mv -f "$out_dir/patches.json.tmp" "$out_dir/patches.json"
+      "$entry_file" > "$entry_file.tmp"
+    mv -f "$entry_file.tmp" "$entry_file"
     echo "deltas: verified $fname ($psize B, $((psize * 100 / to_size))% of $to_size B)" >&2
   done < <(jq -r --arg k "$key" '.[] | select(.targets[$k] | type == "object") | [.version, (.targets[$k].url // ""), (.targets[$k].size // 0 | tostring), (.targets[$k].sha256 // "")] | @tsv' <<< "$priors" | tr -d '\r')
 
-  rm -rf "$work/new-$key"
+  rm -rf "$tdir"
+}
+
+pids=() idx=0 worker_rc=0
+for spec in "${target_specs[@]}"; do
+  process_target "$idx" "${spec%%=*}" "${spec#*=}" &
+  pids+=("$!"); idx=$((idx + 1))
 done
+for pid in "${pids[@]}"; do wait "$pid" || worker_rc=$?; done
+[ "$worker_rc" -eq 0 ] || echo "::warning::One or more delta workers exited non-zero ($worker_rc); keeping verified patches" >&2

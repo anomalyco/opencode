@@ -72,6 +72,10 @@ impl FindHost for App {
         self.diag.knobs.get(&session_view::knobs::USER_MARKDOWN) > 0.5
     }
 
+    fn wrap_code_blocks(&self) -> bool {
+        self.settings.wrap_code_blocks
+    }
+
     fn composer_focused_mut(&mut self) -> &mut bool {
         crate::panels::blur_side_focus(self);
         &mut self.composer.focused
@@ -79,6 +83,30 @@ impl FindHost for App {
 
     fn visible_timeline_rows(&self, session: &str) -> Vec<String> {
         self.timeline_fx.ends.recall.marks(session).visible()
+    }
+
+    fn surrounding_timeline_rows(&self, session: &str, accept: &dyn Fn(&str) -> bool) -> (Option<String>, Option<String>) {
+        let marks = self.timeline_fx.ends.recall.marks(session);
+        let Some((rows, shown)) = marks.drawn_rows() else { return (None, None) };
+        let key = |i| rows.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone());
+        ((0..shown.start).rev().find_map(key), (shown.end..rows.len()).find_map(key))
+    }
+
+    fn timeline_header_inset(&self, session: &str) -> f32 {
+        self.timeline_fx.ends.recall.marks(session).header_inset()
+    }
+
+    fn timeline_view_drawn_rect(&self, session: &str) -> Option<[f32; 4]> {
+        self.timeline_fx.ends.recall.marks(session).view_drawn_rect()
+    }
+
+    fn timeline_row_drawn_rect(&self, session: &str, row_key: &str) -> Option<[f32; 4]> {
+        self.timeline_fx.ends.recall.marks(session).row_drawn_rect(row_key)
+    }
+
+    fn read_timeline_highlights(&mut self, session: &str, keys: Vec<String>, tx: &mut Tx, done: HighlightBatchCallback) -> bool {
+        tx.read_highlights_after_layout(format!("scroll-{session}"), keys, move |app: &mut App, batch, tx| done(app, batch, tx));
+        true
     }
 
     fn timeline_view_rect(&self) -> Option<[f32; 4]> {

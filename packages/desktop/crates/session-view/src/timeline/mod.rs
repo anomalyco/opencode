@@ -330,6 +330,7 @@ fn timeline_inner<S: TimelineHost>(
     let eager = EAGER_ROWS.get();
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
+    marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
     chrome::record_scroll_facts(

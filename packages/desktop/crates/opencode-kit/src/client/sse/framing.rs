@@ -284,7 +284,7 @@ impl SseLineBuffer {
                         let raw = self.buf.strip_suffix(b"\r").unwrap_or(&self.buf);
                         let res = std::str::from_utf8(raw)
                             .map_err(invalid_utf8_err)
-                            .and_then(|line| on_line(line));
+                            .and_then(&mut *on_line);
                         let shrink = self.buf.capacity() > LINE_SHRINK_TRIGGER;
                         self.buf.clear();
                         if shrink { self.buf.shrink_to(LINE_SHRINK_FLOOR); }
@@ -327,8 +327,15 @@ pub(in crate::client) struct BorrowedDelta<'a> {
     pub delta: Cow<'a, str>,
 }
 
+/// Apply the same timestamp conversion to events parsed through the JSON fallback.
+pub(super) fn created_ms(value: &serde_json::Value) -> Option<i64> {
+    use serde::Deserialize;
+    fields::CreatedField::deserialize(value).ok()?.0
+}
+
 /// Zero-DOM borrowed representation of a standard `session.step.streamed` SSE frame.
 pub(in crate::client) struct BorrowedStepStreamed<'a> {
+    pub event_created: Option<i64>,
     pub location: Option<BorrowedLocation<'a>>,
     pub session_id: Cow<'a, str>,
     pub assistant_message_id: Cow<'a, str>,

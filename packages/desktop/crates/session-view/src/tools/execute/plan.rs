@@ -111,7 +111,6 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         .collect();
     let total = valid.len();
     let hidden = total.saturating_sub(limit);
-    let last_error = valid.iter().rposition(|(_, st, _)| *st == CallStatus::Error);
     let visible = valid
         .into_iter()
         .skip(hidden)
@@ -133,7 +132,7 @@ fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    FlatCallsPlan { total, hidden, last_error, visible }
+    FlatCallsPlan { hidden, visible }
 }
 
 const FLAT_CALLS_CAP: usize = 8;

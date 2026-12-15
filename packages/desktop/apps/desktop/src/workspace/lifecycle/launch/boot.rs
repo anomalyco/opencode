@@ -649,6 +649,9 @@ impl App {
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.store.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
+                if let Some(item) = browser_policy::preview::artifact_address(path) {
+                    return files.get_bytes(&browser_policy::preview::artifact_view_path(&item)).map_err(|e| e.kind.to_string());
+                }
                 // A machine's file is on no disk here, local server or not.
                 if opencode_kit::machine_path::is_machine_path(path) {
                     return files.machine_file(path).map_err(|e| e.kind.to_string());

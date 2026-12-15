@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Dán {{count}} dòng vào terminal?",
   "rune.terminal.paste.titleOne": "Dán ký tự điều khiển vào terminal?",
   "rune.textRendering.default.mac": "Mặc định (khử răng cưa)",
+  "rune.tips.mobile.description": "Truy cập OpenCode trên điện thoại từ bất cứ đâu trên thế giới.",
+  "rune.tips.mobile.title": "Tiếp tục trên điện thoại",
   "rune.toast.renameFailed": "Không thể đổi tên phiên",
   "rune.toast.renameNoAnswer": "Máy chủ không xác nhận tiêu đề mới kịp thời, nên tiêu đề được chấp nhận gần nhất đã được khôi phục. Hãy thử lại sau giây lát.",
   "rune.tool.failed": "{{tool}} thất bại",

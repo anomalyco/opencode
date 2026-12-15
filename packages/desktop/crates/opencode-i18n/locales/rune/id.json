@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Tempel {{count}} baris ke terminal?",
   "rune.terminal.paste.titleOne": "Tempel karakter kontrol ke terminal?",
   "rune.textRendering.default.mac": "Bawaan (antialias)",
+  "rune.tips.mobile.description": "Akses OpenCode di ponsel Anda dari mana saja di dunia.",
+  "rune.tips.mobile.title": "Lanjutkan di ponsel",
   "rune.toast.renameFailed": "Gagal mengganti nama sesi",
   "rune.toast.renameNoAnswer": "Server tidak mengonfirmasi judul baru tepat waktu, jadi judul yang terakhir diterimanya dikembalikan. Coba lagi sebentar lagi.",
   "rune.tool.failed": "{{tool}} gagal",

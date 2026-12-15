@@ -10,7 +10,8 @@ mod sticky;
 mod viewport;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::ops::Range;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustc_hash::FxHashMap;
@@ -20,6 +21,8 @@ static NEXT_MARKS_ID: AtomicU64 = AtomicU64::new(1);
 
 use rune::{El, Live};
 use sticky::StickyMark;
+
+use crate::timeline::Projection;
 
 /// Each session's last drawn timeline.
 #[derive(Default)]
@@ -179,6 +182,7 @@ pub struct Marks {
     /// lists still seed from `Marks::height_for` on mount.
     resting_gen: Cell<u64>,
     visible: RefCell<VisibleKeys>,
+    drawn: RefCell<(u64, Weak<Projection>, Range<usize>)>,
     /// Cached `(session_id, "scroll-{session_id}")` keys cloned in O(1) on every timeline build.
     scroll_keys: RefCell<(Rc<str>, Rc<str>)>,
     /// The scrollport's direct root facts from its last build ([`ScrollFacts`]).
@@ -289,6 +293,7 @@ impl Recall {
             touched: Cell::new(0),
             resting_gen: Cell::new(0),
             visible: RefCell::default(),
+            drawn: RefCell::default(),
             scroll_keys: RefCell::new(make_scroll_keys(session)),
             facts: Cell::new(ScrollFacts::default()),
             probe_top: Cell::new(f32::NAN),
@@ -435,6 +440,24 @@ impl Marks {
     /// Records the sticky session header height (`HEADER_H` or `0.0` in narrow mode) above `stack`.
     pub fn set_header(&self, h: f32) {
         self.header_h.set(h);
+    }
+
+    /// Top inset (`HEADER_H` or `0.0` in narrow mode) covered by the session header over `scroll-{id}`.
+    pub fn header_inset(&self) -> f32 {
+        self.header_h.get()
+    }
+
+    /// Last drawn viewport rect `[x, y, w, h]` in window points, once drawn.
+    pub fn view_drawn_rect(&self) -> Option<[f32; 4]> {
+        let r = self.view.get();
+        (r[3] > 0.0).then_some(r)
+    }
+
+    /// Last drawn rect `[x, y, w, h]` in window points for row `key`, once drawn.
+    pub fn row_drawn_rect(&self, key: &str) -> Option<[f32; 4]> {
+        let rows = self.rows.borrow();
+        let r = rows.get(key)?.drawn.get();
+        (r[3] > 0.0).then_some(r)
     }
 
     /// Records whether row 0 is in the visible range (guaranteeing virtualized `before == 0`).
@@ -716,6 +739,26 @@ impl Marks {
         let at = self.touched.get() + 1;
         self.touched.set(at);
         at
+    }
+
+    /// Keep the visible indices paired with the exact projection that supplied them.
+    /// A background session must not keep its projected rows alive just for Find.
+    pub(crate) fn remember_rows(&self, rows: &Rc<Projection>, shown: Range<usize>) {
+        *self.drawn.borrow_mut() = (rows.generation, Rc::downgrade(rows), shown);
+    }
+
+    /// A streamed reply can replace the projection without changing its row keys.
+    /// Rune then keeps the visible range and skips the visible-rows callback.
+    pub(crate) fn refresh_projection(&self, rows: &Rc<Projection>) {
+        let (generation, saved, _) = &mut *self.drawn.borrow_mut();
+        if *generation == rows.generation && saved.as_ptr() != Rc::as_ptr(rows) {
+            *saved = Rc::downgrade(rows);
+        }
+    }
+
+    pub fn drawn_rows(&self) -> Option<(Rc<Projection>, Range<usize>)> {
+        let (_, rows, shown) = &*self.drawn.borrow();
+        Some((rows.upgrade()?, shown.clone()))
     }
 
     /// The keys of the rows the last drawn frame showed.

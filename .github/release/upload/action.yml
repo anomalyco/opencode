@@ -15,6 +15,10 @@ inputs:
     description: Include hidden files (deploy Build Output carries .vite metadata)
     required: false
     default: "false"
+  compression-level:
+    description: Zlib compression level 0..9 (0 skips recompressing pre-compressed archives)
+    required: false
+    default: "6"
 outputs:
   digest:
     description: SHA-256 of the artifact's SHA256SUMS
@@ -33,4 +37,5 @@ runs:
         path: ${{ inputs.path }}
         retention-days: ${{ inputs.retention-days }}
         include-hidden-files: ${{ inputs.include-hidden-files }}
+        compression-level: ${{ inputs.compression-level }}
         if-no-files-found: error

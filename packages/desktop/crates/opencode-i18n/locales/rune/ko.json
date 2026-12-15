@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "터미널에 {{count}}줄을 붙여넣을까요?",
   "rune.terminal.paste.titleOne": "터미널에 제어 문자를 붙여넣을까요?",
   "rune.textRendering.default.mac": "기본값(안티앨리어싱)",
+  "rune.tips.mobile.description": "전 세계 어디서나 휴대폰으로 OpenCode에 접속하세요.",
+  "rune.tips.mobile.title": "휴대폰에서 계속하기",
   "rune.toast.renameFailed": "세션 이름을 바꾸지 못했습니다",
   "rune.toast.renameNoAnswer": "서버가 새 제목을 제때 확인하지 않아 마지막으로 수락한 제목으로 돌아갔습니다. 잠시 후 다시 시도하세요.",
   "rune.tool.failed": "{{tool}} 실패",

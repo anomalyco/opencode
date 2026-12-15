@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "टर्मिनलमा {{count}} पङ्क्ति टाँस्ने?",
   "rune.terminal.paste.titleOne": "टर्मिनलमा नियन्त्रण वर्णहरू टाँस्ने?",
   "rune.textRendering.default.mac": "पूर्वनिर्धारित (एन्टिएलियास्ड)",
+  "rune.tips.mobile.description": "संसारको जुनसुकै ठाउँबाट आफ्नो फोनमा OpenCode प्रयोग गर्नुहोस्।",
+  "rune.tips.mobile.title": "आफ्नो फोनमा जारी राख्नुहोस्",
   "rune.toast.renameFailed": "सत्रको नाम बदल्न सकिएन",
   "rune.toast.renameNoAnswer": "सर्भरले नयाँ शीर्षक समयमै पुष्टि गरेन, त्यसैले यसले अन्तिम पटक स्वीकार गरेको शीर्षक फर्किएको छ। केही बेरपछि फेरि प्रयास गर्नुहोस्।",
   "rune.tool.failed": "{{tool}} असफल भयो",

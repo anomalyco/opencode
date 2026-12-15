@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Įklijuoti {{count}} eilučių į terminalą?",
   "rune.terminal.paste.titleOne": "Įklijuoti valdymo simbolius į terminalą?",
   "rune.textRendering.default.mac": "Numatytasis (glotninti kraštai)",
+  "rune.tips.mobile.description": "Naudokitės „OpenCode“ telefone iš bet kurios pasaulio vietos.",
+  "rune.tips.mobile.title": "Tęskite telefone",
   "rune.toast.renameFailed": "Nepavyko pervardyti seanso",
   "rune.toast.renameNoAnswer": "Serveris laiku nepatvirtino naujo pavadinimo, todėl grąžintas paskutinis jo priimtas pavadinimas. Bandykite dar kartą po akimirkos.",
   "rune.tool.failed": "{{tool}} nepavyko",

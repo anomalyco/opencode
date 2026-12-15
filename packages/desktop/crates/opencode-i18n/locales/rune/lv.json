@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Ielīmēt terminālī {{count}} rindas?",
   "rune.terminal.paste.titleOne": "Ielīmēt terminālī vadības rakstzīmes?",
   "rune.textRendering.default.mac": "Noklusējums (nogludinātas malas)",
+  "rune.tips.mobile.description": "Piekļūstiet OpenCode tālrunī no jebkuras vietas pasaulē.",
+  "rune.tips.mobile.title": "Turpiniet tālrunī",
   "rune.toast.renameFailed": "Neizdevās pārdēvēt sesiju",
   "rune.toast.renameNoAnswer": "Serveris laikus neapstiprināja jauno nosaukumu, tāpēc ir atjaunots pēdējais tā pieņemtais nosaukums. Mēģiniet vēlreiz pēc brīža.",
   "rune.tool.failed": "{{tool}} neizdevās",

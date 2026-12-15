@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod anchor;
 pub mod machine;
 pub mod matches;
 pub mod scan;
@@ -22,15 +23,18 @@ use std::sync::Arc;
 
 use opencode_kit::model::Transcript;
 use opencode_ui::keymap::Bind;
-use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
+use rune::{HighlightLayoutBatch, Key, KeyEvent, Latest, TextEdit, Tx, Waker};
 use session_view::disclosure::Disclosures;
 
-pub use machine::{Effect, Event, OpenFind, State, transition};
+pub use machine::{Anchor, Effect, Event, OpenFind, State, transition};
 pub use matches::{ACTIVE_KEY, markdown_mark, seek_active, text_mark, unfold_if_hidden};
-use scan::{Answer, Copying, Target};
+use scan::{Answer, Copying};
 pub use scan::sync_index;
 pub use transcript_index::{Index, KEY_BUDGET, Kind, Results, RowHit, Source, TranscriptIndex, retire, row_hash};
 pub use view::{bar, menu_items};
+
+/// Host callback receiving a batched post-layout highlight geometry read for viewport anchoring.
+pub type HighlightBatchCallback = Box<dyn FnOnce(&mut dyn FindHost, HighlightLayoutBatch, &mut Tx)>;
 
 /// Object-safe host boundary for session timeline Find (`⌘F` / `Ctrl+F`).
 pub trait FindHost: opencode_kernel::AppEnv {
@@ -77,6 +81,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn user_markdown_enabled(&self) -> bool {
         session_view::user_markdown::enabled()
     }
+    /// Whether fenced code blocks soft-wrap in the timeline (matches `fold::view` height checks).
+    fn wrap_code_blocks(&self) -> bool {
+        false
+    }
 
     /// Mutable access to the composer's focused flag (cleared when Find opens and focuses its input).
     fn composer_focused_mut(&mut self) -> &mut bool;
@@ -84,6 +92,38 @@ pub trait FindHost: opencode_kernel::AppEnv {
     /// Keys of timeline rows currently visible on screen for `session` (from its last drawn frame).
     fn visible_timeline_rows(&self, _session: &str) -> Vec<String> {
         Vec::new()
+    }
+    /// Nearest timeline row keys `(prev_before_viewport, next_after_viewport)` satisfying `accept`
+    /// when `visible_timeline_rows(session)` contains only non-indexed rows (e.g. a tall tool group).
+    fn surrounding_timeline_rows(
+        &self,
+        _session: &str,
+        _accept: &dyn Fn(&str) -> bool,
+    ) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+    /// Sticky session header height (`HEADER_H` or `0.0`) covering the top of `scroll-{session}`.
+    fn timeline_header_inset(&self, _session: &str) -> f32 {
+        0.0
+    }
+    /// Last drawn rect `[x, y, w, h]` of `scroll-{session}` in window points.
+    fn timeline_view_drawn_rect(&self, _session: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Last drawn rect `[x, y, w, h]` of timeline row `row_key` in window points.
+    fn timeline_row_drawn_rect(&self, _session: &str, _row_key: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Schedules a batched post-layout geometry read for `keys` inside `scroll-{session}`,
+    /// returning `true` when queued.
+    fn read_timeline_highlights(
+        &mut self,
+        _session: &str,
+        _keys: Vec<String>,
+        _tx: &mut Tx,
+        _done: HighlightBatchCallback,
+    ) -> bool {
+        false
     }
     /// Last laid-out timeline viewport rect `[x, y, w, h]` in window points.
     fn timeline_view_rect(&self) -> Option<[f32; 4]> {
@@ -224,8 +264,8 @@ impl Find {
         }
         match &open.answer {
             Answer::None => {}
-            Answer::Waiting { query, .. } => total = total.saturating_add(query.capacity()),
-            Answer::Partial { query, results, .. } | Answer::Complete { query, results, .. } => {
+            Answer::Waiting { query } => total = total.saturating_add(query.capacity()),
+            Answer::Partial { query, results } | Answer::Complete { query, results, .. } => {
                 total = total
                     .saturating_add(query.capacity())
                     .saturating_add(std::mem::size_of::<Results>())
@@ -235,7 +275,7 @@ impl Find {
         if let scan::Matching::Running { query, .. } = &open.matching {
             total = total.saturating_add(query.capacity());
         }
-        if let Target::Message(m) = &open.target {
+        if let Anchor::Message(m) = &open.anchor {
             total = total.saturating_add(m.capacity());
         }
         total
@@ -253,7 +293,7 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
 }
 
 /// Steps Find's machine and carries out what it asks.
-fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
     let effects = s.find_mut().state.step(event);
     for effect in effects {
         match effect {
@@ -274,6 +314,7 @@ fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
                 tx.blur();
             }
             Effect::Reveal => seek_active(s, tx),
+            Effect::RequestPoll => tx.request_poll(),
             Effect::Release(open) => s.find_mut().finish_close(open),
             Effect::RetireAnswer(answer) => retire(answer),
         }
@@ -286,9 +327,9 @@ pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
     s.reveal_timeline(&id, tx);
     s.prepare_full_transcript(&id);
     s.close_picker();
-    sync_index(s);
+    scan::sync_index_with(s, Some(tx));
     apply_event(s, Event::Open { session: &id }, tx);
-    sync_index(s);
+    scan::sync_index_with(s, Some(tx));
     tx.instant();
 }
 
@@ -300,22 +341,12 @@ pub fn open_at(s: &mut dyn FindHost, query: &str, message: &str, tx: &mut Tx) {
         return;
     }
     s.find_mut().input.replace_text(query.to_owned());
-    typed(s, tx);
-    let at = {
-        let f = s.find_mut();
-        let Some(open) = f.open_mut() else { return };
-        open.target = Target::Message(message.to_owned());
-        // An answer complete on the key lights the message now.
-        f.results().and_then(|r| r.first_in_message(message))
-    };
-    if let Some(at) = at {
-        let f = s.find_mut();
-        if let Some(open) = f.open_mut() {
-            open.target = Target::First;
-        }
-        drop(f.state.step(Event::MatchesSynced { kept: Some(at) }));
-        seek_active(s, tx);
+    if s.find().query().is_empty() {
+        apply_event(s, Event::QueryChanged { empty: true }, tx);
+    } else {
+        apply_event(s, Event::TargetMessage { message }, tx);
     }
+    scan::sync_index_with(s, Some(tx));
 }
 
 /// Edit › Find menu action: opens session Find on a session route, or focuses Home search on Home.
@@ -347,29 +378,25 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     apply_event(s, Event::Move { delta, count }, tx);
 }
 
-/// Called from `find-input`'s `on_input_change`: updates matches and seeks the first hit in the
-/// keystroke's own commit. Whitespace or case that leave the query as it was keep the lit match
-/// (`query.changed`).
+/// Called from `find-input`'s `on_input_change`: updates matches and anchors to the first actually
+/// visible occurrence in the viewport (no scroll), else first below, else last above. Whitespace
+/// that leaves the trimmed query unchanged keeps the current match.
 pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
-    // A query typed here lights its first match, wherever Find was opened from.
+    apply_event(s, Event::ClearTarget, tx);
     let same = {
-        let f = s.find_mut();
-        if let Some(open) = f.open_mut() {
-            open.target = Target::First;
-        }
+        let f = s.find();
         f.answered() == Some(f.query())
     };
     if same {
         tx.instant();
         return;
     }
-    drop(s.find_mut().state.step(Event::QueryChanged));
-    sync_index(s);
+    let empty = s.find().query().is_empty();
+    apply_event(s, Event::QueryChanged { empty }, tx);
+    scan::sync_index_with(s, Some(tx));
     if s.find().count() == 0 {
         tx.instant();
-        return;
     }
-    seek_active(s, tx);
 }
 
 /// Polls Find's background index/match workers, older-page target reads, and incremental row copy.
@@ -389,16 +416,42 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         let f = s.find();
         (f.open().and_then(|o| o.checked.as_ref().map(|c| c.1)), f.count(), f.counting())
     };
-    if scan::sync_index_inner(s) {
-        seek_active(s, tx);
-    }
+    scan::sync_index_with(s, Some(tx));
+    let reveal_ran = flush_pending_reveal(s, tx);
     let f = s.find();
     let Some(open) = f.open() else {
         return true;
     };
     // A copy under way goes on next frame.
     let copying = matches!(open.copying, Copying::Running { .. });
-    landed || copying || (open.checked.as_ref().map(|c| c.1), f.count(), f.counting()) != was
+    landed || reveal_ran || copying || (open.checked.as_ref().map(|c| c.1), f.count(), f.counting()) != was
+}
+
+fn flush_pending_reveal(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
+    let Some(open) = s.find().open() else { return false };
+    // Keep the pending selection until the current transcript has been indexed. The old
+    // answer and old index may still agree with each other while both are stale.
+    if !matches!(open.copying, Copying::Idle) || !matches!(open.indexing, scan::Indexing::Idle) {
+        return false;
+    }
+    match open.anchor {
+        Anchor::PendingReveal if tx.input_waiting() => {
+            apply_event(s, Event::DeferReveal, tx);
+            true
+        }
+        Anchor::PendingReveal | Anchor::RevealAfterInput => {
+            if !s.timeline_visible() {
+                let active = s.find().active_index();
+                apply_event(s, Event::AnchorSettled { active, scroll: false }, tx);
+            } else if anchor::active_occurrence_still_valid(s) {
+                apply_event(s, Event::CommitReveal, tx);
+            } else {
+                apply_event(s, Event::DeferViewport { ticket: None }, tx);
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Global Find shortcuts: ⌘F opens Find in a session or focuses session search on Home;

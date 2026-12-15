@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Prilepim {{count}} vrstic v terminal?",
   "rune.terminal.paste.titleOne": "Prilepim krmilne znake v terminal?",
   "rune.textRendering.default.mac": "Privzeto (glajenje robov)",
+  "rune.tips.mobile.description": "Dostopajte do OpenCode v telefonu od koder koli na svetu.",
+  "rune.tips.mobile.title": "Nadaljujte v telefonu",
   "rune.toast.renameFailed": "Seje ni bilo mogoče preimenovati",
   "rune.toast.renameNoAnswer": "Strežnik novega naslova ni pravočasno potrdil, zato je vrnjen naslov, ki ga je nazadnje sprejel. Poskusite znova čez trenutek.",
   "rune.tool.failed": "{{tool}} ni uspel",
