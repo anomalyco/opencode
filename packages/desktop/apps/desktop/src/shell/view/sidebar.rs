@@ -11,6 +11,7 @@ use opencode_i18n::t;
 mod auto_sections;
 pub(crate) mod customized;
 mod dock;
+pub(crate) mod flat_list;
 pub(crate) mod list_stamp;
 mod menu;
 mod peek_chrome;
@@ -281,6 +282,9 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
     if !s.shows_sidebar() {
         return (0, 0, 0);
     }
+    if s.settings.antigravity_sidebar() {
+        return list_stamp::stamp(s, crate::tabs::actions::NavSurface::Recent);
+    }
     use crate::tabs::actions::NavSurface;
     match s.nav_surface() {
         NavSurface::Narrow
@@ -322,6 +326,20 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         // Action-row active states read untracked so `sidebar-contents` avoids a direct `&*s.route`
         // subscription across Session A -> Session B switches while still updating on Home/Automations.
         (
+            s.settings.antigravity_sidebar(),
+            s.settings.antigravity_sidebar().then(|| {
+                (
+                    match rune::Tracked::untracked(&s.route) {
+                        Route::Session { id, .. } => Some(id.clone()),
+                        _ => None,
+                    },
+                    s.settings_open(),
+                    flat_list::last_viewed_version(s),
+                    opencode_ui::scroller::gutter("antigravity-sidebar-scroll") > 0.0,
+                )
+            }),
+        ),
+        (
             matches!(rune::Tracked::untracked(&s.route), Route::Home),
             matches!(rune::Tracked::untracked(&s.route), Route::Automations),
         ),
@@ -343,6 +361,9 @@ fn contents_region(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
 /// What the sidebar holds, `w` wide from `top` down: the header line where the traffic lights
 /// share it, Home, Search sessions and New session, then the tabs (or the inbox).
 fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash::Hash) -> El {
+    if s.settings.antigravity_sidebar() {
+        return flat_list::view(s, p, top, peek_shown);
+    }
     let chrome = chrome();
     let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions;
     let actions_el = show_actions.then(|| {

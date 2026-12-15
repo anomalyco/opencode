@@ -139,6 +139,8 @@ pub struct Settings {
     pub timeline_tiles: Option<bool>,
     /// Experimental › Sources (`sources`, default false): show the "N sources" chip under replies.
     pub sources: Option<bool>,
+    /// Experimental › Unified flat sidebar (`antigravitySidebar`, default true).
+    pub antigravity_sidebar: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -247,8 +249,7 @@ impl Default for Settings {
             model_presets: None,
             model_presets_list: None,
             model_roles: None,
-            timeline_tiles: None,
-            sources: None,
+            timeline_tiles: None, sources: None, antigravity_sidebar: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -305,6 +306,7 @@ impl Settings {
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
             if let Some(on) = self.timeline_tiles { m.insert("timelineTiles".into(), json!(on)); }
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
+            if let Some(on) = self.antigravity_sidebar { m.insert("antigravitySidebar".into(), json!(on)); }
         }
         v
     }
@@ -421,6 +423,7 @@ impl Settings {
             model_roles: v["modelRoles"].as_bool(),
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
+            antigravity_sidebar: v["antigravitySidebar"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

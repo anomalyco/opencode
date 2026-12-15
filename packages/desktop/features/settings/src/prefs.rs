@@ -349,6 +349,11 @@ impl crate::Settings {
     pub fn sources(&self) -> bool {
         self.sources.unwrap_or(false)
     }
+
+    /// Experimental › Unified flat sidebar (`antigravitySidebar`, on by default).
+    pub fn antigravity_sidebar(&self) -> bool {
+        self.antigravity_sidebar.unwrap_or(true)
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.

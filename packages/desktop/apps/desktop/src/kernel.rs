@@ -358,7 +358,7 @@ pub fn build() -> Kernel<App> {
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
         crate::session_catalog::CATALOG,
         crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
-        crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
+        crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER, crate::shell::view::sidebar::flat_list::LAST_VIEWED,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
         crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,

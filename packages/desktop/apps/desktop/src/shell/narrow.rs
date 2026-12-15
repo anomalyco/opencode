@@ -29,7 +29,7 @@ impl NarrowHost for App {
     }
 
     fn layout_has_sidebar(&self) -> bool {
-        self.tab_layout().has_sidebar()
+        self.settings.antigravity_sidebar() || self.tab_layout().has_sidebar()
     }
 
     fn settings_open(&self) -> bool {

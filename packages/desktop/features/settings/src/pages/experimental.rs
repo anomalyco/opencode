@@ -105,6 +105,18 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     exp_switch("settings-readability", "readability-switch", key!("rune.settings.experimental.row.readability.title"), key!("rune.settings.experimental.row.readability.description"), Settings::readability, |x, on| x.readability = Some(on), "readability contrast line width measure typography halation font"),
     exp_switch("settings-snooze-tabs", "snooze-tabs-switch", key!("rune.settings.experimental.row.snoozeTabs.title"), key!("rune.settings.experimental.row.snoozeTabs.description"), Settings::snooze_tabs, |x, on| x.snooze_tabs = Some(on), "snooze later remind hide tabs away come back timer"),
     exp_switch("settings-sources", "sources-switch", key!("rune.settings.experimental.row.sources.title"), key!("rune.settings.experimental.row.sources.description"), Settings::sources, |x, on| x.sources = Some(on), "sources web search citations pages links"),
+    PreferenceRow::switch_host_tx(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-antigravity-sidebar", "antigravity-sidebar-switch"),
+        key!("rune.settings.experimental.row.antigravitySidebar.title"),
+        key!("rune.settings.experimental.row.antigravitySidebar.description"),
+        Settings::antigravity_sidebar,
+        |s, on, tx| {
+            change_settings(s, |x| x.antigravity_sidebar = Some(on));
+            s.sync_tab_layout(tx);
+        },
+    )
+    .keywords("sidebar flat unread idle server switcher antigravity classic"),
     #[cfg(target_os = "macos")]
     exp_switch("settings-styled-menus", "styled-menus-switch", key!("rune.settings.experimental.row.styledMenus.title"), key!("rune.settings.experimental.row.styledMenus.description"), Settings::styled_menus, |x, on| x.styled_menus = Some(on), "styled menus drawn popover native nsmenu context menu"),
 ];
