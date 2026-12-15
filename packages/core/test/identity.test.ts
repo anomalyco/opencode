@@ -459,8 +459,8 @@ describe("Identity", () => {
         providers: { gateway: { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
       })
 
-      // It keeps its own methods, since the command's token needs no sign-in.
-      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [{ type: "key" }] })
+      // The command's token is what the provider sends, so a key entered in /connect would go unused.
+      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [] })
       expect((yield* integrations.get(gateway))?.experimental).toBeUndefined()
     }),
   )
@@ -769,6 +769,33 @@ describe("Identity", () => {
       expect(broken).toContain("Could not get a token for Broken: the command exited with status 3")
       expect(broken).not.toContain("no session")
       expect(yield* failure(identities.token("missing"))).toContain('Identity "missing" isn\'t defined')
+    }),
+  )
+
+  it.live("refuses a command's token that is cut off, already expired or has an expiry it can't read", () =>
+    Effect.gen(function* () {
+      const print = (output: string) => [process.execPath, "-e", `process.stdout.write(${output})`]
+      const json = (expires_at: unknown) => print(JSON.stringify(JSON.stringify({ token: "t", expires_at })))
+      yield* configure({
+        identities: {
+          huge: { type: "command", name: "Huge", command: print(`"x".repeat(${1024 * 1024 + 1})`) },
+          expired: { type: "command", name: "Expired", command: json(Math.floor(Date.now() / 1000) - 60) },
+          expiredISO: { type: "command", name: "ExpiredISO", command: json("2020-01-01T00:00:00Z") },
+          unreadable: { type: "command", name: "Unreadable", command: json("soon") },
+          wrongType: { type: "command", name: "WrongType", command: json(true) },
+        },
+      })
+      const identities = yield* Identity.Service
+
+      expect(yield* failure(identities.token("huge"))).toContain(
+        "Could not get a token for Huge: the command printed more than 1 MiB",
+      )
+      for (const id of ["expired", "expiredISO"])
+        expect(yield* failure(identities.token(id))).toContain("the command printed a token that has already expired")
+      for (const id of ["unreadable", "wrongType"])
+        expect(yield* failure(identities.token(id))).toContain(
+          "the command printed an expires_at that is neither ISO 8601 nor Unix seconds",
+        )
     }),
   )
 

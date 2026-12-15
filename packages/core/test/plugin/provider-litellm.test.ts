@@ -397,6 +397,48 @@ describe("LiteLLMPlugin", () => {
     ),
   )
 
+  it.live("offers no way to connect while a command identity supplies the token, keeping saved connections", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const config = yield* Config.Test
+        const credentials = yield* Credential.Service
+        const integrations = yield* Integration.Service
+        const plugin = yield* Plugin.Service
+        yield* config.setEntries([
+          new Document({
+            type: "document",
+            info: decode({
+              identities: {
+                corp: {
+                  type: "command",
+                  name: "Corp SSO",
+                  command: [process.execPath, "-e", "process.stdout.write('corp-token')"],
+                },
+              },
+              providers: { litellm: { identity: "corp" } },
+            }),
+          }),
+        ])
+        const stored = yield* credentials.create({
+          integrationID,
+          value: Credential.Key.make({ type: "key", key: "sk-key" }),
+        })
+        yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
+        yield* install()
+        yield* installConfig()
+
+        // Requests send the command's token, so neither a sign-in nor a key entered in /connect would be used.
+        expect((yield* integrations.get(integrationID))?.methods).toEqual([])
+        expect((yield* integrations.list()).find((item) => item.id === integrationID)?.methods).toEqual([])
+        expect((yield* integrations.get(integrationID))?.connections).toMatchObject([
+          { type: "credential", id: stored.id, method: "key" },
+        ])
+        yield* integrations.connection.remove(stored.id)
+        expect((yield* integrations.get(integrationID))?.connections).toEqual([])
+      }),
+    ),
+  )
+
   it.live("drops the models when the provider's identity is signed out, until it signs in again", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {
