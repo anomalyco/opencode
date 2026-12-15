@@ -193,10 +193,13 @@ impl ConnectHost for App {
     fn try_apply_cached_picker_list(&mut self, list: PickerList, content_id: u64) -> bool {
         match list {
             PickerList::Providers => self.composer_ext.pickers.try_apply_cached_providers(content_id),
+            PickerList::Config => {
+                crate::plugin_host::services::app_meta::has_config_content_id(content_id)
+                    && self.composer_ext.pickers.try_apply_cached_config(content_id)
+            }
             PickerList::Models => self.composer_ext.pickers.try_apply_cached_models(content_id),
             PickerList::Agents => self.composer_ext.pickers.try_apply_cached_agents(content_id),
-            // Config always feeds `app_meta::update_from_config(value)`.
-            PickerList::Config | PickerList::Integrations => false,
+            PickerList::Integrations => false,
         }
     }
 
@@ -209,6 +212,19 @@ impl ConnectHost for App {
             }
             PickerList::Models => self.composer_ext.pickers.apply_cached_models(content_id, value),
             PickerList::Agents => self.composer_ext.pickers.apply_cached_agents(content_id, value),
+            PickerList::Integrations => {}
+        }
+    }
+
+    fn apply_picker_list_str(&mut self, list: PickerList, content_id: u64, raw: &str) {
+        match list {
+            PickerList::Providers => self.composer_ext.pickers.apply_cached_providers_str(content_id, raw),
+            PickerList::Config => {
+                self.composer_ext.pickers.apply_cached_config_str(content_id, raw);
+                crate::plugin_host::services::app_meta::update_from_config_str(content_id, raw);
+            }
+            PickerList::Models => self.composer_ext.pickers.apply_cached_models_str(content_id, raw),
+            PickerList::Agents => self.composer_ext.pickers.apply_cached_agents_str(content_id, raw),
             PickerList::Integrations => {}
         }
     }

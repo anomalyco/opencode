@@ -58,9 +58,12 @@ fn project_list(host: &mut dyn ConnectHost, list: PickerList, fresh: Option<(u64
         && fresh_cid == stored.content_id
     {
         host.apply_picker_list(list, stored.content_id, fresh_val);
-    } else if !host.try_apply_cached_picker_list(list, stored.content_id) {
-        let materialized = stored.materialize();
-        host.apply_picker_list(list, stored.content_id, &materialized);
+    } else if !host.try_apply_cached_picker_list(list, stored.content_id)
+        && stored
+            .with_str(|raw| host.apply_picker_list_str(list, stored.content_id, raw))
+            .is_none()
+    {
+        host.apply_picker_list_str(list, stored.content_id, "[]");
     }
     host.picker_reads_mut().catalog_mut(list).projected_cid = stored.content_id;
     true
