@@ -7,7 +7,10 @@ import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
 import { Bus } from "@opencode/core/bus"
 import { Job } from "@opencode/core/job"
+import { JobList } from "@opencode/core/job/list"
+import { RecoverySchema } from "@opencode/core/job/recovery"
 import { VideoID } from "@opencode/schema/generate"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Job as JobSchema } from "@opencode/schema/job"
 import type { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
@@ -18,12 +21,16 @@ import { Integration } from "@opencode/core/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq, like } from "drizzle-orm"
-import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Scope, Stream } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
 
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Bus.node, Database.node, Global.node])))
+const testFlags = {
+  current: () => Flag.resolve({ entries: [], channel: "latest", overrides: "full_codemode,codemode_wait" }),
+  enabled: () => Effect.succeed(true),
+} as unknown as Flag.Interface
 
 describe("Job", () => {
   it.live("tracks process-local work through explicit observation", () =>
@@ -1029,7 +1036,7 @@ describe("Job", () => {
       const scope = yield* Scope.Scope
       const sessionID = SessionSchema.ID.make("ses_codemode_background")
       const run = yield* CodeModeJob.make(jobs, () => Effect.die("no notice expected"), scope).pipe(
-        Effect.provideService(Flag.Service, { enabled: () => Effect.succeed(true) } as unknown as Flag.Interface),
+        Effect.provideService(Flag.Service, testFlags),
         Effect.provideService(ToolOutput.Service, {
           truncate: Effect.succeed,
           save: () => Effect.succeed(""),
@@ -1094,7 +1101,7 @@ describe("Job", () => {
           ),
         scope,
       ).pipe(
-        Effect.provideService(Flag.Service, { enabled: () => Effect.succeed(true) } as unknown as Flag.Interface),
+        Effect.provideService(Flag.Service, testFlags),
         Effect.provideService(ToolOutput.Service, {
           truncate: Effect.succeed,
           save: () => Effect.succeed(""),
@@ -1122,5 +1129,79 @@ describe("Job", () => {
       expect(yield* Fiber.join(waiting)).toBe(true)
       expect(notices).toEqual([])
     }),
+  )
+})
+
+describe("Job shell persistent marker", () => {
+  it.live(
+    "round-trips persistent through recovery, Job.Shell, listing and markBackground, and decodes legacy rows",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = SessionSchema.ID.make("ses_persistent_shell")
+        const legacyRecovery = Schema.decodeUnknownSync(RecoverySchema)({
+          kind: "shell",
+          sessionID,
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(legacyRecovery).toEqual({
+          kind: "shell",
+          sessionID,
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(ShellPersistent.isMarked(legacyRecovery)).toBe(false)
+        const markedRecovery = Schema.decodeUnknownSync(RecoverySchema)({
+          ...legacyRecovery,
+          persistent: true,
+        })
+        expect(ShellPersistent.isMarked(markedRecovery)).toBe(true)
+
+        const legacyJob = Schema.decodeUnknownSync(JobSchema.Shell)({
+          kind: "shell",
+          id: "sh_legacy",
+          sessionID,
+          status: "running",
+          time: { started: 1 },
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(legacyJob).not.toHaveProperty("persistent")
+        expect(Schema.decodeUnknownSync(JobSchema.Shell)({ ...legacyJob, persistent: true })).toMatchObject({
+          persistent: true,
+        })
+
+        const info = { id: "sh_legacy", type: "shell", status: "running" as const, started_at: 1 }
+        expect(JobList.item(info, legacyRecovery)).not.toHaveProperty("persistent")
+        expect(JobList.item(info, markedRecovery)).toMatchObject({ kind: "shell", persistent: true })
+
+        const jobs = yield* Job.Service
+        const gate = yield* Deferred.make<void>()
+        const job = yield* jobs.start({
+          id: "sh_persist_background",
+          type: "shell",
+          recovery: {
+            kind: "shell",
+            sessionID,
+            shellID: "sh_persist_background",
+            command: "serve",
+            persistent: true,
+          },
+          run: Deferred.await(gate).pipe(Effect.as("done")),
+        })
+        yield* jobs.background(job.id)
+        expect((yield* jobs.backgroundJobs).find((item) => item.id === job.id)).toMatchObject({
+          kind: "shell",
+          persistent: true,
+        })
+        expect(yield* jobs.pendingBackground).toMatchObject([
+          {
+            id: job.id,
+            recovery: { kind: "shell", shellID: "sh_persist_background", persistent: true },
+          },
+        ])
+        yield* Deferred.succeed(gate, undefined)
+        yield* jobs.wait({ id: job.id })
+      }),
   )
 })

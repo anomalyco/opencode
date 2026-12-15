@@ -2,7 +2,7 @@ import type { Flag } from "../flag.js"
 
 export const waitOffered = (flags: Flag.Interface) => {
   const state = flags.current()
-  return state.full_codemode.enabled && state.codemode_wait.enabled
+  return state.full_codemode.enabled && state.codemode_wait.enabled && !state.subagent_join.enabled
 }
 
 /**

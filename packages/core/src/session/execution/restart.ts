@@ -5,6 +5,7 @@ import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { ID } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { Agent } from "../../agent.js"
 import { BlobStore } from "../../blob-store.js"
 import { Bus } from "../../bus.js"
@@ -38,6 +39,7 @@ import { SessionStore } from "../store.js"
 import { SessionInboxTable, SessionPartTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
+import { waitOffered } from "../../tool/wait-guidance.js"
 import { ToolOutput } from "../../tool-output.js"
 import { SubagentCompletion } from "../subagent-completion.js"
 import { SubagentJob } from "../subagent-job.js"
@@ -135,6 +137,15 @@ export const layer = (options?: Options) =>
         const session = yield* store.get(sessionID)
         if (!session) return false
         return yield* Flag.enabled("full_codemode").pipe(
+          instances.provide(session),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
+        )
+      })
+
+      const waitOfferedFor = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        const session = yield* store.get(sessionID)
+        if (!session) return false
+        return yield* Flag.Service.use((flags) => Effect.succeed(waitOffered(flags))).pipe(
           instances.provide(session),
           Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
         )
@@ -781,7 +792,7 @@ export const layer = (options?: Options) =>
         if (!shell) return
         const running = (yield* shell.list()).flatMap((info) =>
           Schema.is(Schema.String)(info.metadata.callID) && info.metadata.sessionID === input.sessionID
-            ? [{ id: info.id, callID: info.metadata.callID }]
+            ? [{ id: info.id, callID: info.metadata.callID, persistent: ShellPersistent.isMarked(info.metadata) }]
             : [],
         )
         if (running.length === 0) return
@@ -811,6 +822,8 @@ export const layer = (options?: Options) =>
           running,
           (item) => {
             const status = calls.get(item.callID)
+            // A persistent shell outlives its starting call; only a dead worker's cleanup stops it.
+            if (input.dead !== true && item.persistent) return Effect.void
             // A script job that may resume still waits on the command, so its call's shells stay retained.
             if (input.dead !== true && input.protected?.has(item.callID) === true) return Effect.void
             // A plain shell call records its own ID here, and no execute part has that ID, so a direct call is
@@ -871,7 +884,7 @@ export const layer = (options?: Options) =>
         if (calls.length === 0) return
         const shell = yield* shellOf(sessionID)
         if (!shell) return
-        const wait = yield* fullCodemode(sessionID)
+        const wait = yield* waitOfferedFor(sessionID)
         yield* Effect.forEach(
           calls,
           Effect.fnUntraced(function* (call) {
@@ -894,7 +907,13 @@ export const layer = (options?: Options) =>
             // Backgrounded but stopped before the call was settled: its job row was already reattached (and, for a
             // command that already finished, may even be done).
             if (reattached.has(info.id)) return
-            yield* ShellTool.reattach({ shell, jobs, sessions: notices, sessionID, info })
+            yield* ShellTool.reattach({
+              shell,
+              jobs,
+              sessions: notices,
+              sessionID,
+              info,
+            })
           }),
           { discard: true },
         )

@@ -21900,6 +21900,9 @@
               "codemode_wait": {
                 "type": "boolean"
               },
+              "subagent_join": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -25864,6 +25867,9 @@
           },
           "command": {
             "type": "string"
+          },
+          "persistent": {
+            "type": "boolean"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],
