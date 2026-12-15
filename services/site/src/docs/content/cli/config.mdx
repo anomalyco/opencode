@@ -260,8 +260,9 @@ Enable system notifications and attention sounds independently:
 
 An invalid or unreadable override falls back to the built-in sound for that event.
 
-After an update, the TUI shows the new release's highlights once on the home screen. Run `/highlights` to see them
-again, or turn the dialog off:
+Some stable releases embed release highlights, which the TUI shows once on the home screen after an update. Releases
+without them, preview builds, and default local builds omit `/highlights`. Set `"highlights": false` to turn off
+automatic opening; the command still works manually when available.
 
 ```json title="cli.json"
 {
