@@ -446,12 +446,18 @@ fn estimate_changes_height_in<'f>(
             let script_id = meta.script_id.as_str();
             let out_h = if !expanded.contains(&sub_key(script_id, "output")) {
                 20.0
-            } else if meta.raw_len > super::log::INLINE {
-                120.0
+            } else if let Some(lines) = meta.clean_lines {
+                let cap = if meta.raw_len > super::log::INLINE { 100.0 } else { 220.0 };
+                20.0 + (lines.clamp(1, 11) as f32 * 20.0).min(cap)
             } else {
                 let call = Call::from_payload(script_id, "execute", &meta.status, last.4);
                 let prefix = super::execute::flat_output_prefix(&call, 4096);
-                estimate_flat_output_row_in(expanded, script_id, &prefix, meta.raw_len)
+                if meta.raw_len > super::log::INLINE {
+                    let lines = prefix.lines().take(5).count().max(1);
+                    20.0 + (lines as f32 * 20.0).min(100.0)
+                } else {
+                    estimate_flat_output_row_in(expanded, script_id, &prefix, meta.raw_len)
+                }
             };
             total += (crate::timeline::rhythm::M - 2.0) + out_h;
         }

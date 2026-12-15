@@ -124,7 +124,11 @@ pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
             }
         }
         if tail_bytes > 0 {
-            total += (tail_bytes as f32 / CHARS_PER_LINE).ceil() * LINE_H;
+            let prefix_chars = cow.chars().count().max(1);
+            let est_tail_chars = ((tail_bytes as u64).saturating_mul(prefix_chars as u64)
+                / (cow.len().max(1) as u64))
+                .max(1);
+            total += (est_tail_chars as f32 / CHARS_PER_LINE).ceil() * LINE_H;
         }
         if total > MAX_SWEEP_CAP {
             return total;
