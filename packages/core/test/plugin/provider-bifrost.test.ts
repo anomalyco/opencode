@@ -651,6 +651,33 @@ describe("BifrostPlugin", () => {
     ),
   )
 
+  it.effect("asks for a new key when Bifrost revokes one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const bifrost = yield* gateway
+        const integrations = yield* Integration.Service
+        yield* configure()
+        yield* connect("sk-bf-team", bifrost.origin)
+        yield* install()
+        yield* discoveredModel("openai/gpt-4o")
+
+        bifrost.state.reply = { status: 401, body: { type: "access_not_found", error: { message: "access not found" } } }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: { status: "needs_auth", message: "Bifrost rejected the virtual key (HTTP 401): access not found" },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        bifrost.state.reply = undefined
+        yield* connect("sk-bf-new", bifrost.origin)
+        yield* discoveredModel("openai/gpt-4o")
+      }),
+    ),
+  )
+
   it.effect("connects from Bifrost's environment variables", () =>
     Effect.gen(function* () {
       const bifrost = yield* gateway

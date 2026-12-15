@@ -38,6 +38,7 @@ const proxy = Effect.acquireRelease(
     const state = {
       info: captured.model_info as unknown,
       infoStatus: 200,
+      keys: ["sk-key", "corp-token"],
       refusal: undefined as string | undefined,
       challenge: "",
       redirect: "",
@@ -66,9 +67,9 @@ const proxy = Effect.acquireRelease(
       fetch: async (request) => {
         const url = new URL(request.url)
         const origin = url.origin
-        const authorized = ["Bearer sk-key", "Bearer corp-token", `Bearer ${state.live.access}`].includes(
-          request.headers.get("authorization") ?? "",
-        )
+        const authorized = [...state.keys, state.live.access]
+          .map((key) => `Bearer ${key}`)
+          .includes(request.headers.get("authorization") ?? "")
         state.requests.push({ path: url.pathname, headers: request.headers })
         if (url.pathname === "/.well-known/litellm-cli-auth")
           return Response.json({
@@ -285,6 +286,40 @@ describe("LiteLLMPlugin", () => {
         expect((yield* models.get(providerID, Model.ID.make("claude-sonnet")))?.capabilities).toEqual(
           Model.Capabilities.default(),
         )
+      }),
+    ),
+  )
+
+  it.effect("asks for a new key when LiteLLM rejects one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const litellm = yield* proxy
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        const connect = (key: string) =>
+          credentials.create({
+            integrationID,
+            value: Credential.Key.make({ type: "key", key, metadata: { baseURL: litellm.origin } }),
+          })
+        yield* configure()
+        yield* connect("sk-key")
+        yield* install()
+        yield* discoveredModel("claude-sonnet")
+
+        litellm.state.keys = ["sk-new"]
+        yield* TestClock.adjust("10 minutes")
+        const connection = yield* eventually(
+          integrations.get(integrationID).pipe(Effect.map((integration) => integration?.connections[0])),
+          (value) => value?.status !== undefined,
+        )
+        expect(connection?.status).toEqual({
+          status: "needs_auth",
+          message: "LiteLLM rejected the credential (HTTP 401): No api key passed in.",
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* connect("sk-new")
+        yield* discoveredModel("claude-sonnet")
       }),
     ),
   )

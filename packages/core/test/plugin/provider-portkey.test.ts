@@ -566,6 +566,33 @@ describe("PortkeyPlugin", () => {
     ),
   )
 
+  it.effect("asks for a new key when Portkey revokes one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const portkey = yield* gateway
+        const integrations = yield* Integration.Service
+        yield* configure()
+        yield* connect("pk-workspace", portkey.origin)
+        yield* install()
+        yield* discoveredModel("@openai-prod/gpt-4o")
+
+        portkey.state.reply = { status: 401, body: { status: "failure", message: "Invalid API Key" } }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: { status: "needs_auth", message: "Portkey rejected the API key (HTTP 401): Invalid API Key" },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        portkey.state.reply = undefined
+        yield* connect("pk-new", portkey.origin)
+        yield* discoveredModel("@openai-prod/gpt-4o")
+      }),
+    ),
+  )
+
   it.effect("connects from Portkey's environment variables", () =>
     Effect.gen(function* () {
       const portkey = yield* gateway
