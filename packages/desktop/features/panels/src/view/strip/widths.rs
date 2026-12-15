@@ -1,7 +1,7 @@
 //! Panel tab-strip typography constants, bounded 64-entry natural-advance measurement cache,
 //! and flex width distribution (`tabs.css:501`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -31,6 +31,8 @@ pub(super) const CLOSE_END: f32 = 8.0 + 20.0 + 4.0;
 
 /// Hard cap on cached tab-label / badge advances so long-lived multi-session apps stay bounded.
 const CACHE_CAP: usize = 64;
+/// Maximum UTF-8 byte length eligible for caching (`64 * 128 B = 8 KiB` hard string ceiling).
+const MAX_CACHED_BYTES: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -63,6 +65,24 @@ thread_local! {
             new_tab: None,
         })
     };
+    static REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_on_rest() {
+    MEASURE_CACHE.with_borrow_mut(|cache| {
+        cache.entries.clear();
+        cache.entries.shrink_to_fit();
+        cache.new_tab = None;
+    });
+}
+
+#[inline]
+fn ensure_rest_hook() {
+    REST_REGISTERED.with(|registered| {
+        if !registered.replace(true) {
+            rune::register_thread_rest_hook(clear_on_rest);
+        }
+    });
 }
 
 #[inline]
@@ -73,9 +93,14 @@ fn hash_str(text: &str) -> u64 {
 }
 
 /// Returns the cached horizontal advance of `text` under `style`, invalidated whenever Rune's
-/// `font_epoch` or `device_scale` changes. Exact `(style_tag, scale_bits, text)` comparison makes
-/// hash collisions impossible.
+/// `font_epoch` or `device_scale` changes. Strings over `MAX_CACHED_BYTES` bypass caching so the
+/// cache stays strictly `<= 8 KiB` and clears on idle rest; exact `(style_tag, scale_bits, text)`
+/// comparison makes hash collisions impossible.
 fn cached_advance(text: &str, style_tag: StyleTag, style: TextStyle) -> f32 {
+    if text.len() > MAX_CACHED_BYTES {
+        return rune::text::measure(text, &[], style, None).0;
+    }
+    ensure_rest_hook();
     let epoch = rune::text::font_epoch();
     let scale_bits = opencode_ui::scroller::device_scale().to_bits();
     let text_hash = hash_str(text);
@@ -116,6 +141,7 @@ fn cached_advance(text: &str, style_tag: StyleTag, style: TextStyle) -> f32 {
 
 /// Cached natural width of the `"New tab"` pill, invalidated on font, scale, or locale changes.
 pub(super) fn new_tab_natural() -> f32 {
+    ensure_rest_hook();
     let epoch = rune::text::font_epoch();
     let scale_bits = opencode_ui::scroller::device_scale().to_bits();
     let locale_id = opencode_i18n::locale().id();

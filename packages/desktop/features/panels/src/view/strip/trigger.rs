@@ -17,6 +17,7 @@ use crate::state::{
 };
 use crate::{CloseButtonMode, SessionPane};
 
+use super::super::pane::hash_icon_source;
 use super::widths::{FILE_TAB_UI, TAB_SMALL, TAB_UI};
 use super::{INSTANT, on_open_tab_menu, safe_id};
 
@@ -180,6 +181,7 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
 
     let session_id: &str = sid;
     let mut h = DefaultHasher::new();
+    hash_icon_source(entry.tab.icon.as_ref(), &mut h);
     (
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -206,7 +208,6 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
             entry.plugin,
             entry.tab.id.as_str(),
             entry.tab.title.as_str(),
-            entry.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))),
             entry.tab.file.as_deref(),
             entry.tab.badge.as_deref(),
             (entry.tab.missing, entry.tab.pinned, entry.tab.draggable, entry.tab.closable as u8),
