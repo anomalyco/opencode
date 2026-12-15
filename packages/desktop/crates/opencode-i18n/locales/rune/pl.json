@@ -129,6 +129,8 @@
   "rune.fork.slow": "Oczekiwanie na serwer…",
   "rune.home.automation.done": "Gotowe: {{count}}",
   "rune.home.automation.running": "Uruchomione: {{count}}",
+  "rune.home.folderDrop.hover": "Upuść folder, aby otworzyć projekt",
+  "rune.home.folderDrop.confirm": "Upuszczono ten folder na stronie głównej.",
   "rune.home.import.notExport": "To nie jest eksport sesji",
   "rune.home.noServer.checking": "Szukanie serwera",
   "rune.home.noServer.copyCommand": "Kopiuj polecenie",

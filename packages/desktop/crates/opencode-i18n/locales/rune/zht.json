@@ -129,6 +129,8 @@
   "rune.fork.slow": "正在等待伺服器…",
   "rune.home.automation.done": "{{count}} 個已完成",
   "rune.home.automation.running": "{{count}} 個執行中",
+  "rune.home.folderDrop.hover": "拖放資料夾以開啟專案",
+  "rune.home.folderDrop.confirm": "你已將這個資料夾拖放到首頁。",
   "rune.home.import.notExport": "不是工作階段匯出檔",
   "rune.home.noServer.checking": "正在檢查伺服器",
   "rune.home.noServer.copyCommand": "複製命令",

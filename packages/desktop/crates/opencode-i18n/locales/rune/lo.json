@@ -129,6 +129,8 @@
   "rune.fork.slow": "ກຳລັງລໍຖ້າເຊີບເວີ…",
   "rune.home.automation.done": "ສຳເລັດ {{count}}",
   "rune.home.automation.running": "ກຳລັງແລ່ນ {{count}}",
+  "rune.home.folderDrop.hover": "ວາງໂຟນເດີເພື່ອເປີດໂຄງການ",
+  "rune.home.folderDrop.confirm": "ທ່ານໄດ້ວາງໂຟນເດີນີ້ຢູ່ໜ້າຫຼັກ.",
   "rune.home.import.notExport": "ບໍ່ແມ່ນການສົ່ງອອກເຊດຊັນ",
   "rune.home.noServer.checking": "ກຳລັງກວດຫາເຊີບເວີ",
   "rune.home.noServer.copyCommand": "ສຳເນົາຄໍາສັ່ງ",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "Server gözlənilir…",
   "rune.home.automation.done": "{{count}} tamamlandı",
   "rune.home.automation.running": "{{count}} işləyir",
+  "rune.home.folderDrop.hover": "Layihə açmaq üçün qovluğu atın",
+  "rune.home.folderDrop.confirm": "Bu qovluğu Ana səhifəyə atdınız.",
   "rune.home.import.notExport": "Sessiya ixracı deyil",
   "rune.home.noServer.checking": "Server yoxlanılır",
   "rune.home.noServer.copyCommand": "Əmri kopyala",

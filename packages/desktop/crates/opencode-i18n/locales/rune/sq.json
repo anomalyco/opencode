@@ -129,6 +129,8 @@
   "rune.fork.slow": "Në pritje të serverit…",
   "rune.home.automation.done": "{{count}} të përfunduara",
   "rune.home.automation.running": "{{count}} në ekzekutim",
+  "rune.home.folderDrop.hover": "Lëshoni një dosje për të hapur një projekt",
+  "rune.home.folderDrop.confirm": "E lëshuat këtë dosje në Kryefaqe.",
   "rune.home.import.notExport": "Nuk është eksport sesioni",
   "rune.home.noServer.checking": "Po kërkohet serveri",
   "rune.home.noServer.copyCommand": "Kopjo komandën",

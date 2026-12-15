@@ -56,6 +56,8 @@
   "rune.find.close": "ހޯދުން ބަންދުކުރޭ",
   "rune.home.automation.done": "{{count}} ނިމިއްޖެ",
   "rune.home.automation.running": "{{count}} ހިނގަމުން",
+  "rune.home.folderDrop.hover": "ޕްރޮޖެކްޓެއް ހުޅުވަން ފޯލްޑަރެއް ދޫކޮށްލައްވާ",
+  "rune.home.folderDrop.confirm": "މި ފޯލްޑަރ ހޯމްގައި ދޫކޮށްލައްވައިފިއެވެ.",
   "rune.home.noServer.checking": "ސަރވަރ ޗެކުކުރަނީ",
   "rune.home.noServer.copyCommand": "އަމުރު ކޮޕީކުރޭ",
   "rune.home.noServer.remoteTitle": "OpenCode އަށް ނުވަދެވޭ",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "Чека се сервер…",
   "rune.home.automation.done": "Готово: {{count}}",
   "rune.home.automation.running": "Покренуто: {{count}}",
+  "rune.home.folderDrop.hover": "Испустите фасциклу да отворите пројекат",
+  "rune.home.folderDrop.confirm": "Испустили сте ову фасциклу на Почетној.",
   "rune.home.import.notExport": "Није извоз сесије",
   "rune.home.noServer.checking": "Тражење сервера",
   "rune.home.noServer.copyCommand": "Копирај команду",

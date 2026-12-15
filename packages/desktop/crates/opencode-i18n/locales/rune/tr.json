@@ -129,6 +129,8 @@
   "rune.fork.slow": "Sunucu bekleniyor…",
   "rune.home.automation.done": "{{count}} tamamlandı",
   "rune.home.automation.running": "{{count}} çalışıyor",
+  "rune.home.folderDrop.hover": "Bir proje açmak için klasör bırakın",
+  "rune.home.folderDrop.confirm": "Bu klasörü Ana Sayfa'ya bıraktınız.",
   "rune.home.import.notExport": "Bir oturum dışa aktarımı değil",
   "rune.home.noServer.checking": "Sunucu denetleniyor",
   "rune.home.noServer.copyCommand": "Komutu kopyala",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "در انتظار سرور…",
   "rune.home.automation.done": "{{count}} انجام‌شده",
   "rune.home.automation.running": "{{count}} در حال اجرا",
+  "rune.home.folderDrop.hover": "برای باز کردن یک پروژه، پوشه‌ای را رها کنید",
+  "rune.home.folderDrop.confirm": "این پوشه را در صفحه اصلی رها کردید.",
   "rune.home.import.notExport": "خروجی جلسه نیست",
   "rune.home.noServer.checking": "در حال بررسی سرور",
   "rune.home.noServer.copyCommand": "کپی دستور",

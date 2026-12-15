@@ -42,6 +42,7 @@ it.live("reports full_codemode on by default in dev builds", () =>
         env_secrets: false,
         sidebar_multi_select: true,
         no_project: true,
+        home_folder_drop: true,
       },
     })
   }),
@@ -56,6 +57,7 @@ it.live("reports full_codemode off by default in releases", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      home_folder_drop: false,
     })
   }),
 )
@@ -70,6 +72,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      home_folder_drop: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -77,6 +80,7 @@ it.live("follows the project's opencode.json", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      home_folder_drop: true,
     })
   }),
 )
@@ -95,6 +99,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: false,
       no_project: false,
+      home_folder_drop: false,
     })
     expect(off.body.data).toEqual({
       full_codemode: false,
@@ -102,6 +107,7 @@ it.live("lets OPENCODE_FLAGS override config", () =>
       env_secrets: false,
       sidebar_multi_select: true,
       no_project: true,
+      home_folder_drop: true,
     })
   }),
 )
@@ -113,6 +119,7 @@ it.live("only reports allowlisted flags", () =>
       "full_codemode",
       "mcp_apps",
       "env_secrets",
+      "home_folder_drop",
       "sidebar_multi_select",
       "no_project",
     ])

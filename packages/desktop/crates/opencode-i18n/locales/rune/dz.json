@@ -37,6 +37,8 @@
   "rune.file.loading": "ཡིག༌སྣོད་མངོན་གསལ་འབད་དོ…",
   "rune.files.link.notFound": "ཡིག༌སྣོད་མ་ཐོབ།",
   "rune.files.workspace": "ལཱ་གི་ས་སྒོ།",
+  "rune.home.folderDrop.hover": "རྣམ་གཞག་ཅིག་ཁ་ཕྱེ་བར་ཡིག་ཁྲམ་ཅིག་བཀོལ་དགོས",
+  "rune.home.folderDrop.confirm": "ཁྱེད་ཀྱིས་ཡིག་ཁྲམ་འདི་མ་ངོས་སུ་བཀོལ་ཡོད།",
   "rune.home.noServer.copyCommand": "བརྡ་བཀོད་འདྲ་བཤུས།",
   "rune.home.noServer.retryShort": "བསྐྱར་དུ་ཚོད་ལྟ་",
   "rune.home.noServer.title": "OpenCode སར་བར་མ་ཐོབ།",

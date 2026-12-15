@@ -129,6 +129,8 @@
   "rune.fork.slow": "Se așteaptă serverul…",
   "rune.home.automation.done": "{{count}} terminate",
   "rune.home.automation.running": "{{count}} în desfășurare",
+  "rune.home.folderDrop.hover": "Plasați un dosar pentru a deschide un proiect",
+  "rune.home.folderDrop.confirm": "Ați plasat acest dosar pe Acasă.",
   "rune.home.import.notExport": "Nu este un export de sesiune",
   "rune.home.noServer.checking": "Se caută serverul",
   "rune.home.noServer.copyCommand": "Copiază comanda",

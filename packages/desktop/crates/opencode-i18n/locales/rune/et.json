@@ -129,6 +129,8 @@
   "rune.fork.slow": "Serverit oodatakse…",
   "rune.home.automation.done": "{{count}} valmis",
   "rune.home.automation.running": "{{count}} töös",
+  "rune.home.folderDrop.hover": "Projekti avamiseks lohista kaust siia",
+  "rune.home.folderDrop.confirm": "Sa lohistad selle kausta avalehele.",
   "rune.home.import.notExport": "See pole seansi eksport",
   "rune.home.noServer.checking": "Serverit otsitakse",
   "rune.home.noServer.copyCommand": "Kopeeri käsk",

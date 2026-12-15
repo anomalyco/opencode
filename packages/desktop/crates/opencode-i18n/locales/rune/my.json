@@ -129,6 +129,8 @@
   "rune.fork.slow": "ဆာဗာကို စောင့်နေသည်…",
   "rune.home.automation.done": "ပြီးပြီ {{count}}",
   "rune.home.automation.running": "လုပ်ဆောင်နေသည် {{count}}",
+  "rune.home.folderDrop.hover": "ပရောဂျက်ဖွင့်ရန် ဖိုလ်ဒါတစ်ခုကို ချပါ",
+  "rune.home.folderDrop.confirm": "သင်သည် ဤဖိုလ်ဒါကို ပင်မစာမျက်နှာတွင် ချခဲ့သည်။",
   "rune.home.import.notExport": "အပိုင်း ထုတ်ယူမှု မဟုတ်ပါ",
   "rune.home.noServer.checking": "ဆာဗာကို စစ်ဆေးနေသည်",
   "rune.home.noServer.copyCommand": "အမိန့်ကို ကူးယူရန်",

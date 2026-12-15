@@ -292,6 +292,8 @@
   "rune.fork.slow": "Waiting for the server…",
   "rune.home.automation.done": "{{count}} done",
   "rune.home.automation.running": "{{count}} running",
+  "rune.home.folderDrop.hover": "Drop a folder to open a project",
+  "rune.home.folderDrop.confirm": "You dropped this folder on Home.",
   "rune.home.import.notExport": "Not a session export",
   "rune.home.noServer.checking": "Checking for server",
   "rune.home.noServer.copyCommand": "Copy command",

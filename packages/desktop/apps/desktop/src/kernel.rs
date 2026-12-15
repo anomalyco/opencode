@@ -361,6 +361,7 @@ pub fn build() -> Kernel<App> {
         crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
+        crate::folder_drop::FOLDER_DROP,
         crate::diag_capture::DIAG_CAPTURE, crate::export_logs::EXPORT_LOGS, crate::install_cli::INSTALL_CLI,
         crate::key_sequence::SEQUENCE, crate::servers::connect_screen::CONNECT_SCREEN, crate::servers::dialog::DIALOG, crate::servers::remove::REMOVE,
         crate::shell::memory_reclaim::SWEEP, crate::shell::tab_hibernate::HIBERNATE,

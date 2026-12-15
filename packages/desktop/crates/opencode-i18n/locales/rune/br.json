@@ -294,6 +294,8 @@
   "rune.fork.slow": "Aguardando o servidor…",
   "rune.home.automation.done": "{{count}} concluídas",
   "rune.home.automation.running": "{{count}} em execução",
+  "rune.home.folderDrop.hover": "Laoskit ur c'havad evit digeriñ ur rakt",
+  "rune.home.folderDrop.confirm": "Diskaret hoc'h eus ar c'havad-se war ar bajenn degemer.",
   "rune.home.import.notExport": "Não é uma exportação de sessão",
   "rune.home.noServer.checking": "Procurando o servidor",
   "rune.home.noServer.copyCommand": "Copiar comando",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "سرور کا انتظار ہو رہا ہے…",
   "rune.home.automation.done": "{{count}} مکمل",
   "rune.home.automation.running": "{{count}} چل رہے ہیں",
+  "rune.home.folderDrop.hover": "پروجیکٹ کھولنے کے لیے فولڈر چھوڑیں",
+  "rune.home.folderDrop.confirm": "آپ نے یہ فولڈر ہوم پر چھوڑا ہے۔",
   "rune.home.import.notExport": "یہ سیشن ایکسپورٹ نہیں ہے",
   "rune.home.noServer.checking": "سرور چیک ہو رہا ہے",
   "rune.home.noServer.copyCommand": "کمانڈ کاپی کریں",

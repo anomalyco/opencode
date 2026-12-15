@@ -242,6 +242,8 @@
   "rune.fork.slow": "正在等待服务器…",
   "rune.home.automation.done": "{{count}} 个已完成",
   "rune.home.automation.running": "{{count}} 个正在运行",
+  "rune.home.folderDrop.hover": "拖放文件夹以打开项目",
+  "rune.home.folderDrop.confirm": "你已将这个文件夹拖放到主页。",
   "rune.home.import.notExport": "不是会话导出文件",
   "rune.home.noServer.checking": "正在检查服务器",
   "rune.home.noServer.copyCommand": "复制命令",

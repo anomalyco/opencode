@@ -549,6 +549,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             Route::Draft(_) => draft_region(s, p, panel_sz),
         } });
     let drop_overlay = crate::dropzone::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
+    let folder_drop_overlay = crate::folder_drop::overlay(s, p, panel_sz).clip_corners([10.0, 10.0, drop_bot_r, drop_bot_r]);
     let page = col()
         .key("panel")
         .role("main")
@@ -558,7 +559,8 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             side.menu.close();
         })
         .child(panel_body)
-        .child(drop_overlay);
+        .child(drop_overlay)
+        .child(folder_drop_overlay);
     #[cfg(not(target_arch = "wasm32"))]
     let page = crate::dropzone::page(page);
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {

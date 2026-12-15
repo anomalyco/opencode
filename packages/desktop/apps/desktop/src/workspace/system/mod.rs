@@ -5,6 +5,7 @@ pub mod deep_links;
 pub mod dirs;
 pub mod errors;
 pub mod export_logs;
+pub mod folder_drop;
 #[cfg(windows)]
 pub mod install;
 pub mod install_cli;

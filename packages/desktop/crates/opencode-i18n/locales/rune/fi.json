@@ -129,6 +129,8 @@
   "rune.fork.slow": "Odotetaan palvelinta…",
   "rune.home.automation.done": "{{count}} valmiina",
   "rune.home.automation.running": "{{count}} käynnissä",
+  "rune.home.folderDrop.hover": "Pudota kansio avataksesi projektin",
+  "rune.home.folderDrop.confirm": "Pudotit tämän kansion etusivulle.",
   "rune.home.import.notExport": "Ei istunnon vienti",
   "rune.home.noServer.checking": "Etsitään palvelinta",
   "rune.home.noServer.copyCommand": "Kopioi komento",

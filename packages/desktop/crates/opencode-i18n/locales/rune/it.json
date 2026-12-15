@@ -129,6 +129,8 @@
   "rune.fork.slow": "In attesa del server…",
   "rune.home.automation.done": "{{count}} completate",
   "rune.home.automation.running": "{{count}} in esecuzione",
+  "rune.home.folderDrop.hover": "Rilascia una cartella per aprire un progetto",
+  "rune.home.folderDrop.confirm": "Hai rilasciato questa cartella nella Home.",
   "rune.home.import.notExport": "Non è un’esportazione di sessione",
   "rune.home.noServer.checking": "Ricerca del server",
   "rune.home.noServer.copyCommand": "Copia comando",

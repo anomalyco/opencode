@@ -129,6 +129,8 @@
   "rune.fork.slow": "Gaida serveri…",
   "rune.home.automation.done": "Pabeigtas: {{count}}",
   "rune.home.automation.running": "Darbojas: {{count}}",
+  "rune.home.folderDrop.hover": "Nometiet mapi, lai atvērtu projektu",
+  "rune.home.folderDrop.confirm": "Jūs nometāt šo mapi sākumlapā.",
   "rune.home.import.notExport": "Nav sesijas eksports",
   "rune.home.noServer.checking": "Meklē serveri",
   "rune.home.noServer.copyCommand": "Kopēt komandu",

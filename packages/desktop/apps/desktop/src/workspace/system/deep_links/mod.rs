@@ -36,6 +36,8 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use parse::is_local_directory;
+#[cfg(not(target_arch = "wasm32"))]
 use parse::{Jump, console_return, jump, project, session_link};
 
 use crate::reconnect::ServerId;
@@ -43,6 +45,13 @@ use crate::{App, Source};
 
 /// Overlay stack identifier for the deep-link folder confirmation dialog.
 pub const DEEP_LINK_OVERLAY_ID: &str = "dialog.deep_link_open";
+
+/// How a folder reached the confirmation dialog: the system link, or a folder dropped on Home.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderOrigin {
+    Link,
+    Drop,
+}
 
 /// A folder link waiting for confirmation or for its server: the folder an `open-project` /
 /// `new-session` link names, on the app's own server (`FolderDeepLink`, `machine.ts:8-10`).
@@ -52,6 +61,7 @@ pub struct Queued {
     pub dir: String,
     /// `new-session`'s prompt, typed into the new session's composer, not sent.
     pub prompt: Option<String>,
+    pub origin: FolderOrigin,
 }
 
 /// Incoming deep link routed through the delivery machine (`DeepLink`, `machine.ts:8-14`).
@@ -274,10 +284,10 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
     match (project(url, scheme), server_of(s)) {
         (Some((dir, prompt)), Some(server)) => {
             let ready = ready_servers(s);
-            let effects = s
-                .services
-                .deep_links
-                .step(DeepLinkEvent::Received(DeepLink::Folder(Queued { server, dir, prompt })), |server| ready.iter().any(|r| r == server));
+            let effects = s.services.deep_links.step(
+                DeepLinkEvent::Received(DeepLink::Folder(Queued { server, dir, prompt, origin: FolderOrigin::Link })),
+                |server| ready.iter().any(|r| r == server),
+            );
             run(s, effects, tx);
         }
         _ => eprintln!("opencode-rune: ignored a link it doesn't open: {}", redact_for_log(url)),
@@ -379,6 +389,23 @@ fn run(s: &mut App, effects: Effects<DeepLinkEffect>, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Queues a folder dropped on Home for the same trust confirmation and project-open flow as a
+/// folder link, on the local server the caller verified owns the path.
+pub(crate) fn receive_dropped_folder(s: &mut App, server: &opencode_kit::servers::ServerKey, dir: String, tx: &mut Tx) {
+    let ready = ready_servers(s);
+    let effects = s.services.deep_links.step(
+        DeepLinkEvent::Received(DeepLink::Folder(Queued {
+            server: server.as_str().to_owned(),
+            dir,
+            prompt: None,
+            origin: FolderOrigin::Drop,
+        })),
+        |server| ready.iter().any(|r| r == server),
+    );
+    run(s, effects, tx);
+    tx.instant();
+}
+
 /// The server a link opens on: the app's own (a folder on this machine).
 #[cfg(not(target_arch = "wasm32"))]
 fn server_of(_: &App) -> Option<ServerId> {
@@ -420,7 +447,7 @@ fn type_prompt(s: &mut App) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod scenes {
-    use super::{DeepLink, DeepLinkEvent, Queued};
+    use super::{DeepLink, DeepLinkEvent, FolderOrigin, Queued};
     use crate::App;
 
     fn open_deep_link_confirm(s: &mut App) {
@@ -431,6 +458,7 @@ mod scenes {
                 server: server.clone(),
                 dir: "/Users/dev/untrusted-repo".into(),
                 prompt: None,
+                origin: FolderOrigin::Link,
             })),
             |_| true,
         );
@@ -439,6 +467,7 @@ mod scenes {
                 server,
                 dir: "/Users/dev/second-repo".into(),
                 prompt: None,
+                origin: FolderOrigin::Link,
             })),
             |_| true,
         );
@@ -452,6 +481,7 @@ mod scenes {
                 server,
                 dir: "/Users/dev/untrusted-repo".into(),
                 prompt: Some("  fix \u{202e}the build\nline two\nline three\nline four\nline five hidden  ".into()),
+                origin: FolderOrigin::Link,
             })),
             |_| true,
         );

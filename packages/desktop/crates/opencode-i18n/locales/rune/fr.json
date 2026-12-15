@@ -129,6 +129,8 @@
   "rune.fork.slow": "En attente du serveur…",
   "rune.home.automation.done": "{{count}} terminées",
   "rune.home.automation.running": "{{count}} en cours",
+  "rune.home.folderDrop.hover": "Déposez un dossier pour ouvrir un projet",
+  "rune.home.folderDrop.confirm": "Vous avez déposé ce dossier sur l'accueil.",
   "rune.home.import.notExport": "Ce n’est pas un export de session",
   "rune.home.noServer.checking": "Recherche du serveur",
   "rune.home.noServer.copyCommand": "Copier la commande",

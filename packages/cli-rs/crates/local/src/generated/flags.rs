@@ -16,6 +16,7 @@ pub const FLAGS: &[&str] = &[
     "codemode_agents",
     "machines",
     "home_memory",
+    "home_folder_drop",
     "project_overlay",
     "opencode_api",
     "idle_compaction",

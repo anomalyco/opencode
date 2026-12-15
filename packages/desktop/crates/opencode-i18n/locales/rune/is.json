@@ -129,6 +129,8 @@
   "rune.fork.slow": "Bíð eftir netþjóninum…",
   "rune.home.automation.done": "{{count}} lokið",
   "rune.home.automation.running": "{{count}} í gangi",
+  "rune.home.folderDrop.hover": "Slepptu möppu til að opna verkefni",
+  "rune.home.folderDrop.confirm": "Þú slepptir þessari möppu á Heim.",
   "rune.home.import.notExport": "Ekki lotuútflutningur",
   "rune.home.noServer.checking": "Leita að netþjóni",
   "rune.home.noServer.copyCommand": "Afrita skipun",

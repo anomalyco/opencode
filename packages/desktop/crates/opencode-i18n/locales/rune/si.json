@@ -129,6 +129,8 @@
   "rune.fork.slow": "සේවාදායකය එනතුරු රැඳී සිටිමින්…",
   "rune.home.automation.done": "{{count}}ක් සම්පූර්ණයි",
   "rune.home.automation.running": "{{count}}ක් ධාවනය වෙමින්",
+  "rune.home.folderDrop.hover": "ව්‍යාපෘතියක් විවෘත කිරීමට ෆෝල්ඩරයක් අතහරින්න",
+  "rune.home.folderDrop.confirm": "ඔබ මෙම ෆෝල්ඩරය මුල් පිටුවට අතහැරියා.",
   "rune.home.import.notExport": "සැසි අපනයනයක් නොවේ",
   "rune.home.noServer.checking": "සේවාදායකය සොයමින්",
   "rune.home.noServer.copyCommand": "විධානය පිටපත් කරන්න",

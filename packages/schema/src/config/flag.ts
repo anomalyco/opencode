@@ -31,6 +31,7 @@ export const registry = {
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",
+  home_folder_drop: "Open a project by dragging a local folder onto the desktop Home screen.",
   project_overlay:
     "Load a personal config dir for each project from ~/.config/opencode/project/<project-id>/, read like an extra .opencode dir that ranks above the repo's own.",
   opencode_api:
@@ -64,7 +65,14 @@ export const registry = {
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "no_project"]
+export const ui: readonly Key[] = [
+  "full_codemode",
+  "mcp_apps",
+  "env_secrets",
+  "home_folder_drop",
+  "sidebar_multi_select",
+  "no_project",
+]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",

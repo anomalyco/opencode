@@ -129,6 +129,8 @@
   "rune.fork.slow": "सर्वर का इंतज़ार हो रहा है…",
   "rune.home.automation.done": "{{count}} पूरे",
   "rune.home.automation.running": "{{count}} चल रहे",
+  "rune.home.folderDrop.hover": "प्रोजेक्ट खोलने के लिए एक फ़ोल्डर छोड़ें",
+  "rune.home.folderDrop.confirm": "आपने इस फ़ोल्डर को होम पर छोड़ा है।",
   "rune.home.import.notExport": "यह सेशन एक्सपोर्ट नहीं है",
   "rune.home.noServer.checking": "सर्वर की जांच हो रही है",
   "rune.home.noServer.copyCommand": "कमांड कॉपी करें",

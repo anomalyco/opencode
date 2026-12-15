@@ -129,6 +129,8 @@
   "rune.fork.slow": "Warten auf den Server…",
   "rune.home.automation.done": "{{count}} erledigt",
   "rune.home.automation.running": "{{count}} laufen",
+  "rune.home.folderDrop.hover": "Ordner ablegen, um ein Projekt zu öffnen",
+  "rune.home.folderDrop.confirm": "Sie haben diesen Ordner auf Home abgelegt.",
   "rune.home.import.notExport": "Kein Sitzungsexport",
   "rune.home.noServer.checking": "Server wird gesucht",
   "rune.home.noServer.copyCommand": "Befehl kopieren",

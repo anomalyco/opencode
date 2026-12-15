@@ -3175,6 +3175,7 @@ export type ConfigEntry =
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
+          home_folder_drop?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
           idle_compaction?: boolean

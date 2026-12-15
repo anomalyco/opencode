@@ -129,6 +129,8 @@
   "rune.fork.slow": "Laukiama serverio…",
   "rune.home.automation.done": "Baigta: {{count}}",
   "rune.home.automation.running": "Vykdoma: {{count}}",
+  "rune.home.folderDrop.hover": "Numeskite aplanką, kad atidarytumėte projektą",
+  "rune.home.folderDrop.confirm": "Numečiau šį aplanką į pagrindinį puslapį.",
   "rune.home.import.notExport": "Tai ne seanso eksportas",
   "rune.home.noServer.checking": "Ieškoma serverio",
   "rune.home.noServer.copyCommand": "Kopijuoti komandą",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "Се чека серверот…",
   "rune.home.automation.done": "Готови: {{count}}",
   "rune.home.automation.running": "Се извршуваат: {{count}}",
+  "rune.home.folderDrop.hover": "Пуштете папка за да отворите проект",
+  "rune.home.folderDrop.confirm": "Ја пуштивте оваа папка на Почетна.",
   "rune.home.import.notExport": "Не е извоз на сесија",
   "rune.home.noServer.checking": "Се бара сервер",
   "rune.home.noServer.copyCommand": "Копирај наредба",

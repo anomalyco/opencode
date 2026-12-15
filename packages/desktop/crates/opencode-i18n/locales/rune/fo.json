@@ -129,6 +129,8 @@
   "rune.fork.slow": "Bíðar eftir ambætaranum…",
   "rune.home.automation.done": "{{count}} lidnar",
   "rune.home.automation.running": "{{count}} koyra",
+  "rune.home.folderDrop.hover": "Slepp ein mappu at opna eitt verkætlan",
+  "rune.home.folderDrop.confirm": "Tú slepti hesa mappuna á Heima.",
   "rune.home.import.notExport": "Ikki ein setuútflutningur",
   "rune.home.noServer.checking": "Leitar eftir ambætara",
   "rune.home.noServer.copyCommand": "Avrita skipan",

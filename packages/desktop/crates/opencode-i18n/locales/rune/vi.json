@@ -129,6 +129,8 @@
   "rune.fork.slow": "Đang chờ máy chủ…",
   "rune.home.automation.done": "{{count}} đã xong",
   "rune.home.automation.running": "{{count}} đang chạy",
+  "rune.home.folderDrop.hover": "Thả một thư mục để mở dự án",
+  "rune.home.folderDrop.confirm": "Bạn đã thả thư mục này lên Trang chủ.",
   "rune.home.import.notExport": "Không phải bản xuất phiên",
   "rune.home.noServer.checking": "Đang kiểm tra máy chủ",
   "rune.home.noServer.copyCommand": "Sao chép lệnh",

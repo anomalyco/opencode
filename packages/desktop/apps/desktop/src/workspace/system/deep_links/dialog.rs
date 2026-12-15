@@ -8,7 +8,7 @@ use opencode_ui::widgets::{BODY, DialogSize, Fit, button, dialog_window};
 use rune::{Cx, Direction, El, Key, KeyEvent, TextStyle, Tx, col, el, row, spacer, text};
 use rune_kit::ButtonVariant;
 
-use super::{DeepLinkEvent, ready_servers, run};
+use super::{DeepLinkEvent, FolderOrigin, ready_servers, run};
 use crate::App;
 
 const FOLDER_LABEL: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0);
@@ -112,6 +112,10 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
         return vec![];
     };
     let dir = link.dir.clone();
+    let description = match link.origin {
+        FolderOrigin::Link => t!("deepLink.open.description"),
+        FolderOrigin::Drop => t!("rune.home.folderDrop.confirm"),
+    };
     let prompt = prompt_preview(link.prompt.as_deref());
     let name = folder_name(&dir);
     let k = &kit(p);
@@ -128,11 +132,12 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let title = t!("deepLink.open.title", name = name);
     let folder_badge = row()
         .key("deep-link-folder-code")
+        .w_full()
         .radius(4.0)
         .px(4.0)
         .py(2.0)
         .fill(p.text.alpha(0.08))
-        .child(text(dir).font(FOLDER_CODE).color(p.text).dir(Direction::Ltr).wrap());
+        .child(text(dir).font(FOLDER_CODE).color(p.text).dir(Direction::Ltr).wrap_anywhere().w_full());
     let card = opencode_ui::widgets::dialog_card(p, opencode_ui::widgets::DialogKind::Form)
         .key("deep-link-card")
         .role("dialog")
@@ -146,7 +151,7 @@ pub(crate) fn dialog(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .padding(16.0)
                 .gap(8.0)
                 .child(text(title).font(TITLE).color(p.text).wrap().w_full())
-                .child(text(t!("deepLink.open.description")).font(BODY).color(p.muted).wrap().w_full())
+                .child(text(description).font(BODY).color(p.muted).wrap().w_full())
                 .child(
                     col()
                         .key("deep-link-folder")

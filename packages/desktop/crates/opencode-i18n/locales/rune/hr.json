@@ -129,6 +129,8 @@
   "rune.fork.slow": "Čeka se poslužitelj…",
   "rune.home.automation.done": "Gotovo: {{count}}",
   "rune.home.automation.running": "Pokrenuto: {{count}}",
+  "rune.home.folderDrop.hover": "Ispustite mapu za otvaranje projekta",
+  "rune.home.folderDrop.confirm": "Ispustili ste ovu mapu na Početnu.",
   "rune.home.import.notExport": "Nije izvoz sesije",
   "rune.home.noServer.checking": "Traženje poslužitelja",
   "rune.home.noServer.copyCommand": "Kopiraj naredbu",
