@@ -369,7 +369,7 @@ fn prepare_viewport(
         .pt(PAD_Y)
         .pb(PAD_Y)
         .cursor(Cursor::Text)
-        .pointer_buttons([PointerButton::Middle]);
+        .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
     ViewportPrep {
         input,
         text_input,

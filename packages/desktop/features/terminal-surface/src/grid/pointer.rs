@@ -172,7 +172,11 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 Phase::Down | Phase::Move => t.retained.active_report_drag.set(true),
                 Phase::Up => t.retained.active_report_drag.set(false),
             }
-            let button = if button == PointerButton::Middle { MouseBtn::Middle } else { MouseBtn::Left };
+            let button = match button {
+                PointerButton::Middle => MouseBtn::Middle,
+                PointerButton::Secondary => MouseBtn::Right,
+                _ => MouseBtn::Left,
+            };
             let cmd = logo_held(mods);
             let key = (col, row, pack_mouse_state(button, mods.ctrl, mods.alt, cmd));
             let skip = matches!(d.phase, Phase::Move)
@@ -394,30 +398,15 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
-    let (lx, ly, _, _) = input.cell(p.x, p.y);
-    let forwarded = {
+    // Right-button press, drag, and release are forwarded through `handle_drag` (opted in via
+    // `.pointer_buttons([PointerButton::Middle, PointerButton::Secondary])`) while mouse reporting
+    // is active without Shift; suppress the context menu here so a short right-click neither
+    // duplicates mouse reports nor opens the menu.
+    let suppress_menu = {
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else { return };
-        // A program reading the mouse gets the right button (press and release together: the
-        // release isn't heard apart); otherwise the terminal's menu.
-        if t.session.peek().mouse_tracking && !tx.mods().shift {
-            for kind in [MouseKind::Press, MouseKind::Release] {
-                t.session.send_mouse(MouseInput {
-                    kind,
-                    button: MouseBtn::Right,
-                    x_px: lx,
-                    y_px: ly,
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
-                    cmd: false,
-                });
-            }
-            true
-        } else {
-            false
-        }
+        (input.reports || t.session.peek().mouse_tracking) && !tx.mods().shift
     };
-    if forwarded {
+    if suppress_menu {
         tx.live_only();
     } else {
         menu::open(host, &input.ws_key, &input.tab_id, p.window(), tx);

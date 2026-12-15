@@ -284,11 +284,12 @@ impl MouseEncoder {
         let ev = self.event.as_ptr();
         // SAFETY: `enc`, `ev`, and `term` are live handles (`&mut self` serializes access); when
         // `cfg_changed` is true, `size` has `size` initialized and non-zero cell dimensions for
-        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`; `reset_last_cell` calls `ghostty_mouse_encoder_reset`
-        // on the live `enc` handle; `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`);
-        // `action`, `button`, and `mods` come from closed Rust enums/masked bits; `position` holds
-        // finite coordinates in `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack
-        // storage.
+        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`; `ghostty_mouse_encoder_reset` operates on the live
+        // `enc` handle (before `encode` on button/mod transitions and after `Press`/`Release` so
+        // Ghostty's internal `last_cell` never stays stale across clicks); `any_button_pressed` is
+        // a 1-byte C99 `_Bool` (`0`/`1`); `action`, `button`, and `mods` come from closed Rust
+        // enums/masked bits; `position` holds finite coordinates in `[0.0, MAX_MOUSE_PX]`; `buf`
+        // and `&mut written` are valid stack storage.
         #[allow(unsafe_code)]
         let rc = unsafe {
             if cfg_changed {
@@ -325,13 +326,17 @@ impl MouseEncoder {
             }
             ffi::ghostty_mouse_event_set_mods(ev, mods);
             ffi::ghostty_mouse_event_set_position(ev, position);
-            ffi::ghostty_mouse_encoder_encode(
+            let rc = ffi::ghostty_mouse_encoder_encode(
                 enc,
                 ev,
                 buf.as_mut_ptr().cast::<c_char>(),
                 buf.len(),
                 &mut written,
-            )
+            );
+            if matches!(params.action, MouseKind::Press | MouseKind::Release) {
+                ffi::ghostty_mouse_encoder_reset(enc);
+            }
+            rc
         };
         if cfg_changed {
             self.last_cfg = Some(cfg);
