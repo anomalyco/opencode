@@ -183,7 +183,12 @@ export const PortkeyPlugin = define({
         const key = `portkey:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, Object.fromEntries(headers), ctx.app) })
+          .get({
+            key,
+            ...options,
+            load: fetchModels(http, root, Object.fromEntries(headers), ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
           .pipe(Effect.result)
         // A rejected key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
         const refused = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
@@ -193,7 +198,8 @@ export const PortkeyPlugin = define({
             connection,
             status: refused ? { status: "needs_auth", message: refused.message } : undefined,
           })
-        if (Result.isFailure(loaded)) return { connection, value: previous, poll: true }
+        // A refused key's models go until a new key works.
+        if (Result.isFailure(loaded)) return { connection, value: refused ? undefined : previous, poll: true }
         return { connection, value: { key, baseURL: `${root}/v1`, models: loaded.success }, poll: true }
       }),
     })

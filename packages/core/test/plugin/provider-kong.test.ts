@@ -525,6 +525,36 @@ describe("KongPlugin", () => {
     ),
   )
 
+  it.effect("asks for a new key when Kong rejects one that worked", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        const integrations = yield* Integration.Service
+        kong.state.key = { header: "apikey", value: "kong-key" }
+        yield* configure()
+        yield* connect("kong-key", { baseURL: kong.route })
+        yield* install()
+        yield* model("gpt-test")
+
+        kong.state.key = { header: "apikey", value: "kong-new" }
+        yield* TestClock.adjust("10 minutes")
+        const integration = yield* eventually(integrations.get(integrationID), (value) =>
+          Boolean(value?.connections.some((connection) => "status" in connection && connection.status !== undefined)),
+        )
+        expect(integration?.connections[0]).toMatchObject({
+          status: {
+            status: "needs_auth",
+            message: "Kong rejected the API key (HTTP 401): Invalid authentication credentials",
+          },
+        })
+        expect(yield* eventually(modelIDs, (ids) => ids.length === 0)).toEqual([])
+
+        yield* connect("kong-new", { baseURL: kong.route })
+        yield* model("gpt-test")
+      }),
+    ),
+  )
+
   it.live("authenticates discovery with the identity the provider names, as chat does", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {

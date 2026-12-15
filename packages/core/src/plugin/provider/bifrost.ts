@@ -221,7 +221,12 @@ export const BifrostPlugin = define({
         const key = `bifrost:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, headers, ctx.app) })
+          .get({
+            key,
+            ...options,
+            load: fetchModels(http, root, headers, ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
           .pipe(Effect.result)
         // A rejected key asks for a new one in /connect; an unreachable gateway leaves the connection as it was.
         const refused = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
