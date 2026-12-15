@@ -318,6 +318,7 @@ const layer = Layer.effect(
       let initial: SessionContext.Loaded | undefined = first
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
+      let omitBefore: SessionMessage.ID | undefined
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
@@ -386,7 +387,10 @@ const layer = Layer.effect(
             // copy once a plugin hook has rewritten it. The step and its tool callbacks live as long as the slowest tool,
             // so they keep only what they use.
             Effect.map((prepared) => ({
-              request: prepared.request,
+              request:
+                omitBefore === undefined
+                  ? prepared.request
+                  : SessionModelRequest.withoutEarlierVisuals(prepared.request, omitBefore),
               options: prepared.options,
               context: prepared.context,
               retry: prepared.retry,
@@ -433,6 +437,19 @@ const layer = Layer.effect(
             recoverMedia: (failure, request) =>
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
+                if (failure.reason._tag === "InvalidRequest") {
+                  // A bad image isn't evidence of a route limit. Try once for this step without learning a cap.
+                  if (omitBefore !== undefined) return false
+                  // Several steering prompts can arrive together. Protect all of them and any tools that followed.
+                  const last = loaded.messages.findLastIndex((message) => message.type === "user")
+                  const previous = loaded.messages.findLastIndex(
+                    (message, i) => i < last && message.type === "assistant",
+                  )
+                  const user = loaded.messages.find((message, i) => i > previous && message.type === "user")
+                  if (!user || SessionModelRequest.withoutEarlierVisuals(request, user.id) === request) return false
+                  omitBefore = user.id
+                  return true
+                }
                 const media = SessionModelRequest.measureMedia(request.messages)
                 if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]
