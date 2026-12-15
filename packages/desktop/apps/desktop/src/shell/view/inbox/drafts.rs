@@ -4,6 +4,27 @@
 use super::*;
 use crate::popup::{self, Item, Menu};
 
+/// Working and Archived keep the selected row visible even when folded.
+pub(super) fn folded_header(s: &App, p: &Pal, order: &Order, group: Group, open: bool, header: El) -> El {
+    if open {
+        return header;
+    }
+    let visible = match group {
+        Group::Working => order.selected_working,
+        Group::Archived => order.selected_archived,
+        _ => return header,
+    };
+    let hidden_draft = order.groups[group as usize].clone().any(|i| {
+        let item = &order.rows[i];
+        Some(i) != visible && super::super::sidebar::pins::session_has_draft(s, &item.server, &item.id, false)
+    });
+    if hidden_draft {
+        header.description_static(t!("rune.sidebar.unsentDraft")).child(super::super::sidebar::pins::draft_mark_right(p))
+    } else {
+        header
+    }
+}
+
 fn composer_holds_untracked(s: &App, r: &crate::restore::Restore, key: &str) -> bool {
     r.shown.as_deref().map_or_else(
         || matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } | Route::Draft(id) if id == key),

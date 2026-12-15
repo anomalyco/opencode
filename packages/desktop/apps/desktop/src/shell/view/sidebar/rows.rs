@@ -153,7 +153,7 @@ pub(super) enum Lead<'a> {
 /// The label toggles the group; at its end a collapsed group counts its open tabs, and a
 /// project's pencil (shown on hover, over the count) starts a session there.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lead, section: bool, first: bool, collapsed: bool, open: usize, new_session: Option<(String, opencode_kit::servers::ServerKey)>, project_menu: Option<(String, opencode_kit::servers::ServerKey)>) -> El {
+pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lead, section: bool, first: bool, collapsed: bool, open: usize, hidden_draft: bool, new_session: Option<(String, opencode_kit::servers::ServerKey)>, project_menu: Option<(String, opencode_kit::servers::ServerKey)>) -> El {
     let menu_anchor = format!("{key}-menu");
     let menu_open = project_menu.is_some() && s.popup.open_at(&menu_anchor);
     let icons_ver = matches!(lead, Lead::Project(_)).then(|| {
@@ -178,7 +178,7 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
             session_view::scroller::device_scale().to_bits(),
             icons_ver,
             lead_key,
-            (key, label.as_str(), section, first, collapsed, open, menu_open),
+            (key, label.as_str(), section, first, collapsed, open, hidden_draft, menu_open),
             new_session.as_ref().map(|(dir, srv)| (dir.as_str(), srv.as_str())),
             project_menu.as_ref().map(|(pid, srv)| (pid.as_str(), srv.as_str())),
         )
@@ -215,6 +215,9 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
             })
             .child(el().size(16.0, 16.0).center().child(glyph))
             .child(text(label).font(font).color(ink).group_color(hover_ink).grow(1.0).shrink().truncate().dir(rune::Direction::Auto));
+        let button = if hidden_draft {
+            button.description_static(t!("rune.sidebar.unsentDraft")).child(super::pins::draft_mark(p))
+        } else { button };
         let opts_btn = project_menu.map(|(pid, server)| {
             let anchor = menu_anchor.clone();
             let b = super::super::home::projects::icon_button(p, &anchor, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)

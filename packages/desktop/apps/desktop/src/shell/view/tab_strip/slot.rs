@@ -282,23 +282,25 @@ fn decorate_slot(
                 // place the badge inside the trailing `pr(22)` muted column (`end 1..13`, outside
                 // `pill`) and unmuted Compact pins to `start 2..14` clear of `close`. On hover-capable
                 // pointers, Compact (`9..21`) and muted Full (`10..22`) fade out on hover.
+                let badge = sidebar::pins::corner_draft_badge(&pal);
                 let badge = match density {
-                    TabDensity::IconOnly => Some(sidebar::pins::corner_draft_badge(&pal).pin(None, None, Some(2.0), Some(1.0))),
+                    TabDensity::IconOnly => badge.pin(None, None, Some(2.0), Some(1.0)),
                     TabDensity::Compact | TabDensity::Full if hover_none && muted => {
-                        Some(sidebar::pins::corner_draft_badge(&pal).pin(None, None, Some(1.0), Some(1.0)))
+                        badge.pin(None, None, Some(1.0), Some(1.0))
                     }
-                    // On `hover_none` Compact tabs (45..64 pt), a permanent 20 pt status + 20 pt
-                    // close slot already consumes 40 pt; omit the badge overlay there (keeping the
-                    // accessible description and tooltip) rather than occluding the spinner/status.
-                    TabDensity::Compact if hover_none && display_mark.is_some() => None,
+                    // Permanent status and close slots share the end on touch devices.
+                    // Keep the draft in the opposite corner, outside both hit targets.
+                    TabDensity::Compact if hover_none && display_mark.is_some() => {
+                        badge.size(10.0, 10.0).pin(Some(0.0), None, None, Some(0.0))
+                    }
                     TabDensity::Compact if hover_none => {
-                        Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(2.0), None, None, Some(1.0)))
+                        badge.pin(Some(2.0), None, None, Some(1.0))
                     }
-                    TabDensity::Compact => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(9.0), None, None, Some(1.0)).group_opacity(1.0, 0.0)),
-                    TabDensity::Full if muted => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(10.0), None, None, Some(1.0)).group_opacity(1.0, 0.0)),
-                    TabDensity::Full => Some(sidebar::pins::corner_draft_badge(&pal).pin(Some(10.0), None, None, Some(1.0))),
+                    TabDensity::Compact => badge.pin(Some(9.0), None, None, Some(1.0)).group_opacity(1.0, 0.0),
+                    TabDensity::Full if muted => badge.pin(Some(10.0), None, None, Some(1.0)).group_opacity(1.0, 0.0),
+                    TabDensity::Full => badge.pin(Some(10.0), None, None, Some(1.0)),
                 };
-                s.children(badge)
+                s.child(badge)
             } else {
                 s
             }
