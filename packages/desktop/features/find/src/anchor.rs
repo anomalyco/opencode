@@ -89,13 +89,17 @@ pub(crate) fn start_viewport_anchor(
 /// Whether the active occurrence in `Answer::Complete` still exists with identical source ranges
 /// in `open.index` (guards `PendingReveal` if an index-only update landed before `CommitReveal`).
 pub(crate) fn active_occurrence_still_valid(s: &dyn FindHost) -> bool {
-    let Some((shape, results, index, active)) = s.find().open().and_then(|o| match &o.answer {
-        Answer::Complete { shape, results, .. } => Some((*shape, results, o.index.as_deref(), s.find().active_index())),
+    occurrence_still_valid(s, s.find().active_index())
+}
+
+pub(crate) fn occurrence_still_valid(s: &dyn FindHost, idx: usize) -> bool {
+    let Some((shape, results, index)) = s.find().open().and_then(|o| match &o.answer {
+        Answer::Complete { shape, results, .. } => Some((*shape, results, o.index.as_deref())),
         _ => None,
     }) else {
         return false;
     };
-    occurrence_valid_in_index(s, shape, results, index, active)
+    occurrence_valid_in_index(s, shape, results, index, idx)
 }
 
 fn occurrence_valid_in_index(
