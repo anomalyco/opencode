@@ -36,16 +36,13 @@ OpenAI の API キーの代わりに、ChatGPT Plus または Pro のプラン�
 ```
 
 ### コンテキストの上限
+ChatGPT またはレガシーの Codex でサインインすると、OpenCode は Codex のデフォルトの入力上限に従います。Astra と GPT-6.1 より前のモデルでは 272,000 トークン、それ以外の GPT-6.1 以降のモデルでは 500,000 トークンです。
 
-これらの方法でサインインすると、OpenCode はデフォルトで各モデルのコンテキストウィンドウに、モデル本来の上限より低い上限を設けます。上限は Codex のデフォルトと同じなので、他の OpenAI 製品を使う場合と同程度のペースでプランの利用枠を消費します。
+OpenAI の API キーを直接使用する場合も、GPT-6.1 以降の Sol と Terra モデルでは Codex と同じ 500,000 トークンの入力ウィンドウを使用します。ただし、入力トークンが 272,000 を超える場合は、引き続き OpenAI の長いコンテキスト向けの API 料金が適用されます。
 
-| モデル                 | 入力の上限 |
-| ---------------------- | ---------- |
-| GPT-6.1 Sol 以降       | 500,000    |
-| それより古いモデル     | 272,000    |
+その他の GPT API モデルや、Zen や OpenRouter などのプロバイダーでは、OpenCode はプロバイダーのカタログ上で価格が上がる最初のコンテキスト長を入力の上限とします。GPT-4.1 など、価格の上昇が記録されていないモデルでは、カタログの上限がそのまま使われます。自動コンパクションは、次のステップの余地を残すため、入力の上限に達する前に開始されます。
 
-この上限を適用しない場合は、設定で上限を設けるプラグインを無効にします。プラグイン名の先頭に `-` を付けると、その組み込みプラグインだけが無効になり、ほかのプラグインは有効なままです。
-
+プロバイダーを問わずこの上限を適用しない場合は、設定で上限を設けるプラグインを無効にします。プラグイン名の先頭に `-` を付けると、その組み込みプラグインだけが無効になり、ほかのプラグインは有効なままです。
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
@@ -305,6 +302,7 @@ HTTP リクエストでは、レスポンスヘッダーを受信するまで最
 | `type` | モデルの出力の種類（`chat`、`decision`、`image`、`video`、`realtime`、`embedding`、`transcription`）。デフォルトは `chat` です。セッションで選べるのはチャットモデルだけです。音声で応答するリアルタイムモデルは音声機能で選べますが、`disabled: true` を設定すると候補から外れます。 |
 | `releaseDate` | `YYYY-MM-DD` または `YYYY-MM` 形式のリリース日。 |
 | `package` | このモデルで使うランタイムを上書きします。文字起こしモデルでは `@opencode/ai/protocols/openai-transcription` のような文字起こしプロトコルを指定します。リアルタイムモデルは自身の API で音声セッションを開始するため、指定は不要です。 |
+| `realtime` | カスタムゲートウェイまたはローカルのリアルタイムモデル向けの設定。音声プロトコル（`openai-realtime`、`openai-live`、`xai-realtime`、`gemini-live` のいずれか）、省略可能なサポート対象の `transports`（`webrtc`、`websocket`）、省略可能な WebSocket の `auth` モード（`ephemeral`、`none`、`direct` のいずれか）。 |
 | `settings` | モデル単位の OpenCode の設定項目と、パッケージ固有の JSON 設定。 |
 | `headers` | 追加の文字列値のリクエストヘッダー。 |
 | `body` | 追加の JSON リクエストボディのフィールド。 |
@@ -391,16 +389,83 @@ Azure CLI で接続した場合、OpenCode は Azure の管理 API からデプ�
 }
 ```
 
-ID には次のいずれかのロールが必要です。
+### 組織で Azure を使う
+
+Azure を全員向けに設定するには、管理設定でリソース名を配信します（[配信](/enterprise#deploy)を参照）。その後、各ユーザーが `/connect` で **Microsoft Entra ID (Azure CLI)** または API キーを使って Azure を接続します。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Azure リソースで、ユーザーに次のいずれかのロールを付与します。
 
 - Azure OpenAI のモデルには **Cognitive Services OpenAI User**。
 - その他の Foundry モデルには **Cognitive Services User**。
 
-リクエストが誤ったテナントのトークンを使用している場合は、必要なテナントで再度サインインします。
+**Reader** など、リソースに対する読み取り権限も付与すると、Azure CLI の接続では Azure の管理 API からデプロイメントが一覧表示されます（[デプロイメント](#deployments)を参照）。Azure だけを許可するには、[承認したプロバイダーだけを許可する](/enterprise#allow-only-approved-providers)を参照してください。
 
-```bash
-az login --tenant TENANT_ID
+### ID で Azure を使う
+
+省略可能です。`azure` に [ID](/enterprise#company-sign-in) を指定すると、リクエストはキーや Azure CLI の接続の代わりに、その ID のトークンを送信します。たとえば、Azure CLI をインストールせずに Entra ID でサインインできるようにする場合に使います。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+Microsoft Entra admin center で次のように設定します。
+
+1. 自社のテナント専用のアプリケーションを登録します。**Authentication** で **Mobile and desktop applications** プラットフォームを追加し、リダイレクト URI に `http://127.0.0.1:51121/callback` を指定して、`callback_port` に同じポートを指定します。
+2. **API permissions** で **Azure Cognitive Services** の委任された `user_impersonation` 権限を追加し、管理者の同意を付与します。
+3. `issuer` には `common` や `organizations` ではなくテナント ID を使用します。OpenCode は、トークンがその issuer から発行されたものであることを確認します。
+
+ユーザーには引き続き[前述のロール](#azure-for-organizations)が必要です。`az` でのサインインも `command` ID として使用できます。`--query` によって、出力が OpenCode の読み取る `token` と `expires_at` に変換されます。指定しないと、OpenCode はトークンを見つけられません。
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- ID を使用する場合、OpenCode はデプロイメントを一覧表示しません。Azure のカタログが表示され、各モデルは同じ名前のデプロイメントを使用します。それ以外のデプロイメントは `models` でマッピングしてください（[デプロイメント](#deployments)を参照）。
+- テスト済み：OpenCode のテストでは、Azure CLI の接続が保存されている場合でも、API キーなしで ID のトークンが Azure OpenAI の Responses API と Chat Completions API、および Foundry の Claude に届くことを確認しています。
+- 未テスト：上記の Entra のアプリ登録と `az` コマンドを実際の Azure で使用した場合の動作、および Foundry の Claude が `https://cognitiveservices.azure.com/.default` 向けのトークンを受け付けるかどうか。Azure CLI の接続では、Claude に対して `https://ai.azure.com/.default` を要求します。
 
 ## Bedrock
 
@@ -468,7 +533,7 @@ gcloud auth application-default login
 }
 ```
 
-OpenCode は `GOOGLE_VERTEX_PROJECT`、`GOOGLE_CLOUD_PROJECT`、`GCP_PROJECT`、`GCLOUD_PROJECT` の順に環境変数を確認し、プロジェクトを決定します。ロケーションは `GOOGLE_VERTEX_LOCATION`、`GOOGLE_CLOUD_LOCATION`、`VERTEX_LOCATION` から取得し、指定がなければ `us-central1` を使います。
+OpenCode は `GOOGLE_VERTEX_PROJECT`、`GOOGLE_CLOUD_PROJECT`、`GCP_PROJECT`、`GCLOUD_PROJECT` の順に環境変数を確認し、プロジェクトを決定します。ロケーションは `GOOGLE_VERTEX_LOCATION`、`GOOGLE_CLOUD_LOCATION`、`VERTEX_LOCATION` から取得し、指定がなければ、最も多くのモデルを提供している `global` を使います。
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -483,6 +548,69 @@ opencode --standalone
 ```
 
 Gemini、Anthropic、OpenAI 互換の Vertex カタログモデルには、単一の `google-vertex` プロバイダー ID を使用します。古い `google-vertex-anthropic` プロバイダー ID は V2 では利用できません。
+
+### 組織で Vertex を使う
+
+Vertex を全員向けに設定するには、管理設定でプロジェクトとロケーションを配信します（[配信](/enterprise#deploy)を参照）。その後、各ユーザーが `gcloud auth application-default login` で ADC を作成します。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+プロジェクトで、ユーザーに **Vertex AI User**（`roles/aiplatform.user`）を付与します。
+
+Workforce Identity Federation を使うと、ユーザーは `gcloud` を介して、Okta や Entra ID などの会社の ID プロバイダーで Google Cloud にサインインします。ログイン設定を MDM で配信し、各ユーザーが次のコマンドを実行します。
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### ID で Vertex を使う
+
+省略可能です。`google-vertex` に [ID](/enterprise#company-sign-in) を指定すると、リクエストは ADC の代わりに、その ID のトークンを送信します。たとえば、`gcloud` をインストールせずにサインインできるようにする場合に使います。Vertex は Google の OAuth アクセストークンを受け付けるため、Google の ID では `token: "access"` を使用します。
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Google Cloud console で次のように設定します。
+
+1. **Google Auth Platform** で audience を **Internal** に設定します。これにより、組織内のユーザーだけがサインインでき、Google によるアプリの審査も不要になります。Google Workspace または Cloud Identity が必要です。
+2. **Desktop app** タイプのクライアントを作成します。デスクトップアプリではクライアントシークレットは秘密になりませんが、Google はその指定を必須としています。
+
+ユーザーには引き続き Vertex AI User ロールが必要です。OpenCode は Google にリフレッシュトークンを要求するため、ユーザーが再度サインインするのは Google から求められた場合だけです。`gcloud` でのサインインも `command` ID として使用できます。
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- テスト済み：OpenCode のテストでは、ID のトークンが ADC の代わりに Vertex 上の Gemini と Claude に届くこと、また `Authorization` ヘッダー内の `{identity:<id>}` でも同様に届くことを確認しています。
+- 未テスト：上記の OAuth クライアント、`gcloud` コマンド、Workforce Identity Federation を実際の Google Cloud で使用した場合の動作。
 
 ## Copilot
 
@@ -504,7 +632,7 @@ company.ghe.com
 
 ## Kong AI Gateway
 
-[AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) または AI Proxy Advanced プラグインをデフォルトの OpenAI 形式で実行する Kong のルートを OpenCode に指定します。Kong が公開するルートの URL を、`/chat/completions` を付けずに使用してください。`/connect` を実行し、Kong AI Gateway を選択して、ルート URL とキーを入力します。設定または `KONG_BASE_URL` で URL が指定されている場合、URL の入力は省略されます。OpenCode サーバーに `KONG_API_KEY` を提供することもできます。キーは、Kong の [key-auth](https://developer.konghq.com/plugins/key-auth/) プラグインがデフォルトで読み取る `apikey` ヘッダーに入ります。ルートの `key_names` で別のヘッダー名を指定している場合は、キーを保存する代わりに、そのヘッダーを `headers` に設定してください。
+[AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) または AI Proxy Advanced プラグインをデフォルトの OpenAI 形式で実行する Kong のルートを OpenCode に指定します。Kong が公開するルートの URL を、`/chat/completions` を付けずに使用してください。`/connect` を実行し、Kong AI Gateway を選択して、ルート URL とキーを入力します。設定または `KONG_BASE_URL` で URL が指定されている場合、URL の入力は省略されます。OpenCode サーバーに `KONG_API_KEY` を提供することもできます。キーは、Kong の [key-auth](https://developer.konghq.com/plugins/key-auth/) プラグインがデフォルトで読み取る `apikey` ヘッダーに入ります。ルートの `key_names` で別のヘッダー名を指定している場合は、キーを保存する代わりに、そのヘッダーを `headers` に設定してください。Kong のサポートが追加される前に作成された設定では `package` の指定が必要でしたが、このように独自の `package` を指定する `kong` プロバイダーは、引き続きキーを `Authorization: Bearer` として送信します。
 
 Kong にはモデル一覧を返すエンドポイントがありません。モデル一覧を必要とするクライアント向けの Kong のガイドに従い、ルートが `GET <route>/models` に OpenAI のモデル一覧で応答する場合、OpenCode はそれらのモデルを追加し、10 分ごとに更新します。それ以外の場合は、`models` にモデル ID を列挙してください。AI Proxy で 1 つのモデルに固定されたルートには、その ID だけを指定します。`gpt-5.2` や `openai/gpt-5.2` など、models.dev が認識するモデルには、その上限、ツールと画像のサポート、推論の強度が適用されます。設定した値が優先されます。
 
@@ -573,6 +701,36 @@ OpenCode は、ローカルの LM Studio と vLLM のモデルも自動で検出
 ```
 
 OpenCode は LM Studio の `/api/v1/models` から言語モデルを検出します。vLLM では `/v1/models` を読み取る前に `/health` を確認します。検出時には vLLM のモデルがツールに対応しているか判断できないため、検出されたモデルでは最初からツールが無効になっています。ほかの OpenAI 互換ランタイムを使う場合は、[カスタムプロバイダー](#custom)の手順に従って、対象のモデルを明示的に指定してください。
+
+## Bifrost
+
+<Callout type="warning">
+  Bifrost のサポートは実験的であり、どのリリースでも変更される可能性があります。開発ビルドでは有効になっています。リリースビルドでは、`"experimental": { "bifrost": true }` または `OPENCODE_FLAGS=bifrost` で有効にしてください。
+</Callout>
+
+`/connect` を実行して Bifrost を選択し、`http://localhost:8080` のような [Bifrost](https://docs.getbifrost.ai) ゲートウェイの URL（`/v1` の有無は問いません）と[仮想キー](https://docs.getbifrost.ai/features/governance/virtual-keys)を入力します。設定または `BIFROST_BASE_URL` で URL が指定されている場合、URL の入力は省略されます。OpenCode サーバーに `BIFROST_API_KEY` を提供するか、URL とキーを設定で指定することもできます。設定では URL に `/v1` を含めます。仮想キーを必須としていないゲートウェイでは、URL だけで動作します。
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode は、仮想キーで使用できるモデルを `/v1/models` から取得し、`bifrost/openai/gpt-5.2` のような Bifrost の ID で一覧表示します。コンテキストと出力の上限、価格には Bifrost が報告する値が使われ、Bifrost の予算もこの値に基づきます。ツール、画像、推論のサポートは models.dev 上の同じモデルから取得されます。models.dev が認識しないモデルではツール呼び出しが有効なままになり、ベクトル化、画像、音声のモデルは除外されます。一覧は 10 分ごと、およびキーや設定が変更されたときに更新され、障害中も最後の一覧が保持されます。`models` でモデルを上書きできます。指定した値が優先されます。
+
+キーは Bifrost の `x-bf-vk` ヘッダーに入ります。このヘッダーは `sk-bf-` プレフィックスのないキーも受け付けます。モデル検出では、チャットリクエストと同じヘッダーが送信されます。拒否されたキーは、`/connect` で新しいキーが必要なものとして表示されます。キーの許可リストにないモデルなど、Bifrost がリクエストを拒否した場合は、何を変更すべきかが示されます。予算とレート制限のエラーは、Bifrost の文言のまま返されます。
+
+Bifrost Enterprise では、仮想キーの代わりに ID プロバイダーから取得したトークンも受け付けます。`identities` に ID を定義し（[会社のサインイン](/enterprise#company-sign-in)を参照）、その名前をプロバイダーの `identity` に指定します。すると `/connect` ではその ID のサインインだけが提示され、モデル検出とチャットではそのトークンがベアラートークンとして送信されます。サインアウト中は、検出されたモデルが非表示になります。オープンソース版の Bifrost は、これらのトークンを検証しません。
 
 ## Portkey
 
@@ -701,7 +859,7 @@ OpenAI 互換の API を公開していても独自のモデル一覧を持つ�
 }
 ```
 
-OpenCode はプロキシの `/v1/model/info` を読み取り、コンテキストと出力の上限、ツール呼び出し、画像と PDF の入力、推論の強度、価格を含むチャットモデルを追加します。ベクトル化、画像、音声、その他の非チャットモデルは除外されます。LiteLLM から対応が報告されない限り、モデルのツールと画像は無効のままです。Claude モデルには Anthropic のプロンプトキャッシュのブレークポイントが適用されます。1 つのモデル名に複数のデプロイメントがある場合、OpenCode はその中で最も小さい上限を使用します。モデル情報を読み取れない可能性があるキーでは、上限だけを取得でき、機能は取得できない `/v1/models` にフォールバックします。キャッシュ価格がない場合、キャッシュされたトークンには入力料金が適用されます。一覧は 10 分ごと、およびキーや設定が変更されたときに更新され、障害中も最後の一覧が保持されます。
+OpenCode はプロキシの `/v1/model/info` を読み取り、コンテキストと出力の上限、ツール呼び出し、画像と PDF の入力、推論の強度、価格を含むチャットモデルを追加します。ベクトル化、画像、音声、その他の非チャットモデルは除外されます。LiteLLM から対応が報告されない限り、モデルのツールと画像は無効のままです。Claude モデルには Anthropic のプロンプトキャッシュのブレークポイントが適用されます。1 つのモデル名に複数のデプロイメントがある場合、OpenCode はその中で最も小さい上限を使用します。モデル情報を読み取れない可能性があるキーでは、上限だけを取得でき、機能は取得できない `/v1/models` にフォールバックします。そのため、`models` に列挙したモデルでは、設定した機能がそのまま維持されます。キャッシュ価格がない場合、キャッシュされたトークンには入力料金が適用されます。一覧は 10 分ごと、およびキーや設定が変更されたときに更新され、障害中も最後の一覧が保持されます。
 
 検出されたモデルは `models` で上書きできます。指定した値が優先され、残りは LiteLLM から取得されます。LiteLLM は一部の画像モデルの種類を報告しないため、チャットモデルとして表示されたモデルは次のように無効にします。
 

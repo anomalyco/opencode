@@ -146,6 +146,14 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${target.id} is a subagent. Send it follow-ups with the subagent tool instead.`,
                 })
+              // A subagent reports to the sessions above it through its final response, not by prompting them.
+              for (let id = from.parentID; id !== undefined; ) {
+                if (id === target.id)
+                  return yield* new ToolFailure({
+                    message: `Session ${target.id} started this subagent. Put the result in your final response instead.`,
+                  })
+                id = Option.getOrUndefined(yield* Effect.option(sessions.get(id)))?.parentID
+              }
               yield* sessions.prompt({
                 sessionID: target.id,
                 text: input.text,

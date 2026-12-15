@@ -117,13 +117,18 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
     let hd = HeaderDrag::of(st, section);
     let target = hd.direct || hd.member;
+    let focus_head = format!("head:{}", section.id);
+    let head_anchor = format!("sec-head-{}", section.id);
     let head = track_header_layout(
-        row().key(format!("sec-head-{}", section.id)).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
+        row().key(head_anchor.clone()).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
             .w_full().h(H).center_y().radius(radius).focus_inset(p)
             .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
             .hover_group_focus().hover_motion(INSTANT, INSTANT)
             .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
-            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0)))),
+            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0))))
+            .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+                sec::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
+            }),
         &section.id,
     );
     if let Some(field) = editing {
