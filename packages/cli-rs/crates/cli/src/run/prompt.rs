@@ -493,13 +493,9 @@ impl Run {
                 return Ok(Some(running));
             }
         }
+        // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
         let active = self.data(Client::session_active_call()).await.map_err(|error| error.error_message())?;
-        for session in active.as_object().into_iter().flat_map(|active| active.keys()) {
-            if self.owns(session).await {
-                return Ok(Some(running));
-            }
-        }
-        Ok(None)
+        Ok(sessions.iter().any(|session| active.get(session).is_some()).then_some(running))
     }
 
     fn add_job_session(&self, session: &str) {
