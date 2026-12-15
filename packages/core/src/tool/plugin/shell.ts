@@ -387,6 +387,10 @@ export const backgroundToolResult = (info: ShellSchema.Info, wait: boolean) => {
   }
 }
 
+// Shells this process has already reattached per Job.Service, so reconnect and the boot sweep cannot both
+// register a watcher for the same shell (concurrently or after it settled).
+const reattached = new WeakMap<Job.Interface, Set<ShellSchema.ID>>()
+
 /**
  * Watches a command taken over from a previous server as a background job of its session, and notifies the
  * session when it finishes, as for a command the model ran in the background. A finished command's notice is
@@ -401,7 +405,14 @@ export const reattach = Effect.fnUntraced(function* (input: {
   // The job's existing durable row, if the previous server had backgrounded it.
   readonly notificationID?: SessionMessage.ID
 }) {
-  const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true })
+  const ids = reattached.get(input.jobs) ?? new Set<ShellSchema.ID>()
+  if (!reattached.has(input.jobs)) reattached.set(input.jobs, ids)
+  if (ids.has(input.info.id)) return
+  ids.add(input.info.id)
+  if ((yield* input.jobs.get(input.info.id)) !== undefined) return
+  const { job, settled } = yield* startJob(input.jobs, input.shell, { ...input, background: true }).pipe(
+    Effect.tapCause(() => Effect.sync(() => ids.delete(input.info.id))),
+  )
   const notifying = notify(input.sessions, input.jobs, {
     release: input.shell.release(input.info.id).pipe(Effect.ignore),
     sessionID: input.sessionID,

@@ -27,6 +27,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Shell } from "@opencode/core/shell"
 import { Tool, CallID, durablePhases } from "@opencode/core/tool"
 import { Environment } from "@opencode/core/environment/index"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
@@ -41,6 +42,14 @@ import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(tempGlobalLayer)
 const idleCommand = process.platform === "win32" ? "Start-Sleep -Seconds 60" : "sleep 60"
+
+type Observed = {
+  readonly starts: string[]
+  readonly waits: string[]
+  watches: number
+  readonly releases: string[]
+  readonly synthetic: Array<Parameters<Session.Interface["synthetic"]>[0]>
+}
 
 const model = SessionRunnerModel.node.replace(
   Layer.succeed(SessionRunnerModel.Service, {
@@ -85,7 +94,77 @@ const world = Effect.gen(function* () {
   const spawns: ChildProcess.Command[] = []
   // A server: the whole app on the shared pieces, torn down when its scope closes. The daemon comes first, as in the
   // server's routes, so it is released after the sessions and jobs.
-  const server = (scope: Scope.Scope, flags?: string) => {
+  const server = (scope: Scope.Scope, flags?: string, observed?: Observed) => {
+    const observedNodes = observed
+      ? [
+          Job.node.replace(
+            makeGlobalNode({
+              service: Job.Service,
+              deps: [Database.node],
+              layer: Layer.effect(
+                Job.Service,
+                Effect.gen(function* () {
+                  const base = yield* Job.make
+                  return Job.Service.of({
+                    ...base,
+                    start: (input) => {
+                      observed.starts.push(input.id)
+                      return base.start(input)
+                    },
+                    wait: (input) => {
+                      observed.waits.push(input.id)
+                      return base.wait(input)
+                    },
+                  })
+                }),
+              ),
+            }),
+          ),
+          Shell.node.replace(
+            Shell.node.mapLayer((layer) =>
+              layer.pipe(
+                Layer.flatMap((context) => {
+                  const base = Context.get(context, Shell.Service)
+                  return Layer.succeed(
+                    Shell.Service,
+                    Shell.Service.of({
+                      ...base,
+                      release: (id) =>
+                        Effect.suspend(() => {
+                          observed.releases.push(id)
+                          return base.release(id)
+                        }),
+                      watch: (effect) => {
+                        observed.watches += 1
+                        return base.watch(effect)
+                      },
+                    }),
+                  )
+                }),
+              ),
+            ),
+          ),
+          Session.node.replace(
+            Session.node.mapLayer((layer) =>
+              layer.pipe(
+                Layer.flatMap((context) => {
+                  const base = Context.get(context, Session.Service)
+                  return Layer.succeed(
+                    Session.Service,
+                    Session.Service.of({
+                      ...base,
+                      synthetic: (input) => {
+                        observed.synthetic.push(input)
+                        return base.synthetic(input)
+                      },
+                    }),
+                  )
+                }),
+              ),
+            ),
+          ),
+        ]
+      : []
     const app = AppNodeBuilder.build(
       LayerNode.group([
         Job.node,
@@ -105,6 +184,7 @@ const world = Effect.gen(function* () {
         Watcher.node.replace(Watcher.configured({ enabled: false })),
         offlineModels,
         model,
+        ...observedNodes,
       ],
     )
     return Layer.buildWithScope(
@@ -448,4 +528,99 @@ describe("shell commands across a graceful restart", () => {
       ])
       yield* restartedJobs.cancel(shellID, { quiet: true })
     }))
+
+  for (const order of ["sweep-first", "reconnect-first", "concurrent"] as const)
+    it.live(`reattaches a persistent shell once when reconnect and the boot sweep race (${order})`, () =>
+      Effect.gen(function* () {
+        const { daemon, project, server } = yield* world
+        const first = yield* Scope.make()
+        const one = yield* server(first, "subagent_join")
+        const sessions = Context.get(one, Session.Service)
+        const session = yield* sessions.create({
+          location: { directory: AbsolutePath.make(project) },
+          agent: Agent.ID.make("build"),
+          model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+        })
+        const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+        const shellTool = yield* Tool.Service.use((tools) => tools.list()).pipe(
+          Effect.provide(services),
+          Effect.map((tools) => tools.find((tool) => tool.id === "shell")!),
+        )
+        const phases = durablePhases(shellTool.execute)!
+        const context: Tool.Context = {
+          sessionID: session.id,
+          agent: toolIdentity.agent,
+          messageID: toolIdentity.messageID,
+          id: CallID.make("call-persistent-reattach-race"),
+          progress: () => Effect.void,
+          tool: noToolCalls,
+        }
+        const data = yield* phases.start({ command: idleCommand, persistent: true }, context)
+        const shellID = String((data as { shellID: string }).shellID)
+        expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+        yield* Scope.close(first, Exit.void)
+        const command = daemon.processes.find(
+          (item) => item.mode === "pipe" && item.pipe?.metadata.id === shellID,
+        )!
+        expect(command.lifecycle.status).toBe("running")
+
+        const observed: Observed = { starts: [], waits: [], watches: 0, releases: [], synthetic: [] }
+        const second = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+        const two = yield* server(second, "subagent_join", observed)
+        const services2 = Context.get(two, LocationServiceMap.Service).get(session.location)
+        yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services2))
+        const shellTool2 = yield* Tool.Service.use((tools) => tools.list()).pipe(
+          Effect.provide(services2),
+          Effect.map((tools) => tools.find((tool) => tool.id === "shell")!),
+        )
+        const stages2 = durablePhases(shellTool2.execute)!
+        const sweep = Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+        const reconnect = stages2.wait(data, context)
+        const result = yield* (order === "sweep-first"
+          ? Effect.gen(function* () {
+              yield* sweep
+              return yield* reconnect
+            })
+          : order === "reconnect-first"
+            ? Effect.gen(function* () {
+                const result = yield* reconnect
+                yield* sweep
+                return result
+              })
+            : Effect.all([sweep, reconnect], { concurrency: "unbounded" }).pipe(Effect.map(([, result]) => result)))
+        expect(result.output).toMatchObject({
+          shellID,
+          pid: expect.any(Number),
+          fullOutputPath: expect.any(String),
+        })
+        const restartedJobs = Context.get(two, Job.Service)
+        expect((yield* restartedJobs.backgroundJobs).filter((job) => job.id === shellID)).toHaveLength(1)
+        expect(observed.starts.filter((id) => id === shellID)).toHaveLength(1)
+        expect(observed.waits.filter((id) => id === shellID)).toHaveLength(1)
+        expect(observed.watches).toBe(1)
+
+        daemon.exit(command.id, 0)
+        yield* until(() => observed.releases.filter((id) => id === shellID).length >= 1)
+        yield* until(() => observed.synthetic.some((input) => input.metadata?.source === "shell"))
+        yield* Effect.sleep(50)
+        expect(observed.releases.filter((id) => id === shellID)).toHaveLength(1)
+        const notices = observed.synthetic.filter((input) => input.metadata?.source === "shell")
+        expect(notices).toHaveLength(1)
+        expect(notices[0]).toMatchObject({
+          sessionID: session.id,
+          metadata: { shellID, state: "completed" },
+        })
+
+        // Once the shell has settled, a later reconnect must not start a second job or report it again.
+        yield* stages2.wait(data, context)
+        yield* Effect.sleep(50)
+        expect(observed.starts.filter((id) => id === shellID)).toHaveLength(1)
+        expect(observed.waits.filter((id) => id === shellID)).toHaveLength(1)
+        expect(observed.watches).toBe(1)
+        expect(observed.releases.filter((id) => id === shellID)).toHaveLength(1)
+        expect(observed.synthetic.filter((input) => input.metadata?.source === "shell")).toHaveLength(1)
+      }),
+    )
 })
