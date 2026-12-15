@@ -312,6 +312,7 @@
   "rune.image.revealFolder": "Open containing folder",
   "rune.image.save": "Save Image As…",
   "rune.jobs.readOnly": "This window is read-only. Relaunch without --read-only to act.",
+  "rune.location.filesStay": "Files stay in their original folder",
   "rune.location.moveTo": "Move to {{name}}",
   "rune.location.noReply": "No answer from the server. The move may still finish.",
   "rune.mediaTool.image": "Generate image",

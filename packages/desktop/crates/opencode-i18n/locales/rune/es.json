@@ -245,6 +245,7 @@
   "rune.image.revealFolder": "Abrir carpeta contenedora",
   "rune.image.save": "Guardar imagen como…",
   "rune.jobs.readOnly": "Esta ventana es de solo lectura. Vuelve a abrirla sin --read-only para actuar.",
+  "rune.location.filesStay": "Los archivos se quedan en su carpeta original",
   "rune.menu.edit.find": "Buscar…",
   "rune.menu.edit.findNext": "Buscar siguiente",
   "rune.menu.edit.findPrevious": "Buscar anterior",

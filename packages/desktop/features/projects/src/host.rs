@@ -364,6 +364,11 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {
         let _ = (attempt, directory, tx);
     }
+    /// The folder picked from the location card's Move session to › Choose a folder, for
+    /// `session` on `server`.
+    fn move_session_picked(&mut self, server: &ServerKey, session: &str, directory: String) {
+        let _ = (server, session, directory);
+    }
     /// Opens session `id` on `server` (checking out `server` if parked).
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);

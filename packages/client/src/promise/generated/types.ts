@@ -3188,6 +3188,7 @@ export type ConfigEntry =
           rich_media?: boolean
           mcp_apps?: boolean
           no_project?: boolean
+          move_session_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
           video_generate?:

@@ -386,6 +386,8 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
         || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some()));
     let worktree = super::location::worktree_name(s, project.as_ref(), &dir);
     let child = info.parent.is_some();
+    let can_move_other = !projectless && !child
+        && crate::session::meta::flags::server_flag_state(s, server, "move_session_project") == Some(true);
 
     let mut menu = Menu::new(name.clone()).width(320.0).card();
     let mut head = Item::new("project", name.clone()).medium().enabled(project.is_some());
@@ -405,14 +407,15 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
             menu = menu.submenu_icon("move-project", t!("plugin.details.move.menu"), &ic::FOLDER, targets);
         }
     }
-    if worktree.is_some() || git {
+    let workspace_row = worktree.is_some() || git;
+    if workspace_row || (can_move_other && project.is_some()) {
         let (glyph, label) = match &worktree {
             Some(w) => (&ic::OUTLINE_WORKTREE, w.clone()),
             None => (&ic::MONITOR, t!("plugin.details.workspace.local").to_owned()),
         };
         // Session details' workspace row: where a root session can move (a subagent's only tells).
         menu = match &project {
-            Some(p) if !child => menu.submenu_icon("workspace", label, glyph, move_menu(s, p, &dir, info)),
+            Some(p) if !child => menu.submenu_icon("workspace", label, glyph, move_menu(s, p, &dir, info, workspace_row, can_move_other)),
             _ => menu.item(Item::new("workspace", label).icon(glyph).detail()),
         };
     }
@@ -500,6 +503,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
                 s.open_settings();
             }
         },
+        Some("move-choose") => move_choose(s, &sid, tx),
         Some(id) if id.starts_with("move-") => move_session(s, &sid, &dir, project_id.as_deref(), root.as_deref(), id),
         _ => {}
     });
@@ -528,25 +532,62 @@ fn changes_row(s: &App, sid: &str) -> Item {
 }
 
 /// Session details' Move session to (`SessionWorkspaceMenu`): the project's root, a new
-/// worktree, and its other worktrees; disabled while the session runs.
-fn move_menu(s: &App, project: &opencode_kit::model::Project, dir: &str, info: &opencode_kit::model::SessionInfo) -> Menu {
+/// worktree, and its other worktrees; disabled while the session runs. With the
+/// `move_session_project` flag, also another known project on this server or a safe folder pick,
+/// and a note that the files stay in the original folder.
+fn move_menu(s: &App, project: &opencode_kit::model::Project, dir: &str, info: &opencode_kit::model::SessionInfo, workspace_row: bool, move_other: bool) -> Menu {
     let running = s.busy(&info.id);
     let norm = |d: &str| d.trim_end_matches(['/', '\\']).replace('\\', "/");
-    let mut menu = Menu::new(t!("plugin.details.move.menu")).min_width(200.0).width(200.0).group(t!("plugin.details.move.menu"));
-    if norm(&project.directory) != norm(dir) {
-        menu = menu.item(Item::new("move-local", t!("plugin.details.workspace.local")).icon(&ic::MONITOR).enabled(!running));
-    }
-    menu = menu.item(Item::new("move-new", t!("plugin.details.workspace.new")).icon(&ic::PLUS).enabled(!running));
-    // The server's worktree inventory, as Desktop lists it when the menu opens (`list-worktrees`).
-    let worktrees: Vec<String> = s.project_worktrees(&project.id, &project.directory).into_iter().filter(|w| norm(w) != norm(dir)).collect();
-    // The existing worktrees in a submenu of their own, flush against its row (`Menu.Sub gutter={0}`).
-    if !worktrees.is_empty() {
-        let mut existing = Menu::new(t!("plugin.details.workspace.existing")).min_width(200.0).width(200.0).gap(0.0);
-        for w in worktrees {
-            let name = opencode_kit::path::basename(w.trim_end_matches(['/', '\\'])).to_owned();
-            existing = existing.item(Item::new(format!("move-to:{w}"), name).icon(&ic::OUTLINE_WORKTREE).enabled(!running));
+    let mut menu = Menu::new(t!("plugin.details.move.menu"))
+        .min_width(200.0)
+        .width(if move_other { 240.0 } else { 200.0 })
+        .group(t!("plugin.details.move.menu"));
+    if workspace_row {
+        if norm(&project.directory) != norm(dir) {
+            menu = menu.item(Item::new("move-local", t!("plugin.details.workspace.local")).icon(&ic::MONITOR).enabled(!running));
         }
-        menu = menu.submenu_icon("move-existing", t!("plugin.details.workspace.existing"), &ic::OUTLINE_WORKTREE, existing);
+        menu = menu.item(Item::new("move-new", t!("plugin.details.workspace.new")).icon(&ic::PLUS).enabled(!running));
+        // The server's worktree inventory, as Desktop lists it when the menu opens (`list-worktrees`).
+        let worktrees: Vec<String> = s.project_worktrees(&project.id, &project.directory).into_iter().filter(|w| norm(w) != norm(dir)).collect();
+        // The existing worktrees in a submenu of their own, flush against its row (`Menu.Sub gutter={0}`).
+        if !worktrees.is_empty() {
+            let mut existing = Menu::new(t!("plugin.details.workspace.existing")).min_width(200.0).width(200.0).gap(0.0);
+            for w in worktrees {
+                let name = opencode_kit::path::basename(w.trim_end_matches(['/', '\\'])).to_owned();
+                existing = existing.item(Item::new(format!("move-to:{w}"), name).icon(&ic::OUTLINE_WORKTREE).enabled(!running));
+            }
+            menu = menu.submenu_icon("move-existing", t!("plugin.details.workspace.existing"), &ic::OUTLINE_WORKTREE, existing);
+        }
+    }
+    if move_other {
+        let current_key = opencode_servers::home::same_directory_key(dir);
+        let root_key = opencode_servers::home::same_directory_key(&project.directory);
+        let targets: Vec<_> = crate::projects::unique_projects(s)
+            .into_iter()
+            .filter(|other| {
+                if other.id == "global" || other.id == project.id || other.directory.is_empty() || opencode_kit::path::is_scratch(&other.directory) {
+                    return false;
+                }
+                let key = opencode_servers::home::same_directory_key(&other.directory);
+                key != current_key && key != root_key
+            })
+            .collect();
+        if workspace_row {
+            menu = menu.separator();
+        }
+        if !targets.is_empty() {
+            let mut list = Menu::new(t!("home.projects")).min_width(200.0).width(200.0);
+            for other in targets {
+                list = list.item(Item::new(format!("move-to:{}", other.directory), other.name.clone())
+                    .project(other.directory.clone())
+                    .enabled(!running));
+            }
+            menu = menu.submenu_icon("move-project", t!("home.projects"), &ic::FOLDER, list);
+        }
+        menu = menu
+            .item(Item::new("move-choose", t!("desktop.dialog.chooseFolder")).icon(&ic::FOLDER).enabled(!running))
+            .separator()
+            .item(Item::new("move-note", t!("rune.location.filesStay")).detail());
     }
     menu
 }
@@ -554,7 +595,7 @@ fn move_menu(s: &App, project: &opencode_kit::model::Project, dir: &str, info: &
 /// Moves session `sid` where `pick` says: the project's root, a new worktree made from
 /// `project.canonical` (resolving `dir` via `/api/location` when project metadata isn't loaded,
 /// matching `packages/gui-plugins/src/details/workspace-menu.tsx:343-349`), or an existing
-/// worktree. A failure says so in a toast, or for a worktree it made, in the recovery dialog.
+/// worktree or project. Failures appear in a toast or the new-worktree recovery dialog.
 fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: Option<&str>, pick: &str) {
     let (sid, dir) = (sid.to_owned(), dir.to_owned());
     let project = project.filter(|p| !p.is_empty()).map(str::to_owned);
@@ -594,6 +635,41 @@ fn move_session(s: &mut App, sid: &str, dir: &str, project: Option<&str>, root: 
             Err(e) => crate::status_toast::fail(s, t!("plugin.details.move.failed"), e),
         }) as Apply
     });
+}
+
+/// Move session to › Choose a folder: the safe folder picker for the active server (this
+/// computer's folder dialog, or the server's own browser).
+fn move_choose(s: &mut App, sid: &str, tx: &mut Tx) {
+    let server = crate::servers::runtime::active(s).clone();
+    let target_server = server.clone();
+    let session = sid.to_owned();
+    let picked: crate::projects::remote_picker::OnPick = std::rc::Rc::new(move |h: &mut dyn crate::projects::ProjectsHost, directory: String, _tx: &mut Tx| {
+        h.move_session_picked(&target_server, &session, directory);
+    });
+    crate::projects::remote_picker::pick_settling(s, &server, t!("desktop.dialog.chooseFolder").to_owned(), tx, picked, None);
+}
+
+/// The folder picked for the location card's Move session to › Choose a folder: ignore a pick
+/// from another server or session that is no longer a root session, or a scratch, same or busy
+/// target.
+pub(crate) fn move_picked(s: &mut App, server: &ServerKey, sid: &str, directory: String) {
+    if crate::servers::runtime::active(s) != server || s.busy(sid) {
+        return;
+    }
+    let Some(info) = s.session(sid) else { return };
+    if info.parent.is_some() {
+        return;
+    }
+    let current = s.queue.starts.directory(&info.id).unwrap_or(&info.directory);
+    let target = opencode_kit::path::trim(&directory);
+    if target.is_empty() || opencode_kit::path::is_scratch(target) || opencode_kit::path::is_scratch(current) {
+        return;
+    }
+    if opencode_servers::home::same_directory_key(target) == opencode_servers::home::same_directory_key(current) {
+        return;
+    }
+    let current = current.to_owned();
+    move_session(s, sid, &current, None, None, &format!("move-to:{target}"));
 }
 
 fn copied(s: &mut App, value: &str, tx: &mut Tx) {

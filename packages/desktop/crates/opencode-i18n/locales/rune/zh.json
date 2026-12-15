@@ -259,6 +259,7 @@
   "rune.image.revealFolder": "打开所在文件夹",
   "rune.image.save": "将图像另存为…",
   "rune.jobs.readOnly": "此窗口为只读。请不带 --read-only 重新启动以进行操作。",
+  "rune.location.filesStay": "文件仍保留在原来的文件夹中",
   "rune.menu.edit.find": "查找…",
   "rune.menu.edit.findNext": "查找下一个",
   "rune.menu.edit.findPrevious": "查找上一个",

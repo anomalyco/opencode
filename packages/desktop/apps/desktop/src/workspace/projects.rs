@@ -290,6 +290,10 @@ impl ProjectsHost for App {
         crate::location_missing::picker_settled(self, attempt, directory, tx);
     }
 
+    fn move_session_picked(&mut self, server: &ServerKey, session: &str, directory: String) {
+        crate::view::location_card::move_picked(self, server, session, directory);
+    }
+
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         crate::servers::runtime::with_server(self, server, |s| s.open(id, tx));
     }
