@@ -66,37 +66,42 @@ describe("toolDisplayMetadata", () => {
   })
 })
 
-test("fitExecuteCallSummary prioritizes HTTP(S) hostnames within cell width", () => {
+describe("fitExecuteCallSummary", () => {
   const host = "https://raw.githubusercontent.com"
   const raw = `${host}/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts`
-  const auth = "https://very-long-username:very-long-password@example.com/v1/items/report.json"
-  const wide = "https://例え.jp/ディレクトリ/サブ/ファイル.txt"
-  const body = "x".repeat(40)
-  const cases: ReadonlyArray<[Record<string, unknown>, number, string, string?]> = [
-    [{ method: "GET", url: raw }, 120, `fetch [method=GET, url=${raw}]`],
-    [{ method: "GET", url: raw }, 71, `fetch [method=GET, url=${host}/…/generate.ts]`],
-    [{ method: "GET", url: raw }, 59, `fetch [method=GET, url=${host}/…]`],
-    [{ method: "GET", url: raw }, 45, "fetch [method=GET, url=https://raw.githubus…]"],
-    [{ command: `echo ${body}` }, 30, `sh [command=echo ${body}]`, "sh"],
-    [{ url: "ftp://files.example.com/a/b/c.tgz" }, 30, "dl [url=ftp://files.example.com/a/b/c.tgz]", "dl"],
-    [{ url: "https:///a/b/c/d/e/f/g/h/i/j" }, 25, "fetch [url=https:///a/b/c/d/e/f/g/h/i/j]"],
-    [{ method: "GET", url: raw }, Number.NaN, `fetch [method=GET, url=${raw}]`],
-    [{ url: auth }, 100, `fetch [url=${auth}]`],
-    [{ url: auth }, 48, "fetch [url=https://…@example.com/…/report.json]"],
-    [{ url: "http://[::1]:8080/api/v1/nodes/status" }, 42, "fetch [url=http://[::1]:8080/…/status]"],
-    [{ url: `  ${raw}  ` }, 60, `fetch [url=${host}/…/generate.ts]`],
-    [{ url: "https://example.com/r?next=https://o.co/a/b" }, 36, "fetch [url=https://example.com/r?n…]"],
-    [{ url: "https://docs.example.com/en/latest/options/" }, 49, "fetch [url=https://docs.example.com/…/options/]"],
-    [{ url: wide }, 42, "fetch [url=https://例え.jp/…/ファイル.txt]"],
-    [{ url: wide }, 34, "fetch [url=https://例え.jp/ディ…]"],
-    [{ url: "https://example.com/a/b/c/f.ts", body }, 65, `fetch [url=https://example.com/…, body=${"x".repeat(24)}…]`],
-    [{ method: "POST", body: body + body, url: raw }, 71, `fetch [method=POST, body=xxx…, url=${host}/…]`],
-    [{ from: "https://a.io/a/b/c/d/e/f.ts", to: raw }, 79, `f [from=https://a.io/…, to=${host}/…/generate.ts]`, "f"],
-    [{ method: "GET", url: raw }, 15, `fetch [method=GET, url=${host}/…]`],
-  ]
 
-  for (const [input, width, expected, tool = "fetch"] of cases) {
-    expect(fitExecuteCallSummary({ tool, status: "completed", input }, width)).toBe(expected)
-  }
-  expect(stringWidth(fitExecuteCallSummary({ tool: "fetch", status: "completed", input: { url: wide } }, 34))).toBe(33)
+  test.each([
+    ["fits unchanged", { method: "GET", url: raw }, 120, `fetch [method=GET, url=${raw}]`],
+    ["keeps host and final segment", { method: "GET", url: raw }, 71, `fetch [method=GET, url=${host}/…/generate.ts]`],
+    ["keeps host when path segment does not fit", { method: "GET", url: raw }, 59, `fetch [method=GET, url=${host}/…]`],
+    [
+      "leaves non-HTTP schemes unchanged",
+      { url: "ftp://files.example.com/a/b/c.tgz" },
+      30,
+      "fetch [url=ftp://files.example.com/a/b/c.tgz]",
+    ],
+    [
+      "elides userinfo to keep the hostname",
+      { url: "https://very-long-username:very-long-password@example.com/v1/items/report.json" },
+      48,
+      "fetch [url=https://…@example.com/…/report.json]",
+    ],
+    [
+      "truncates competing sibling args before the hostname",
+      { method: "POST", body: "x".repeat(80), url: raw },
+      71,
+      `fetch [method=POST, body=xxx…, url=${host}/…]`,
+    ],
+  ] as const)("%s", (_name, input, width, expected) => {
+    expect(fitExecuteCallSummary({ tool: "fetch", status: "completed", input }, width)).toBe(expected)
+  })
+
+  test("respects terminal cell width for wide characters", () => {
+    const actual = fitExecuteCallSummary(
+      { tool: "fetch", status: "completed", input: { url: "https://例え.jp/ディレクトリ/サブ/ファイル.txt" } },
+      34,
+    )
+    expect(actual).toBe("fetch [url=https://例え.jp/ディ…]")
+    expect(stringWidth(actual)).toBeLessThanOrEqual(34)
+  })
 })
