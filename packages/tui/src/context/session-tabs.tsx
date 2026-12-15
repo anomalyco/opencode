@@ -94,6 +94,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     const cancelledTabs = new Set<string>()
     const scrollAnchors = new Map<string, ScrollAnchor>()
     const [expandedGroups, setExpandedGroups] = createStore<Record<string, Record<string, boolean> | undefined>>({})
+    const [expandedTools, setExpandedTools] = createStore<Record<string, Record<string, boolean> | undefined>>({})
 
     const onFocus = () => setFocused(true)
     const onBlur = () => setFocused(false)
@@ -382,6 +383,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       family(target).forEach((id) => {
         scrollAnchors.delete(id)
         setExpandedGroups(id, undefined)
+        setExpandedTools(id, undefined)
       })
       const known = currentTab()
       const closed = closeSessionTab(state().tabs, target, known?.sessionID === target ? known.index : undefined)
@@ -444,6 +446,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       },
       setGroupExpanded(sessionID: string, groupID: string, expanded: boolean) {
         setExpandedGroups(sessionID, (current) => ({ ...current, [groupID]: expanded }))
+      },
+      toolExpanded(sessionID: string, key: string) {
+        return expandedTools[sessionID]?.[key]
+      },
+      setToolExpanded(sessionID: string, key: string, expanded: boolean) {
+        setExpandedTools(sessionID, (current) => ({ ...current, [key]: expanded }))
       },
       select(sessionID: string) {
         if (!enabled()) return

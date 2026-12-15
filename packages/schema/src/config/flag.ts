@@ -22,6 +22,8 @@ export const registry = {
   full_codemode: "Enable the full Code Mode work in progress.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
+  codemode_tool_results:
+    "Store bounded previews of nested Code Mode tool results for transcript disclosure, without adding them to model-facing call summaries.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
