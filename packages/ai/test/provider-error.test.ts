@@ -42,6 +42,20 @@ describe("provider error classification", () => {
     ).toMatchObject({ _tag: "ContextOverflow" })
   })
 
+  test("classifies CommandCode's generic messages rejection as context overflow", () => {
+    const message = "The provider rejected this request (type: invalid_request_error, param: messages)."
+    const rawBody = JSON.stringify({ error: { message, type: "invalid_request_error" } })
+
+    expect(classifyProviderFailure({ message, status: 400, rawBody })).toMatchObject({ _tag: "ContextOverflow" })
+    // Other generic rejections keep their non-overflow classification.
+    expect(
+      classifyProviderFailure({
+        message: "The provider rejected this request (type: invalid_request_error, param: model).",
+        status: 400,
+      })._tag,
+    ).toBe("InvalidRequest")
+  })
+
   test("classifies Anthropic request_too_large as payload-too-large", () => {
     expect(
       classifyProviderFailure({
