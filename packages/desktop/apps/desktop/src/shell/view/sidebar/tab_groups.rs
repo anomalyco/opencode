@@ -344,6 +344,7 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
     let chip = look::chip(&look, label_el);
     let count = g.all.len();
     let collapsed = g.collapsed;
+    let hidden_draft = collapsed && super::pins::any_hidden_tab_draft(s, &g.all);
     let chevron = icon(&ic::CHEVRON_DOWN, 16.0).key("chevron").color(p.icon_muted).icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl();
     let (press_key, drag_key, layout_key) = (g.key.clone(), g.key.clone(), format!("header:{}", g.key));
     let a11y_label = if collapsed && count > 0 { format!("{} ({count})", g.name) } else { g.name.clone() };
@@ -365,6 +366,9 @@ fn header(s: &App, p: &Pal, g: &Group) -> El {
         .child(chip);
     if collapsed && count > 0 {
         toggle = toggle.child(text(count.to_string()).key("count").font(COUNT).color(p.faint));
+    }
+    if hidden_draft {
+        toggle = toggle.description_static(t!("rune.sidebar.unsentDraft")).child(super::pins::draft_mark(p));
     }
     toggle = toggle.child(spacer()).child(if collapsed { chevron } else { chevron.group_opacity(0.0, 1.0) });
     let menu_key = format!("tg-menu-{}", g.key);
