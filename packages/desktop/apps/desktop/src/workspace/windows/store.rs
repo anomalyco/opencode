@@ -4,6 +4,7 @@
 //! `opencode.window.<id>.dat`), each draft its own document, and the window's frame
 //! (`window_state`). All of it lives in the app's database (`crate::storage`).
 
+use opencode_kit::json::lenient::StrictIgnored;
 use serde_json::Value;
 
 use super::Window;
@@ -278,27 +279,6 @@ fn orphaned() -> Vec<(String, usize)> {
     windows
 }
 
-/// Zero-allocation strict JSON drain rejecting lone surrogates and out-of-range numbers.
-struct StrictIgnored;
-
-impl<'de> serde::de::Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            opencode_kit::json::lenient::lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
 /// Counts elements of a top-level JSON array without allocating a `Vec<Value>`, returning `None`
 /// on invalid JSON or non-array input.
 fn count_json_array(raw: &str) -> Option<usize> {
@@ -395,42 +375,18 @@ pub fn load_layout(id: &str) -> Option<rune::LayoutSeed> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
-    use opencode_kit::json::lenient::{KeyStr, lenient_arms};
+    use opencode_kit::json::lenient::{
+        KeyStr, StrictLenientF64, lenient_arms, strict_drain_map, strict_drain_seq,
+    };
     use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
-    struct StrictFloat(Option<f32>);
-    impl<'de> Deserialize<'de> for StrictFloat {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl<'de> Visitor<'de> for V {
-                type Value = StrictFloat;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictFloat(None)) }
-                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictFloat(None)) }
-                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictFloat(None)) }
-                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictFloat(None)) }
-                fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(StrictFloat(Some(v as f32))) }
-                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(StrictFloat(Some((v as f64) as f32))) }
-                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(StrictFloat(Some((v as f64) as f32))) }
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
-                    Ok(StrictFloat(None))
-                }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                    Ok(StrictFloat(None))
-                }
-            }
-            d.deserialize_any(V)
-        }
-    }
     fn read_quad<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<[f32; 4]>, A::Error> {
         let mut out = [0.0f32; 4];
         let mut ok = true;
         for slot in &mut out {
-            match seq.next_element::<StrictFloat>()? {
-                Some(StrictFloat(Some(v))) => *slot = v,
-                Some(StrictFloat(None)) => ok = false,
+            match seq.next_element::<StrictLenientF64>()? {
+                Some(StrictLenientF64(Some(v))) => *slot = v as f32,
+                Some(StrictLenientF64(None)) => ok = false,
                 None => return Ok(None),
             }
         }
@@ -449,8 +405,8 @@ fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
                 fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                     Ok(StrictRect4(read_quad(seq)?))
                 }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
                     Ok(StrictRect4(None))
                 }
             }
@@ -491,8 +447,8 @@ fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
                 fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                     Ok(StrictOptRect4(read_quad(seq)?.map(Some)))
                 }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
                     Ok(StrictOptRect4(None))
                 }
             }
@@ -506,8 +462,8 @@ fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
             struct V;
             impl<'de> Visitor<'de> for V {
                 lenient_arms!(StrictRectsMap, StrictRectsMap(None));
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
                     Ok(StrictRectsMap(None))
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -535,8 +491,8 @@ fn parse_layout_seed(raw: &str) -> Option<rune::LayoutSeed> {
     struct RootV;
     impl<'de> Visitor<'de> for RootV {
         lenient_arms!(Option<rune::LayoutSeed>, None);
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<StrictIgnored>()?.is_some() {}
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
             Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -626,40 +582,14 @@ pub fn load_appearance() -> Option<rune::Appearance> {
 
 #[cfg(target_os = "linux")]
 fn parse_appearance(raw: &str) -> Option<rune::Appearance> {
-    use opencode_kit::json::lenient::{KeyStr, lenient_arms};
-    use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use opencode_kit::json::lenient::{KeyStr, StrictLenientBool, lenient_arms, strict_drain_seq};
+    use serde::de::{Deserializer, MapAccess, SeqAccess, Visitor};
 
-    struct StrictOptBool(Option<bool>);
-    impl<'de> Deserialize<'de> for StrictOptBool {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl<'de> Visitor<'de> for V {
-                type Value = StrictOptBool;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> { Ok(StrictOptBool(Some(v))) }
-                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictOptBool(None)) }
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
-                    Ok(StrictOptBool(None))
-                }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                    Ok(StrictOptBool(None))
-                }
-            }
-            d.deserialize_any(V)
-        }
-    }
     struct RootV;
     impl<'de> Visitor<'de> for RootV {
         lenient_arms!(Option<rune::Appearance>, None);
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<StrictIgnored>()?.is_some() {}
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
             Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -667,8 +597,8 @@ fn parse_appearance(raw: &str) -> Option<rune::Appearance> {
             let mut reduced_motion: Option<bool> = None;
             while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                 match &*key {
-                    "dark" => dark = Some(map.next_value::<StrictOptBool>()?.0),
-                    "reducedMotion" => reduced_motion = map.next_value::<StrictOptBool>()?.0,
+                    "dark" => dark = Some(map.next_value::<StrictLenientBool>()?.0),
+                    "reducedMotion" => reduced_motion = map.next_value::<StrictLenientBool>()?.0,
                     _ => {
                         map.next_value::<StrictIgnored>()?;
                     }
