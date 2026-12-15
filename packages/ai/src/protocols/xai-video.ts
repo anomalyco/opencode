@@ -164,8 +164,11 @@ const fraction = (progress: number | null | undefined) =>
 
 const decodeVideoStatus = route.decodeJson(VideoStatus)
 
-const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) =>
-  output.status(STATUS, output.value.status, () => {
+const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>) => {
+  const phase = output.value.phase?.toLowerCase()
+  if (output.value.status === "expired" && (phase === "cancelled" || phase === "canceled"))
+    return Effect.succeed({ status: "cancelled" as const })
+  return output.status(STATUS, output.value.status, () => {
     const code = output.value.error?.code ?? undefined
     const message = output.value.error?.message ?? undefined
     return output.failed(
@@ -173,6 +176,7 @@ const jobStatus = (output: Effect.Success<ReturnType<typeof decodeVideoStatus>>)
       MediaProtocol.failure(FAILURE, code),
     )
   })
+}
 
 const decodeStatus = Effect.fn("XAIVideo.decodeStatus")(function* (
   output: Effect.Success<ReturnType<typeof decodeVideoStatus>>,
