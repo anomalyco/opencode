@@ -358,7 +358,7 @@ pub(super) fn closing_step(
     expanded: &Disclosures,
     group: &str,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> bool {
     if expanded.none_touched() {
         return false;
@@ -395,11 +395,11 @@ pub(super) fn closing_step(
                 } => {
                     !output_after.is_empty()
                         && with_key(format_args!("{msg}-{script}-file-{index}"), |k| {
-                            output_after.get(k).is_some_and(|(e, _)| tool(e))
+                            output_after.get(k).is_some_and(|m| tool(&m.script_id))
                         })
                 }
                 _ => st.tool_ref().is_some_and(|t| {
-                    tool(t.id) || output_after.get(t.id).is_some_and(|(e, _)| tool(e))
+                    tool(t.id) || output_after.get(t.id).is_some_and(|m| tool(&m.script_id))
                 }),
             })
         }

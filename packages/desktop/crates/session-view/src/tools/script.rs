@@ -387,7 +387,7 @@ fn estimate_changes_height_in<'f>(
     session_dir: Option<&str>,
     fallback: &dyn Fn(&str, &str) -> crate::ScriptFileFallback<'f>,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta>,
 ) -> f32 {
     let mut total = 0.0f32;
     let mut key_buf = String::new();
@@ -442,11 +442,24 @@ fn estimate_changes_height_in<'f>(
             card_h += first_row + (count_rows - 1) as f32 * 31.0;
         }
         total += card_h;
-        if let Some((script_id, text)) =
-            output_at(output_after, &mut key_buf, last.0, last.1, last.2)
-        {
-            total += (crate::timeline::rhythm::M - 2.0)
-                + estimate_flat_output_row_in(expanded, script_id, text, text.len());
+        if let Some(meta) = output_at(output_after, &mut key_buf, last.0, last.1, last.2) {
+            let script_id = meta.script_id.as_str();
+            let out_h = if !expanded.contains(&sub_key(script_id, "output")) {
+                20.0
+            } else if let Some(lines) = meta.clean_lines {
+                let cap = if meta.raw_len > super::log::INLINE { 100.0 } else { 220.0 };
+                20.0 + (lines.clamp(1, 11) as f32 * 20.0).min(cap)
+            } else {
+                let call = Call::from_payload(script_id, "execute", &meta.status, last.4);
+                let prefix = super::execute::flat_output_prefix(&call, 4096);
+                if meta.raw_len > super::log::INLINE {
+                    let lines = prefix.lines().take(5).count().max(1);
+                    20.0 + (lines as f32 * 20.0).min(100.0)
+                } else {
+                    estimate_flat_output_row_in(expanded, script_id, &prefix, meta.raw_len)
+                }
+            };
+            total += (crate::timeline::rhythm::M - 2.0) + out_h;
         }
     }
     total
@@ -458,7 +471,7 @@ pub(crate) fn estimate_changes_height<S: TimelineHost>(
     s: &S,
     session: &str,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta>,
 ) -> f32 {
     let fallback = |msg: &str, path: &str| s.script_file_fallback(session, msg, path, false);
     estimate_changes_height_in(
@@ -595,25 +608,44 @@ fn block_has_open_fallback_in(
     })
 }
 
-/// The non-empty script `Output` placed after change `(msg, script, index)`. Builds the
+/// Compact zero-decompression metadata for a non-empty flat-execute `Output` row placed after a
+/// script file change (`OutputPlacement` and `GroupPlan`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptOutputMeta<Id = String> {
+    pub script_id: Id,
+    pub status: ToolStatus,
+    pub clean_lines: Option<usize>,
+    pub raw_len: usize,
+}
+
+impl ScriptOutputMeta<&str> {
+    pub(crate) fn into_owned(self) -> ScriptOutputMeta<String> {
+        ScriptOutputMeta {
+            script_id: self.script_id.to_owned(),
+            status: self.status,
+            clean_lines: self.clean_lines,
+            raw_len: self.raw_len,
+        }
+    }
+}
+
+/// The non-empty script `Output` metadata placed after change `(msg, script, index)`. Builds the
 /// [`change_id`] lookup key into the reused `key_buf` (no per-change `format!`) and skips it
 /// entirely when no script places an `Output` row (`output_after` empty, the common case).
 fn output_at<'m, Id>(
-    output_after: &'m std::collections::HashMap<String, (Id, String)>,
+    output_after: &'m std::collections::HashMap<String, ScriptOutputMeta<Id>>,
     key_buf: &mut String,
     msg: &str,
     script: &str,
     index: usize,
-) -> Option<&'m (Id, String)> {
+) -> Option<&'m ScriptOutputMeta<Id>> {
     if output_after.is_empty() {
         return None;
     }
     key_buf.clear();
     // Writing into a `String` cannot fail.
     write!(key_buf, "{msg}-{script}-file-{index}").ok();
-    output_after
-        .get(key_buf.as_str())
-        .filter(|(_, t)| !t.is_empty())
+    output_after.get(key_buf.as_str())
 }
 
 /// Between a patch group and whatever is beside it (`--timeline-gap-s`, `timeline-next.css`).
@@ -623,14 +655,14 @@ pub const CARD_GAP: f32 = 16.0;
 #[derive(Default)]
 pub struct OutputPlacement<'a> {
     pub after_changes: std::collections::HashSet<&'a str>,
-    pub output_after: std::collections::HashMap<String, (&'a str, String)>,
+    pub output_after: std::collections::HashMap<String, ScriptOutputMeta<&'a str>>,
 }
 
 /// Splits `list` into stacked card blocks, breaking only after a change that places a non-empty
 /// script `Output` row below it.
 fn blocks<Id>(
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (Id, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     let mut start = 0;
@@ -658,14 +690,14 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     p: &Pal,
     cx: Ctx,
     list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
-    output_after: &std::collections::HashMap<String, (Id, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
     let mut out = col().key("script-changes").w_full();
     let mut has_above = false;
     let mut key_buf = String::new();
     for block in blocks(list, output_after) {
         let first_change = list[block.start];
-        let (last_msg, last_script, last_index, ..) = list[block.end - 1];
+        let (last_msg, last_script, last_index, _, last_payload) = list[block.end - 1];
         let block_key = change_id(first_change.0, first_change.1, first_change.2);
         let (diffs, counts): (Vec<usize>, Vec<usize>) =
             block.partition(|&i| is_expandable(s, cx.session, list[i].0, list[i].3));
@@ -727,18 +759,25 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;
-        if let Some((script_id, text)) = output_at(
+        if let Some(meta) = output_at(
             output_after,
             &mut key_buf,
             last_msg,
             last_script,
             last_index,
         ) {
+            let script_id = meta.script_id.as_ref();
+            let k = sub_key(script_id, "output");
+            let open = s.expanded().contains(&k);
+            let shutting = crate::disclosure::is_shutting(s, &k);
+            let output_el = if !open && !shutting && let Some(lines) = meta.clean_lines {
+                super::execute::output_row_header::<S>(p, script_id, lines, false, true)
+            } else {
+                let call = Call::from_payload(script_id, "execute", &meta.status, last_payload);
+                super::execute::output_row_for_call(s, p, cx.session, &call, true)
+            };
             // `margin-top: calc(var(--timeline-gap-m) - var(--execute-line-trim))` (20 - 2 = 18 pt, `timeline-next.css:80`, `opencode#67434`).
-            out = out.child(
-                super::execute::output_row(s, p, cx.session, script_id.as_ref(), text, true)
-                    .mt(crate::timeline::rhythm::M - 2.0),
-            );
+            out = out.child(output_el.mt(crate::timeline::rhythm::M - 2.0));
         }
     }
     out
