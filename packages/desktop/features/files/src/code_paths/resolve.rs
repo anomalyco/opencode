@@ -12,11 +12,12 @@ fn absolute_path_exists(srv: &Server, dir: &str, path: &str) -> bool {
     if browser_policy::is_unc_or_device_path_for(path, drive) {
         return false;
     }
-    // On a local server, verify fixed-drive/MNT_LOCAL and zero reparse points BEFORE asking the
+    // On a local server, verify a local fixed-drive/MNT_LOCAL regular file BEFORE asking the
     // server to list an absolute parent directory (prevents zero-click SMB/autofs probes on
-    // mapped drives, `subst`-to-UNC, junctions, or `/net/`).
+    // mapped drives, `subst`-to-UNC, junctions, or `/net/`). Local symlinks to regular files are
+    // followed safely by the mount-aware walk.
     if srv.is_local() {
-        return browser_policy::verify_local_path(path).is_ok_and(|v| v.is_file);
+        return browser_policy::verify_local_regular_file(path).is_ok_and(|v| v.is_file);
     }
     // Lists the folder instead of reading the file, so a check moves no content.
     let name = opencode_kit::path::basename(path);
@@ -41,6 +42,9 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
     if query.is_empty() || query == ".." {
         return None;
     }
+    if local_relative_file_exists(srv, dir, query) {
+        return Some(ResolvedCodeLink::File(query.to_owned()));
+    }
     let tail = format!("/{query}");
     let matches: Vec<String> = crate::data::fetch_live_find(srv, dir, query, 200)
         .into_iter()
@@ -54,6 +58,17 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
         1 => matches.into_iter().next().map(ResolvedCodeLink::File),
         _ => Some(ResolvedCodeLink::Picker(query.to_owned())),
     }
+}
+
+/// Whether relative `path` names a local regular file under `dir` on a local server, including a
+/// file only reachable through a workspace symlink or an ignored directory that the server's
+/// search index does not contain.
+fn local_relative_file_exists(srv: &Server, dir: &str, path: &str) -> bool {
+    if !srv.is_local() || dir.is_empty() {
+        return false;
+    }
+    let candidate = opencode_kit::path::absolute(dir, path);
+    browser_policy::verify_local_regular_file(&candidate).is_ok_and(|v| v.is_file)
 }
 
 /// Checks whether workspace path `target` exists inside `dir` by listing its parent folder.
