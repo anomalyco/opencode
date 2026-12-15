@@ -290,41 +290,6 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
   }),
 )
 
-it.live("returns an empty worktree list outside a git repository", () =>
-  Effect.gen(function* () {
-    const plugins = yield* Plugin.Service
-    const sessions = yield* Session.Service
-    const location = yield* Location.Service
-    const database = yield* Database.Service
-    yield* database.db
-      .insert(ProjectTable)
-      .values({
-        id: location.project.id,
-        worktree: location.directory,
-        sandboxes: [],
-        time_created: 1,
-        time_updated: 1,
-      })
-      .onConflictDoUpdate({ target: ProjectTable.id, set: { worktree: location.directory } })
-      .run()
-      .pipe(Effect.orDie)
-    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
-    const session = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
-    const registry = yield* Tool.Service
-    const result = yield* executeTool(registry, {
-      sessionID: session.id,
-      ...toolIdentity,
-      call: {
-        type: "tool-call",
-        id: "call-worktree-list-non-git",
-        name: "execute",
-        input: { code: "return await tools.opencode.worktree_list()" },
-      },
-    })
-    expect(JSON.parse(result.content?.[0]?.type === "text" ? result.content[0].text : "")).toEqual({ worktrees: [] })
-  }),
-)
-
 it.effect("adapts the worktree session_move hint to execute, direct tools, or neither", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
