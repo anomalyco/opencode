@@ -406,16 +406,18 @@ fn wordmark_rect(s: &App, cx: &Cx<App>, safe: [f32; 4]) -> ([f32; 2], [f32; 4]) 
     let c = super::chrome();
     let inset = if s.narrow() { 1.0 } else { 8.0 };
     let sidebar_open = *s.sidebar_open && s.shows_sidebar();
-    let main_x = match *s.gestures.sidebar_drag {
+    let sidebar_w = match *s.gestures.sidebar_drag {
         super::sidebar::Resize::Dragging(from) if sidebar_open => from,
         _ => s.sidebar_shown_w(),
     };
+    let end = super::sidebar::at_end(s);
+    let main_x = if end { 0.0 } else { sidebar_w };
     let main = [main_x, c.main_top()];
     let rtl = super::ui_direction() == Direction::Rtl;
     let fallback_panel = [
-        if rtl { inset } else { main_x + inset },
+        if rtl != end { inset } else { sidebar_w + inset },
         c.top(),
-        (win_w - main_x - 2.0 * inset).max(0.0),
+        (win_w - sidebar_w - 2.0 * inset).max(0.0),
         (win_h - c.top() - (8.0 + c.foot())).max(0.0),
     ];
     let [panel_x, panel_y, panel_w, panel_h] = cx

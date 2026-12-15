@@ -1,4 +1,4 @@
-//! Sidebar › Peek: the closed sidebar peeking over a session from the window's start edge, then
+//! Sidebar › Peek: the closed sidebar peeking over a session from either window edge, then
 //! sliding back. R replays it; P and L peek and leave by hand, and D docks from the peek.
 
 #![cfg(not(target_arch = "wasm32"))]
@@ -22,7 +22,12 @@ fn open(s: &mut App, play: &mut rune::Play<'_, App>) {
     crate::open_scene(s);
     s.finish_stream();
     crate::scenes::side_tabs(s);
-    if *s.fixture_run.variant != 0 {
+    s.settings.sidebar_side = if *s.fixture_run.variant == 5 {
+        crate::settings::SidebarSide::End
+    } else {
+        crate::settings::SidebarSide::Start
+    };
+    if !matches!(*s.fixture_run.variant, 0 | 5) {
         *s.sidebar_open = true;
         play.instant();
         match *s.fixture_run.variant {
@@ -119,21 +124,19 @@ fn view(s: &App, p: &Pal) -> El {
         .elevate(p.raised)
         .clip_soft(0.0)
         .child(page);
-    row()
+    let root = row()
         .key("peek-window")
         .w(720.0)
         .h(520.0)
         .radius(10.0)
         .fill(p.bg_deep)
         .box_shadow(Pal::ring_out(p.ring))
-        .clip_soft(0.0)
-        .child(sidebar_region(s, p))
-        .child(panel)
+        .clip_soft(0.0);
+    sidebar::with_workspace(s, p, root, panel)
         .children((*s.sidebar_open).then(|| resize_handle(s, sidebar::effective_w(s))))
-        .children(peek(s))
         .children(chrome().sidebar_header().then(|| sidebar_toggle(s, p, *s.sidebar_open, sidebar::effective_w(s))))
 }
 
 rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story { path: "Sidebar/Peek", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: &[("Peek", 0), ("Resize", 1), ("Switch lists", 2), ("Scroll lists", 3), ("Overflow", 4)] },
+    Story { path: "Sidebar/Peek", scene: |s| stage(s, view), knobs: &[], keys: KEYS, variants: &[("Peek", 0), ("Resize", 1), ("Switch lists", 2), ("Scroll lists", 3), ("Overflow", 4), ("Peek from end", 5)] },
 ]);

@@ -103,6 +103,17 @@ pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, 
     )
 }
 
+pub(super) fn at_end(s: &App) -> bool {
+    s.settings.sidebar_side == crate::settings::SidebarSide::End
+}
+
+pub(super) fn with_workspace(s: &App, p: &Pal, root: El, workspace: El) -> El {
+    // Peek zones listen underneath both surfaces, so row context menus still receive presses.
+    let root = root.children(peek(s));
+    let aside = sidebar_region(s, p);
+    if at_end(s) { root.child(workspace).child(aside) } else { root.child(aside).child(workspace) }
+}
+
 /// The docked sidebar: its aside's width moves the panel's edge while its contents keep their
 /// width, pinned to that edge. Top tabs keep the aside at no width, empty.
 ///
@@ -114,7 +125,9 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // The aside reaches into the gap before the panel, taking it back with its end margin so the
     // panel keeps its place: scroll thumbs can run past the sidebar's end inside the aside's clip.
     // Snap springs and live resize to whole device pixels so docked tabs stay on `PaintKeep::shift`.
-    let aside = el().key("sidebar").role("navigation").h_full().mr(-GAP_ROOM).motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let aside = el().key("sidebar").role("navigation").h_full().motion(if switching { GLIDE } else { SIDEBAR_SPRING }).motion_snaps();
+    let end = at_end(s);
+    let aside = if end { aside.ml(-GAP_ROOM) } else { aside.mr(-GAP_ROOM) };
     let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
     if !s.shows_sidebar() {
         lv.dock.cancel();
@@ -127,11 +140,12 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     // Past the window's start: closed, or a peek sliding away. Under Reduce Motion a peek fades
     // where it is instead.
     let away = !open && !peek.open();
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
     let surface = w + if peek_shown { GAP_ROOM } else { 0.0 };
     // Keep the dock's trailing edge on the split, including mid-reversal. A peek instead
     // pins to the window's start and stays there as the dock opens underneath it.
     let start = peek_shown.then_some(if away && !reduced { -surface } else { 0.0 });
+    let split = (!peek_shown).then_some(GAP_ROOM);
+    let (left, right) = if end { (split, start) } else { (start, split) };
     let slide = match peek {
         SidebarPeekState::Leaving { .. } => Spring::new(PEEK_OUT, 0.0),
         _ if peek_shown => Spring::new(PEEK_IN, 0.0),
@@ -165,12 +179,13 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
     let mut inner = col()
         .key("sidebar-inner")
         .w(surface)
-        .pin(start, Some(row_h), (!peek_shown).then_some(GAP_ROOM), Some(0.0))
+        .pin(left, Some(row_h), right, Some(0.0))
         .fill(p.bg_deep)
         .frame_motion(slide)
         .motion_snaps()
         .opacity(inner_opacity)
         .opacity_motion(inner_fade)
+        .on_secondary_press(menu::position)
         .child(body)
         .child(dim);
     // Lifted off the panel along its end edge while peeking; omit the shadows while docked
@@ -182,8 +197,8 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
         let blur = PEEK_SHADOW_BLUR;
         inner = inner
             // The shadow falls over the chat, on the side away from the window's edge.
-            .box_shadow(Shadow { x: if rtl { -blur / 3.0 } else { blur / 3.0 }, blur, color: tint(p.shadow), ..Shadow::default() })
-            .box_shadow(Shadow { x: if rtl { -1.0 } else { 1.0 }, blur: 4.0, color: tint(p.shadow), ..Shadow::default() })
+            .box_shadow(Shadow { x: if end { -blur / 3.0 } else { blur / 3.0 }, blur, color: tint(p.shadow), ..Shadow::default() })
+            .box_shadow(Shadow { x: if end { -1.0 } else { 1.0 }, blur: 4.0, color: tint(p.shadow), ..Shadow::default() })
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
     // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
@@ -234,8 +249,6 @@ pub(crate) struct SidebarLive {
     space_w: rune::Live<f32>,
     /// Physical displacement from the collapsed position, or from the drag anchor.
     pub(crate) toggle_offset: rune::Live<[f32; 2]>,
-    /// Right-pinned `bottom-dock-wrap` / `server_cover` width (`laid_w - w`).
-    pub(crate) bottom_dock_w: rune::Live<f32>,
 }
 
 impl Default for SidebarLive {
@@ -248,7 +261,6 @@ impl Default for SidebarLive {
             corridor_w: rune::Live::new(SIDEBAR_W + CORRIDOR),
             space_w: rune::Live::new(0.0),
             toggle_offset: rune::Live::new([0.0, 0.0]),
-            bottom_dock_w: rune::Live::new(0.0),
         }
     }
 }
@@ -303,7 +315,7 @@ fn sidebar_sessions_stamp(s: &App) -> (u8, u64, u64) {
 pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
     (
         (p.theme, p.generation, p.dark),
-        chrome(),
+        (chrome(), at_end(s)),
         opencode_i18n::locale().id(),
         crate::plugin_host::sidebar_surfaces_version(s, chrome().layout != crate::layout_state::TabLayout::Horizontal),
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
@@ -368,7 +380,12 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
-    let has_native_header = chrome.sidebar_header();
+    let end = at_end(s);
+    let outer = INSET_START;
+    let inner = INSET_END + if peek_shown { GAP_ROOM } else { 0.0 };
+    // The toggle stays with the traffic lights at the start. Keep Linux's app menu
+    // reachable on frameless layouts even when the sidebar moves to the end.
+    let has_native_header = chrome.sidebar_header() && (!end || cfg!(target_os = "linux"));
     let header_standalone = !has_native_header && !header_slots.is_empty();
     let mut header_slots_iter = Some(header_slots);
     col()
@@ -376,9 +393,9 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .pt(top)
-        .pl(INSET_START)
-        .pr(if peek_shown { INSET_END + GAP_ROOM } else { INSET_END })
+        .pt(if end && chrome.sidebar_header() && !has_native_header { top + 10.0 } else { top })
+        .pl(if end { inner } else { outer })
+        .pr(if end { outer } else { inner })
         .pb(10.0)
         // Shares the session header's 48px centre line with the traffic lights; drags the window.
         // A titlebar row above holds the toggle instead (`titlebar.tsx` on Windows).
@@ -424,20 +441,21 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
 /// Native sidebar header row (macOS/Linux side tabs), isolated in its own `"sidebar-header"`
 /// region when no dynamic plugin header slots are mounted so tab switches reuse it whole.
 fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El {
+    let end = at_end(s);
     let build_row = |slots: Option<Vec<El>>| {
         row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag()
-            .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0))
+            .children((!end).then(|| el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0)))
             .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
             .child(spacer())
             .children(slots.map(|items| row().key("plugin-sidebar-header").gap(4.0).center_y().no_window_drag().children(items)))
-            .child(el().key("toggle-slot").size(28.0, 28.0))
+            .children((!end).then(|| el().key("toggle-slot").size(28.0, 28.0)))
     };
     if !header_slots.is_empty() {
         return build_row(Some(header_slots)).key("sidebar-header");
     }
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
-        opencode_i18n::locale().id(), lights_end.to_bits(), session_view::scroller::device_scale().to_bits(),
+        opencode_i18n::locale().id(), end, lights_end.to_bits(), session_view::scroller::device_scale().to_bits(),
     );
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
@@ -535,8 +553,8 @@ impl Resize {
     }
 }
 
-pub(super) fn sidebar_direction() -> DragDirection {
-    DragDirection::from_reversed(opencode_i18n::direction() == opencode_i18n::Direction::Rtl)
+pub(super) fn sidebar_direction(s: &App) -> DragDirection {
+    DragDirection::from_reversed(s.settings.sidebar_side.physical() == crate::settings::SidebarSide::End)
 }
 
 fn snap_sidebar_live(s: &App, width: f32, drag_from: Option<f32>) {
@@ -545,12 +563,8 @@ fn snap_sidebar_live(s: &App, width: f32, drag_from: Option<f32>) {
     lv.aside_w.snap(width + GAP_ROOM);
     lv.inner_w.snap(width + peek_gap);
     lv.corridor_w.snap(width + peek_gap + CORRIDOR);
-    let dx = drag_from.map_or(0.0, |from| sidebar_direction().apply(width - from));
+    let dx = drag_from.map_or(0.0, |from| sidebar_direction(s).apply(width - from));
     lv.toggle_offset.snap([dx, 0.0]);
-    let laid_w = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
-    if laid_w > 0.0 {
-        lv.bottom_dock_w.snap((laid_w - width).max(0.0));
-    }
 }
 
 /// The full 8pt draggable edge, invisible at rest, hovered, and pressed (#64219).
@@ -561,9 +575,10 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
         Resize::Dragging(from) => from,
         _ => w,
     };
+    let end = at_end(s);
     el().key("sidebar-resize")
         // Below a titlebar row, which moves the window instead.
-        .absolute(anchor_w, chrome().row_h)
+        .pin((!end).then_some(anchor_w), Some(chrome().row_h), end.then_some(anchor_w), None)
         .w(8.0)
         .h_full()
         .cursor(Cursor::ResizeColumn)
@@ -571,8 +586,8 @@ pub(super) fn resize_handle(s: &App, w: f32) -> El {
             let stored_w = *rune::Tracked::untracked(&s.sidebar_w);
             let prev_drag = *rune::Tracked::untracked(&s.gestures.sidebar_drag);
             let prev_state = s.kernel.slots.untracked(&SIDEBAR_LIVE).drag.get();
-            // Dragging toward the chat widens it: right, or left in a right-to-left window.
-            let cfg = SplitDragConfig::points().direction(sidebar_direction()).epsilon(0.0);
+            // Dragging toward the workspace widens the sidebar on either edge.
+            let cfg = SplitDragConfig::points().direction(sidebar_direction(s)).epsilon(0.0);
             let event = match d.phase {
                 Phase::Down => SplitDragEvent::press(0.0, stored_w, SIDEBAR_MIN, SIDEBAR_MAX),
                 Phase::Move => SplitDragEvent::Moved { position: d.dx },

@@ -285,6 +285,19 @@ impl App {
         }
     }
 
+    pub(crate) fn move_sidebar_label(&self) -> &'static str {
+        match self.settings.sidebar_side.physical() {
+            crate::settings::SidebarSide::Start => opencode_i18n::t!("command.sidebar.moveRight"),
+            crate::settings::SidebarSide::End => opencode_i18n::t!("command.sidebar.moveLeft"),
+        }
+    }
+
+    pub(crate) fn move_sidebar(&mut self, tx: &mut Tx) {
+        self.peek_event(PeekEvent::Disabled, *self.clock);
+        self.change_settings(|settings| settings.sidebar_side = settings.sidebar_side.opposite());
+        tx.instant();
+    }
+
     /// Settings' Interface layout: saves the choice and starts the switch. It ends a tab drag,
     /// a rename and the peek first, so nothing is mid-gesture while the tabs fly.
     pub fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {

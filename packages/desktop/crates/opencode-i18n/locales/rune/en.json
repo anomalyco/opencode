@@ -1,5 +1,7 @@
 {
   "command.quickOpen": "Open project or session",
+  "command.sidebar.moveLeft": "Move Sidebar Left",
+  "command.sidebar.moveRight": "Move Sidebar Right",
   "command.tab.closeSession": "Close session tab",
   "palette.group.projects": "Projects",
   "palette.quickOpen.placeholder": "Open a project or session",

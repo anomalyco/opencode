@@ -30,6 +30,7 @@ pub const BACK: u16 = 40;
 pub const FORWARD: u16 = 50;
 pub const AUTO_ACCEPT: u16 = 60;
 pub const SIDEBAR: u16 = 70;
+pub const SIDEBAR_MOVE: u16 = 75;
 pub const SETTINGS: u16 = 80;
 pub const SETTINGS_WINDOW: u16 = 85;
 #[cfg(not(target_arch = "wasm32"))]

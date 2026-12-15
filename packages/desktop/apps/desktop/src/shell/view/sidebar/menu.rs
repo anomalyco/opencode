@@ -7,6 +7,20 @@ use super::*;
 use crate::popup::{self, Item, Menu};
 use opencode_i18n::t;
 
+/// A row or input keeps its own context menu. The sidebar background and toggle
+/// offer the same move command and shortcut as the palette.
+pub(super) fn position(s: &mut App, press: rune::PointerPress, tx: &mut Tx) {
+    let anchor = if tx.by_keys() { rune::PopupAnchor::Key("sidebar-toggle".into()) } else { press.into() };
+    let bind = crate::keymap::Bind::SidebarMove;
+    let menu = Menu::new(t!("ui.sessionReviewV2.sidebarPosition"))
+        .item(Item::new(bind.id(), s.move_sidebar_label()).keycaps(bind.keycaps()));
+    popup::open(s, menu, anchor, tx, move |s: &mut App, picked, tx| {
+        if picked == Some(bind.id()) {
+            crate::commands::run_bind(s, bind, tx);
+        }
+    });
+}
+
 /// The trigger's key, which the menu opens under.
 pub(super) const TRIGGER: &str = "customize-options";
 

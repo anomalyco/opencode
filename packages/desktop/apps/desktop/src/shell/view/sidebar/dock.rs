@@ -76,13 +76,13 @@ struct Pose {
 }
 
 impl Pose {
-    fn new(w: f32, open: bool) -> Self {
+    fn new(s: &App, w: f32, open: bool) -> Self {
         let width = if open { w } else { 0.0 };
         let dx = chrome().toggle_at(open, w).0 - chrome().toggle_at(false, w).0;
         Self {
             aside: width + GAP_ROOM,
             space: chrome().toggle_space(open),
-            toggle: [sidebar_direction().apply(dx), 0.0],
+            toggle: [sidebar_direction(s).apply(dx), 0.0],
         }
     }
 
@@ -114,16 +114,14 @@ pub(super) fn width(s: &App, node: El, w: f32, open: bool) -> El {
     }
 
     let node = node.live_width(lv.aside_w.smooth_with(SIDEBAR_SPRING).rest_within(0.01));
-    let to = Pose::new(w, open);
+    let to = Pose::new(s, w, open);
     if let Phase::Arming = lv.dock.phase.get() {
-        Pose::new(w, !open).snap(lv);
+        Pose::new(s, w, !open).snap(lv);
         return node.on_layout_tx(move |s: &mut App, _, tx: &mut Tx| {
             let lv = s.kernel.slots.untracked(&SIDEBAR_LIVE);
             if matches!(lv.dock.phase.get(), Phase::Arming) {
                 lv.dock.step(Event::LaidOut);
                 to.publish(lv);
-                let window = s.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
-                lv.bottom_dock_w.set((window - s.sidebar_shown_w()).max(0.0));
             }
             tx.live_only();
         });
