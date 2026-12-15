@@ -501,7 +501,13 @@ pub(crate) fn resolve_reference_path(reference: &Reference, raw: &str) -> Option
     } else {
         trimmed.starts_with('/')
     };
-    if trimmed.is_empty() || trimmed == "." || is_abs {
+    // `wire.rs` encodes via `opencode_kit::path::encode_path`, which splits on `\`; omit POSIX
+    // roots and entries with literal backslashes rather than mis-targeting another path on send.
+    if trimmed.is_empty()
+        || trimmed == "."
+        || is_abs
+        || (!windows && (reference.path.contains('\\') || trimmed.contains('\\')))
+    {
         return None;
     }
     let escaped = if windows {

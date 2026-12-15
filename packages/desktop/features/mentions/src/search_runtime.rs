@@ -335,14 +335,14 @@ fn direct_reference_child<'a>(
     } else {
         (strip_posix_dir(absolute, current_dir)?, strip_posix_dir(absolute, reference_path)?)
     };
-    let nested = if windows { direct.contains(['/', '\\']) } else { direct.contains('/') };
-    if direct.is_empty() || direct == "." || direct == ".." || nested {
+    // `wire.rs` encodes via `encode_path`, which splits on `\`, so skip POSIX names containing `\`.
+    if direct.is_empty() || direct == "." || direct == ".." || direct.contains(['/', '\\']) {
         return None;
     }
     let escaped = if windows {
         rel.split(['/', '\\']).any(|seg| seg == "..")
     } else {
-        rel.split('/').any(|seg| seg == "..")
+        rel.contains('\\') || rel.split('/').any(|seg| seg == "..")
     };
     if rel.is_empty() || escaped {
         return None;
@@ -367,7 +367,7 @@ fn list_reference_entries(
     } else {
         raw_subdir.split('/').any(|seg| seg == "..")
     };
-    if is_abs || escaped {
+    if is_abs || escaped || (!windows && (reference_path.contains('\\') || raw_subdir.contains('\\'))) {
         return Some(Vec::new());
     }
     let segments: Vec<&str> = if windows {
