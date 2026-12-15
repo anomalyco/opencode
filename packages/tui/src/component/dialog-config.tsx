@@ -125,6 +125,15 @@ export const settings: Setting[] = [
     keywords: ["detail", "activity", "summary", "transcript"],
   },
   {
+    title: "Tool expansion",
+    category: "Session",
+    path: ["session", "tool_expansion"],
+    description: "Open tool details by default while allowing individual tools to be collapsed",
+    default: "auto",
+    values: ["auto", "always"],
+    keywords: ["tools", "expand", "collapse", "output"],
+  },
+  {
     title: "Transcript images",
     category: "Session",
     path: ["session", "image_preview"],
