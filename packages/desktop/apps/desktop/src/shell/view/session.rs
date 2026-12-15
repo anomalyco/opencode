@@ -363,7 +363,6 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .key("session-header-overlay")
             .pin(Some(0.0), Some(0.0), Some(0.0), None)
             .paint_order(1)
-            .corners([10.0, 10.0, 0.0, 0.0])
             .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {

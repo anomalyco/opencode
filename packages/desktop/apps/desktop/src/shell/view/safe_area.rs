@@ -45,8 +45,6 @@ pub(super) struct Insets {
 #[derive(Clone, Copy)]
 pub(super) struct ShellBleed {
     pub narrow_bleed_x: bool,
-    pub panel_inset_x: f32,
-    pub panel_mb: f32,
     pub panel_pb: f32,
     pub foot_clear: f32,
     pub web_pad: f32,
@@ -77,7 +75,6 @@ impl Insets {
     pub(super) fn layout(
         self,
         s: &App,
-        inset: f32,
         touch_bar: bool,
         bottom_slot_visible: bool,
         chrome: WindowChrome,
@@ -94,14 +91,6 @@ impl Insets {
                     if s.narrow_view() == crate::narrow::machine::CONVERSATION
                         && crate::session_state::view(s, id) == crate::session_state::View::Session
             );
-        let panel_inset_x = if narrow_bleed_x { 0.0 } else { inset };
-        let panel_mb = if narrow_bleed_x {
-            0.0
-        } else if chrome.bottom {
-            8.0 + chrome.foot()
-        } else {
-            (8.0 - self.bar_inset_b).max(0.0)
-        };
         let panel_pb = if !panel_bleed_bottom {
             0.0
         } else if session_composer_foot {
@@ -123,8 +112,6 @@ impl Insets {
         let web_pad = if narrow_bleed_x { 0.0 } else { 1.0 };
         ShellBleed {
             narrow_bleed_x,
-            panel_inset_x,
-            panel_mb,
             panel_pb,
             foot_clear,
             web_pad,
