@@ -201,6 +201,10 @@ pub trait TimelineHost: Sized + 'static {
     }
 
     fn active_session_id(&self) -> Option<&str>;
+    /// The outgoing timeline can stay on screen while the active session loads.
+    fn displayed_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
     /// Whether `active_session_id()`'s timeline is currently visible on screen (not covered by a
     /// full-page surface such as Settings), so streaming pacers pause wakes and snap unwatched
     /// bytes cleanly while occluded.
