@@ -86,18 +86,10 @@ impl FindHost for App {
     }
 
     fn surrounding_timeline_rows(&self, session: &str, accept: &dyn Fn(&str) -> bool) -> (Option<String>, Option<String>) {
-        let visible = self.timeline_fx.ends.recall.marks(session).visible();
-        let (Some(first), Some(last), Some(t)) = (visible.first(), visible.last(), self.transcripts.get(session)) else {
-            return (None, None);
-        };
-        let proj = session_view::timeline::rows(self, t);
-        let Some(lo) = (0..proj.len()).find(|&i| proj.get(i).is_some_and(|r| r.key == *first)) else {
-            return (None, None);
-        };
-        let hi = (lo..proj.len()).find(|&i| proj.get(i).is_some_and(|r| r.key == *last)).unwrap_or(lo);
-        let prev = (0..lo).rev().find_map(|i| proj.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone()));
-        let next = (hi + 1..proj.len()).find_map(|i| proj.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone()));
-        (prev, next)
+        let marks = self.timeline_fx.ends.recall.marks(session);
+        let Some((rows, shown)) = marks.drawn_rows() else { return (None, None) };
+        let key = |i| rows.get(i).filter(|r| accept(&r.key)).map(|r| r.key.clone());
+        ((0..shown.start).rev().find_map(key), (shown.end..rows.len()).find_map(key))
     }
 
     fn timeline_header_inset(&self, session: &str) -> f32 {

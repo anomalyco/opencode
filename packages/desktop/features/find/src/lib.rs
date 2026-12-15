@@ -27,10 +27,7 @@ use rune::{HighlightLayoutBatch, Key, KeyEvent, Latest, TextEdit, Tx, Waker};
 use session_view::disclosure::Disclosures;
 
 pub use machine::{Anchor, Effect, Event, OpenFind, State, transition};
-pub use matches::{
-    ACTIVE_KEY, find_hit_key, is_hidden_in_fold, markdown_mark, markdown_mark_in, seek_active, text_mark,
-    text_mark_in, unfold_if_hidden,
-};
+pub use matches::{ACTIVE_KEY, markdown_mark, seek_active, text_mark, unfold_if_hidden};
 use scan::{Answer, Copying};
 pub use scan::sync_index;
 pub use transcript_index::{Index, KEY_BUDGET, Kind, Results, RowHit, Source, TranscriptIndex, retire, row_hash};
