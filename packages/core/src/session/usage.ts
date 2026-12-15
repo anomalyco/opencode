@@ -4,6 +4,15 @@ import { Usage } from "@opencode/ai/effect"
 import { Money } from "@opencode/schema/money"
 import type { TokenUsage } from "@opencode/schema/token-usage"
 import type { Model } from "@opencode/schema/model"
+import { isRecord } from "@opencode/util/record"
+
+/** Anthropic reports the lifetime of new cache writes, not an absolute expiry or the TTL of reads. */
+export function cacheTTL(usage: Usage | undefined, key: string) {
+  const creation = usage?.native?.[key]?.cache_creation
+  if (!isRecord(creation)) return
+  if (typeof creation.ephemeral_1h_input_tokens === "number" && creation.ephemeral_1h_input_tokens > 0) return "1h"
+  if (typeof creation.ephemeral_5m_input_tokens === "number" && creation.ephemeral_5m_input_tokens > 0) return "5m"
+}
 
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)
 const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))

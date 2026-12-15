@@ -1372,7 +1372,7 @@ it.effect("summary measured recovery reuses usage only for the matching agent", 
 
 const idleTests = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "idle_compaction"))))
 
-const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 53) {
+const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 57) {
   requests = []
   const compaction = yield* SessionCompaction.Service
   yield* compaction.transform((editor) => editor.configure({ idle: true }))
@@ -1390,20 +1390,22 @@ const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 53) {
     model: { ...resolved, limit: { context: 1_000_000, output: 32_000 }, cache: { ttl: "1h" as const } },
   }
   const resume = () => compaction.resume(session.id, Effect.succeed(context))
-  return { compaction, context, resume }
+  const prepare = (loaded: SessionContext.Loaded = context, ttl?: string) =>
+    compaction.precompute(Effect.succeed(loaded), { idle: { started: -age * 60_000, ttl } })
+  return { compaction, context, resume, prepare }
 })
 
-idleTests.effect("idle compaction writes at 54 minutes and uses the summary only on a cold resume", () =>
+idleTests.effect("idle compaction writes at 58 minutes and uses the summary only on a cold resume", () =>
   Effect.gen(function* () {
-    const { compaction, context, resume } = yield* idleFixture()
+    const { prepare, context, resume } = yield* idleFixture()
     const store = yield* SessionStore.Service
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    yield* prepare()
     yield* TestClock.adjust("59 seconds")
     expect(requests).toHaveLength(0)
     yield* TestClock.adjust("61 seconds")
     expect(requests).toHaveLength(1)
     expect((yield* store.context(context.session.id)).at(-1)?.type).toBe("assistant")
-    yield* TestClock.adjust("5 minutes")
+    yield* TestClock.adjust("1 minute")
     expect(yield* resume()).toBeTrue()
     expect(requests).toHaveLength(1)
     expect(yield* store.context(context.session.id)).toMatchObject([
@@ -1418,9 +1420,9 @@ idleTests.effect("idle compaction writes at 54 minutes and uses the summary only
 
 idleTests.effect("idle compaction cancels the pending request on activity", () =>
   Effect.gen(function* () {
-    const { compaction, context, resume } = yield* idleFixture(180_000)
+    const { compaction, prepare, resume } = yield* idleFixture(180_000)
     yield* compaction.transform((editor) => editor.configure({ idle: { tokens: 150_000 } }))
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    yield* prepare()
     yield* TestClock.adjust("30 seconds")
     expect(yield* resume()).toBeFalse()
     yield* TestClock.adjust("1 minute")
@@ -1430,12 +1432,12 @@ idleTests.effect("idle compaction cancels the pending request on activity", () =
 
 idleTests.effect("idle compaction respects the configured minimum", () =>
   Effect.gen(function* () {
-    const { compaction, context } = yield* idleFixture(180_000)
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    const { compaction, prepare } = yield* idleFixture(180_000)
+    yield* prepare()
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(0)
     yield* compaction.transform((editor) => editor.configure({ idle: { tokens: 150_000 } }))
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    yield* prepare()
     yield* TestClock.adjust("1 minute")
     expect(requests).toHaveLength(1)
   }),
@@ -1443,18 +1445,50 @@ idleTests.effect("idle compaction respects the configured minimum", () =>
 
 idleTests.effect("idle compaction skips five-minute caches", () =>
   Effect.gen(function* () {
-    const { compaction, context } = yield* idleFixture(200_000, 0)
+    const { prepare, context } = yield* idleFixture(200_000, 0)
     const short: SessionContext.Loaded = { ...context, model: { ...context.model, cache: { ttl: "5m" } } }
-    yield* compaction.precompute(Effect.succeed(short), { idle: true })
+    yield* prepare(short)
     yield* TestClock.adjust("5 minutes")
     expect(requests).toHaveLength(0)
   }),
 )
 
+idleTests.effect("idle compaction respects reported five-minute writes over a configured hour", () =>
+  Effect.gen(function* () {
+    const { prepare, context } = yield* idleFixture()
+    yield* prepare(context, "5m")
+    yield* TestClock.adjust("2 minutes")
+    expect(requests).toHaveLength(0)
+  }),
+)
+
+idleTests.effect("idle compaction skips a timer while a descendant has outstanding work", () =>
+  Effect.gen(function* () {
+    const { context, prepare } = yield* idleFixture()
+    yield* prepare()
+    const subagent = yield* child(context.session.id, "ses_idle_busy_child", 1)
+    yield* runningShell(subagent.id, "sh_idle_busy")
+    yield* TestClock.adjust("2 minutes")
+    expect(requests).toHaveLength(0)
+  }),
+)
+
+idleTests.effect("idle compaction leaves a ready summary unused while background work is running", () =>
+  Effect.gen(function* () {
+    const { context, prepare, resume } = yield* idleFixture()
+    yield* prepare()
+    yield* TestClock.adjust("2 minutes")
+    expect(requests).toHaveLength(1)
+    yield* runningShell(context.session.id, "sh_resume_busy")
+    yield* TestClock.adjust("1 minute")
+    expect(yield* resume()).toBeFalse()
+  }),
+)
+
 it.effect("idle compaction requires the experimental flag", () =>
   Effect.gen(function* () {
-    const { compaction, context } = yield* idleFixture()
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    const { prepare } = yield* idleFixture()
+    yield* prepare()
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(0)
   }),
@@ -1462,8 +1496,8 @@ it.effect("idle compaction requires the experimental flag", () =>
 
 idleTests.effect("idle compaction rechecks settings when the timer fires", () =>
   Effect.gen(function* () {
-    const { compaction, context } = yield* idleFixture()
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    const { compaction, prepare } = yield* idleFixture()
+    yield* prepare()
     yield* compaction.transform((editor) => editor.configure({ idle: false }))
     yield* TestClock.adjust("2 minutes")
     expect(requests).toHaveLength(0)
@@ -1472,14 +1506,14 @@ idleTests.effect("idle compaction rechecks settings when the timer fires", () =>
 
 idleTests.effect("idle compaction reuses a near-limit summary and leaves a warm resume alone", () =>
   Effect.gen(function* () {
-    const { compaction, context, resume } = yield* idleFixture(805_000)
-    yield* compaction.precompute(Effect.succeed(context), { idle: true })
+    const { prepare, resume } = yield* idleFixture(805_000)
+    yield* prepare()
     yield* TestClock.adjust("1 minute")
     expect(requests).toHaveLength(1)
     yield* TestClock.adjust("1 minute")
     expect(yield* resume()).toBeFalse()
     expect(requests).toHaveLength(1)
-    yield* TestClock.adjust("5 minutes")
+    yield* TestClock.adjust("1 minute")
     expect(yield* resume()).toBeTrue()
     expect(requests).toHaveLength(1)
   }),

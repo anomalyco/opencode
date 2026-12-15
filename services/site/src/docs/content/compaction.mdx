@@ -200,13 +200,17 @@ provider still has the conversation cached. Your next prompt then sends the shor
 ```
 
 With these settings, once the last prompt reaches 200k input tokens, OpenCode prepares a summary
-54 minutes after that request. If you return within the hour, you keep the full conversation.
+58 minutes after that request. If you return within the hour, you keep the full conversation.
 After the hour, OpenCode uses the summary before adding your next message. It reuses an existing
 background summary when possible. If none is ready, normal compaction rules apply.
 
-This experiment requires automatic and background compaction and an explicit
-[`cache.ttl`](/models#cache-lifetime) of at least an hour. OpenCode uses 90% of that lifetime to schedule
-the summary. It skips subagents and native compaction. Timing is an estimate, not a provider cache check.
+OpenCode estimates expiry from the start of the last request and the lifetime reported in Anthropic's
+cache writes. If the response doesn't tell us the lifetime, OpenCode uses the configured
+[`cache.ttl`](/models#cache-lifetime). It prepares the summary two minutes before that deadline.
+Reading the cache to summarize can extend its actual lifetime, but doesn't reset the idle timer.
+
+This experiment requires automatic and background compaction and a cache lifetime of at least an hour.
+OpenCode skips subagents, native compaction and sessions with background work still running.
 The summary costs tokens even if you never return. Closing the location or restarting the server loses
 the timer and any unused summary.
 

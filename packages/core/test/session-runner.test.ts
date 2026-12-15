@@ -248,7 +248,6 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     }).pipe(Effect.andThen(Deferred.succeed(barrier.release, undefined)), Effect.asVoid)
   return {
     currentModel: model,
-    cache: undefined as SessionRunnerModel.Resolved["cache"],
     credentialID: undefined as Credential.ID | undefined,
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
@@ -381,17 +380,14 @@ const layer = Layer.unwrap(
         state.modelResolveHook.pipe(
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
-            return {
-              ...SessionRunnerModel.resolved(selected, {
-                capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-                cost: [],
-                limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
-                variant: session.model?.variant,
-                credentialID: state.credentialID,
-                compaction: state.compaction,
-              }),
-              cache: state.cache,
-            }
+            return SessionRunnerModel.resolved(selected, {
+              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+              cost: [],
+              limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
+              variant: session.model?.variant,
+              credentialID: state.credentialID,
+              compaction: state.compaction,
+            })
           }),
         ),
     })
@@ -3798,10 +3794,18 @@ describe("SessionRunnerLLM", () => {
     yield* compaction.transform((editor) => editor.configure({ idle: true }))
     s.experimental = new ConfigExperimental.Info({ idle_compaction: true })
     s.currentModel = largeOutputModel
-    s.cache = { ttl: "1h" }
     yield* s.llm.push(
       TestLLM.complete(
-        { reason: "stop", usage: { inputTokens: 210_000, nonCachedInputTokens: 210_000, outputTokens: 10 } },
+        {
+          reason: "stop",
+          usage: {
+            inputTokens: 210_000,
+            nonCachedInputTokens: 10_000,
+            cacheWriteInputTokens: 200_000,
+            native: { openai: { cache_creation: { ephemeral_1h_input_tokens: 200_000, ephemeral_5m_input_tokens: 0 } } },
+            outputTokens: 10,
+          },
+        },
         StreamEvent.textStart({ id: "answer" }),
         StreamEvent.textDelta({ id: "answer", text: "First answer" }),
         StreamEvent.textEnd({ id: "answer" }),
@@ -3810,10 +3814,12 @@ describe("SessionRunnerLLM", () => {
       TestLLM.text("Done", "reply"),
     )
     yield* s.runPrompt("Start work")
-    yield* TestClock.adjust("55 minutes")
+    yield* TestClock.adjust("57 minutes")
+    expect(s.requests).toHaveLength(1)
+    yield* TestClock.adjust("2 minutes")
     expect(s.requests).toHaveLength(2)
     expect((yield* s.messages).some((message) => message.type === "compaction")).toBeFalse()
-    yield* TestClock.adjust("6 minutes")
+    yield* TestClock.adjust("2 minutes")
     yield* s.runPrompt("Follow-up")
     expect(s.requests).toHaveLength(3)
     expect(userTexts(s.requests[2]).at(-1)).toBe("Follow-up")

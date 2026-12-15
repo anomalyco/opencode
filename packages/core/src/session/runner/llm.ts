@@ -456,7 +456,7 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-                { idle: true },
+                { idle: outcome.cache },
               )
             return outcome.needsContinuation
           }),

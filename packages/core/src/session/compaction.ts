@@ -37,6 +37,7 @@ import { Job } from "../job.js"
 import { Model } from "../model.js"
 import { State } from "../state.js"
 import { Token } from "../util/token.js"
+import { SessionBackground } from "./background.js"
 import { SessionCompactionBackground } from "./compaction-background.js"
 import { SessionCompactionSubagents } from "./compaction-subagents.js"
 import type { SessionContext } from "./context.js"
@@ -84,6 +85,13 @@ export type Outcome =
   | { readonly status: "completed" }
   | { readonly status: "failed"; readonly error: SessionError.Error }
 
+type Preparation = {
+  readonly estimate?: Estimate
+  readonly idle?: { readonly started: number; readonly ttl?: string }
+}
+
+type IdleWindow = { readonly id: SessionMessage.ID; readonly expires: number }
+
 export interface Interface extends State.Transformable<Editor> {
   /** Take a ready idle summary before promoting the next prompt. */
   readonly resume: <E>(
@@ -97,7 +105,7 @@ export interface Interface extends State.Transformable<Editor> {
    */
   readonly precompute: <E>(
     context: Effect.Effect<SessionContext.Loaded, E>,
-    options?: { estimate?: Estimate; idle?: boolean },
+    options?: Preparation,
   ) => Effect.Effect<void, E>
 }
 
@@ -132,6 +140,7 @@ type Background = {
 
 /** A background summary of everything before `keepID`, held until automatic compaction is due. */
 type Precomputed = {
+  idle?: IdleWindow
   readonly firstID: SessionMessage.ID | undefined
   readonly keepID: SessionMessage.ID
   /** The longest tail since `keepID` that compaction still accepts beside this summary. */
@@ -328,18 +337,17 @@ export const layer = Layer.effect(
       return { context: model === context.model ? context : { ...context, model }, cap }
     })
 
-    const idleWindow = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
+    const idleAnchor = Effect.fnUntraced(function* (context: SessionContext.Loaded) {
       const settings = state.get()
       if (!settings.idle || !settings.auto || !settings.background || context.session.parentID) return
-      const ttl = cacheLifetime(context.model.cache?.ttl)
-      if (ttl < 3_600_000 || context.model.compaction?.type === "native") return
+      if (context.model.compaction?.type === "native") return
       const anchor = context.messages.findLast((message) => message.type === "assistant")
       if (!anchor?.tokens || !hasMeasuredPrompt(anchor, context.model.ref)) return
       if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
       if (promptTokens(anchor.tokens) < (settings.idle === true ? 200_000 : settings.idle.tokens)) return
       if (!(yield* flags.enabled("idle_compaction"))) return
-      const sent = DateTime.toEpochMillis(anchor.time.created)
-      return { id: anchor.id, start: sent + ttl * 0.9, expires: sent + ttl }
+      if ((yield* SessionBackground.outstanding(jobs, store, context.session.id)).length) return
+      return anchor.id
     })
 
     const resume = Effect.fn("SessionCompaction.resume")(function* <E>(
@@ -351,12 +359,11 @@ export const layer = Layer.effect(
       if (!settings.idle || !settings.auto || !settings.background) return false
       // A cold resume is opportunistic. Never wait or pay for a fallback.
       const held = precomputed.get(sessionID)
-      if (!held) return false
+      if (!held?.idle || (yield* Clock.currentTimeMillis) < held.idle.expires) return false
       const ready = held.fiber.pollUnsafe()
       if (!ready || Exit.isFailure(ready)) return false
       const context = yield* load
-      const window = yield* idleWindow(context)
-      if (!window || (yield* Clock.currentTimeMillis) < window.expires) return false
+      if ((yield* idleAnchor(context)) !== held.idle.id) return false
 
       const model = yield* selectModel(context, settings.buffer, false)
       const trigger = { reason: "auto" as const, context: model.context }
@@ -425,7 +432,7 @@ export const layer = Layer.effect(
      */
     const precompute = Effect.fn("SessionCompaction.precompute")(function* <E>(
       load: Effect.Effect<SessionContext.Loaded, E>,
-      options?: { estimate?: Estimate; idle?: boolean },
+      options?: Preparation,
     ) {
       const settings = state.get()
       if (!settings.background || !settings.auto) return
@@ -437,20 +444,18 @@ export const layer = Layer.effect(
       const estimate = options?.estimate ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
       const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+      const ttl = cacheLifetime(options?.idle?.ttl ?? context.model.cache?.ttl)
+      const id = options?.idle && ttl >= 3_600_000 ? yield* idleAnchor(context) : undefined
+      const window = id && options?.idle ? { id, expires: options.idle.started + ttl } : undefined
       if (total(estimate) >= ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2))
-        return yield* startSummary(context)
-      if (!options?.idle) return
-      const window = yield* idleWindow(context)
+        return yield* startSummary(context, window)
       if (!window) return
       // Reload history when the timer fires rather than holding hundreds of thousands of tokens in memory.
       yield* FiberMap.run(timers, context.session.id, prepareIdle({ ...context, messages: [] }, window))
     })
 
-    const prepareIdle = Effect.fnUntraced(function* (
-      context: SessionContext.Loaded,
-      window: { id: SessionMessage.ID; start: number },
-    ) {
-      yield* Effect.sleep(Math.max(0, window.start - (yield* Clock.currentTimeMillis)))
+    const prepareIdle = Effect.fnUntraced(function* (context: SessionContext.Loaded, window: IdleWindow) {
+      yield* Effect.sleep(Math.max(0, window.expires - 2 * 60_000 - (yield* Clock.currentTimeMillis)))
       const session = yield* store.get(context.session.id)
       if (!session || session.time.archived) return
       if (
@@ -460,11 +465,15 @@ export const layer = Layer.effect(
         return
       const messages = yield* store.context(session.id)
       const current = { ...context, session, messages }
-      if ((yield* idleWindow(current))?.id !== window.id) return
-      yield* startSummary(current, true)
+      if ((yield* idleAnchor(current)) !== window.id) return
+      yield* startSummary(current, window, true)
     })
 
-    const startSummary = Effect.fnUntraced(function* (context: SessionContext.Loaded, idle = false) {
+    const startSummary = Effect.fnUntraced(function* (
+      context: SessionContext.Loaded,
+      window?: IdleWindow,
+      idle = false,
+    ) {
       const settings = state.get()
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
       const anchor = context.messages[anchorIndex]
@@ -477,7 +486,10 @@ export const layer = Layer.effect(
       const failures = (existing?.failures ?? 0) + (failed ? 1 : 0)
       if (existing) {
         const index = heldIndex(existing, context)
-        if (index >= 0 && !failed && tailTokens(context, index) <= existing.tailLimit) return
+        if (index >= 0 && !failed && tailTokens(context, index) <= existing.tailLimit) {
+          if (window) existing.idle = window
+          return
+        }
         // Summarizing up to the same response again would repeat the same request.
         if (index >= 0 && (existing.keepID === anchor.id || failures >= PRECOMPUTE_MAX_FAILURES)) return
         yield* Effect.logInfo("background compaction replaced", {
@@ -492,8 +504,9 @@ export const layer = Layer.effect(
       if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
       // The same once the latest response is older than the cache lifetime, as when the user comes back from a
       // break: the summary would write the whole prefix again, at the same time as the next request.
-      const age = (yield* Clock.currentTimeMillis) - DateTime.toEpochMillis(anchor.time.created)
-      if (age > cacheLifetime(context.model.cache?.ttl) - CACHE_MARGIN) return
+      const expires =
+        window?.expires ?? DateTime.toEpochMillis(anchor.time.created) + cacheLifetime(context.model.cache?.ttl)
+      if ((yield* Clock.currentTimeMillis) > expires - CACHE_MARGIN) return
 
       const model = yield* selectModel(context, settings.buffer, false)
       const usage: SessionUsage.Recorded[] = []
@@ -513,6 +526,7 @@ export const layer = Layer.effect(
         Effect.forkIn(scope),
       )
       precomputed.set(sessionID, {
+        idle: window,
         firstID: context.messages[0]?.id,
         keepID: anchor.id,
         tailLimit: tailLimit(model.cap),
