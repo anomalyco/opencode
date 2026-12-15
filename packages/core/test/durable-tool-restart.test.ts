@@ -1102,15 +1102,15 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  // The server saves its snapshot under the build's real version. The job that resumes it runs outside the session's
-  // Location services, so it must still see that version instead of taking the snapshot for another build's.
-  it.live("resumes a script whose snapshot was saved under a real build version", () =>
+  // A planned update hands the script to a server of another version, which resumes it: only the run state format and
+  // the program's own engine build decide whether a snapshot resumes.
+  it.live("resumes a script saved by the previous OpenCode version", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, calls } = yield* bootScript(built, gate, undefined, "local")
+      const { tool, session, calls } = yield* bootScript(built, gate, undefined, "1.0.0")
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool, "local")
+      const { app, sessions } = yield* bootNext(built, session, tool, "2.0.0")
       yield* Deferred.succeed(gate, undefined)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
@@ -1402,13 +1402,16 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  it.live("discards a snapshot from another build and reports the script interrupted once", () =>
+  it.live("discards a snapshot in another run state format and reports the script interrupted once", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, "1.0.0")
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool, "2.0.0")
+      // Builds before the run state format saved their OpenCode version in its place.
+      const saved = Option.getOrThrow(yield* store.read(runID))
+      yield* store.write(runID, { ...saved.header, fingerprint: "1.0.0" }, saved.bytes).pipe(Effect.orDie)
+      const { app, sessions } = yield* bootNext(built, session, tool)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
       yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
@@ -1419,8 +1422,8 @@ describe("Code Mode scripts across a graceful restart", () => {
         text: expect.stringContaining("Interrupted by server restart."),
         metadata: { jobID: runID, state: "cancelled" },
       })
-      // The build that saved it cannot resume it, so its snapshot is discarded through the cancel and the saved work
-      // is never reconnected.
+      // This build cannot resume its run state, so its snapshot is discarded through the cancel and the saved work is
+      // never reconnected.
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])

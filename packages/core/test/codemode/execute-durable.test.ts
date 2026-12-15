@@ -195,7 +195,7 @@ describe("execute as a durable tool", () => {
     const saved = await run(store.read(data.runID), store)
     expect(Option.isSome(saved)).toBe(true)
     expect(Option.getOrThrow(saved).header).toMatchObject({
-      fingerprint: "1.0.0",
+      fingerprint: "run-state/1",
       runID: data.runID,
       sessionID: context.sessionID,
       state: { toolCalls: [{ tool: "slow", status: "running", input: { value: 1 } }] },
@@ -375,7 +375,25 @@ describe("execute as a durable tool", () => {
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
   })
 
-  test("a snapshot from another build is lost, discarded, and cancels the work its calls started", async () => {
+  test("a run suspended by one OpenCode version resumes in the next", async () => {
+    const store = CodeModeSnapshots.memory()
+    const tool = registration("slow", idempotent(unreached))
+    const first = slow()
+    const { phases } = executeTool(tool, first.runner)
+    const data = startData(
+      await run(phases.start({ code: "const a = await tools.slow({ value: 1 }); return a.value + 1" }, context), store),
+    )
+    await first.called
+    expect(await run(CodeModeTool.suspend(data.runID), store, "1.0.0")).toBe(true)
+    const result = await run(executeTool(tool, first.runner).phases.wait(data, context), store, "2.0.0")
+    expect(result.output).toMatchObject({
+      output: "3",
+      toolCalls: [{ tool: "slow", status: "completed", input: { value: 1 } }],
+    })
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a snapshot in another run state format is lost, discarded, and cancels the work its calls started", async () => {
     const store = CodeModeSnapshots.memory()
     const shell = shellWork()
     const tool = registration("sh", durableTool)
@@ -385,8 +403,11 @@ describe("execute as a durable tool", () => {
 
     const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 12 })" }, context), store))
     await shell.waited()
-    await run(CodeModeTool.suspend(data.runID), store, "1.0.0")
-    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store, "2.0.0")
+    await run(CodeModeTool.suspend(data.runID), store)
+    // Builds before the run state format saved their OpenCode version in its place.
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    await run(store.write(data.runID, { ...saved.header, fingerprint: "1.0.0" }, saved.bytes), store)
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 12 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
