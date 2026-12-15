@@ -57,6 +57,7 @@ import { ModelsDev } from "../models-dev.js"
 import { Mcp } from "../mcp/index.js"
 import { Npm } from "@opencode/util/npm"
 import { Permission } from "../permission.js"
+import { PluginHooks } from "./hooks.js"
 import { Reference } from "../reference.js"
 import { WebSearch } from "../websearch.js"
 import { Ripgrep } from "../ripgrep.js"
@@ -92,6 +93,10 @@ import { QuestionTool } from "../tool/plugin/question.js"
 import { ReadTool } from "../tool/plugin/read.js"
 import { ArtifactTools } from "../tool/plugin/artifact.js"
 import { AutomationTools } from "../tool/plugin/automation.js"
+import { Task } from "../task.js"
+import { TaskTools } from "../tool/plugin/task.js"
+import { MonitorTool } from "../tool/plugin/monitor.js"
+import { ShellOutputTool } from "../tool/plugin/shell-output.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
@@ -180,6 +185,7 @@ const nodes = [
   Mcp.node,
   Npm.node,
   Permission.node,
+  PluginHooks.node,
   Form.node,
   ProviderRefresh.node,
   Reference.node,
@@ -187,6 +193,7 @@ const nodes = [
   Ripgrep.node,
   RipgrepBinary.node,
   Automation.node,
+  Task.node,
   Session.node,
   SessionCompaction.node,
   SessionInstructions.node,
@@ -251,6 +258,9 @@ const pre = [
   ReadTool.Plugin,
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
+  MonitorTool.Plugin,
+  ShellOutputTool.Plugin,
+  TaskTools.Plugin,
   CancelTool.Plugin,
   WaitTool.Plugin,
   CdTool.Plugin,

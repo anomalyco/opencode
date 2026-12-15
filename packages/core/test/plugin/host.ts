@@ -156,6 +156,9 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     shell: overrides.shell ?? {
       hook: () => Effect.die("unused shell.hook"),
     },
+    task: overrides.task ?? {
+      hook: () => Effect.die("unused task.hook"),
+    },
     tool: overrides.tool ?? {
       transform: () => Effect.die("unused tool.transform"),
       reload: () => Effect.die("unused tool.reload"),

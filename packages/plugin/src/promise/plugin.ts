@@ -20,6 +20,7 @@ import type { SessionDomain } from "./session.js"
 import type { ShellDomain } from "./shell.js"
 import type { SkillDomain } from "./skill.js"
 import type { StorageDomain } from "./storage.js"
+import type { TaskDomain } from "./task.js"
 import type { ToolDomain } from "./tool.js"
 import type { VcsDomain } from "./vcs.js"
 import type { WebSearchDomain } from "./websearch.js"
@@ -61,6 +62,7 @@ export interface Context {
   readonly shell: ShellDomain
   readonly skill: SkillDomain
   readonly storage: StorageDomain
+  readonly task: TaskDomain
   readonly tool: ToolDomain
   readonly vcs: VcsDomain
   readonly websearch: WebSearchDomain

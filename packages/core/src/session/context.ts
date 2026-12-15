@@ -36,6 +36,7 @@ import { modelTools } from "../tool/model-policy.js"
 import { WebSearch } from "../websearch.js"
 import { SessionCwd } from "./cwd.js"
 import { SessionCwdInstructions } from "./cwd-instructions.js"
+import { SessionScratchpad } from "./scratchpad.js"
 import { AgentNotFoundError } from "./error.js"
 import { SessionHistory } from "./history.js"
 import { InstructionEntry } from "./instruction-entry.js"
@@ -119,6 +120,7 @@ const layer = Layer.effect(
     const location = yield* Location.Service
     const sessionCwd = yield* SessionCwd.make
     const cwdInstructions = yield* SessionCwdInstructions.Service
+    const scratchpad = yield* SessionScratchpad.Service
     const machineInstructions = yield* MachineInstructions.Service
     const mcpInstructions = yield* McpInstructions.Service
     const mcpTools = yield* McpTool.Service
@@ -244,6 +246,7 @@ const layer = Layer.effect(
           references: referenceInstructions.load(),
           mcp: mcpInstructions.load(tools),
           machines: machineInstructions.load(),
+          scratchpad: scratchpad.load(session.id),
           entries: entries.load(sessionID),
         },
         { concurrency: "unbounded" },
@@ -265,6 +268,9 @@ const layer = Layer.effect(
           loaded.builtins,
           loaded.cwd,
           loaded.secrets,
+          // Per-session and stable for the session's lifetime, so it belongs after the shared
+          // sources but before the entries, which change when the user edits them.
+          loaded.scratchpad,
           loaded.entries,
           // Last: it changes whenever the user switches agents, so the sources above stay cached.
           AgentInstructions.make(agent.info),
@@ -342,6 +348,7 @@ export const node = makeLocationNode({
     EnvSecretInstructions.node,
     ReferenceInstructions.node,
     SessionCwdInstructions.node,
+    SessionScratchpad.node,
     SessionRunnerModel.node,
     SessionModelRequest.node,
     SessionStore.node,
