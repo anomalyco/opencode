@@ -799,7 +799,7 @@ describe("ShellTool.notify persistent shells", () => {
       expect(reported[0]?.text).toContain('<background-result kind="shell"')
       expect(reported[0]?.text).toContain("serve")
       expect(reported[0]?.metadata).not.toHaveProperty("persistent")
-      const shellID = reported[0]?.metadata.shellID
+      const shellID = reported[0]?.metadata?.shellID
       expect(shellID).toEqual(expect.any(String))
       expect((yield* jobs.pendingBackground).filter((item) => item.id === shellID)).toEqual([])
 
