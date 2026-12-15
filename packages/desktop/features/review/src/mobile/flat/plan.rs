@@ -70,10 +70,10 @@ pub(super) enum FlatEntry {
 }
 
 pub(in super::super) struct NarrowPlan {
-    pub slots: Vec<FileSlot>,
-    pub total_rows: usize,
-    pub open_count: usize,
-    pub keys_version: u64,
+    pub(super) slots: Vec<FileSlot>,
+    pub(super) total_rows: usize,
+    pub(super) open_count: usize,
+    pub(super) keys_version: u64,
 }
 
 impl NarrowPlan {
@@ -130,6 +130,20 @@ impl NarrowPlan {
             open_count: open_diffs.len(),
             keys_version: hasher.finish(),
         }
+    }
+
+    pub(in super::super) fn estimated_bytes(&self) -> usize {
+        let vec_bytes = self
+            .slots
+            .capacity()
+            .saturating_mul(std::mem::size_of::<FileSlot>());
+        let str_bytes = self.slots.iter().fold(0usize, |acc, s| {
+            acc.saturating_add(s.encoded.len())
+                .saturating_add(2 * std::mem::size_of::<usize>())
+        });
+        std::mem::size_of::<Self>()
+            .saturating_add(vec_bytes)
+            .saturating_add(str_bytes)
     }
 
     pub(super) fn resolve(&self, flat_idx: usize) -> Option<FlatEntry> {

@@ -14,6 +14,7 @@ mod style;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_search::{SlabFind, SlabMatch};
 use opencode_ui::palette::Pal;
@@ -27,7 +28,11 @@ const READ_MAX_W: f32 = 820.0;
 const MIN_VIRTUAL_ITEMS: usize = 24;
 const ITEM_EST_H: f32 = 36.0;
 
+static NEXT_PAGE_ID: AtomicU64 = AtomicU64::new(1);
+
 pub struct Page {
+    /// Monotonic document id avoiding allocator-address ABA across reparsed previews.
+    id: u64,
     runs: Box<[Run]>,
     marks: Box<[SpanMark]>,
     items: Box<[Item]>,
@@ -175,6 +180,7 @@ impl Page {
             slab.push(&run.words);
         }
         Some(Arc::new(Page {
+            id: NEXT_PAGE_ID.fetch_add(1, Ordering::Relaxed),
             runs,
             marks,
             items,
@@ -463,7 +469,7 @@ pub fn pose_layer_id(
         sid,
         path,
         doc_rev,
-        Arc::as_ptr(page).addr(),
+        page.id,
         (p.theme, p.generation, p.dark),
         opencode_i18n::locale().id(),
         opencode_i18n::direction() == opencode_i18n::Direction::Rtl,
@@ -488,6 +494,7 @@ fn hash_highlights(highlights: &[TextHighlight], h: &mut impl Hasher) {
         (
             hl.start,
             hl.end,
+            hl.key.as_deref(),
             color_bits(hl.bg),
             hl.fg.map(color_bits),
             hl.ring.map(|(c, w)| (color_bits(c), w.to_bits())),
@@ -570,7 +577,7 @@ pub(crate) fn view<H: 'static>(
     let pose_layer = pose_layer.filter(|_| doc.is_pose_scroll_certified());
     let body = if pose_layer.is_none() && doc.items.len() >= MIN_VIRTUAL_ITEMS {
         let doc_v = Arc::clone(doc);
-        let doc_ptr = Arc::as_ptr(doc).addr();
+        let doc_id = doc.id;
         let pal = *p;
         let memo_scope = {
             let mut h = DefaultHasher::new();
@@ -608,13 +615,13 @@ pub(crate) fn view<H: 'static>(
                     let item_find = item_find_hash(&doc_v, item, &marks);
                     let mut key_buf = [0u8; 64];
                     let memo_key = format_item_memo_key(memo_scope, n, &mut key_buf);
-                    rune::memo(memo_key, (doc_ptr, pal_stamp, item_find, n), || {
+                    rune::memo(memo_key, (doc_id, pal_stamp, item_find, n), || {
                         col().w_full().child(paint_item(&pal, &doc_v, item, &marks))
                     })
                 },
             )
             .virtual_overscan(0.5, 0.25)
-            .virtual_rows_version(doc_ptr)
+            .virtual_rows_version(doc_id)
     } else {
         doc.items.iter().fold(
             col()

@@ -73,6 +73,14 @@ impl<'a> MarksSnapshot<'a> {
                 || crate::session_menu::unread::manual(self.app, self.active_server, root_id),
         }
     }
+
+    /// Clones only the active `attention` and `busy` root-id sets for short-lived per-frame caches
+    /// (such as collapsed auto-group headers).
+    pub(crate) fn attention_and_busy_roots(&self) -> (FxHashSet<String>, FxHashSet<String>) {
+        let attention = self.requests_by_root.keys().map(|&r| r.to_owned()).collect();
+        let busy = self.busy_roots.iter().map(|&r| r.to_owned()).collect();
+        (attention, busy)
+    }
 }
 
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
@@ -135,33 +143,13 @@ impl App {
         if !requests.is_empty() {
             let mut sent = None;
             for (session, id) in requests {
-                let (form, required) = match &pending_kind {
-                    Some(map) => map.get(id.as_str()).copied().unwrap_or_else(|| (!id.starts_with("per"), false)),
-                    None => match pending.iter().find(|p| p.id() == id.as_str()) {
-                        Some(Pending::Form { .. }) => (true, false),
-                        Some(Pending::Permission { required, .. }) => (false, *required),
-                        None => (!id.starts_with("per"), false),
-                    },
+                let Some(form) = self.waiting_request_kind(session, id, pending, pending_kind.as_ref(), &mut sent) else {
+                    continue;
                 };
-                // `project-avatar-state.ts:66` (`opencode#67687`): `metadata.required === true` still needs the user.
-                if !form {
-                    let perm_sent = sent.get_or_insert_with(|| self.kernel.slots.get(&crate::permission::PERMISSION_SENT));
-                    if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
-                        continue;
-                    }
-                }
                 let root = self.root_of(session);
                 let entry = requests_by_root.entry(root).or_default();
                 let slot = if form { &mut entry.1 } else { &mut entry.0 };
-                // The oldest, so a row's age doesn't depend on the set's order.
-                if slot.is_none_or(|have| {
-                    let asked = &self.sidebar_inbox.asked;
-                    let a = asked.get(id.as_str()).copied().unwrap_or(i64::MAX);
-                    let b = asked.get(have).copied().unwrap_or(i64::MAX);
-                    (a, id.as_str()) < (b, have)
-                }) {
-                    *slot = Some(id.as_str());
-                }
+                self.keep_oldest_request(slot, id.as_str());
             }
         }
         MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, queued_by_root }
@@ -234,27 +222,58 @@ impl App {
         self.requests_matching(|session| self.descends(session, id))
     }
 
-    fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
-        let mut found: (Option<&str>, Option<&str>) = (None, None);
-        let asked = |id: &str| self.sidebar_inbox.asked.get(id).copied().unwrap_or(i64::MAX);
-        for (session, id) in &self.requests {
-            if !matches(session) {
-                continue;
-            }
-            let (form, required) = match self.pending.iter().find(|p| p.id() == id) {
+    /// Classifies a `(session, id)` entry from `self.requests`: returns `Some(is_form)` when the
+    /// request still waits on a person, or `None` when a permission reply is already in flight or
+    /// auto-accept answers it (`project-avatar-state.ts:66`, `opencode#67687`).
+    fn waiting_request_kind<'a>(
+        &'a self,
+        session: &str,
+        id: &str,
+        pending: &[Pending],
+        pending_kind: Option<&FxHashMap<&str, (bool, bool)>>,
+        sent: &mut Option<&'a crate::permission::Sent>,
+    ) -> Option<bool> {
+        let (form, required) = match pending_kind {
+            Some(map) => map.get(id).copied().unwrap_or_else(|| (!id.starts_with("per"), false)),
+            None => match pending.iter().find(|p| p.id() == id) {
                 Some(Pending::Form { .. }) => (true, false),
                 Some(Pending::Permission { required, .. }) => (false, *required),
                 None => (!id.starts_with("per"), false),
-            };
-            // `project-avatar-state.ts:66` (`opencode#67687`): `metadata.required === true` still needs the user.
-            if !form && (self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id) || (self.auto_accepts(session) && !required)) {
+            },
+        };
+        if !form {
+            let perm_sent = sent.get_or_insert_with(|| self.kernel.slots.get(&crate::permission::PERMISSION_SENT));
+            if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
+                return None;
+            }
+        }
+        Some(form)
+    }
+
+    /// Retains the oldest waiting request id in `slot` so a row's age doesn't depend on set order.
+    fn keep_oldest_request<'a>(&self, slot: &mut Option<&'a str>, id: &'a str) {
+        if slot.is_none_or(|have| {
+            let asked = &self.sidebar_inbox.asked;
+            let a = asked.get(id).copied().unwrap_or(i64::MAX);
+            let b = asked.get(have).copied().unwrap_or(i64::MAX);
+            (a, id) < (b, have)
+        }) {
+            *slot = Some(id);
+        }
+    }
+
+    fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
+        let mut found: (Option<&str>, Option<&str>) = (None, None);
+        let mut sent = None;
+        for (session, id) in &*self.requests {
+            if !matches(session) {
                 continue;
             }
+            let Some(form) = self.waiting_request_kind(session, id, &self.pending, None, &mut sent) else {
+                continue;
+            };
             let slot = if form { &mut found.1 } else { &mut found.0 };
-            // The oldest, so a row's age doesn't depend on the set's order.
-            if slot.is_none_or(|have| (asked(id), id.as_str()) < (asked(have), have)) {
-                *slot = Some(id.as_str());
-            }
+            self.keep_oldest_request(slot, id.as_str());
         }
         found
     }
