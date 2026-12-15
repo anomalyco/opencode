@@ -32,8 +32,6 @@ pub(super) fn fits(n: usize) -> bool { n as f32 * ROW_H <= MAX_LIST_H }
 
 /// How far the tray runs under the composer card (`-mb-3`, `queue-panel.tsx:93`).
 const TUCK: f32 = 12.0;
-/// Past this many rows the queue builds only those in sight of its scroll.
-const VIRTUAL_PAST: usize = 12;
 
 /// Preview shown in place of missing prompt text for a queued prompt carrying quotes or plugin
 /// notes (`QueuePreview`, `packages/app/src/session/composer/queue-machine.ts:39-41`, `opencode#67544`).
@@ -198,8 +196,12 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     }
     let n = rows.len();
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    let list = if n > VIRTUAL_PAST {
-        let keys: Rc<[String]> = rows.iter().map(|r| format!("{}-row", row_key(ops, r))).collect();
+    // Keep the same row keys when scrolling starts. Every scrollable queue
+    // holds its visible row still when an earlier prompt leaves.
+    let slot = || el().w_full().transition(rune::Transition::none());
+    let slot_key = |r: &QueueRow| format!("{}-row", row_key(ops, r));
+    let list = if !fits(n) {
+        let keys: Rc<[String]> = rows.iter().map(slot_key).collect();
         let (rows, ids, session_id, pal) = (Rc::<[QueueRow]>::from(rows), Rc::<[String]>::from(ids), session.to_owned(), *p);
         let version = keys.clone();
         col()
@@ -210,14 +212,15 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
                 n,
                 ROW_H,
                 move |_: &H, k, emit| emit(&keys[k]),
-                move |s: &H, k| el().w_full().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
+                move |s: &H, k| slot().child(queue_row::<H>(&pal, &session_id, &rows[k], &ids, row_state(s, &session_id, &rows[k], k, busy))),
             )
             .virtual_rows_version(version)
             .whole_rows()
     } else {
         let mut list = col().key("queue-list").w_full();
         for (k, r) in rows.iter().enumerate() {
-            list = list.child(queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy)));
+            let row = queue_row::<H>(p, session, r, &ids, row_state(host, session, r, k, busy));
+            list = list.child(slot().key(slot_key(r)).child(row));
         }
         list
     };
@@ -242,18 +245,12 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
             host.reduced_motion(),
         )));
     }
-    let list = if !fits(n) {
-        col()
-            .key("queue-scroll")
-            .w_full()
-            .h(list_h)
-            .scroll(rune::ScrollSpec { stick_bottom: false })
-            .clip_fade_linear(0.0, 8.0, 0.0, 12.0)
-            .child(list)
-    } else {
-        list
-    };
-    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(list))
+    // Keep the viewport active even at zero overflow. On 5 → 4 the
+    // scroll range must clamp to zero before a fifth row can appear again.
+    let viewport = col().key("queue-scroll").w_full().h(list_h)
+        .scroll(rune::ScrollSpec { stick_bottom: false });
+    let viewport = if fits(n) { viewport } else { viewport.clip_fade_linear(0.0, 8.0, 0.0, 12.0) };
+    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(list)))
 }
 
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.
