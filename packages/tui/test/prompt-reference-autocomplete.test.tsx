@@ -3,11 +3,6 @@ import { takeDraft } from "../src/component/prompt/draft-stash"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 
-beforeEach(() => {
-  takeDraft(undefined)
-  takeDraft(session.id)
-})
-
 const session = {
   id: "ses_reference_completion",
   title: "Reference completion",
@@ -20,41 +15,35 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
+beforeEach(() => {
+  takeDraft(undefined)
+  takeDraft(session.id)
+})
+
 const references = [
-  {
-    name: "home",
-    path: "/refs/home",
-    source: { type: "local", path: "/refs/home" },
-  },
-  {
-    name: "winref",
-    path: "C:\\Users\\dev\\docs",
-    source: { type: "local", path: "C:\\Users\\dev\\docs" },
-  },
+  { name: "home", path: "/refs/home", source: { type: "local", path: "/refs/home" } },
+  { name: "winref", path: "C:\\Users\\dev\\docs", source: { type: "local", path: "C:\\Users\\dev\\docs" } },
   {
     name: "remote",
     path: "/cache/github.com/owner/repo",
     source: { type: "git", repository: "https://github.com/owner/repo" },
   },
-  {
-    name: "secret",
-    path: "/refs/secret",
-    hidden: true,
-    source: { type: "local", path: "/refs/secret" },
-  },
+  { name: "secret", path: "/refs/secret", hidden: true, source: { type: "local", path: "/refs/secret" } },
 ]
 
 const defaultLocation = { directory, project: { id: "proj_test", directory, canonical: directory } }
 
-type FindCall = { directory: string | null; query: string | null }
+type ApiCall = { path: string; directory: string | null; query: string | null; listPath: string | null }
 
 async function mount(options?: {
-  failDirectory?: string
+  failHome?: boolean
   deferHome?: Promise<void>
   onHomeStart?: () => void
+  deferGuides?: Promise<void>
+  onGuidesStart?: () => void
   referencesDelay?: Promise<void>
 }) {
-  const findCalls: FindCall[] = []
+  const calls: ApiCall[] = []
   const submitted = Promise.withResolvers<Record<string, unknown>>()
   let referencesLoaded = false
 
@@ -69,8 +58,12 @@ async function mount(options?: {
       if (url.pathname === `/api/session/${session.id}/message`) return json({ data: [], cursor: {} })
       if (url.pathname === `/api/session/${session.id}/inbox`) return json({ data: [] })
       if (url.pathname === "/api/agent")
-        return json({ location: defaultLocation, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
-      if (url.pathname === "/api/provider") return json({ location: defaultLocation, data: [{ id: "demo", name: "Demo" }] })
+        return json({
+          location: defaultLocation,
+          data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }],
+        })
+      if (url.pathname === "/api/provider")
+        return json({ location: defaultLocation, data: [{ id: "demo", name: "Demo" }] })
       if (url.pathname === "/api/model")
         return json({
           location: defaultLocation,
@@ -94,57 +87,70 @@ async function mount(options?: {
           },
         })
       }
-      if (url.pathname === "/api/fs/find") {
+      if (url.pathname === "/api/fs/list") {
         const dir = url.searchParams.get("location[directory]")
-        const query = url.searchParams.get("query")
-        findCalls.push({ directory: dir, query })
-        if (options?.failDirectory && dir === options.failDirectory) {
-          return json({ message: "Location not found" }, { status: 404 })
-        }
-        if (dir === "/refs/home") {
+        const listPath = url.searchParams.get("path")
+        calls.push({ path: url.pathname, directory: dir, query: null, listPath })
+        if (listPath === "/refs/home") {
+          if (options?.failHome)
+            return json({ _tag: "FileNotFoundError", path: listPath, message: "Not found" }, { status: 404 })
           options?.onHomeStart?.()
           if (options?.deferHome) await options.deferHome
-          const entries = [
-            { path: "README.md", type: "file" },
-            { path: "guides/", type: "directory" },
-            { path: "guides/intro.md", type: "file" },
-            { path: "notes/", type: "directory" },
-            { path: "../outside.txt", type: "file" },
-          ].filter((item) => !query || item.path.toLowerCase().includes(query.toLowerCase()))
           return json({
-            location: { directory: "/refs/home", project: { id: "proj_home", directory: "/refs/home", canonical: "/refs/home" } },
-            data: entries,
+            location: defaultLocation,
+            data: [
+              { path: "../../../../refs/home/guides/", type: "directory" },
+              { path: "../../../../refs/home/notes/", type: "directory" },
+              { path: "../../../../refs/home/README.md", type: "file" },
+              { path: "../../../../refs/outside.txt", type: "file" },
+            ],
           })
         }
-        if (dir === "C:\\Users\\dev\\docs") {
-          const entries = [{ path: "src\\app.ts", type: "file" }].filter(
-            (item) => !query || item.path.toLowerCase().includes(query.toLowerCase()),
-          )
+        if (listPath === "/refs/home/guides") {
+          options?.onGuidesStart?.()
+          if (options?.deferGuides) await options.deferGuides
           return json({
-            location: {
-              directory: "C:\\Users\\dev\\docs",
-              project: { id: "proj_win", directory: "C:\\Users\\dev\\docs", canonical: "C:\\Users\\dev\\docs" },
-            },
-            data: entries,
+            location: defaultLocation,
+            data: [{ path: "../../../../refs/home/guides/intro.md", type: "file" }],
           })
         }
-        if (dir === "/cache/github.com/owner/repo") {
+        if (listPath === "C:\\Users\\dev\\docs") {
           return json({
             location: {
-              directory: "/cache/github.com/owner/repo",
-              project: {
-                id: "proj_git",
-                directory: "/cache/github.com/owner/repo",
-                canonical: "/cache/github.com/owner/repo",
-              },
+              directory: "C:\\proj",
+              project: { id: "proj_win", directory: "C:\\proj", canonical: "C:\\proj" },
             },
-            data: [{ path: "src/index.ts", type: "file" }],
+            data: [{ path: "..\\Users\\dev\\docs\\src\\", type: "directory" }],
           })
         }
-        return json({
-          location: defaultLocation,
-          data: [{ path: "src/homepage.tsx", type: "file" }],
+        if (listPath === "C:\\Users\\dev\\docs\\src") {
+          return json({
+            location: {
+              directory: "C:\\proj",
+              project: { id: "proj_win", directory: "C:\\proj", canonical: "C:\\proj" },
+            },
+            data: [{ path: "..\\Users\\dev\\docs\\src\\app.ts", type: "file" }],
+          })
+        }
+        if (listPath === "/cache/github.com/owner/repo") {
+          return json({
+            location: defaultLocation,
+            data: [{ path: "../../../../cache/github.com/owner/repo/index.ts", type: "file" }],
+          })
+        }
+        return json(
+          { _tag: "FileNotFoundError", path: listPath ?? "", message: "Directory not found" },
+          { status: 404 },
+        )
+      }
+      if (url.pathname === "/api/fs/find") {
+        calls.push({
+          path: url.pathname,
+          directory: url.searchParams.get("location[directory]"),
+          query: url.searchParams.get("query"),
+          listPath: null,
         })
+        return json({ location: defaultLocation, data: [{ path: "src/homepage.tsx", type: "file" }] })
       }
     },
   })
@@ -157,73 +163,85 @@ async function mount(options?: {
       setup.renderer.currentFocusedEditor != null &&
       (options?.referencesDelay != null || referencesLoaded),
   )
-  return Object.assign(setup, { findCalls, submitted: submitted.promise })
+  return Object.assign(setup, { calls, submitted: submitted.promise })
 }
 
-test("bare alias stays selectable and Tab expands into nested reference files", async () => {
+test("bare alias stays selectable and directory-by-directory Tab/listing stays in the active location", async () => {
   await using setup = await mount()
   const editor = setup.renderer.currentFocusedEditor!
 
   await setup.mockInput.typeText("@home")
   await setup.waitForFrame((frame) => frame.includes("@home") && frame.includes("reference"))
-  expect(setup.findCalls.some((call) => call.directory === "/refs/home")).toBe(false)
+  expect(setup.calls.some((call) => call.listPath === "/refs/home")).toBe(false)
 
-  // Enter preserves the bare alias as a directory reference.
   setup.mockInput.pressEnter()
   await setup.waitFor(() => editor.plainText === "@home ")
 
-  // Tab on the bare alias expands to @home/ and routes file search into /refs/home.
+  // Tab expands @home -> @home/ and lists via /api/fs/list in the active location (never activating /refs/home).
   await setup.mockInput.typeText("@home")
   await setup.waitForFrame((frame) => frame.includes("@home") && frame.includes("reference"))
   setup.mockInput.pressKey("TAB")
   await setup.waitFor(() => editor.plainText === "@home @home/")
-  await setup.waitForFrame((frame) => frame.includes("home/README.md") && frame.includes("home/guides/"))
-  // Escaping entries from the server are filtered out.
+  await setup.waitForFrame((frame) => frame.includes("home/guides/") && frame.includes("home/README.md"))
   expect(setup.captureCharFrame()).not.toContain("outside.txt")
-  expect(setup.findCalls.some((call) => call.directory === "/refs/home" && call.query === "")).toBe(true)
+  expect(
+    setup.calls.some(
+      (call) => call.path === "/api/fs/list" && call.directory === directory && call.listPath === "/refs/home",
+    ),
+  ).toBe(true)
+  expect(setup.calls.some((call) => call.directory === "/refs/home")).toBe(false)
 
-  // Selecting a nested file retains the alias in display and editor text.
+  // Tab on home/guides/ descends into guides/ without doubling '/'.
+  setup.mockInput.pressKey("TAB")
+  await setup.waitFor(() => editor.plainText === "@home @home/guides/")
+  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md"))
+
   setup.mockInput.pressEnter()
-  await setup.waitFor(() => editor.plainText === "@home @home/README.md ")
+  await setup.waitFor(() => editor.plainText === "@home @home/guides/intro.md ")
 
-  // Submit and verify the exact URIs sent to the server.
   setup.mockInput.pressEnter()
   const payload = await setup.submitted
   expect(payload.files).toEqual([
+    { uri: "file:///refs/home", name: "home", mention: { start: 0, end: 5, text: "@home" } },
     {
-      uri: "file:///refs/home",
-      name: "home",
-      mention: { start: 0, end: 5, text: "@home" },
-    },
-    {
-      uri: "file:///refs/home/README.md",
-      name: "home/README.md",
-      mention: { start: 6, end: 21, text: "@home/README.md" },
+      uri: "file:///refs/home/guides/intro.md",
+      name: "home/guides/intro.md",
+      mention: { start: 6, end: 27, text: "@home/guides/intro.md" },
     },
   ])
 })
 
-test("nested reference paths preserve line ranges for files and omit them for directories", async () => {
+test("line ranges apply synchronously without refetching and are omitted on directories", async () => {
   await using setup = await mount()
   const editor = setup.renderer.currentFocusedEditor!
 
-  await setup.mockInput.typeText("@home/intro#10-20")
-  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md#10-20"))
-  expect(setup.findCalls.some((call) => call.directory === "/refs/home" && call.query === "intro")).toBe(true)
+  await setup.mockInput.typeText("@home/guides/in")
+  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md"))
+  const beforeRange = setup.calls.length
 
+  // Intermediate '#' keeps results without refetching; digits update range synchronously.
+  await setup.mockInput.typeText("#")
+  await setup.renderOnce()
+  expect(setup.captureCharFrame()).toContain("home/guides/intro.md")
+  expect(setup.calls.length).toBe(beforeRange)
+
+  await setup.mockInput.typeText("10-20")
+  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md#10-20"))
+  expect(setup.calls.length).toBe(beforeRange)
   setup.mockInput.pressEnter()
   await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 ")
 
-  // Directory entry under a range suffix must not carry the line range, and Tab does not double '/'.
+  // Directory entry under a range suffix omits #5; #9- submits exact open-ended range param.
   await setup.mockInput.typeText("@home/notes#5")
   await setup.waitForFrame((frame) => frame.includes("home/notes/"))
   expect(setup.captureCharFrame()).not.toContain("home/notes/#5")
-
-  setup.mockInput.pressKey("TAB")
-  await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 @home/notes/")
-
   setup.mockInput.pressEnter()
   await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 @home/notes/ ")
+
+  await setup.mockInput.typeText("@home/README#9-")
+  await setup.waitForFrame((frame) => frame.includes("home/README.md#9-"))
+  setup.mockInput.pressEnter()
+  await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 @home/notes/ @home/README.md#9- ")
 
   setup.mockInput.pressEnter()
   const payload = await setup.submitted
@@ -233,31 +251,30 @@ test("nested reference paths preserve line ranges for files and omit them for di
       name: "home/guides/intro.md#10-20",
       mention: { start: 0, end: 27, text: "@home/guides/intro.md#10-20" },
     },
+    { uri: "file:///refs/home/notes/", name: "home/notes/", mention: { start: 28, end: 40, text: "@home/notes/" } },
     {
-      uri: "file:///refs/home/notes/",
-      name: "home/notes/",
-      mention: { start: 28, end: 40, text: "@home/notes/" },
+      uri: "file:///refs/home/README.md?start=9",
+      name: "home/README.md#9-",
+      mention: { start: 41, end: 59, text: "@home/README.md#9-" },
     },
   ])
 })
 
-test("remote Windows and git references produce server-flavor URIs and retain aliases", async () => {
+test("remote Windows and git references retain aliases and emit server-flavor URIs in the active location", async () => {
   await using setup = await mount()
   const editor = setup.renderer.currentFocusedEditor!
 
-  await setup.mockInput.typeText("@winref/app")
+  await setup.mockInput.typeText("@winref/src/app")
   await setup.waitForFrame((frame) => frame.includes("winref/src/app.ts"))
-  expect(setup.findCalls.some((call) => call.directory === "C:\\Users\\dev\\docs" && call.query === "app")).toBe(true)
+  expect(setup.calls.some((call) => call.directory === "C:\\Users\\dev\\docs")).toBe(false)
   setup.mockInput.pressEnter()
   await setup.waitFor(() => editor.plainText === "@winref/src/app.ts ")
 
   await setup.mockInput.typeText("@remote/")
-  await setup.waitForFrame((frame) => frame.includes("remote/src/index.ts"))
-  expect(setup.findCalls.some((call) => call.directory === "/cache/github.com/owner/repo" && call.query === "")).toBe(
-    true,
-  )
+  await setup.waitForFrame((frame) => frame.includes("remote/index.ts"))
+  expect(setup.calls.some((call) => call.directory === "/cache/github.com/owner/repo")).toBe(false)
   setup.mockInput.pressEnter()
-  await setup.waitFor(() => editor.plainText === "@winref/src/app.ts @remote/src/index.ts ")
+  await setup.waitFor(() => editor.plainText === "@winref/src/app.ts @remote/index.ts ")
 
   setup.mockInput.pressEnter()
   const payload = await setup.submitted
@@ -268,117 +285,66 @@ test("remote Windows and git references produce server-flavor URIs and retain al
       mention: { start: 0, end: 18, text: "@winref/src/app.ts" },
     },
     {
-      uri: "file:///cache/github.com/owner/repo/src/index.ts",
-      name: "remote/src/index.ts",
-      mention: { start: 19, end: 39, text: "@remote/src/index.ts" },
+      uri: "file:///cache/github.com/owner/repo/index.ts",
+      name: "remote/index.ts",
+      mention: { start: 19, end: 35, text: "@remote/index.ts" },
     },
   ])
 })
 
-test("respects hidden references, alias boundaries, and error isolation", async () => {
-  await using setup = await mount({ failDirectory: "/refs/home" })
+test("respects hidden references, alias boundaries, error isolation, loading isolation, and late catalog", async () => {
+  await using failing = await mount({ failHome: true })
 
-  // Hidden reference is never routed to its target directory.
-  await setup.mockInput.typeText("@secret/")
-  await setup.waitFor(() => setup.findCalls.some((call) => call.query === "secret/"))
-  expect(setup.findCalls.some((call) => call.directory === "/refs/secret")).toBe(false)
+  await failing.mockInput.typeText("@secret/")
+  await failing.waitFor(() => failing.calls.some((call) => call.path === "/api/fs/find" && call.query === "secret/"))
+  expect(failing.calls.some((call) => call.listPath === "/refs/secret")).toBe(false)
 
-  // Clear and verify workspace prefix collision does not route to /refs/home.
-  setup.mockInput.pressEscape()
-  Array.from({ length: 8 }).forEach(() => setup.mockInput.pressBackspace())
-  await setup.mockInput.typeText("@homepage")
-  await setup.waitForFrame((frame) => frame.includes("src/homepage.tsx"))
-  expect(setup.findCalls.some((call) => call.directory === "/refs/home")).toBe(false)
+  failing.mockInput.pressEscape()
+  Array.from({ length: 8 }).forEach(() => failing.mockInput.pressBackspace())
+  await failing.mockInput.typeText("@homepage")
+  await failing.waitForFrame((frame) => frame.includes("src/homepage.tsx"))
 
-  // Switching to a failing reference must not leak previous workspace files.
-  Array.from({ length: 4 }).forEach(() => setup.mockInput.pressBackspace())
-  await setup.mockInput.typeText("/")
-  await setup.waitForFrame((frame) => frame.includes("Could not search files"))
-  expect(setup.captureCharFrame()).not.toContain("src/homepage.tsx")
-})
+  Array.from({ length: 4 }).forEach(() => failing.mockInput.pressBackspace())
+  await failing.mockInput.typeText("/")
+  await failing.waitForFrame((frame) => frame.includes("Could not search files"))
+  expect(failing.captureCharFrame()).not.toContain("src/homepage.tsx")
 
-test("typing a line range after results settle applies synchronously without refetching and handles #N and #N-", async () => {
-  await using setup = await mount()
-  const editor = setup.renderer.currentFocusedEditor!
-
-  await setup.mockInput.typeText("@home/intro")
-  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md"))
-  const callsBeforeRange = setup.findCalls.length
-
-  // Typing '#' alone before the first digit keeps settled results and makes zero extra /api/fs/find calls.
-  await setup.mockInput.typeText("#")
-  await setup.renderOnce()
-  expect(setup.captureCharFrame()).toContain("home/guides/intro.md")
-  expect(setup.findCalls.length).toBe(callsBeforeRange)
-
-  // Adding 10-20 updates the selected option synchronously without another /api/fs/find call.
-  await setup.mockInput.typeText("10-20")
-  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md#10-20"))
-  expect(setup.findCalls.length).toBe(callsBeforeRange)
-  setup.mockInput.pressEnter()
-  await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 ")
-
-  await setup.mockInput.typeText("@home/intro#7")
-  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md#7"))
-  setup.mockInput.pressEnter()
-  await setup.waitFor(() => editor.plainText === "@home/guides/intro.md#10-20 @home/guides/intro.md#7 ")
-
-  await setup.mockInput.typeText("@home/intro#9-")
-  await setup.waitForFrame((frame) => frame.includes("home/guides/intro.md#9-"))
-  setup.mockInput.pressEnter()
-  await setup.waitFor(
-    () => editor.plainText === "@home/guides/intro.md#10-20 @home/guides/intro.md#7 @home/guides/intro.md#9- ",
-  )
-
-  setup.mockInput.pressEnter()
-  const payload = await setup.submitted
-  expect(payload.files).toEqual([
-    {
-      uri: "file:///refs/home/guides/intro.md?start=10&end=20",
-      name: "home/guides/intro.md#10-20",
-      mention: { start: 0, end: 27, text: "@home/guides/intro.md#10-20" },
-    },
-    {
-      uri: "file:///refs/home/guides/intro.md?start=7&end=7",
-      name: "home/guides/intro.md#7",
-      mention: { start: 28, end: 51, text: "@home/guides/intro.md#7" },
-    },
-    {
-      uri: "file:///refs/home/guides/intro.md?start=9",
-      name: "home/guides/intro.md#9-",
-      mention: { start: 52, end: 76, text: "@home/guides/intro.md#9-" },
-    },
-  ])
-})
-
-test("slow reference search does not show stale workspace files while loading and refreshes when references arrive", async () => {
+  // Slow listing does not leak workspace files while loading.
   const gate = Promise.withResolvers<void>()
   const started = Promise.withResolvers<void>()
-  await using setup = await mount({
-    deferHome: gate.promise,
-    onHomeStart: () => started.resolve(),
-  })
-
-  await setup.mockInput.typeText("@hom")
-  await setup.waitForFrame((frame) => frame.includes("src/homepage.tsx"))
-
-  await setup.mockInput.typeText("e/")
+  await using slow = await mount({ deferHome: gate.promise, onHomeStart: () => started.resolve() })
+  await slow.mockInput.typeText("@hom")
+  await slow.waitForFrame((frame) => frame.includes("src/homepage.tsx"))
+  await slow.mockInput.typeText("e/")
   await started.promise
-  await setup.waitForFrame((frame) => frame.includes("Searching…"))
-  expect(setup.captureCharFrame()).not.toContain("src/homepage.tsx")
-
+  await slow.waitForFrame((frame) => frame.includes("Searching…"))
+  expect(slow.captureCharFrame()).not.toContain("src/homepage.tsx")
   gate.resolve()
-  await setup.waitForFrame((frame) => frame.includes("home/README.md"))
-})
+  await slow.waitForFrame((frame) => frame.includes("home/README.md"))
 
-test("routes an already-typed @alias/ query once references finish loading", async () => {
+  // Navigating from @home/ into @home/guides/ clears parent entries while loading so Enter cannot pick them.
+  const guidesGate = Promise.withResolvers<void>()
+  const guidesStarted = Promise.withResolvers<void>()
+  await using subdir = await mount({
+    deferGuides: guidesGate.promise,
+    onGuidesStart: () => guidesStarted.resolve(),
+  })
+  await subdir.mockInput.typeText("@home/")
+  await subdir.waitForFrame((frame) => frame.includes("home/guides/") && frame.includes("home/README.md"))
+  subdir.mockInput.pressKey("TAB")
+  await guidesStarted.promise
+  await subdir.waitForFrame((frame) => frame.includes("Searching…"))
+  expect(subdir.captureCharFrame()).not.toContain("home/README.md")
+  subdir.mockInput.pressEnter()
+  expect(subdir.renderer.currentFocusedEditor?.plainText).toBe("@home/guides/")
+  guidesGate.resolve()
+  await subdir.waitForFrame((frame) => frame.includes("home/guides/intro.md"))
+
+  // Late-arriving references route an already-typed @home/ query.
   const delay = Promise.withResolvers<void>()
-  await using setup = await mount({ referencesDelay: delay.promise })
-
-  await setup.mockInput.typeText("@home/")
-  await setup.waitFor(() => setup.findCalls.some((call) => call.query === "home/"))
-
+  await using late = await mount({ referencesDelay: delay.promise })
+  await late.mockInput.typeText("@home/")
+  await late.waitFor(() => late.calls.some((call) => call.path === "/api/fs/find" && call.query === "home/"))
   delay.resolve()
-  await setup.waitForFrame((frame) => frame.includes("home/README.md"))
-  expect(setup.findCalls.some((call) => call.directory === "/refs/home" && call.query === "")).toBe(true)
+  await late.waitForFrame((frame) => frame.includes("home/README.md"))
 })

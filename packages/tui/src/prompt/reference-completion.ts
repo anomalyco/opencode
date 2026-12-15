@@ -1,5 +1,5 @@
 import path from "node:path"
-import type { FileSystemEntry } from "@opencode/client"
+import { isFileNotFoundError, type FileSystemEntry, type OpenCodeClient } from "@opencode/client"
 import { parseFileLineRange } from "./parse"
 
 export type ReferenceEntry = {
@@ -26,11 +26,7 @@ export function joinServerPath(directory: string, relativePath: string) {
 }
 
 function escapeURLPath(value: string) {
-  return value
-    .replaceAll("%", "%25")
-    .replaceAll("\t", "%09")
-    .replaceAll("\n", "%0A")
-    .replaceAll("\r", "%0D")
+  return value.replaceAll("%", "%25").replaceAll("\t", "%09").replaceAll("\n", "%0A").replaceAll("\r", "%0D")
 }
 
 /** Builds a `file://` URL for an absolute POSIX, Windows drive, or UNC path on the server. */
@@ -53,7 +49,7 @@ export function serverFileURL(file: string) {
 }
 
 /**
- * Returns the file-search base for an `@` query, stripping both complete `#start(-end)?` suffixes
+ * Returns the search base for an `@` query, stripping complete `#start(-end)?` suffixes
  * and a bare trailing `#` while the user is typing a line range.
  */
 export function mentionSearchBase(query: string) {
@@ -63,7 +59,7 @@ export function mentionSearchBase(query: string) {
 
 /**
  * Matches an `@` autocomplete query against visible configured references.
- * Exact `@alias` stays bare (`nested: false`); `@alias/...` routes into the referenced directory (`nested: true`).
+ * Exact `@alias` stays bare (`nested: false`); `@alias/...` lists inside the referenced directory (`nested: true`).
  */
 export function matchReferenceQuery<T extends ReferenceEntry>(
   query: string,
@@ -73,14 +69,7 @@ export function matchReferenceQuery<T extends ReferenceEntry>(
   const base = mentionSearchBase(query)
   const visible = references.filter((item) => !item.hidden)
   const exact = visible.find((item) => item.name === base)
-  if (exact) {
-    return {
-      reference: exact,
-      nested: false,
-      subquery: "",
-      lineRange: parsed.lineRange,
-    }
-  }
+  if (exact) return { reference: exact, nested: false, subquery: "", lineRange: parsed.lineRange }
 
   const nested = visible
     .filter((item) => base.startsWith(`${item.name}/`))
@@ -96,7 +85,7 @@ export function matchReferenceQuery<T extends ReferenceEntry>(
 }
 
 /**
- * Resolves a filesystem entry returned from a referenced directory into its alias-prefixed display
+ * Resolves an entry returned from a referenced directory into its alias-prefixed display
  * path and server path, rejecting any path that escapes the referenced directory.
  */
 export function resolveReferenceFile(
@@ -124,4 +113,88 @@ export function resolveReferenceFile(
     displayPath: `${alias}/${suffix}`,
     serverPath: flavor.join(rootDir, serverRelative),
   }
+}
+
+function listDirectEntries(
+  flavor: typeof path.posix,
+  locationDir: string,
+  currentDir: string,
+  referencePath: string,
+  items: readonly FileSystemEntry[],
+) {
+  return items.flatMap((item) => {
+    const abs = flavor.resolve(locationDir, item.path)
+    const direct = flavor.relative(currentDir, abs)
+    if (!direct || direct === "." || direct === ".." || direct.includes(flavor.sep) || flavor.isAbsolute(direct)) {
+      return []
+    }
+    const rel = flavor.relative(referencePath, abs)
+    if (!rel || rel === ".." || rel.startsWith(`..${flavor.sep}`) || flavor.isAbsolute(rel)) return []
+    return [{ name: direct, rel, abs, type: item.type }]
+  })
+}
+
+/**
+ * Lists entries inside a referenced directory by walking actual directory entries via `/api/fs/list`
+ * in the active location—never activating another Location, following symlinks, or leaking workspace files.
+ */
+export async function listReferenceEntries(
+  file: Pick<OpenCodeClient["file"], "list">,
+  location: { directory?: string },
+  referencePath: string,
+  subquery: string,
+  limit = 20,
+): Promise<FileSystemEntry[] | undefined> {
+  const flavor = serverPathFlavor(referencePath)
+  const slash = subquery.lastIndexOf("/")
+  const rawSubdir = slash === -1 ? "" : subquery.slice(0, slash)
+  const leaf = (slash === -1 ? subquery : subquery.slice(slash + 1)).toLowerCase()
+
+  if (rawSubdir && flavor.isAbsolute(rawSubdir)) return []
+  const rawSegments = rawSubdir ? (flavor === path.win32 ? rawSubdir.split(/[\\/]/) : rawSubdir.split("/")) : []
+  if (rawSegments.some((seg) => seg === "..")) return []
+  const segments = rawSegments.filter((seg) => seg && seg !== ".")
+
+  const fetchDir = (targetDir: string) =>
+    file.list({ location, path: targetDir }).then(
+      (result) => ({ ok: true as const, result }),
+      (error: unknown) => ({ ok: false as const, error }),
+    )
+
+  const initial = await fetchDir(referencePath)
+  if (!initial.ok) return undefined
+
+  let currentDir = referencePath
+  let currentEntries = listDirectEntries(
+    flavor,
+    initial.result.location.directory || location.directory || "",
+    currentDir,
+    referencePath,
+    initial.result.data,
+  )
+
+  for (const segment of segments) {
+    const nextDir = currentEntries.find((entry) => entry.type === "directory" && entry.name === segment)
+    if (!nextDir) return []
+    const listed = await fetchDir(nextDir.abs)
+    if (!listed.ok) return isFileNotFoundError(listed.error) ? [] : undefined
+    currentDir = nextDir.abs
+    currentEntries = listDirectEntries(
+      flavor,
+      listed.result.location.directory || location.directory || "",
+      currentDir,
+      referencePath,
+      listed.result.data,
+    )
+  }
+
+  return currentEntries
+    .filter((entry) => !leaf || entry.name.toLowerCase().includes(leaf))
+    .slice(0, limit)
+    .map(
+      (entry): FileSystemEntry => ({
+        path: entry.type === "directory" ? `${entry.rel}${flavor.sep}` : entry.rel,
+        type: entry.type,
+      }),
+    )
 }

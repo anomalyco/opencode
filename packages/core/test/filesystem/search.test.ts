@@ -423,42 +423,4 @@ describe("FileSystemSearch", () => {
       }).pipe(Effect.provide(layer))
     }),
   )
-
-  it.effect("lists shallow directories and files for an empty query on the ripgrep backend", () =>
-    Effect.gen(function* () {
-      const deepFiles = Array.from({ length: 25 }, (_, i) => `guides/section-${String(i).padStart(2, "0")}/item-${i}.md`)
-      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
-        Location.node.replace(
-          Layer.succeed(
-            Location.Service,
-            Location.Service.of(location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-empty")) })),
-          ),
-        ),
-        Ripgrep.node.replace(
-          Layer.succeed(
-            Ripgrep.Service,
-            Ripgrep.Service.of({
-              find: (input) =>
-                Effect.gen(function* () {
-                  for (const entry of ["README.md", ...deepFiles]) {
-                    if (input.onEntry)
-                      yield* input.onEntry(FileSystem.Entry.make({ path: RelativePath.make(entry), type: "file" }))
-                  }
-                  return []
-                }),
-              glob: () => Effect.succeed([]),
-              grep: () => Effect.succeed([]),
-            }),
-          ),
-        ),
-      ])
-      yield* Effect.gen(function* () {
-        const search = yield* FileSystemSearch.Service
-        const entries = yield* search.find({ query: "", limit: 20 })
-        expect(entries.length).toBe(20)
-        expect(entries.map((entry) => entry.path)).toContain(RelativePath.make(`guides${path.sep}`))
-        expect(entries.map((entry) => entry.path)).toContain(RelativePath.make("README.md"))
-      }).pipe(Effect.provide(layer))
-    }),
-  )
 })

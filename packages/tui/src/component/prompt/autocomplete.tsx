@@ -45,6 +45,7 @@ import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "
 import { directoryAutocomplete, slashArgumentAutocomplete } from "../../prompt/directory-completion"
 import {
   joinServerPath,
+  listReferenceEntries,
   matchReferenceQuery,
   mentionSearchBase,
   resolveReferenceFile,
@@ -360,15 +361,17 @@ export function Autocomplete(props: {
           directory: location.current?.directory ?? paths.cwd,
           query: base,
           alias: undefined,
+          referencePath: undefined,
           scope: undefined,
         }
       }
       if (match?.nested) {
         return {
           mode: "reference" as const,
-          directory: match.reference.path,
+          directory: location.current?.directory,
           query: match.subquery,
           alias: match.reference.name,
+          referencePath: match.reference.path,
           scope: `${match.reference.name}\0${match.reference.path}`,
         }
       }
@@ -377,6 +380,7 @@ export function Autocomplete(props: {
         directory: location.current?.directory,
         query: base,
         alias: undefined,
+        referencePath: undefined,
         scope: undefined,
       }
     },
@@ -390,6 +394,7 @@ export function Autocomplete(props: {
           left.directory === right.directory &&
           left.query === right.query &&
           left.alias === right.alias &&
+          left.referencePath === right.referencePath &&
           left.scope === right.scope),
     },
   )
@@ -426,6 +431,41 @@ export function Autocomplete(props: {
         }
       }
 
+      if (input.alias !== undefined && input.referencePath !== undefined) {
+        const data = await listReferenceEntries(
+          client.api.file,
+          { directory: input.directory },
+          input.referencePath,
+          input.query,
+          20,
+        )
+        if (!data)
+          return {
+            options: [],
+            entries: [],
+            failed: true,
+            mode: input.mode,
+            query: input.query,
+            resolved: false,
+            scope: input.scope,
+          }
+        const alias = input.alias
+        const referencePath = input.referencePath
+        const entries: FileOptionEntry[] = data.flatMap((entry): FileOptionEntry[] => {
+          const resolved = resolveReferenceFile(referencePath, alias, entry)
+          return resolved ? [{ entry, serverPath: resolved.serverPath, displayPath: resolved.displayPath }] : []
+        })
+        return {
+          options: [],
+          entries,
+          failed: false,
+          mode: input.mode,
+          query: input.query,
+          resolved: true,
+          scope: input.scope,
+        }
+      }
+
       const result = await client.api.file
         .find({ query: input.query, limit: 20, location: { directory: input.directory } })
         .then(
@@ -445,18 +485,21 @@ export function Autocomplete(props: {
         }
 
       const rootDir = result.location.directory || input.directory || ""
-      const entries: FileOptionEntry[] = input.alias
-        ? result.data.flatMap((entry): FileOptionEntry[] => {
-            const resolved = resolveReferenceFile(rootDir, input.alias, entry)
-            return resolved ? [{ entry, serverPath: resolved.serverPath, displayPath: resolved.displayPath }] : []
-          })
-        : result.data.map((entry) => ({
-            entry,
-            serverPath: joinServerPath(rootDir, entry.path),
-            displayPath: entry.path,
-          }))
+      const entries: FileOptionEntry[] = result.data.map((entry) => ({
+        entry,
+        serverPath: joinServerPath(rootDir, entry.path),
+        displayPath: entry.path,
+      }))
 
-      return { options: [], entries, failed: false, mode: input.mode, query: input.query, resolved: true, scope: input.scope }
+      return {
+        options: [],
+        entries,
+        failed: false,
+        mode: input.mode,
+        query: input.query,
+        resolved: true,
+        scope: input.scope,
+      }
     },
     {
       initialValue: {
@@ -474,7 +517,13 @@ export function Autocomplete(props: {
   const visibleFiles = createMemo(() => {
     const value = files.loading ? files.latest : files()
     const scope = activeReferenceScope()
-    if (value?.mode === store.visible && value.scope === scope) return value
+    const expectedQuery = fileSearchKey()?.query
+    if (
+      value?.mode === store.visible &&
+      value.scope === scope &&
+      (scope === undefined || value.query === expectedQuery)
+    )
+      return value
     return { options: [], entries: [], failed: false, query: "", resolved: false, scope }
   })
 
