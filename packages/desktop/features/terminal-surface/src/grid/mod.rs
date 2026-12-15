@@ -39,7 +39,6 @@ use self::shell::{
     finish_canvas_layer, finish_viewport, marks_a11y_el, on_screen_focus_change, pane_shell,
     resolve_pane_state, screen_a11y_shell, scrollbar_empty_el, scrollbar_island_snapshot,
 };
-use crate::mount::TextDrag;
 use crate::{TerminalSurfaceHost, TerminalTab, find};
 
 /// The terminal's pane, which owns its keys while the screen in it has focus.
