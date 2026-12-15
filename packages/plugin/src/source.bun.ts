@@ -1,5 +1,5 @@
 import { createRequire } from "node:module"
-import { readFileSync } from "node:fs"
+import { readFileSync, realpathSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Host } from "./host.js"
@@ -9,17 +9,38 @@ import { missingPackageTarget } from "./source.package.js"
 
 let generation = Date.now()
 
+const realPath = (file: string) => {
+  try {
+    return realpathSync(file)
+  } catch {
+    return file
+  }
+}
+
 export async function prepareSource(entrypoint: string, track: (file: string, directory?: boolean) => void) {
-  const root = fileURLToPath(entrypoint)
+  const original = new URL(entrypoint)
+  const target = new URL(original)
+  target.search = ""
+  target.hash = ""
+  // Resolve the entry from disk so a retargeted symlink loads its new target.
+  const root = realPath(fileURLToPath(target))
+  const entry = pathToFileURL(root)
+  entry.search = original.search
+  entry.hash = original.hash
   const files = new Set<string>()
+  const invalidate = (file: string, search = "") => {
+    delete require.cache[file + search]
+    const resolved = realPath(file)
+    if (resolved !== file) delete require.cache[resolved + search]
+  }
   const visit = (file: string, search = "") => {
     if (file !== root && file.split(path.sep).includes("node_modules")) return
-    if (search) delete require.cache[file + search]
+    if (search) invalidate(file, search)
     if (files.has(file)) return
     files.add(file)
-    // Bun exposes ESM here too. Delete known keys even when absent: rejected
-    // evaluations are not enumerable, but deletion still invalidates them.
-    delete require.cache[file]
+    // Bun exposes ESM here too and keys the cache by resolved path. Delete known
+    // keys even when absent: rejected evaluations are not enumerable, but deletion still invalidates them.
+    invalidate(file)
     track(file)
     if (!/\.[cm]?[jt]sx?$/.test(file)) return
     // Scan dependencies only; the normal runtime loader still owns compilation,
@@ -67,5 +88,5 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
     }
   }
   visit(root)
-  return { version: String(++generation), load: () => Host.load(entrypoint) }
+  return { version: String(++generation), load: () => Host.load(entry.href) }
 }

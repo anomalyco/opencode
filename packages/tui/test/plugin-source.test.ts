@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { createRequire } from "node:module"
 import path from "node:path"
-import { mkdir, rename, symlink } from "node:fs/promises"
+import { mkdir, rename, symlink, unlink } from "node:fs/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { Host } from "@opencode/plugin/host"
 import "../src/plugin/runtime-plugin-support.bun"
@@ -45,6 +45,39 @@ test("tracks transitive imports through the Solid runtime transform", async () =
   const after = await sources.read(entry.href)
   expect(after.version).not.toBe(before.version)
   expect(after.module).toMatchObject({ default: "after" })
+})
+
+test("reloads a local plugin graph through a symlinked directory", async () => {
+  await using sources = await fixture()
+  await mkdir(new URL("real/plugins", sources.url), { recursive: true })
+  const realEntry = new URL("real/plugins/tui.ts", sources.url)
+  const realHelper = new URL("real/plugins/helper.ts", sources.url)
+  await Bun.write(realEntry, 'export { value as default } from "./helper.ts"')
+  await Bun.write(realHelper, 'export const value = "before"')
+  const linked = new URL("linked", sources.url)
+  await symlink(
+    fileURLToPath(new URL("real", sources.url)),
+    fileURLToPath(linked),
+    process.platform === "win32" ? "junction" : "dir",
+  )
+  const entry = new URL("plugins/tui.ts", new URL("linked/", sources.url))
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "before" })
+  await Bun.write(realEntry, 'export { value as default } from "./helper.ts"')
+  await Bun.write(realHelper, 'export const value = "after"')
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "after" })
+})
+
+// Creating a file symlink requires elevated privileges on Windows.
+test.skipIf(process.platform === "win32")("a retargeted entrypoint symlink loads its new target", async () => {
+  await using sources = await fixture()
+  await Bun.write(new URL("before.ts", sources.url), 'export default "before"')
+  await Bun.write(new URL("after.ts", sources.url), 'export default "after"')
+  const entry = new URL("entry.ts", sources.url)
+  await symlink(fileURLToPath(new URL("before.ts", sources.url)), fileURLToPath(entry))
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "before" })
+  await unlink(fileURLToPath(entry))
+  await symlink(fileURLToPath(new URL("after.ts", sources.url)), fileURLToPath(entry))
+  expect((await sources.read(entry.href)).module).toMatchObject({ default: "after" })
 })
 
 test("an explicit local entrypoint inside node_modules still reloads", async () => {
