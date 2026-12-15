@@ -51,12 +51,17 @@ impl Location {
         self.clock
     }
 
-    fn insert_branch(&mut self, key: (ServerKey, String), branch: Option<String>) {
+    fn insert_branch(
+        &mut self,
+        key: (ServerKey, String),
+        branch: Option<String>,
+        protected: &[Option<(ServerKey, String)>],
+    ) {
         let tick = self.next_tick();
         self.branches.insert(key.clone(), BranchEntry { branch, last_used: tick });
         while self.branches.len() > MAX_LOCATION_BRANCHES {
             let Some(victim) = self.branches.iter()
-                .filter(|(k, _)| **k != key)
+                .filter(|(k, _)| **k != key && !protected.iter().any(|p| p.as_ref() == Some(*k)))
                 .min_by_key(|(_, e)| e.last_used)
                 .map(|(k, _)| k.clone())
             else { break };
@@ -165,6 +170,25 @@ impl Location {
         }
         total
     }
+}
+
+/// Returns the currently open location card's `(server, session_dir)` and `(server, project_root)`
+/// branch keys so LRU eviction never drops the card on screen.
+fn open_card_keys(s: &App) -> [Option<(ServerKey, String)>; 2] {
+    if !s.popup.open_at(TRIGGER) {
+        return [None, None];
+    }
+    let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else {
+        return [None, None];
+    };
+    let Some(info) = s.session_untracked(id) else {
+        return [None, None];
+    };
+    let server = crate::servers::runtime::active(s);
+    let dir = rune::Tracked::untracked(&s.queue.starts).directory(&info.id).unwrap_or(&info.directory);
+    let dir_key = branch_key(server, dir);
+    let root_key = s.project_for_session_in(info, dir).map(|p| branch_key(server, &p.directory));
+    [Some(dir_key), root_key]
 }
 
 /// Keeps cached location-card branches current when `vcs.branch.updated` arrives.
@@ -427,7 +451,8 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some((branch, detached)) = vcs else { return };
                 s.sidebar_inbox.branches.updated_vcs(&srv_key, &dir, branch.clone(), detached);
-                s.location.insert_branch(branch_key(&srv_key, &dir), branch);
+                let protected = open_card_keys(s);
+                s.location.insert_branch(branch_key(&srv_key, &dir), branch, &protected);
                 reshow(s, tx);
             }) as Apply
         });
