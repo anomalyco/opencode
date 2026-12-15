@@ -3,6 +3,7 @@
 
 mod cell;
 mod edge;
+mod hover_cache;
 mod metrics;
 mod paint;
 mod pointer;
@@ -171,10 +172,11 @@ fn populate_screen_layer(
 ) -> El {
     let slot_rows = (((cfg.avail_h / cfg.cell_h).ceil() as usize) + 1).max(snap.screen_rows.len());
     let grid_h = (slot_rows as f32) * cfg.cell_h;
-    let cols = snap
-        .screen_rows
-        .first()
-        .map_or(cfg.fit_cols, |r| r.cells.len() as u16);
+    let cols = if snap.screen_rows.is_empty() {
+        cfg.fit_cols
+    } else {
+        snap.cols
+    };
     let rows = build_rows(
         &tab.id,
         snap_gen,
@@ -200,7 +202,7 @@ fn populate_screen_layer(
     };
     let grid_el = wrap_grid(grid_el);
 
-    let (hovered, follows) = hovered_link_state(snap, tab.hover.get());
+    let (hovered, follows) = hovered_link_state(&cfg.ws_key, &tab.id, snap, tab.hover.get());
 
     // Find's matches in view, under the text: the session's Find marks (`hit_bg`'s accent at 0.28), the
     // selected one in the accent at half strength so the terminal's text stays readable.
@@ -253,7 +255,7 @@ fn populate_screen_layer(
     }
 
     container = container.children(render_hovered_links(
-        p, snap, &hovered, cfg.cell_w, cfg.cell_h,
+        p, snap, hovered.as_slice(), cfg.cell_w, cfg.cell_h,
     ));
 
     // The quote last taken: where its comment editor measures from, while its rows still hold;

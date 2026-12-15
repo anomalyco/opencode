@@ -296,10 +296,7 @@ fn a_vendor_limit_names_its_vendors_and_its_price_floor() {
 #[test]
 fn go_upsell_matches_typescript_when_compact() {
     let kit = kit(80, 20);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     support::wait_fixture(&kit.app, "E.16/go-upsell");
 }
@@ -307,10 +304,7 @@ fn go_upsell_matches_typescript_when_compact() {
 #[test]
 fn go_upsell_art_moves_while_animations_run() {
     let kit = kit(90, 34);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     let first = opencode_parity::Fixture::from_capture(&kit.app.render());
     kit.app.advance(Duration::from_millis(500));
@@ -322,10 +316,7 @@ fn go_upsell_art_moves_while_animations_run() {
 fn go_upsell_art_matches_typescript_when_still() {
     let kit = kit(90, 34);
     opencode_tui_ui::motion::set_running(&kit.app, false);
-    go_upsell::show(
-        &kit.local,
-        Offer { reset: Some("3:00 PM".into()), can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) },
-    );
+    go_upsell::show(&kit.local, Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) });
     kit.wait_for("subscribe");
     support::wait_fixture(&kit.app, "E.16/go-upsell-art");
     // Without truecolor the reference uses full blocks for the logo; this renderer keeps its half blocks.
@@ -657,7 +648,7 @@ fn go_upsell_is_offered_once_a_day_and_remembers_dont_show() {
     let h = mount();
     let local = h.tui.local.clone();
     let storage = Storage::new(&h.state, "test").unwrap();
-    let offer = || Offer { reset: None, can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
+    let offer = || Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
     let now = 1_800_000_000_000.0;
     go_upsell::offer(&local, offer(), now);
     h.wait_for("Free limit reached");
@@ -1103,7 +1094,7 @@ fn opens_the_free_models_list_without_a_connection_or_a_configured_provider() {
 #[test]
 fn a_closed_go_upsell_is_freed() {
     let h = mount();
-    let offer = Offer { reset: None, can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
+    let offer = Offer { can_continue: Rc::new(|| true), on_subscribe: Rc::new(|| {}) };
     go_upsell::offer(&h.tui.local, offer, 1_800_000_000_000.0);
     h.wait_for("Free limit reached");
     let marker = Rc::new(());

@@ -107,6 +107,39 @@ describe("Provider and Model", () => {
     }),
   )
 
+  it.effect("names a provider without a name of its own after the integration sharing its ID", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) => {
+        editor.update(Integration.ID.make("gateway"), (integration) => {
+          integration.name = "Gateway"
+        })
+        editor.update(Integration.ID.make("named"), (integration) => {
+          integration.name = "Integration name"
+        })
+      })
+      yield* providers.transform((editor) => {
+        for (const id of ["gateway", "named", "grouped"])
+          editor.update(Provider.ID.make(id), (provider) => {
+            provider.activation = "enabled"
+          })
+        editor.update(Provider.ID.make("named"), (provider) => {
+          provider.name = "Own name"
+        })
+        // Connecting through another integration doesn't make that integration's name its own.
+        editor.update(Provider.ID.make("grouped"), (provider) => {
+          provider.integrationID = Integration.ID.make("gateway")
+        })
+      })
+
+      expect(
+        Object.fromEntries((yield* providers.available()).map((provider) => [provider.id, provider.name])),
+      ).toEqual({ gateway: "Gateway", named: "Own name", grouped: "grouped" })
+      expect((yield* providers.get(Provider.ID.make("gateway")))?.name).toBe("gateway")
+    }),
+  )
+
   it.effect("preserves provider identity when updating new and existing providers", () =>
     Effect.gen(function* () {
       const providers = yield* Provider.Service

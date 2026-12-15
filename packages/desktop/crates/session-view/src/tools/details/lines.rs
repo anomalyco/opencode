@@ -15,45 +15,6 @@ use crate::palette::Pal;
 use crate::style::{UI, UI_MED, align_baseline, readable};
 
 const VIRTUAL_LINES: usize = 120;
-const STATIC_LINE_KEYS: usize = 2048;
-/// Fixed-stride 6-byte ASCII slots covering `"l-0"`..`"l-2047"` (max 6 bytes each).
-const LINE_KEY_STRIDE: usize = 6;
-const LINE_KEY_DATA: ([u8; STATIC_LINE_KEYS * LINE_KEY_STRIDE], [u8; STATIC_LINE_KEYS]) = {
-    let (mut bytes, mut lens, mut i) = ([0u8; STATIC_LINE_KEYS * LINE_KEY_STRIDE], [0u8; STATIC_LINE_KEYS], 0usize);
-    while i < STATIC_LINE_KEYS {
-        let (base, mut digits, mut count, mut n) = (i * LINE_KEY_STRIDE, [0u8; 4], 0usize, i);
-        bytes[base] = b'l';
-        bytes[base + 1] = b'-';
-        loop {
-            digits[count] = b'0' + (n % 10) as u8;
-            count += 1;
-            n /= 10;
-            if n == 0 { break; }
-        }
-        let mut d = 0usize;
-        while d < count {
-            bytes[base + 2 + d] = digits[count - 1 - d];
-            d += 1;
-        }
-        lens[i] = (2 + count) as u8;
-        i += 1;
-    }
-    (bytes, lens)
-};
-const LINE_KEY_BYTES: &[u8] = &LINE_KEY_DATA.0;
-static LINE_KEY_STR: &str = match std::str::from_utf8(LINE_KEY_BYTES) { Ok(s) => s, Err(_) => "" };
-static LINE_KEY_LENS: [u8; STATIC_LINE_KEYS] = LINE_KEY_DATA.1;
-
-#[inline]
-fn line_key(idx: usize) -> Cow<'static, str> {
-    let table: &'static str = LINE_KEY_STR;
-    if let Some(&len) = LINE_KEY_LENS.get(idx)
-        && let Some(s) = table.get(idx * LINE_KEY_STRIDE..idx * LINE_KEY_STRIDE + usize::from(len))
-    {
-        return Cow::Borrowed(s);
-    }
-    Cow::Owned(format!("l-{idx}"))
-}
 
 /// Monospace display columns for `s` (`\t` = 2 spaces, East Asian Wide / Emoji = 2 cols,
 /// combining / variation selectors = 0 cols, other chars = 1 col) so UTF-8 text never inflates
@@ -160,7 +121,6 @@ fn shape_visual_row(
     paint: Option<(&Side, &rune_kit::syntax::SyntaxTheme, usize)>,
     ink: Option<Color>,
     layout: LineLayout,
-    idx: usize,
 ) -> El {
     let slice = &raw[vrow.start..vrow.end];
     let spans: Vec<Span> = match (ink, paint) {
@@ -172,7 +132,7 @@ fn shape_visual_row(
     let (shown, spans) = expand_tabs(slice, spans);
     let base_ink = ink.unwrap_or(p.syntax.parameter);
     row()
-        .key(line_key(idx).into_owned()).w_full().h(LINE_H).items_start()
+        .w_full().h(LINE_H).items_start()
         .child(gutter_cell(layout, vrow.mark))
         .child(row().key("c").h(LINE_H).pl(CODE_PL).pr(CODE_PR).center_y().child(readable(p, text(shown).font(CODE_FONT).color(base_ink).spans(spans).nowrap())))
 }
@@ -201,20 +161,25 @@ pub(super) fn build_lines<S: TimelineHost>(
         let mut list = list;
         let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
         for (idx, &vrow) in vrows.iter().enumerate() {
-            list = list.child(shape_visual_row(p, raw, vrow, paint_ref, ink, layout, idx));
+            list = list.child(shape_visual_row(p, raw, vrow, paint_ref, ink, layout).key(format!("l-{idx}")));
         }
         return (list, min_w);
     }
 
     let (count, raw_rc, vrows, pal) = (vrows.len(), Rc::<str>::from(raw), Rc::new(vrows), *p);
-    let version = (raw.len(), count, pal.theme, pal.generation, pal.dark, ink.is_some(), layout.sticky_gutter);
     let el = list
         .growth(GrowthSpec::default())
-        .virtual_rows(count, LINE_H, move |_: &S, idx| line_key(idx), move |_: &S, idx| {
-            let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
-            shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout, idx)
-        })
-        .virtual_rows_version(version)
+        .virtual_rows_key_with(
+            count,
+            LINE_H,
+            |_: &S, idx, emit| opencode_ui::virtual_key::emit_index_key("l-", idx, emit),
+            move |_: &S, idx| {
+                let paint_ref = paint.as_ref().map(|(side, limit)| (side, &theme, *limit));
+                shape_visual_row(&pal, &raw_rc, vrows[idx], paint_ref, ink, layout)
+            },
+        )
+        .virtual_rows_version(())
+        .virtual_rows_append_only()
         .virtual_overscan(0.5, 0.25);
     (el, min_w)
 }
@@ -249,21 +214,23 @@ pub(super) fn build_oversized_preview(p: &Pal, first: &str, last: &str, layout: 
     let mut rows = col().key("rows").dir(Direction::Ltr).w_full().min_w(min_w).py(PAD_Y).selection_group(true);
     let mut idx = 0usize;
     for r in first_rows {
-        rows = rows.child(shape_visual_row(p, first, r, None, None, layout, idx));
+        rows = rows.child(shape_visual_row(p, first, r, None, None, layout).key(format!("l-{idx}")));
         idx += 1;
     }
-    rows = rows.child(shape_visual_row(
-        p,
-        "…",
-        VisualRow { start: 0, end: "…".len(), mark: GutterMark::Glyph("⋮") },
-        None,
-        Some(p.faint),
-        layout,
-        idx,
-    ));
+    rows = rows.child(
+        shape_visual_row(
+            p,
+            "…",
+            VisualRow { start: 0, end: "…".len(), mark: GutterMark::Glyph("⋮") },
+            None,
+            Some(p.faint),
+            layout,
+        )
+        .key(format!("l-{idx}")),
+    );
     idx += 1;
     for r in last_rows {
-        rows = rows.child(shape_visual_row(p, last, r, None, None, layout, idx));
+        rows = rows.child(shape_visual_row(p, last, r, None, None, layout).key(format!("l-{idx}")));
         idx += 1;
     }
     (rows, min_w)

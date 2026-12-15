@@ -24,7 +24,7 @@ use rune::time::Instant;
 use crate::{App, Route, Source};
 
 /// A short drop says nothing; the stream thread retries after 1 s (official `reconnectDelay`).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub const QUIET: f64 = opencode_kit::servers::link::QUIET;
 /// The event stream is reopened after this long with nothing on it, matching official
 /// `defaultIdleTimeout = 45_000` (`packages/client/src/solid/connection.ts:35`). The server

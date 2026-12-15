@@ -433,7 +433,7 @@ impl FilesHost for App {
             || !self.kernel.overlays.is_empty()
             || self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             || self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
-            || self.plugins.dialog_open()
+            || rune::Tracked::untracked(&self.plugins).dialog_open()
     }
 
     fn can_preview_in_browser(&self, sid: &str) -> bool {

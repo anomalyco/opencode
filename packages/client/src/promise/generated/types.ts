@@ -3118,6 +3118,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
+          identity_status?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
@@ -3433,6 +3434,7 @@ export type IntegrationInfo = {
   metadata?: { [x: string]: any }
   methods: Array<IntegrationMethod>
   connections: Array<ConnectionInfo>
+  experimental?: { status?: ConnectionStatus }
 }
 
 export type SessionEventDurable =
@@ -4209,7 +4211,25 @@ export type SessionInboxUpdateInput = {
 
 export type SessionInboxUpdateOutput = void
 
-export type SessionGenerateInput = { readonly sessionID: string; readonly prompt: string }
+export type SessionGenerateInput = {
+  readonly sessionID: string
+  readonly prompt: string
+  readonly files?:
+    | ReadonlyArray<{
+        readonly uri: string
+        readonly source?: { readonly type: "inline" } | { readonly type: "uri"; readonly uri: string }
+        readonly name?: string
+        readonly description?: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+  readonly skills?:
+    | ReadonlyArray<{
+        readonly id: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+}
 
 export type SessionGenerateOutput = SessionGenerateResponse["data"]
 

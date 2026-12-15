@@ -49,9 +49,12 @@ use self::driver::{
     CompletedPackJob, DriverEffect, DriverEvent, Fingerprint, PackJobEffect, PackJobEvent,
     PackJobStart, TabIdle, step_driver,
 };
+#[cfg(feature = "perf-monitor")]
 pub(crate) use self::inspect::{
     ColdPackInspector, ColdPackTiming, IneligibleReason, TranscriptPackClass,
 };
+#[cfg(not(feature = "perf-monitor"))]
+use self::inspect::{ColdPackInspector, TranscriptPackClass};
 pub(super) use self::near_top::NearTopState;
 use self::near_top::due_row_cold_chunk;
 
@@ -651,6 +654,7 @@ impl App {
     }
 
     /// Read-only cold-pack classification context for export-time transcript attribution.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn cold_pack_inspector(&self) -> ColdPackInspector<'_> {
         ColdPackInspector::capture(self)
     }

@@ -264,7 +264,7 @@ struct Written;
 
 fn load(storage: &Storage) -> Persisted {
     storage
-        .load("tabs", &serde_json::json!({}))
+        .load(&storage.per_server("tabs"), &serde_json::json!({}))
         .ok()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default()
@@ -734,7 +734,7 @@ fn update(tui: &Tui, mutation: impl Fn(&mut Scope) + Send + Sync + 'static) {
     tui.tabs.writer.get_or_init(|| opencode_local::serial::Serial::new("tabs")).run(move || {
         let Ok(batch) = pending.lock().map(|pending| pending.clone()) else { return };
         let Some(&(revision, _)) = batch.last() else { return };
-        let result = storage.update("tabs", &serde_json::json!({}), |value| {
+        let result = storage.update(&storage.per_server("tabs"), &serde_json::json!({}), |value| {
             let mut file: Persisted = serde_json::from_value(value.clone()).unwrap_or_default();
             for (_, write) in &batch {
                 write(&mut file);

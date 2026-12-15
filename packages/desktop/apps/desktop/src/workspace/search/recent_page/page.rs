@@ -4,9 +4,8 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
-use std::sync::Arc;
 
-use opencode_kit::model::SessionInfo;
+use opencode_kit::model::{SessionInfo, SharedStr};
 
 use super::SHRINK_HEADROOM;
 
@@ -21,9 +20,9 @@ pub(super) struct CleanReclaimStamp {
 
 #[derive(Clone, Default)]
 pub struct Page {
-    /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, sharing
-    /// `SessionInfo::id`'s `Arc<str>` instead of duplicating two `HashMap<String, i64>` tables.
-    pub(super) entries: HashMap<Arc<str>, (i64, i64)>,
+    /// Indexed `(active_ms, idle_ms)` per session from the latest listed page, keyed by
+    /// inline-SSO [`SharedStr`] (`0 B` heap for `<= 30 B` session IDs).
+    pub(super) entries: HashMap<SharedStr, (i64, i64)>,
     pub(super) range: Option<(i64, i64)>,
     pub(super) sends: HashMap<String, SendTime>,
     pub(super) receipts: VecDeque<(String, String)>,
@@ -46,13 +45,13 @@ fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
 }
 
 impl Page {
-    /// Approximate heap bytes owned by this page (deduplicating shared `Arc<str>` session IDs).
+    /// Approximate heap bytes owned by this page (deduplicating spilled `SharedStr` heap IDs).
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .entries
             .capacity()
-            .saturating_mul(size_of::<Arc<str>>() + size_of::<(i64, i64)>() + 1)
+            .saturating_mul(size_of::<SharedStr>() + size_of::<(i64, i64)>() + 1)
             .saturating_add(
                 self.sends
                     .capacity()
@@ -64,9 +63,7 @@ impl Page {
                     .saturating_mul(size_of::<(String, String)>()),
             );
         for k in self.entries.keys() {
-            if !k.is_empty() && seen_bytes.insert(Arc::as_ptr(k).cast::<()>().addr()) {
-                total = total.saturating_add(k.len());
-            }
+            total = total.saturating_add(k.heap_bytes(seen_bytes));
         }
         for k in self.sends.keys() {
             total = total.saturating_add(k.capacity());
@@ -86,7 +83,7 @@ impl Page {
         for session in list {
             self.observe(session);
             self.entries
-                .insert(session.id.clone_arc(), (session.active_ms(), session.idle.unwrap_or(0)));
+                .insert(session.id.clone(), (session.active_ms(), session.idle.unwrap_or(0)));
         }
         let mut min = i64::MAX;
         let mut max = i64::MIN;
@@ -209,11 +206,11 @@ impl Page {
     }
 
     #[inline]
-    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<Arc<str>>) -> bool {
+    fn can_prune_evicted_send(&self, sid: &str, evicted: &HashSet<SharedStr>) -> bool {
         evicted.contains(sid) && !matches!(self.sends.get(sid), Some(SendTime::Accepted { .. }))
     }
 
-    pub(super) fn has_evicted_sends(&self, evicted: &HashSet<Arc<str>>) -> (bool, bool) {
+    pub(super) fn has_evicted_sends(&self, evicted: &HashSet<SharedStr>) -> (bool, bool) {
         if evicted.is_empty() {
             return (false, false);
         }
@@ -223,7 +220,7 @@ impl Page {
         )
     }
 
-    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<Arc<str>>) {
+    pub(super) fn prune_dead_entries(&mut self, live: &HashSet<SharedStr>) {
         self.entries.retain(|id, _| live.contains(id));
         shrink_map(&mut self.entries);
     }
@@ -233,7 +230,7 @@ impl Page {
     /// entries).
     pub(super) fn prune_evicted_sends(
         &mut self,
-        evicted: &HashSet<Arc<str>>,
+        evicted: &HashSet<SharedStr>,
         prune_sends: bool,
         prune_receipts: bool,
     ) {

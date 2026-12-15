@@ -19,11 +19,11 @@ const MEMORY_BYTES: usize = 16 << 20;
 #[cfg(target_arch = "wasm32")]
 const MEMORY_BYTES: usize = 4 << 20;
 #[cfg(not(target_arch = "wasm32"))]
-pub const WARM: usize = 2;
+pub(crate) const WARM: usize = 2;
 #[cfg(target_arch = "wasm32")]
-pub const WARM: usize = 0;
+pub(crate) const WARM: usize = 0;
 
-mod bridge;
+pub(crate) mod bridge;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache_ref;
 pub(crate) mod cold_pack;
@@ -41,15 +41,15 @@ pub(crate) use cache_ref::CacheRef;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use worker::effective_next_cursor;
 pub(crate) use shown::{HOVER_PREFETCH, poll_hover_prefetch};
-pub use early::Early;
-pub use machines::{History, Key, LATEST, OpenEvent, Opening};
+pub(crate) use early::Early;
+pub(crate) use machines::{History, Key, LATEST, OpenEvent, Opening};
 use machines::{HOLD, Histories, HistoryEffect, HistoryEvent, Stall};
 use poll::ColdPackProbe;
 
 /// Session-page prefetch pool, each session's history above its latest page, and older pages
 /// on scroll.
 #[derive(Default)]
-pub struct State {
+pub(crate) struct State {
     pub(crate) sync: sync::Transcripts,
     pool: Option<Pages>,
     /// Each session's history, by (server, session) (`machines::History`).
@@ -92,12 +92,11 @@ pub struct State {
 const STALL_AFTER: Duration = Duration::from_secs(30);
 
 impl State {
-    #[cfg(feature = "frame-profile")]
-    pub(crate) fn profile_take_requests(&self) -> usize {
+    #[cfg(feature = "frame-profile")] pub(crate) fn profile_take_requests(&self) -> usize {
         self.pool.as_ref().map_or(0, |p| p.with_queue_mut(0, |q| q.jobs.drain(..).count()))
     }
 
-    pub fn set(&mut self, pages: Pages) {
+    pub(crate) fn set(&mut self, pages: Pages) {
         self.sync.clear();
         *self.wake.borrow_mut() = pages.wake.clone();
         self.histories.clear();
@@ -129,10 +128,8 @@ impl State {
         self.revert_replace.retain(|id, _| keep(id));
     }
 
-    /// `App::rest`: keeps only pages, histories, gaps, and bridges for sessions `keep` names.
-    pub fn rest(&mut self, keep: &dyn Fn(&str) -> bool) { self.rest_inner(keep, false); }
-
-    pub(super) fn rest_inner(&mut self, keep: &dyn Fn(&str) -> bool, sync_drop: bool) {
+    /// Keeps only pages, histories, gaps, and bridges for sessions `keep` names.
+    fn rest_inner(&mut self, keep: &dyn Fn(&str) -> bool, sync_drop: bool) {
         self.sync.retain(keep);
         let server = self.server().to_owned();
         self.evict_ready_and_bridges(keep, sync_drop);
@@ -143,11 +140,11 @@ impl State {
     }
 
     /// Drops one closed session's prefetched page, history, gap, and bridge immediately.
-    pub fn forget(&mut self, id: &str) { self.forget_inner(id, false); }
+    pub(crate) fn forget(&mut self, id: &str) { self.forget_inner(id, false); }
 
     /// `wasm32` tab-hide variant: drops evicted loaded pages and reconnect bridges synchronously.
     #[cfg(target_arch = "wasm32")]
-    pub fn forget_now(&mut self, id: &str) { self.forget_inner(id, true); }
+    pub(crate) fn forget_now(&mut self, id: &str) { self.forget_inner(id, true); }
 
     fn forget_inner(&mut self, id: &str, sync_drop: bool) {
         self.sync.forget(id);
@@ -161,7 +158,7 @@ impl State {
     }
 
     /// Visits every user message id held in the reader's cached pages and active reconnect bridges.
-    pub fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
+    pub(crate) fn visit_user_message_ids(&self, visit: &mut impl FnMut(&str)) {
         if let Some(p) = &self.pool {
             p.with_queue((), |q| ready::visit_user_message_ids(&q.ready, visit));
         }
@@ -172,7 +169,7 @@ impl State {
         }
     }
 
-    pub fn has_pool(&self) -> bool { self.pool.is_some() }
+    pub(crate) fn has_pool(&self) -> bool { self.pool.is_some() }
 
     /// Non-swapping O(1) tri-state readiness probe for parked servers (`poll_pages`).
     pub(crate) fn parked_readiness(
@@ -204,7 +201,7 @@ impl State {
         }
         out
     }
-    pub fn has_loaded(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_loaded(id)) }
+    pub(crate) fn has_loaded(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_loaded(id)) }
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.has_pending_or_ready(id)) }
     pub(crate) fn is_fetching_newest(&self, id: &str) -> bool { self.pool.as_ref().is_some_and(|p| p.is_fetching_newest(id)) }
     #[inline]
@@ -216,10 +213,10 @@ impl State {
     /// The server the pool reads (its base URL; empty for a fixture's).
     pub(crate) fn server(&self) -> &str { self.pool.as_ref().map_or("", |p| p.server.as_str()) }
 
-    pub(super) fn clear_near_top(&self, id: Option<&str>) {
+    fn clear_near_top(&self, id: Option<&str>) {
         if self.near_top.borrow_mut().clear(id) { rune::Tracked::touch(self.near_top_track.as_ref()); }
     }
-    pub(super) fn note_page_landed(&self, id: &str, tx: &mut rune::Tx) {
+    fn note_page_landed(&self, id: &str, tx: &mut rune::Tx) {
         if self.near_top.borrow_mut().on_page_landed(id) {
             rune::Tracked::touch(self.near_top_track.as_ref());
             tx.wake_after(Duration::ZERO);
@@ -228,7 +225,7 @@ impl State {
 
     /// Records raw `El::on_near_top_if` crossings for `id` alongside current `at_end_or_due`,
     /// returning `true` only when the active near-top flip alters the slow older-page indicator.
-    pub fn set_near_top(&self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
+    pub(crate) fn set_near_top(&self, id: &str, raw_near: bool, at_end_or_due: bool) -> bool {
         let flipped = self.near_top.borrow_mut().on_raw(id, raw_near, at_end_or_due);
         if flipped {
             rune::Tracked::touch(self.near_top_track.as_ref());
@@ -238,53 +235,53 @@ impl State {
     }
 
     /// Whether `id`'s transcript has a gap under its boot preview still to read.
-    pub fn gap(&self, id: &str) -> bool { self.gaps.contains_key(id) }
+    pub(crate) fn gap(&self, id: &str) -> bool { self.gaps.contains_key(id) }
     /// Whether `id`'s first read is done: its latest page and the history behind it landed.
-    pub fn first_read_done(&self, id: &str) -> bool {
+    pub(crate) fn first_read_done(&self, id: &str) -> bool {
         matches!(self.histories.get(self.server(), id), Some(History::Idle { .. } | History::Loading { .. } | History::Failed { .. } | History::Exhausted))
     }
     /// The session whose timeline stands actively near its top; empty when none does.
-    pub fn near_top(&self) -> std::cell::Ref<'_, str> {
+    pub(crate) fn near_top(&self) -> std::cell::Ref<'_, str> {
         std::cell::Ref::map(self.near_top.borrow(), cold_pack::NearTopState::active_str)
     }
     /// An older page for `id` has taken longer than the opening hold while scrolled near the top.
-    pub fn loading_older(&self, id: &str) -> bool {
+    pub(crate) fn loading_older(&self, id: &str) -> bool {
         rune::Tracked::token(self.near_top_track.as_ref()).record();
         self.near_top.borrow().is_active_for(id)
             && matches!(self.histories.get(self.server(), id), Some(History::Loading { slow: true, .. }))
     }
     /// Whether a page before `id`'s oldest loaded message is still to read.
-    pub fn more_above(&self, id: &str) -> bool {
+    pub(crate) fn more_above(&self, id: &str) -> bool {
         self.histories.get(self.server(), id).and_then(History::cursor).is_some()
     }
     /// Whether session `id`'s history state is awaiting a `Before(cursor)` page.
-    pub(super) fn awaits_history(&self, id: &str, cursor: &str) -> bool { self.histories.awaits(self.server(), id, cursor) }
+    fn awaits_history(&self, id: &str, cursor: &str) -> bool { self.histories.awaits(self.server(), id, cursor) }
 }
 
 #[derive(Clone)]
-pub struct Page {
+pub(crate) struct Page {
     /// Connection freshness epoch under which this page was read.
     pub(crate) epoch: u64,
     /// Came from an explicit read, rather than a speculative prefetch.
-    pub explicit_open: bool,
-    pub key: Key,
-    pub messages: Vec<Message>,
-    pub cursor: Option<String>,
+    pub(crate) explicit_open: bool,
+    pub(crate) key: Key,
+    pub(crate) messages: Vec<Message>,
+    pub(crate) cursor: Option<String>,
     /// Its messages' ids, kinds and times, in the server's order (context_window).
-    pub stubs: Vec<crate::context_window::Stub>,
+    pub(crate) stubs: Vec<crate::context_window::Stub>,
     /// How many messages the read asked for: a page with fewer is the session's first.
-    pub asked: usize,
-    pub history: bool,
+    pub(crate) asked: usize,
+    pub(crate) history: bool,
     /// Which read it answers (`history` for every one but the newest page's).
-    pub read_of: bridge::ReadOf,
-    pub images: Vec<crate::attachments::PreparedImage>,
+    pub(crate) read_of: bridge::ReadOf,
+    pub(crate) images: Vec<crate::attachments::PreparedImage>,
     pub(crate) bytes: usize,
     /// How the reader got it, for the open's trace.
-    pub read: crate::telemetry::Read,
+    pub(crate) read: crate::telemetry::Read,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Lane { Speculative, Resident, Foreground }
+enum Lane { Speculative, Resident, Foreground }
 
 struct Job {
     epoch: u64,
@@ -303,7 +300,7 @@ impl Job {
     fn new(key: Key, lane: Lane, had_resident: bool, cursor: Option<String>, limit: usize) -> Self {
         Self { epoch: 0, key, cursor, limit, lane, had_resident, one: false, retry: worker::RetryState::Ready, preloaded: None, flight: None }
     }
-    pub(super) fn one(key: Key, cursor: String) -> Self {
+    fn one(key: Key, cursor: String) -> Self {
         Self { one: true, ..Self::new(key, Lane::Speculative, false, Some(cursor), 1) }
     }
     fn explicit_open(&self) -> bool { self.lane != Lane::Speculative || self.cursor.is_some() }
@@ -382,25 +379,25 @@ impl QueueState {
 
 /// Per-request fetch options for session message pages.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct FetchOpts {
+pub(crate) struct FetchOpts {
     /// True for explicit opened-session/history reads (opts into `media:` refs); false for
     /// speculative prefetches so unvisited projects are never activated on the server.
-    pub explicit_open: bool,
+    pub(crate) explicit_open: bool,
     /// True only on single-message fallback (`limit=1` or `/message/<id>`) after a multi-message
     /// page exceeded the standard 32 MiB inline budget.
-    pub single_message: bool,
+    pub(crate) single_message: bool,
 }
 
 use ready::{DeliveredOutcome, OwnedMessages, OwnedPage, from_fixture_result};
 use shared::SharedQueue;
 type Shared = Arc<SharedQueue>;
-pub(super) type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
-pub(super) type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
-pub type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
-pub type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
-pub type PageResult = (u64, PageOutcome);
+type DeliveredPage = ((u64, DeliveredOutcome), Option<shared::PageFlight>);
+type WorkerIo = (Fetch, Sender<DeliveredPage>, Waker, Arc<rune::ImageCache>);
+pub(crate) type Fetch = Arc<dyn Fn(&str, FetchOpts) -> Result<WireMessagePage, opencode_kit::wire_error::WireError> + Send + Sync>;
+pub(crate) type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, opencode_kit::wire_error::WireError)>;
+pub(crate) type PageResult = (u64, PageOutcome);
 
-pub struct Pages {
+pub(crate) struct Pages {
     shared: Shared,
     pool: worker::PoolHandle,
     results: Receiver<DeliveredPage>,
@@ -437,7 +434,7 @@ impl Pages {
     }
 
     /// In-process delivery for deterministic stories/tests; no server or worker is started.
-    pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
+    #[cfg(any(not(target_arch = "wasm32"), feature = "frame-profile"))] pub(crate) fn fixture(ready: impl IntoIterator<Item = Arc<Page>>) -> (Self, Sender<PageResult>) {
         let (_unused, results) = channel();
         let (send, fixture_results) = channel();
         let mut q = Queue::default();
@@ -448,7 +445,7 @@ impl Pages {
         (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
-    pub fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
+    pub(crate) fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
         let base = server.base.clone();
         let mut pages = Self::new(early::fetch(server), wake, images);
         pages.server = base;
@@ -456,7 +453,7 @@ impl Pages {
         pages
     }
 
-    pub fn new(fetch: Fetch, wake: Waker, images: Arc<rune::ImageCache>) -> Self {
+    pub(crate) fn new(fetch: Fetch, wake: Waker, images: Arc<rune::ImageCache>) -> Self {
         let shared = SharedQueue::new(QueueState::default());
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
@@ -464,7 +461,7 @@ impl Pages {
         Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
-    pub fn has_loaded(&self, id: &str) -> bool { self.with_queue(false, |q| q.ready.entries.iter().any(|e| e.is_loaded() && e.page().key.id == id)) }
+    pub(crate) fn has_loaded(&self, id: &str) -> bool { self.with_queue(false, |q| q.ready.entries.iter().any(|e| e.is_loaded() && e.page().key.id == id)) }
     pub(crate) fn is_fetching_newest(&self, id: &str) -> bool { self.with_queue(false, |q| q.is_fetching_newest(id)) }
     pub(crate) fn has_pending_or_ready(&self, id: &str) -> bool {
         self.with_queue(false, |q| {
@@ -484,7 +481,7 @@ impl Pages {
     }
 
     #[inline]
-    pub(super) fn try_recv_delivered(&self) -> Option<DeliveredPage> {
+    fn try_recv_delivered(&self) -> Option<DeliveredPage> {
         self.peeked
             .borrow_mut()
             .take()
@@ -492,42 +489,42 @@ impl Pages {
             .or_else(|| self.fixture_results.as_ref().and_then(|rx| rx.try_recv().ok()).map(from_fixture_result))
     }
     /// Memory is ready before the worker wakes the app, so a click racing that wake can paint.
-    pub fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
-    pub(super) fn take_delivery(&self, slot_id: u64) -> Option<ready::PendingDelivery> { self.with_queue_mut(None, |q| ready::take_delivery(&mut q.ready, slot_id)) }
-    pub(super) fn settle_unadopted_delivery(&self, slot_id: u64) {
+    pub(crate) fn peek(&self, id: &str) -> Option<Arc<Page>> { self.with_queue_mut(None, |q| ready::peek(&mut q.ready, id)) }
+    fn take_delivery(&self, slot_id: u64) -> Option<ready::PendingDelivery> { self.with_queue_mut(None, |q| ready::take_delivery(&mut q.ready, slot_id)) }
+    fn settle_unadopted_delivery(&self, slot_id: u64) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::settle_unadopted_delivery(&mut q.ready, &q.protected_tabs, slot_id, ENTRIES, MEMORY_BYTES, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
     }
-    pub(super) fn cache_delivered(&self, entry: Box<OwnedPage>, loaded_at: Instant) {
+    fn cache_delivered(&self, entry: Box<OwnedPage>, loaded_at: Instant) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::cache_delivered(&mut q.ready, &q.protected_tabs, q.epoch, entry, loaded_at, ENTRIES, MEMORY_BYTES, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
     }
-    pub(super) fn adopt_meta(&self, page: &Page) {
+    fn adopt_meta(&self, page: &Page) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::adopt_meta(&mut q.ready, &q.protected_tabs, page, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
     }
-    pub(super) fn evict_ready(&self, id: &str) {
+    fn evict_ready(&self, id: &str) {
         let mut evicted = Vec::new();
         self.with_queue_mut((), |q| ready::evict_id(&mut q.ready, id, &mut evicted));
         if !evicted.is_empty() { opencode_ui::drop_off_ui(evicted); }
     }
-    pub(super) fn set_bridge_users(&self, id: String, uids: Vec<String>) {
+    fn set_bridge_users(&self, id: String, uids: Vec<String>) {
         self.with_queue_mut((), |q| if uids.is_empty() { q.bridge_users.remove(&id); } else { q.bridge_users.insert(id, uids); });
     }
-    pub(super) fn remove_bridge_users(&self, id: &str) { self.with_queue_mut((), |q| { q.bridge_users.remove(id); }); }
+    fn remove_bridge_users(&self, id: &str) { self.with_queue_mut((), |q| { q.bridge_users.remove(id); }); }
     fn take_for_open(&self, id: &str) -> ready::OpenCache { self.with_queue_mut(ready::OpenCache::Miss, |q| ready::take_for_open(&mut q.ready, id)) }
 
-    pub fn request(&self, key: Key, foreground: bool) { self.enqueue(Job::new(key, if foreground { Lane::Foreground } else { Lane::Speculative }, false, None, LATEST)); }
+    pub(crate) fn request(&self, key: Key, foreground: bool) { self.enqueue(Job::new(key, if foreground { Lane::Foreground } else { Lane::Speculative }, false, None, LATEST)); }
     /// Background refresh of a resident inactive transcript (`P2`): keeps `explicit_open` without
     /// starving `P0`/`P1` foreground opens.
-    pub fn request_resident(&self, key: Key) { self.enqueue(Job::new(key, Lane::Resident, true, None, LATEST)); }
+    pub(crate) fn request_resident(&self, key: Key) { self.enqueue(Job::new(key, Lane::Resident, true, None, LATEST)); }
     /// The `limit` messages before `cursor`.
-    pub fn history(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Speculative, false, Some(cursor), limit)); }
+    pub(crate) fn history(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Speculative, false, Some(cursor), limit)); }
     /// Older page read for a reconnect bridge: runs on `Lane::Resident` so transient failures retry.
-    pub(super) fn bridge(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Resident, true, Some(cursor), limit)); }
+    fn bridge(&self, key: Key, cursor: String, limit: usize) { self.enqueue(Job::new(key, Lane::Resident, true, Some(cursor), limit)); }
 
     fn enqueue(&self, mut job: Job) {
         let mut guard = self.shared.lock_mut();
@@ -620,14 +617,14 @@ fn is_timed_history(h: Option<&History>) -> bool {
 impl crate::App {
     pub(crate) fn show_page(&mut self, page: &Page, tx: &mut rune::Tx) { self.show_page_with(page, None, false, tx); }
 
-    pub(super) fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn show_page_with(&mut self, page: &Page, owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         self.tail_page(&page.key.id);
         let shown = Instant::now();
         self.merge_page(page, owned, from_cache, tx);
         crate::telemetry::page(&page.key.id, page.history, &page.read, (shown, Instant::now()));
     }
 
-    pub(super) fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
+    fn merge_joined(&mut self, page: &Page, mut owned: Option<OwnedMessages>, from_cache: bool, tx: &mut rune::Tx) {
         let id = &page.key.id;
         let cur_epoch = self.pages.pool.as_ref().map_or(0, Pages::epoch);
         let stale_cache = !page.explicit_open

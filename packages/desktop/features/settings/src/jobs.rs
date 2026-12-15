@@ -16,9 +16,9 @@ use crate::pages::extensions;
 use crate::pages::plugin_update;
 use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
-use crate::pages::roles::{Snapshot as AgentModelsSnapshot, extract_global_agent_models};
+use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
 use crate::pages::secrets;
-use crate::pages::servers::global_shell;
+use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
 use crate::pages::worktrees::{self, Inspection, Skip, Target};
 
 /// Background server request dispatched by [`SettingsHost::spawn_job`].
@@ -373,8 +373,12 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         }
         SettingsRequest::CheckProjectLocation { dir } => {
             let path = format!("/api/location{}", location_query(Some(&dir)));
-            let missing = match srv.get(&path) {
-                Ok(_) => Some(false),
+            let missing = match srv.get_json_with(&path, |bytes| {
+                opencode_kit::json::from_slice::<opencode_kit::json::lenient::StrictIgnored>(bytes)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }) {
+                Ok(()) => Some(false),
                 Err(WireError { kind: WireKind::Status { tag: Some(tag), .. }, .. }) if tag == "LocationNotFoundError" => Some(true),
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
@@ -421,20 +425,8 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             account_write(server, srv.credential_rename(&credential, &label), String::new(), String::new())
         }
         SettingsRequest::LoadServerShells { key } => {
-            let shells = srv.get("/api/config/shell").ok();
-            let config = srv.get("/api/config").ok();
-            let list = shells.as_ref().and_then(Value::as_array).map(|arr| {
-                arr.iter()
-                    .filter_map(|v| {
-                        Some((
-                            v["path"].as_str()?.to_owned(),
-                            v["name"].as_str()?.to_owned(),
-                            v["acceptable"].as_bool().unwrap_or(true),
-                        ))
-                    })
-                    .collect()
-            });
-            let current = config.as_ref().and_then(Value::as_array).map(|entries| global_shell(entries));
+            let list = srv.get_json_with("/api/config/shell", parse_shells_bytes).ok().flatten();
+            let current = srv.get_json_with("/api/config", parse_global_shell_bytes).ok().flatten();
             SettingsReply::ServerShellsLoaded { key, list, current }
         }
         SettingsRequest::SetServerShell { key, value, previous } => {
@@ -444,16 +436,14 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
         }
         SettingsRequest::LoadGoUsage { key, active_dir, generation } => {
             let path = format!("/api/experimental/usage/limits{}", location_query(active_dir.as_deref()));
-            let go = srv.get(&path).ok().as_ref().and_then(opencode_ui::go_meter::parse_go_usage);
+            let go = srv
+                .get_json_with(&path, opencode_ui::go_meter::parse_go_usage_bytes)
+                .ok()
+                .flatten();
             SettingsReply::GoUsageLoaded { key, generation, go }
         }
         SettingsRequest::LoadAgentModels { key } => {
-            let config = srv.get("/api/config").ok();
-            let snapshot = config
-                .as_ref()
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .map(extract_global_agent_models);
+            let snapshot = srv.get_json_with("/api/config", parse_global_agent_models_bytes).ok().flatten();
             SettingsReply::AgentModelsLoaded { key, snapshot }
         }
         SettingsRequest::SetAgentModel { key, agent_id, value, previous } => {
@@ -465,7 +455,9 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             SettingsReply::AgentModelSaved { key, agent_id, previous, failed }
         }
         SettingsRequest::LoadSecrets { server } => {
-            let result = srv.list_secrets(None, None).map_err(|e| format_wire_error(&e));
+            let result = srv
+                .get_json_with("/api/experimental/secret", EnvSecretSummary::parse_summaries_bytes)
+                .map_err(|e| format_wire_error(&e));
             SettingsReply::SecretsLoaded { server, result }
         }
         SettingsRequest::SaveSecret { server, rotate, name, value, scope, project_id } => {

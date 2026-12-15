@@ -57,18 +57,47 @@ pub struct BarState {
 }
 
 impl BarState {
-    fn with_fields(mode: BarMode, raw_name: &str, scope: EnvSecretScope, project_id: Option<String>, focus_name: bool) -> Self {
+    fn with_fields(
+        mode: BarMode,
+        raw_name: &str,
+        scope: EnvSecretScope,
+        project_id: Option<String>,
+        focus_name: bool,
+    ) -> Self {
         let mut name = TextEdit::new(&normalize_secret_name(raw_name));
         let mut value = TextEdit::new("");
         name.focused = focus_name;
         value.focused = !focus_name;
-        Self { mode, name, value, revealed: false, scope, project_id, busy: false, error: None }
+        Self {
+            mode,
+            name,
+            value,
+            revealed: false,
+            scope,
+            project_id,
+            busy: false,
+            error: None,
+        }
     }
 
-    pub fn new_add(initial_name: &str, default_project_id: Option<String>, has_projects: bool) -> Self {
-        let scope = if has_projects || default_project_id.is_some() { EnvSecretScope::Project } else { EnvSecretScope::Global };
+    pub fn new_add(
+        initial_name: &str,
+        default_project_id: Option<String>,
+        has_projects: bool,
+    ) -> Self {
+        let scope = if has_projects || default_project_id.is_some() {
+            EnvSecretScope::Project
+        } else {
+            EnvSecretScope::Global
+        };
         let focus_name = normalize_secret_name(initial_name).is_empty();
-        Self::with_fields(BarMode::Add, initial_name, scope, default_project_id, focus_name)
+        Self::with_fields(
+            BarMode::Add,
+            initial_name,
+            scope,
+            default_project_id,
+            focus_name,
+        )
     }
 
     pub fn new_rotate(name: &str, scope: EnvSecretScope, project_id: Option<String>) -> Self {
@@ -122,14 +151,26 @@ impl BarState {
         }
         let rotate = self.is_rotate();
         let can_project = self.can_project(projects);
-        let chosen_scope = if rotate || can_project { self.scope } else { EnvSecretScope::Global };
+        let chosen_scope = if rotate || can_project {
+            self.scope
+        } else {
+            EnvSecretScope::Global
+        };
         let selected_project = self
             .project_id
             .as_deref()
             .filter(|id| projects.is_empty() || projects.iter().any(|p| p.id == *id))
             .map(str::to_owned)
             .or_else(|| projects.first().map(|p| p.id.clone()));
-        let chosen_project = (chosen_scope == EnvSecretScope::Project).then(|| if rotate { self.project_id.clone() } else { selected_project }).flatten();
+        let chosen_project = (chosen_scope == EnvSecretScope::Project)
+            .then(|| {
+                if rotate {
+                    self.project_id.clone()
+                } else {
+                    selected_project
+                }
+            })
+            .flatten();
         if chosen_scope == EnvSecretScope::Project && chosen_project.is_none() {
             return Err(self.fail(t!("settings.secrets.error.missingProject"), None));
         }
@@ -153,6 +194,191 @@ impl BarState {
     }
 }
 
+#[inline(never)]
+fn icon_btn_shell(p: &Pal, key_prefix: &str, suffix: &str, glyph: &'static rune::Icon) -> El {
+    row()
+        .key(format!("{key_prefix}-{suffix}"))
+        .role("button")
+        .size(24.0, 24.0)
+        .center()
+        .radius(5.0)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(icon(glyph, 14.0).color(p.icon_muted))
+}
+
+#[inline(never)]
+fn eye_btn_shell(p: &Pal, key_prefix: &str, revealed: bool) -> El {
+    let eye_label = if revealed {
+        t!("settings.secrets.action.hideValue")
+    } else {
+        t!("settings.secrets.action.showValue")
+    };
+    let glyph = if revealed {
+        &ic::OUTLINE_EYE_SLASH
+    } else {
+        &ic::OUTLINE_EYE
+    };
+    icon_btn_shell(p, key_prefix, "eye", glyph).label(eye_label.to_owned())
+}
+
+#[inline(never)]
+fn scope_btn_shell(
+    p: &Pal,
+    key_prefix: &str,
+    bar: &BarState,
+    can_project: bool,
+    rotate: bool,
+) -> (El, bool) {
+    let project_scope = bar.scope == EnvSecretScope::Project && can_project;
+    let label = if project_scope {
+        t!("settings.secrets.scope.project")
+    } else {
+        t!("settings.secrets.scope.global")
+    };
+    let tip = if bar.scope == EnvSecretScope::Project {
+        t!("settings.secrets.scope.projectDescription")
+    } else {
+        t!("settings.secrets.scope.globalDescription")
+    };
+    let disabled = rotate || bar.busy;
+    let b = row()
+        .key(format!("{key_prefix}-scope"))
+        .role("button")
+        .label(label.to_owned())
+        .help(tip.to_owned())
+        .help_above()
+        .h(24.0)
+        .px(8.0)
+        .center_y()
+        .radius(5.0)
+        .fill(p.bg_base)
+        .box_shadow(Pal::ring_in(p.border))
+        .child(text(label).font(SCOPE_LABEL).color(p.muted));
+    if disabled {
+        (b.disabled(true).opacity(0.6), false)
+    } else {
+        (b.focus_default(p).hover(p.hover).press(p.pressed), true)
+    }
+}
+
+struct ProjectPickerSpec {
+    current_id: String,
+    current_label: String,
+    options: Vec<(String, String)>,
+    anchor: String,
+}
+
+#[inline(never)]
+fn project_picker_spec(
+    key_prefix: &str,
+    bar: &BarState,
+    projects: &[ProjectOption],
+) -> Option<ProjectPickerSpec> {
+    if bar.is_rotate() || bar.scope != EnvSecretScope::Project || projects.len() <= 1 {
+        return None;
+    }
+    let current = projects
+        .iter()
+        .find(|item| bar.project_id.as_deref() == Some(item.id.as_str()))
+        .or_else(|| projects.first());
+    Some(ProjectPickerSpec {
+        current_id: current.map(|item| item.id.clone()).unwrap_or_default(),
+        current_label: current.map(|item| item.label.clone()).unwrap_or_default(),
+        options: projects
+            .iter()
+            .map(|item| (item.id.clone(), item.label.clone()))
+            .collect(),
+        anchor: format!("{key_prefix}-project-trigger"),
+    })
+}
+
+struct BarParts {
+    name_el: El,
+    value_el: El,
+    eye: El,
+    scope_btn: Option<El>,
+    project_picker: Option<El>,
+    submit_btn: El,
+    close_btn: El,
+}
+
+#[inline(never)]
+fn finish_bar(p: &Pal, key_prefix: &str, bar: &BarState, submit_live: bool, parts: BarParts) -> El {
+    let focused = bar.name.focused || bar.value.focused;
+    let ring = if bar.error.is_some() {
+        p.danger
+    } else if focused {
+        p.q.border_strong
+    } else {
+        p.border
+    };
+    let name_el = parts
+        .name_el
+        .key(format!("{key_prefix}-name"))
+        .shrink()
+        .min_w(110.0);
+    let value_el = parts
+        .value_el
+        .key(format!("{key_prefix}-value"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0);
+    let value_wrap = row()
+        .key(format!("{key_prefix}-value-wrap"))
+        .grow(1.0)
+        .shrink()
+        .min_w(100.0)
+        .center_y()
+        .gap(4.0)
+        .child(value_el)
+        .child(parts.eye);
+    let submit_btn = widgets::not_allowed(
+        parts.submit_btn.key(format!("{key_prefix}-submit")),
+        !submit_live,
+    );
+    let divider = el().w(1.0).h(16.0).fill(p.border);
+    let bar_row = row()
+        .key(format!("{key_prefix}-row"))
+        .w_full()
+        .min_h(36.0)
+        .pl(10.0)
+        .pr(6.0)
+        .py(4.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .fill(p.hover)
+        .box_shadow(Pal::ring_in(ring))
+        .child(icon(&ic::LOCK, 14.0).color(p.icon_muted))
+        .child(name_el)
+        .child(divider)
+        .child(value_wrap)
+        .children(parts.scope_btn)
+        .children(parts.project_picker)
+        .child(submit_btn)
+        .child(parts.close_btn);
+
+    let mut out = col()
+        .key(format!("{key_prefix}-bar"))
+        .w_full()
+        .gap(6.0)
+        .child(bar_row);
+    if let Some(msg) = &bar.error {
+        out = out.child(
+            text(msg.clone())
+                .key(format!("{key_prefix}-error"))
+                .role("alert")
+                .font(ERROR_TEXT)
+                .color(p.danger)
+                .px(4.0)
+                .wrap(),
+        );
+    }
+    out
+}
+
 /// Renders `InlineSecretBar` (`inline-secret-bar.tsx`, `inline-secret.css`).
 #[allow(clippy::too_many_arguments)]
 pub fn view<H: PopupHost + 'static>(
@@ -169,15 +395,6 @@ pub fn view<H: PopupHost + 'static>(
     let can_project = bar.can_project(projects);
     let busy = bar.busy;
     let has_error = bar.error.is_some();
-    let focused = bar.name.focused || bar.value.focused;
-    let ring = if has_error {
-        p.danger
-    } else if focused {
-        p.q.border_strong
-    } else {
-        p.border
-    };
-
     let k = kit(p);
     let cancel = move |s: &mut H, tx: &mut Tx| {
         if let Some(b) = get_mut(s) {
@@ -191,18 +408,6 @@ pub fn view<H: PopupHost + 'static>(
             return true;
         }
         false
-    };
-    let icon_btn = |suffix: &str, glyph: &'static rune::Icon| {
-        row()
-            .key(format!("{key_prefix}-{suffix}"))
-            .role("button")
-            .size(24.0, 24.0)
-            .center()
-            .radius(5.0)
-            .focus_default(p)
-            .hover(p.hover)
-            .press(p.pressed)
-            .child(icon(glyph, 14.0).color(p.icon_muted))
     };
 
     let name_el = TextInput::new(&bar.name)
@@ -225,10 +430,7 @@ pub fn view<H: PopupHost + 'static>(
         })
         .on_key(on_escape)
         .on_submit(move |s: &mut H, tx: &mut Tx| on_submit(s, tx))
-        .build(&k)
-        .key(format!("{key_prefix}-name"))
-        .shrink()
-        .min_w(110.0);
+        .build(&k);
 
     let mut value_input = TextInput::new(&bar.value)
         .placeholder(t!("settings.secrets.field.value.placeholder"))
@@ -253,107 +455,66 @@ pub fn view<H: PopupHost + 'static>(
     if !bar.revealed {
         value_input = value_input.secure();
     }
-    let value_el = value_input
-        .build(&k)
-        .key(format!("{key_prefix}-value"))
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
+    let value_el = value_input.build(&k);
 
-    let eye_label = if bar.revealed { t!("settings.secrets.action.hideValue") } else { t!("settings.secrets.action.showValue") };
-    let eye = icon_btn("eye", if bar.revealed { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE })
-        .label(eye_label.to_owned())
-        .on_press(move |s: &mut H, tx: &mut Tx| {
-            tx.instant();
-            if let Some(b) = get_mut(s) {
-                b.revealed = !b.revealed;
-            }
-        });
-
-    let value_wrap = row()
-        .key(format!("{key_prefix}-value-wrap"))
-        .grow(1.0)
-        .shrink()
-        .min_w(100.0)
-        .center_y()
-        .gap(4.0)
-        .child(value_el)
-        .child(eye);
-
-    let scope_btn = (can_project || rotate).then(|| {
-        let project_scope = bar.scope == EnvSecretScope::Project && can_project;
-        let label = if project_scope {
-            t!("settings.secrets.scope.project")
-        } else {
-            t!("settings.secrets.scope.global")
-        };
-        let tip = if bar.scope == EnvSecretScope::Project {
-            t!("settings.secrets.scope.projectDescription")
-        } else {
-            t!("settings.secrets.scope.globalDescription")
-        };
-        let disabled = rotate || busy;
-        let mut b = row()
-            .key(format!("{key_prefix}-scope"))
-            .role("button")
-            .label(label.to_owned())
-            .help(tip.to_owned())
-            .help_above()
-            .h(24.0)
-            .px(8.0)
-            .center_y()
-            .radius(5.0)
-            .fill(p.bg_base)
-            .box_shadow(Pal::ring_in(p.border))
-            .child(text(label).font(SCOPE_LABEL).color(p.muted));
-        if disabled {
-            b = b.disabled(true).opacity(0.6);
-        } else {
-            b = b
-                .focus_default(p)
-                .hover(p.hover)
-                .press(p.pressed)
-                .on_press(move |s: &mut H, tx: &mut Tx| {
-                    tx.instant();
-                    if let Some(b) = get_mut(s) {
-                        b.scope = if b.scope == EnvSecretScope::Project {
-                            EnvSecretScope::Global
-                        } else {
-                            EnvSecretScope::Project
-                        };
-                    }
-                });
+    let eye = eye_btn_shell(p, key_prefix, bar.revealed).on_press(move |s: &mut H, tx: &mut Tx| {
+        tx.instant();
+        if let Some(b) = get_mut(s) {
+            b.revealed = !b.revealed;
         }
-        b
     });
 
-    let project_picker = (!rotate && bar.scope == EnvSecretScope::Project && projects.len() > 1).then(|| {
-        let current = projects
-            .iter()
-            .find(|item| bar.project_id.as_deref() == Some(item.id.as_str()))
-            .or_else(|| projects.first());
-        let current_id = current.map(|item| item.id.clone()).unwrap_or_default();
-        let current_label = current.map(|item| item.label.clone()).unwrap_or_default();
-        let options: Vec<(String, String)> = projects.iter().map(|item| (item.id.clone(), item.label.clone())).collect();
-        let anchor = format!("{key_prefix}-project-trigger");
-        let open = s.popup().open_at(&anchor);
-        let anchor_key = anchor.clone();
-        Select::new(format!("{key_prefix}-project"), &[current_label.as_str()])
-            .current(Some(&current_label))
-            .label(t!("settings.secrets.field.project.label"))
-            .open(open)
-            .trigger(&k)
-            .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
-                let menu = Menu::picker(t!("settings.secrets.field.project.label"), options.clone(), &current_id).gap(6.0);
-                popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
+    let scope_btn = (can_project || rotate).then(|| {
+        let (btn, interactive) = scope_btn_shell(p, key_prefix, bar, can_project, rotate);
+        if interactive {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+                tx.instant();
+                if let Some(b) = get_mut(s) {
+                    b.scope = if b.scope == EnvSecretScope::Project {
+                        EnvSecretScope::Global
+                    } else {
+                        EnvSecretScope::Project
+                    };
+                }
+            })
+        } else {
+            btn
+        }
+    });
+
+    let project_picker = project_picker_spec(key_prefix, bar, projects).map(|spec| {
+        let open = s.popup().open_at(&spec.anchor);
+        let anchor_key = spec.anchor.clone();
+        Select::new(
+            format!("{key_prefix}-project"),
+            &[spec.current_label.as_str()],
+        )
+        .current(Some(&spec.current_label))
+        .label(t!("settings.secrets.field.project.label"))
+        .open(open)
+        .trigger(&k)
+        .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
+            let menu = Menu::picker(
+                t!("settings.secrets.field.project.label"),
+                spec.options.clone(),
+                &spec.current_id,
+            )
+            .gap(6.0);
+            popup::open(
+                s,
+                menu,
+                spec.anchor.clone(),
+                tx,
+                move |s: &mut H, picked, tx| {
                     if let Some(id) = picked {
                         tx.instant();
                         if let Some(b) = get_mut(s) {
                             b.project_id = Some(id.to_owned());
                         }
                     }
-                });
-            })
+                },
+            );
+        })
     });
 
     let submit_live = !busy && !bar.name.text.trim().is_empty() && !bar.value.text.is_empty();
@@ -362,60 +523,33 @@ pub fn view<H: PopupHost + 'static>(
     } else {
         t!("common.save")
     };
-    let submit_btn = widgets::not_allowed(
-        widgets::button(submit_label, ButtonVariant::Contrast)
-            .control_size(ControlSize::Small)
-            .disabled(!submit_live)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                if submit_live {
-                    on_submit(s, tx);
-                }
-            })
-            .build(&k)
-            .key(format!("{key_prefix}-submit")),
-        !submit_live,
-    );
+    let submit_btn = widgets::button(submit_label, ButtonVariant::Contrast)
+        .control_size(ControlSize::Small)
+        .disabled(!submit_live)
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            if submit_live {
+                on_submit(s, tx);
+            }
+        })
+        .build(&k);
 
-    let close_btn = icon_btn("close", &ic::XMARK_SMALL).label_static(t!("common.cancel")).on_press(cancel);
+    let close_btn = icon_btn_shell(p, key_prefix, "close", &ic::XMARK_SMALL)
+        .label_static(t!("common.cancel"))
+        .on_press(cancel);
 
-    let divider = el().w(1.0).h(16.0).fill(p.border);
-
-    let bar_row = row()
-        .key(format!("{key_prefix}-row"))
-        .w_full()
-        .min_h(36.0)
-        .pl(10.0)
-        .pr(6.0)
-        .py(4.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .fill(p.hover)
-        .box_shadow(Pal::ring_in(ring))
-        .child(icon(&ic::LOCK, 14.0).color(p.icon_muted))
-        .child(name_el)
-        .child(divider)
-        .child(value_wrap)
-        .children(scope_btn)
-        .children(project_picker)
-        .child(submit_btn)
-        .child(close_btn);
-
-    let mut out = col()
-        .key(format!("{key_prefix}-bar"))
-        .w_full()
-        .gap(6.0)
-        .child(bar_row);
-    if let Some(msg) = &bar.error {
-        out = out.child(
-            text(msg.clone())
-                .key(format!("{key_prefix}-error"))
-                .role("alert")
-                .font(ERROR_TEXT)
-                .color(p.danger)
-                .px(4.0)
-                .wrap(),
-        );
-    }
-    out
+    finish_bar(
+        p,
+        key_prefix,
+        bar,
+        submit_live,
+        BarParts {
+            name_el,
+            value_el,
+            eye,
+            scope_btn,
+            project_picker,
+            submit_btn,
+            close_btn,
+        },
+    )
 }

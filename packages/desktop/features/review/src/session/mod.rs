@@ -11,6 +11,7 @@ use opencode_code_view::data::review::{
 use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, SharedFileDiffs};
+use rune::Tx;
 use rune_kit::diff::{DiffMode, FileDiff};
 use rune_kit::{FileNode, TreeModel};
 
@@ -136,9 +137,24 @@ pub struct SessionReview {
     pub branch_default: Option<String>,
     /// The narrow window's Changes view: its open files (`mobile`).
     pub narrow: mobile::NarrowReview,
+    /// Monotonic revision bumped whenever `meta` changes.
+    pub(crate) meta_rev: u64,
+    /// Monotonic revision bumped whenever `tree` structure or expansion changes.
+    pub(crate) tree_rev: u64,
+    /// Cached hash of `tree`'s visible row ids in order, keyed by `(tree_rev, tree.visible_len())`.
+    tree_version_cache: std::cell::Cell<Option<(u64, usize, u64)>>,
+    /// Single-slot cached result of Review sidebar path filtering, keyed by `(meta_rev, query)`.
+    filtered_cache: std::cell::RefCell<Option<ReviewFilterCache>>,
     /// Moves with every change a reader can see: the plugin's renders read it.
     pub stamp: u64,
     pub(crate) last_used: u64,
+}
+
+struct ReviewFilterCache {
+    meta_rev: u64,
+    query: String,
+    list: Rc<[String]>,
+    version: u64,
 }
 
 impl Default for SessionReview {
@@ -152,7 +168,11 @@ impl Default for SessionReview {
             tree: TreeModel::new().key("review-tree"), active_path: None,
             highlighted_filter_path: None, load: Load::Loading { focus: None },
             pending_focus: None, branch_current: None, branch_default: None,
-            narrow: mobile::NarrowReview::default(), stamp: 0, last_used: 0,
+            narrow: mobile::NarrowReview::default(),
+            meta_rev: 0, tree_rev: 0,
+            tree_version_cache: std::cell::Cell::new(None),
+            filtered_cache: std::cell::RefCell::new(None),
+            stamp: 0, last_used: 0,
         }
     }
 }
@@ -178,6 +198,78 @@ impl SessionReview {
 
     pub fn totals(&self) -> (u32, u32) {
         self.meta.iter().fold((0, 0), |(a, d), m| (a + m.additions, d + m.deletions))
+    }
+
+    /// Marks `self.tree` as structurally or visibly mutated so cached visible-row versions refresh.
+    pub fn bump_tree_rev(&mut self) {
+        self.tree_rev = self.tree_rev.wrapping_add(1);
+        self.tree_version_cache.set(None);
+    }
+
+    /// Reveals `path` in `self.tree` and bumps `tree_rev` whenever visibility changes.
+    pub fn reveal_in_tree(&mut self, path: &str, tx: &mut Tx) -> bool {
+        let changed = self.tree.reveal(path, tx);
+        if changed {
+            self.bump_tree_rev();
+        }
+        changed
+    }
+
+    pub(crate) fn bump_meta_rev(&mut self) {
+        self.meta_rev = self.meta_rev.wrapping_add(1);
+        *self.filtered_cache.get_mut() = None;
+    }
+
+    /// Cached hash of `self.tree`'s visible row ids in order, invalidated automatically whenever
+    /// `tree_rev` or `self.tree.visible_len()` changes.
+    pub fn tree_visible_ids_version(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let rev = self.tree_rev;
+        let len = self.tree.visible_len();
+        if let Some((r, l, ver)) = self.tree_version_cache.get()
+            && r == rev
+            && l == len
+        {
+            return ver;
+        }
+        let mut h = DefaultHasher::new();
+        for i in 0..len {
+            self.tree.visible_id(i).hash(&mut h);
+        }
+        let ver = h.finish();
+        self.tree_version_cache.set(Some((rev, len, ver)));
+        ver
+    }
+
+    /// Cached case-insensitive ASCII substring filter over `self.meta` paths and its version hash,
+    /// filtering `&self.meta` in place without allocating an intermediate `Vec<String>`.
+    pub fn filtered_paths_cached(&self, query: &str) -> (Rc<[String]>, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let q = query.trim();
+        let rev = self.meta_rev;
+        if let Some(hit) = self
+            .filtered_cache
+            .borrow()
+            .as_ref()
+            .filter(|c| c.meta_rev == rev && c.query == q)
+        {
+            return (Rc::clone(&hit.list), hit.version);
+        }
+        let list: Rc<[String]> = opencode_code_view::data::review::filter_review_files(
+            self.meta.iter().map(|m| m.path.as_str()),
+            q,
+        )
+        .into();
+        let mut h = DefaultHasher::new();
+        list.hash(&mut h);
+        let version = h.finish();
+        *self.filtered_cache.borrow_mut() = Some(ReviewFilterCache {
+            meta_rev: rev,
+            query: q.to_owned(),
+            list: Rc::clone(&list),
+            version,
+        });
+        (list, version)
     }
 
     /// Shows `path` in the preview, alone (Desktop's `SessionReviewFilePreviewV2`), and selects it
@@ -267,6 +359,8 @@ impl SessionReview {
         self.pending_focus = None;
         self.payloads.step(DiffPayloadsEvent::Clear);
         self.load.restart();
+        self.bump_meta_rev();
+        self.bump_tree_rev();
         self.stamp += 1;
     }
 
@@ -333,6 +427,8 @@ impl SessionReview {
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.active_path = prepared.active_path;
         self.payloads.step(DiffPayloadsEvent::LandFull);
+        self.bump_meta_rev();
+        self.bump_tree_rev();
         self.stamp += 1;
         let cache = within_budget.then(|| CachedReview {
             files: self.diffs.shared_files(),
@@ -382,6 +478,8 @@ impl SessionReview {
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
         self.active_path = prepared.active_path;
         self.payloads.step(DiffPayloadsEvent::LandSummary);
+        self.bump_meta_rev();
+        self.bump_tree_rev();
         self.stamp += 1;
         drop_review_parts_off_ui(old_diffs, old_meta, old_listed, old_tree, old_folders, mobile::NarrowReview::default());
         if let Some(focus) = self.load.landed(mode, revision, no_git) && self.pending_focus.is_none() {
@@ -470,6 +568,8 @@ impl SessionReview {
         if !old_meta.is_empty() || !old_listed.is_empty() { drop_off_ui((old_meta, old_listed, old_tree)); }
         self.active_path = prev.filter(|p| self.tree.get(p).is_some_and(|n| !n.dir)).or_else(|| self.listed.first().cloned());
         if let Some(p) = &self.active_path { self.tree.select(p); }
+        self.bump_meta_rev();
+        self.bump_tree_rev();
         self.stamp += 1;
     }
 
@@ -501,6 +601,8 @@ impl SessionReview {
             drop_off_ui((old_meta, old_listed, old_tree, old_narrow.into_send_drop()));
         }
         self.payloads.step(DiffPayloadsEvent::LandFull);
+        self.bump_meta_rev();
+        self.bump_tree_rev();
         let next = prev.filter(|p| self.tree.get(p).is_some_and(|n| !n.dir)).or_else(|| self.listed.first().cloned());
         match next {
             Some(path) => self.show(&path),

@@ -257,10 +257,10 @@ pub(super) fn build_body<H: FilesHost + 'static>(
             vis_recall.note_visible(range);
             false
         })
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             DEFAULT_BLOCK_ESTIMATE,
-            move |_: &H, row_idx| Cow::Owned(key_vdoc.row_key(row_idx)),
+            move |_: &H, row_idx, emit| key_vdoc.emit_row_key(row_idx, emit),
             build_fn,
         )
         .virtual_row_estimates(estimate_fn);
@@ -456,7 +456,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
         format!("{}-inner", prep.row_memo_key),
         prep.memo_stamp,
         || {
-            let Some(ws) = host.files_untracked().sessions.get(&ctx.sid) else {
+            let Some(ws) = host.files().sessions.get(&ctx.sid) else {
                 return el();
             };
             let Some(doc) = ws.docs.get(&ctx.path) else {
@@ -495,7 +495,7 @@ fn render_virtual_row<H: FilesHost + 'static>(
                     prep.match_range,
                     prep.active_in_row,
                     fences,
-                    host.files_untracked().waker.as_ref(),
+                    host.files().waker.as_ref(),
                     fence_idx,
                     ordinal,
                 );

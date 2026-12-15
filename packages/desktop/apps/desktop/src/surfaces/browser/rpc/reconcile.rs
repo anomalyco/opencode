@@ -62,6 +62,7 @@ impl ReconcileScratch {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn retained_bytes(&self) -> usize {
         use std::mem::size_of;
         let mut total = self.open_dirs.len().saturating_mul(size_of::<(Key, String)>() + 16)

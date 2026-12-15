@@ -1896,7 +1896,6 @@
   "ui.sessionTurn.budgetLimit.useFreeModel": "שימוש במודל חינמי",
   "ui.sessionTurn.diffs.failed": "ה-diff אינו זמין",
   "ui.sessionTurn.diffs.retry": "ניסיון חוזר",
-  "ui.sessionTurn.freeLimit.lineReset": "השתמשת בהודעות החינמיות של היום. הן יתאפסו ב-⁨{{time}}⁩.",
   "ui.sessionTurn.freeLimit.title": "השתמשת בהודעות החינמיות של היום.",
   "ui.sessionTurn.goAccess.ended": "{{product}} הסתיים.",
   "ui.sessionTurn.goAccess.lapsed": "{{product}} ממתין לחידוש.",

@@ -2,12 +2,107 @@
 //! (`packages/app/src/shell/navigation/model.ts`, `opencode#67793`).
 
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
 
-use opencode_kit::model::OptParentId;
+use opencode_kit::model::{InternedDir, OptParentId, SharedStr};
 use opencode_kit::servers::ServerKey;
 
 use super::groups::{GroupsDoc, NavGroup};
+
+/// Copy-on-write `Rc`-backed container for `NavState` tables shared with [`ViewInput`].
+///
+/// Reads deref directly; mutations copy-on-write via [`Rc::make_mut`] only when a cached
+/// [`ViewInput`] still shares the backing table, while [`Self::share`] clones the handle in O(1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shared<T>(Rc<T>);
+
+impl<T> Shared<T> {
+    #[inline]
+    pub fn share(&self) -> Rc<T> {
+        Rc::clone(&self.0)
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    #[inline]
+    pub fn as_rc(&self) -> &Rc<T> {
+        &self.0
+    }
+}
+
+impl<T> Deref for Shared<T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Clone> DerefMut for Shared<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut T {
+        Rc::make_mut(&mut self.0)
+    }
+}
+
+/// `Rc<[T]>` slice wrapper with `Deref<Target = [T]>` and `IntoIterator` for `&SharedSlice<T>`,
+/// allowing O(1) snapshot sharing across [`ViewInput`] updates without breaking `for x in &slice`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedSlice<T>(Rc<[T]>);
+
+impl<T> Clone for SharedSlice<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
+}
+
+impl<T> Default for SharedSlice<T> {
+    #[inline]
+    fn default() -> Self {
+        Self(Rc::from([]))
+    }
+}
+
+impl<T> From<Vec<T>> for SharedSlice<T> {
+    #[inline]
+    fn from(v: Vec<T>) -> Self {
+        Self(Rc::from(v))
+    }
+}
+
+impl<T> SharedSlice<T> {
+    #[inline]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    #[inline]
+    pub fn as_rc(&self) -> &Rc<[T]> {
+        &self.0
+    }
+}
+
+impl<T> Deref for SharedSlice<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        &self.0
+    }
+}
+
+impl<'a, T> IntoIterator for &'a SharedSlice<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Status {
@@ -25,20 +120,20 @@ pub struct FamilyRequest {
     pub since: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct NavSession {
-    pub key: Box<str>,
-    pub uid: Box<str>,
+    pub key: Rc<str>,
+    pub uid: Rc<str>,
     pub server: ServerKey,
-    pub id: String,
+    pub id: SharedStr,
     pub parent_id: OptParentId,
     pub title: Box<str>,
-    pub directory: Box<str>,
-    pub project_id: Option<Box<str>>,
-    pub project_name: Box<str>,
-    pub branch: Option<Box<str>>,
+    pub directory: InternedDir,
+    pub project_id: Option<Rc<str>>,
+    pub project_name: Rc<str>,
+    pub branch: Option<Rc<str>>,
     pub detached: bool,
-    pub worktree: Option<Box<str>>,
+    pub worktree: Option<Rc<str>>,
     pub running_children: usize,
     pub status: Status,
     pub request_since: Option<i64>,
@@ -47,6 +142,33 @@ pub struct NavSession {
     pub archived: bool,
     pub hidden: bool,
     pub hidden_at: Option<i64>,
+}
+
+impl Clone for NavSession {
+    fn clone(&self) -> Self {
+        Self {
+            key: Rc::clone(&self.key),
+            uid: Rc::clone(&self.uid),
+            server: self.server.clone(),
+            id: self.id.clone(),
+            parent_id: self.parent_id.clone(),
+            title: self.title.clone(),
+            directory: self.directory.share(),
+            project_id: self.project_id.clone(),
+            project_name: Rc::clone(&self.project_name),
+            branch: self.branch.clone(),
+            detached: self.detached,
+            worktree: self.worktree.clone(),
+            running_children: self.running_children,
+            status: self.status,
+            request_since: self.request_since,
+            run_since: self.run_since,
+            activity: self.activity,
+            archived: self.archived,
+            hidden: self.hidden,
+            hidden_at: self.hidden_at,
+        }
+    }
 }
 
 #[cfg(target_pointer_width = "64")]
@@ -75,25 +197,31 @@ pub struct NavServer {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NavProject {
     pub server: ServerKey,
-    pub id: Box<str>,
-    pub name: Box<str>,
+    pub id: Rc<str>,
+    pub name: Rc<str>,
 }
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<NavProject>() <= 48);
 
+#[derive(Clone)]
 pub struct ViewInput {
-    pub sessions: Vec<Rc<NavSession>>,
-    pub drafts: Vec<NavDraft>,
-    pub pins: Vec<String>,
-    pub groups: GroupsDoc,
+    pub sessions: SharedSlice<Rc<NavSession>>,
+    pub drafts: SharedSlice<NavDraft>,
+    pub pins: SharedSlice<String>,
+    pub groups: Rc<GroupsDoc>,
     pub selected: Option<String>,
     pub now: i64,
-    pub servers: Vec<NavServer>,
+    pub servers: SharedSlice<NavServer>,
     pub projects: Rc<[NavProject]>,
-    pub collapsed: HashSet<String>,
-    pub expanded: HashMap<String, usize>,
-    pub subagents: HashMap<String, SubagentView>,
+    pub collapsed: Rc<HashSet<String>>,
+    pub expanded: Rc<HashMap<String, usize>>,
+    pub subagents: Rc<HashMap<String, SubagentView>>,
+}
+
+#[inline]
+fn rc_eq<T: PartialEq>(a: &Rc<T>, b: &Rc<T>) -> bool {
+    Rc::ptr_eq(a, b) || *a == *b
 }
 
 impl ViewInput {
@@ -104,14 +232,15 @@ impl ViewInput {
             && self.selected == other.selected
             && self.sessions.len() == other.sessions.len()
             && Rc::ptr_eq(&self.projects, &other.projects)
-            && self.pins == other.pins
-            && self.drafts == other.drafts
-            && self.servers == other.servers
-            && self.collapsed == other.collapsed
-            && self.expanded == other.expanded
-            && self.subagents == other.subagents
-            && self.groups == other.groups
-            && self.sessions.iter().zip(&other.sessions).all(|(a, b)| Rc::ptr_eq(a, b))
+            && (self.pins.ptr_eq(&other.pins) || self.pins == other.pins)
+            && (self.drafts.ptr_eq(&other.drafts) || self.drafts == other.drafts)
+            && (self.servers.ptr_eq(&other.servers) || self.servers == other.servers)
+            && rc_eq(&self.collapsed, &other.collapsed)
+            && rc_eq(&self.expanded, &other.expanded)
+            && rc_eq(&self.subagents, &other.subagents)
+            && rc_eq(&self.groups, &other.groups)
+            && (self.sessions.ptr_eq(&other.sessions)
+                || self.sessions.iter().zip(other.sessions.iter()).all(|(a, b)| Rc::ptr_eq(a, b)))
     }
 }
 
@@ -146,7 +275,7 @@ pub enum SectionHeading {
 /// When all of a project's rows moved to Running, its heading links there instead of folding.
 #[derive(Clone, Debug)]
 pub struct RunningLink {
-    pub first_uid: Box<str>,
+    pub first_uid: Rc<str>,
     pub count: usize,
 }
 
@@ -215,7 +344,6 @@ impl SubagentMore {
 
 #[derive(Clone, Debug)]
 pub struct SessionRow {
-    pub vkey: Box<str>,
     pub session: Rc<NavSession>,
     pub status: Status,
     pub depth: usize,
@@ -230,6 +358,11 @@ pub struct SessionRow {
 impl SessionRow {
     pub fn uid(&self) -> &str {
         &self.session.uid
+    }
+
+    /// Scoped virtual row key preserving TopAnchor scroll position across section moves (`opencode-rune#3825`).
+    pub fn vkey(&self, sec_id: &str) -> String {
+        format!("nav-vrow-{sec_id}\0{}", self.uid())
     }
 
     /// Whether this row supports archive/restore actions: root sessions always do; subagents only
@@ -264,8 +397,30 @@ impl Row {
         match self { Self::Draft(d) => &d.uid, Self::Session(s) => s.uid() }
     }
 
-    pub fn vkey(&self) -> &str {
-        match self { Self::Draft(d) => &d.vkey, Self::Session(s) => &s.vkey }
+    pub fn vkey(&self, sec_id: &str) -> String {
+        match self { Self::Draft(d) => d.vkey.clone(), Self::Session(s) => s.vkey(sec_id) }
+    }
+
+    /// Emits this row's virtual key via a stack buffer to avoid per-row heap allocations.
+    pub fn emit_vkey(&self, sec_id: &str, emit: &mut dyn FnMut(&str)) {
+        match self {
+            Self::Draft(d) => emit(&d.vkey),
+            Self::Session(s) => {
+                let parts = ["nav-vrow-", sec_id, "\0", s.uid()];
+                let (mut buf, mut len) = ([0u8; 256], 0usize);
+                for part in parts {
+                    let Some(dst) = len.checked_add(part.len()).and_then(|e| buf.get_mut(len..e)) else {
+                        emit(&s.vkey(sec_id));
+                        return;
+                    };
+                    dst.copy_from_slice(part.as_bytes());
+                    len += part.len();
+                }
+                if let Ok(key) = std::str::from_utf8(&buf[..len]) {
+                    emit(key);
+                }
+            }
+        }
     }
 
     pub fn element_key(&self) -> String {
@@ -276,6 +431,24 @@ impl Row {
     }
 }
 
+/// One virtualized line inside `nav-sessions-scroll` (header, row, or Show more).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavLine {
+    Header { sec: u32 },
+    Row { sec: u32, row: u32, pos: u32, size: u32 },
+    More { sec: u32 },
+}
+
+impl NavLine {
+    #[inline]
+    pub fn sec(self) -> u32 {
+        match self {
+            Self::Header { sec } | Self::Row { sec, .. } | Self::More { sec } => sec,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct Section {
     pub id: String,
     pub vhdr_key: String,
@@ -287,14 +460,39 @@ pub struct Section {
     pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
-    pub unread: Vec<(ServerKey, String)>,
-    pub read: Vec<(ServerKey, String)>,
+    pub unread: Rc<[(ServerKey, SharedStr)]>,
+    pub read: Rc<[(ServerKey, SharedStr)]>,
     /// Running sessions the section holds; a collapsed Running tray says how many.
     pub running: usize,
 }
 
 pub struct ListView {
-    pub sections: Vec<Section>,
-    pub order: Vec<String>,
+    pub sections: Vec<Rc<Section>>,
+    pub order: Rc<[String]>,
     pub empty: bool,
+    /// Precomputed virtualized lines and layout version when Working renders inline.
+    pub lines_inline: (Rc<[NavLine]>, u64),
+    /// Precomputed virtualized lines and layout version when Working moves to the bottom shelf.
+    pub lines_shelf: (Rc<[NavLine]>, u64),
+    /// Index of the `SectionKind::Working` section in `sections`, if present.
+    pub shelf_idx: Option<usize>,
+}
+
+impl ListView {
+    /// Emits the virtual row key for `line` without allocating on the hot path.
+    pub fn emit_line_vkey(&self, line: NavLine, emit: &mut dyn FnMut(&str)) {
+        emit_section_line_vkey(&self.sections, line, emit);
+    }
+}
+
+/// Emits the virtual row key for `line` against `sections` without heap allocation when `<= 256 B`.
+pub(super) fn emit_section_line_vkey(sections: &[Rc<Section>], line: NavLine, emit: &mut dyn FnMut(&str)) {
+    match line {
+        NavLine::Header { sec } => emit(&sections[sec as usize].vhdr_key),
+        NavLine::Row { sec, row, .. } => {
+            let section = &sections[sec as usize];
+            section.rows[row as usize].emit_vkey(&section.id, emit);
+        }
+        NavLine::More { sec } => emit(&sections[sec as usize].vmore_key),
+    }
 }

@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::{DockHost, knobs, morph};
 
+mod bytes;
 mod classic;
 mod composer;
 mod composer_fold;

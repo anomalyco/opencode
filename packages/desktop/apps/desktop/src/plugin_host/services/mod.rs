@@ -197,15 +197,15 @@ pub use get_service as get;
 
 /// A host signal: created via `vmx.script_signal`, pinned in `vmx.half.signals` under `name`.
 pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
-    let key = (vmx.vm.get(), name.to_owned());
-    if let Some(s) = vmx.half.signals.borrow().get(&key) {
+    let vm = vmx.vm.get();
+    if let Some(s) = vmx.half.signals.borrow().get(&vm).and_then(|m| m.get(name)) {
         return Ok(s.val(ctx));
     }
     let sig_fn = vmx.script_signal.val(ctx);
     let s = call_fn_val(ctx, sig_fn, Val::UNDEFINED, &[])?;
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
-    vmx.half.signals.borrow_mut().insert(key, pin);
+    vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
     vmx.half.note_signal(name);
     crate::plugin_host::bump_signal_epoch();
     Ok(s)
@@ -295,7 +295,7 @@ pub fn create_editor(
     let p = id.clone();
     method(ctx, obj, "Version", move |_, _| {
         cx::read(Dep::Editor(p.clone(), index));
-        Ok(Val::num(super::editors::version(&p, index) as f64))
+        Ok(Val::num(super::editors::version(&p, index)))
     });
     let p = id.clone();
     method(ctx, obj, "SetText", move |ctx, args| {

@@ -321,6 +321,7 @@ impl RequestReads {
     }
 
     /// Approximate heap bytes retained by `RequestReads` tables and keys.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let mut total = self
             .sessions

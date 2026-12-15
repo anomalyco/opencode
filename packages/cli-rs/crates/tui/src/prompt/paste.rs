@@ -26,13 +26,16 @@ pub struct Queue {
     busy: Cell<bool>,
 }
 
-enum Job {
+pub(super) enum Job {
     Text(String),
     Clipboard,
+    /// `prompt.stash` and `prompt.stash.pop` wait their turn too, as TS runs them through `enqueuePaste`.
+    Stash,
+    StashPop,
 }
 
 /// What the prompt looked like when a paste started (`enqueuePaste`'s `before`).
-struct Before {
+pub(super) struct Before {
     mode: Mode,
     text: String,
 }
@@ -42,7 +45,7 @@ impl Before {
         Self { mode: prompt.mode.get(), text: prompt.textarea.text() }
     }
 
-    fn changed(&self, prompt: &Inner) -> bool {
+    pub(super) fn changed(&self, prompt: &Inner) -> bool {
         prompt.mode.get() != self.mode || prompt.textarea.text() != self.text
     }
 }
@@ -96,7 +99,7 @@ pub fn from_clipboard(prompt: &Rc<Inner>) {
     enqueue(prompt, Job::Clipboard);
 }
 
-fn enqueue(prompt: &Rc<Inner>, job: Job) {
+pub(super) fn enqueue(prompt: &Rc<Inner>, job: Job) {
     {
         let mut jobs = prompt.paste.jobs.borrow_mut();
         if jobs.len() >= MAX_QUEUED {
@@ -117,6 +120,8 @@ fn next(prompt: &Rc<Inner>) {
     let before = Before::of(prompt);
     match job {
         Job::Text(text) => paste_input_text(prompt, text, before),
+        Job::Stash => super::stash::save(prompt, before),
+        Job::StashPop => super::stash::restore(prompt, before),
         Job::Clipboard => {
             read_clipboard(
                 &prompt.app,
@@ -143,7 +148,7 @@ fn next(prompt: &Rc<Inner>) {
     }
 }
 
-fn finish(prompt: &Rc<Inner>) {
+pub(super) fn finish(prompt: &Rc<Inner>) {
     prompt.paste.busy.set(false);
     next(prompt);
 }

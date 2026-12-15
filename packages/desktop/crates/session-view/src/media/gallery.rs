@@ -295,7 +295,7 @@ fn more_badge_face(p: &Pal, last: &Frame, hidden_count: usize) -> El {
         .focusable(true)
         .focus_default(p)
         .child(
-            text(format!("+{hidden_count}"))
+            rune::el::text_fmt(format_args!("+{hidden_count}"))
                 .font(MORE_FONT.features("'tnum' 1"))
                 .color(Color::WHITE),
         )
@@ -331,6 +331,151 @@ fn compute_bento(
     (shown_count, hidden_count, bento)
 }
 
+struct ImageTileWire {
+    id: String,
+    name: String,
+    dir: Option<String>,
+    resolved_src: String,
+    image: Image,
+    size: [u32; 2],
+    retain: Option<std::sync::Arc<()>>,
+}
+
+struct GalleryHooks<'a> {
+    wire_toggle: &'a dyn Fn(El, String, String, Option<String>) -> El,
+    flight: &'a dyn Fn() -> rune::Spring,
+    wire_image: &'a dyn Fn(El, ImageTileWire, rune::Spring) -> El,
+    build_video: &'a dyn Fn(usize, &str, &str, Option<&str>, (f32, f32)) -> El,
+    wire_more: &'a dyn Fn(El, String) -> El,
+    build_audio: &'a dyn Fn(usize, &str, &str, Option<&str>) -> El,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_gallery_inner(
+    p: &Pal,
+    ctx: ResolveItemsCtx<'_>,
+    scope: &str,
+    paths: &[String],
+    mentioned: &[String],
+    cfg: &Config,
+    width: f32,
+    show_toggle: bool,
+    clip_sources: Vec<Option<String>>,
+    hooks: &GalleryHooks<'_>,
+) -> Option<El> {
+    let store = ctx.store;
+    let sid = ctx.sid;
+    let dir = ctx.dir;
+    let gallery_key = ctx.gallery_key;
+    let (visuals, audios) = resolve_gallery_items(ctx, paths, clip_sources)?;
+
+    let fold_key = build_fold_key(scope, paths, mentioned);
+    let folded = show_toggle && store.media_ui.is_folded(&fold_key);
+    let expanded = store.media_ui.is_expanded(&fold_key);
+    let mut out = col().key(gallery_key.to_owned()).w_full().gap(6.0);
+
+    if show_toggle {
+        let toggle_btn = (hooks.wire_toggle)(
+            toggle_button_face(p, paths, folded),
+            fold_key.clone(),
+            gallery_key.to_owned(),
+            sid.map(str::to_owned),
+        );
+        out = out.child(toggle_btn);
+    }
+
+    if folded {
+        return Some(out);
+    }
+
+    let mut content = col().key("content").w_full().gap(GALLERY_GAP);
+    if !visuals.is_empty() {
+        let (shown_count, hidden_count, bento) = compute_bento(&visuals, expanded, cfg, width);
+        let mut block = el().key("bento").w(width).h(bento.height);
+        let dir_owned = dir.map(str::to_owned);
+        let viewing_id = store.viewing.as_ref().map(|v| v.id.as_str());
+        let flight = (hooks.flight)();
+
+        for (i, (item, frame)) in visuals[..shown_count]
+            .iter()
+            .zip(bento.frames.iter())
+            .enumerate()
+        {
+            match item {
+                VisualItem::Image {
+                    path,
+                    resolved_src,
+                    image,
+                    aspect,
+                    size,
+                } => {
+                    let id = tile_id(gallery_key, path);
+                    if viewing_id == Some(id.as_str()) {
+                        block = block.child(
+                            el().key(viewer::HELD)
+                                .absolute(frame.x, frame.y)
+                                .size(frame.width, frame.height),
+                        );
+                        continue;
+                    }
+                    let name = basename(path).to_owned();
+                    let retain = store.markdown.retain_pin(dir, resolved_src);
+                    let tile = image_tile_face(p, i, frame, image, *aspect, &name);
+                    block = block.child((hooks.wire_image)(
+                        tile,
+                        ImageTileWire {
+                            id,
+                            name,
+                            dir: dir_owned.clone(),
+                            resolved_src: resolved_src.clone(),
+                            image: image.clone(),
+                            size: *size,
+                            retain,
+                        },
+                        flight,
+                    ));
+                }
+                VisualItem::Video {
+                    path,
+                    display_path,
+                    folder_hint,
+                    ..
+                } => {
+                    let tile = (hooks.build_video)(
+                        i,
+                        display_path,
+                        path,
+                        folder_hint.as_deref(),
+                        (frame.width, frame.height),
+                    );
+                    block = block.child(video_tile_wrap(i, frame, tile));
+                }
+            }
+        }
+
+        if hidden_count > 0
+            && let Some(last) = bento.frames.last()
+        {
+            let badge = (hooks.wire_more)(more_badge_face(p, last, hidden_count), fold_key.clone());
+            block = block.child(badge);
+        }
+
+        content = content.child(block);
+    }
+
+    for (i, item) in audios.iter().enumerate() {
+        content = content.child((hooks.build_audio)(
+            i,
+            &item.display_path,
+            &item.path,
+            item.folder_hint.as_deref(),
+        ));
+    }
+
+    Some(out.child(content))
+}
+
 /// Renders one media gallery (images + video in a bento, audio players under it), with optional
 /// fold toggle button (`show_toggle`) and `+N` overflow scrim when `cfg.limit` is exceeded.
 #[allow(clippy::too_many_arguments)]
@@ -358,7 +503,96 @@ pub(crate) fn render_gallery<S: TimelineHost>(
     let dir = sid.and_then(|id| s.session_directory(id));
     let clips = clip_requests(paths, folders);
     let clip_sources = s.reply_media_sources(session, &clips, cfg.lookup);
-    let (visuals, audios) = resolve_gallery_items(
+    let wire_toggle = |btn: El, fk: String, gk: String, pause_sid: Option<String>| {
+        btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            let active = pause_sid
+                .clone()
+                .or_else(|| s.active_session_id().map(str::to_owned));
+            let store = s.media_store_mut();
+            let now_folded = store.media_ui.toggle_fold(&fk);
+            if now_folded {
+                store.videos.pause_prefix(active.as_deref(), &gk);
+                store.audio.pause_prefix(active.as_deref(), &gk);
+            }
+            if s.smooth_timeline() && !s.reduced_motion() {
+                tx.animated();
+            } else {
+                tx.instant();
+            }
+        })
+    };
+    let wire_image = |tile: El, w: ImageTileWire, flight: rune::Spring| {
+        let ImageTileWire {
+            id,
+            name,
+            dir,
+            resolved_src,
+            image,
+            size,
+            retain,
+        } = w;
+        let dragged = Dragged::Markdown {
+            directory: dir.clone(),
+            src: resolved_src.clone(),
+        };
+        let tile = menu::on_image::<S>(draggable::<S>(tile, dragged.clone()), dragged, message);
+        let open_id = id.clone();
+        tile.matched(id)
+            .token_motion(flight)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                let _ = &retain;
+                viewer::open_markdown_image(
+                    s,
+                    &open_id,
+                    &name,
+                    dir.as_deref(),
+                    &resolved_src,
+                    image.clone(),
+                    Some(size),
+                    tx,
+                );
+            })
+    };
+    let build_video =
+        |i: usize, display: &str, path: &str, hint: Option<&str>, size: (f32, f32)| {
+            store.videos.view_in_gallery(
+                s,
+                p,
+                session,
+                gallery_key,
+                i,
+                display,
+                path,
+                hint,
+                cfg.lookup,
+                size,
+            )
+        };
+    let wire_more = |btn: El, fk: String| {
+        btn.on_press(move |s: &mut S, tx: &mut Tx| {
+            s.media_store_mut().media_ui.expand(&fk);
+            if s.smooth_timeline() && !s.reduced_motion() {
+                tx.animated();
+            } else {
+                tx.instant();
+            }
+        })
+    };
+    let build_audio = |i: usize, display: &str, path: &str, hint: Option<&str>| {
+        store.audio.view(
+            s,
+            p,
+            session,
+            gallery_key,
+            i,
+            display,
+            path,
+            hint,
+            cfg.lookup,
+        )
+    };
+    render_gallery_inner(
+        p,
         ResolveItemsCtx {
             store,
             sid,
@@ -367,181 +601,35 @@ pub(crate) fn render_gallery<S: TimelineHost>(
             folders,
             lookup: cfg.lookup,
         },
+        scope,
         paths,
+        mentioned,
+        cfg,
+        width,
+        show_toggle,
         clip_sources,
-    )?;
-
-    let fold_key = build_fold_key(scope, paths, mentioned);
-    let folded = show_toggle && store.media_ui.is_folded(&fold_key);
-    let expanded = store.media_ui.is_expanded(&fold_key);
-    let mut out = col().key(gallery_key.to_owned()).w_full().gap(6.0);
-
-    if show_toggle {
-        let fk = fold_key.clone();
-        let gk = gallery_key.to_owned();
-        let pause_sid = sid.map(str::to_owned);
-        let toggle_btn =
-            toggle_button_face(p, paths, folded).on_press(move |s: &mut S, tx: &mut Tx| {
-                let active = pause_sid
-                    .clone()
-                    .or_else(|| s.active_session_id().map(str::to_owned));
-                let store = s.media_store_mut();
-                let now_folded = store.media_ui.toggle_fold(&fk);
-                if now_folded {
-                    store.videos.pause_prefix(active.as_deref(), &gk);
-                    store.audio.pause_prefix(active.as_deref(), &gk);
-                }
-                if s.smooth_timeline() && !s.reduced_motion() {
-                    tx.animated();
-                } else {
-                    tx.instant();
-                }
-            });
-        out = out.child(toggle_btn);
-    }
-
-    if folded {
-        return Some(out);
-    }
-
-    let mut content = col().key("content").w_full().gap(GALLERY_GAP);
-    if !visuals.is_empty() {
-        let (shown_count, hidden_count, bento) = compute_bento(&visuals, expanded, cfg, width);
-        let mut block = el().key("bento").w(width).h(bento.height);
-        let dir_owned = dir.map(str::to_owned);
-        let viewing_id = store.viewing.as_ref().map(|v| v.id.as_str());
-        let flight = viewer::flight(s);
-
-        for (i, (item, frame)) in visuals[..shown_count]
-            .iter()
-            .zip(bento.frames.iter())
-            .enumerate()
-        {
-            match item {
-                VisualItem::Image {
-                    path,
-                    resolved_src,
-                    image,
-                    aspect,
-                    size,
-                } => {
-                    let id = tile_id(gallery_key, path);
-                    if viewing_id == Some(id.as_str()) {
-                        block = block.child(
-                            el().key(viewer::HELD)
-                                .absolute(frame.x, frame.y)
-                                .size(frame.width, frame.height),
-                        );
-                        continue;
-                    }
-                    let name = basename(path).to_owned();
-                    let retain = store.markdown.retain_pin(dir, resolved_src);
-                    let dragged = Dragged::Markdown {
-                        directory: dir_owned.clone(),
-                        src: resolved_src.clone(),
-                    };
-                    let tile = image_tile_face(p, i, frame, image, *aspect, &name);
-                    let tile = menu::on_image::<S>(
-                        draggable::<S>(tile, dragged.clone()),
-                        dragged,
-                        message,
-                    );
-                    let open_dir = dir_owned.clone();
-                    let open_src = resolved_src.clone();
-                    let open_fallback = image.clone();
-                    let open_nat = Some(*size);
-                    let open_id = id.clone();
-                    block = block.child(tile.matched(id).token_motion(flight).on_press(
-                        move |s: &mut S, tx: &mut Tx| {
-                            let _ = &retain;
-                            viewer::open_markdown_image(
-                                s,
-                                &open_id,
-                                &name,
-                                open_dir.as_deref(),
-                                &open_src,
-                                open_fallback.clone(),
-                                open_nat,
-                                tx,
-                            );
-                        },
-                    ));
-                }
-                VisualItem::Video {
-                    path,
-                    display_path,
-                    folder_hint,
-                    ..
-                } => {
-                    let tile = store.videos.view_in_gallery(
-                        s,
-                        p,
-                        session,
-                        gallery_key,
-                        i,
-                        display_path,
-                        path,
-                        folder_hint.as_deref(),
-                        cfg.lookup,
-                        (frame.width, frame.height),
-                    );
-                    block = block.child(video_tile_wrap(i, frame, tile));
-                }
-            }
-        }
-
-        if hidden_count > 0
-            && let Some(last) = bento.frames.last()
-        {
-            let fk = fold_key.clone();
-            let badge =
-                more_badge_face(p, last, hidden_count).on_press(move |s: &mut S, tx: &mut Tx| {
-                    s.media_store_mut().media_ui.expand(&fk);
-                    if s.smooth_timeline() && !s.reduced_motion() {
-                        tx.animated();
-                    } else {
-                        tx.instant();
-                    }
-                });
-            block = block.child(badge);
-        }
-
-        content = content.child(block);
-    }
-
-    for (i, item) in audios.iter().enumerate() {
-        content = content.child(store.audio.view(
-            s,
-            p,
-            session,
-            gallery_key,
-            i,
-            &item.display_path,
-            &item.path,
-            item.folder_hint.as_deref(),
-            cfg.lookup,
-        ));
-    }
-
-    Some(out.child(content))
+        &GalleryHooks {
+            wire_toggle: &wire_toggle,
+            flight: &|| viewer::flight(s),
+            wire_image: &wire_image,
+            build_video: &build_video,
+            wire_more: &wire_more,
+            build_audio: &build_audio,
+        },
+    )
 }
 
-/// Renders an assistant reply's Markdown with inline-code media galleries placed under each
-/// line (`Placement::Line`) or grouped at the end of the reply (`Placement::Reply`).
-/// Returns `None` when no media mentions are present so the caller keeps its normal single-pass
-/// Markdown path.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reply_markdown<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    session: &str,
+type RenderGalleryFn<'a> =
+    dyn Fn(&str, &[String], &[String], &HashMap<String, String>) -> Option<El> + 'a;
+
+#[inline(never)]
+fn reply_markdown_inner(
     row_key: &str,
     src: &str,
     cfg: &Config,
     skip: &[String],
-    message: Option<&str>,
-    width: f32,
-    render_slice: impl Fn(Range<usize>, &str) -> El,
+    render_gal: &RenderGalleryFn<'_>,
+    render_slice: &dyn Fn(Range<usize>, &str) -> El,
 ) -> Option<El> {
     if !cfg.enabled || !src.contains('`') {
         return None;
@@ -550,12 +638,6 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     if groups.is_empty() {
         return None;
     }
-
-    let render = |gkey: &str, paths: &[String], mentioned: &[String]| {
-        render_gallery(
-            s, p, session, gkey, row_key, paths, mentioned, &folders, cfg, width, true, message,
-        )
-    };
     if cfg.placement == Placement::Reply {
         let mut all_paths = Vec::with_capacity(groups.iter().map(|g| g.paths.len()).sum());
         let mut all_mentioned = Vec::with_capacity(groups.iter().map(|g| g.mentioned.len()).sum());
@@ -563,7 +645,12 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
             all_paths.extend_from_slice(&g.paths);
             all_mentioned.extend_from_slice(&g.mentioned);
         }
-        let gallery = render(&format!("{row_key}-media-end"), &all_paths, &all_mentioned)?;
+        let gallery = render_gal(
+            &format!("{row_key}-media-end"),
+            &all_paths,
+            &all_mentioned,
+            &folders,
+        )?;
         return Some(
             col()
                 .w_full()
@@ -578,7 +665,12 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     let mut rendered_galleries: Vec<Option<El>> = Vec::with_capacity(groups.len());
     let mut any_gallery = false;
     for (idx, g) in groups.iter().enumerate() {
-        let gal = render(&format!("{row_key}-media-{idx}"), &g.paths, &g.mentioned);
+        let gal = render_gal(
+            &format!("{row_key}-media-{idx}"),
+            &g.paths,
+            &g.mentioned,
+            &folders,
+        );
         any_gallery |= gal.is_some();
         rendered_galleries.push(gal);
     }
@@ -599,6 +691,32 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
         }
     }
     Some(out)
+}
+
+/// Renders an assistant reply's Markdown with inline-code media galleries placed under each
+/// line (`Placement::Line`) or grouped at the end of the reply (`Placement::Reply`).
+/// Returns `None` when no media mentions are present so the caller keeps its normal single-pass
+/// Markdown path.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reply_markdown<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    session: &str,
+    row_key: &str,
+    src: &str,
+    cfg: &Config,
+    skip: &[String],
+    message: Option<&str>,
+    width: f32,
+    render_slice: impl Fn(Range<usize>, &str) -> El,
+) -> Option<El> {
+    let render_gal =
+        |gkey: &str, paths: &[String], mentioned: &[String], folders: &HashMap<String, String>| {
+            render_gallery(
+                s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, message,
+            )
+        };
+    reply_markdown_inner(row_key, src, cfg, skip, &render_gal, &render_slice)
 }
 
 /// Renders the finished turn's summary media gallery above the turn footer

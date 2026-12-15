@@ -2,7 +2,7 @@
 //! reveal, disclosure glides, scroll follower, and edge fades (`p255`).
 
 use opencode_kit::model::{self, Message, Part, Transcript};
-use rune::{El, GrowthSpec, Tx, col, el};
+use rune::{El, Tx, col, el};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -24,7 +24,7 @@ mod row_height;
 mod span;
 mod spec;
 mod stamp_cache;
-mod stream_prefix;
+pub(crate) mod stream_prefix;
 pub mod tail;
 mod tls;
 mod turn_cache;
@@ -255,7 +255,7 @@ pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
 /// `line_reveal` / streaming frame allocates one shared capture instead of 4-5 redundant
 /// `Rc<Projection>` / `Rc<Marks>` / `String` clones.
 struct TimelineVirtualEnv {
-    id: Box<str>,
+    id: std::rc::Rc<str>,
     focus_key: std::rc::Rc<str>,
     specs: std::rc::Rc<Projection>,
     marks: std::rc::Rc<crate::recall::Marks>,
@@ -319,13 +319,8 @@ fn timeline_inner<S: TimelineHost>(
     };
     crate::style::set_sticky_top(sticky);
     crate::knobs::sync_tables(s.knobs());
-    let suppress_decorative = s.software_decorative_reduced();
-    let e = crate::experiments::stream_edge_for(s.knobs(), suppress_decorative);
-    let growth_spring = if suppress_decorative {
-        rune::Spring::NONE
-    } else {
-        crate::knobs::growth(s.knobs())
-    };
+    let (word_fade, growth_spec) =
+        chrome::stream_growth_spec(s.knobs(), s.software_decorative_reduced());
     let specs = t.map(|t| rows(s, t)).unwrap_or_default();
     if let Some(t) = t {
         chrome::record_fully_projected(s.transcript_source_id(), t.session.as_str());
@@ -348,9 +343,8 @@ fn timeline_inner<S: TimelineHost>(
         },
     );
     let fade_floor = parts::fade_floor(s, id, &specs, lane);
-    let scroll_key = format!("scroll-{id}");
-    let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
-    let select_key = std::rc::Rc::clone(&shared_focus_key);
+    let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
+    let select_key = std::rc::Rc::clone(&scroll_key);
     let mut stack = marks.stack(
         chrome::timeline_stack_base(fade_floor)
             .on_selection_change(
@@ -361,10 +355,7 @@ fn timeline_inner<S: TimelineHost>(
             // Rows stack on whole points, as Desktop's virtualizer rounds each row's measured
             // height and places it at the running total (`virtualizer.tsx:362,370,1081`).
             .whole_rows()
-            .growth(GrowthSpec {
-                spring: growth_spring,
-                edge: e,
-            }),
+            .growth(growth_spec),
     );
     let latest_copy = t.and_then(|t| parts::latest_copy_message(s, t));
     // Eager construction is the benchmark and regression-test reference.
@@ -379,7 +370,7 @@ fn timeline_inner<S: TimelineHost>(
             .virtualize(80.0)
             .children((0..specs.len()).filter_map(|i| specs.get(i)).map(|r| {
                 let el = r
-                    .build(s, p, t, &specs, e.word_fade, latest_copy)
+                    .build(s, p, t, &specs, word_fade, latest_copy)
                     .key(r.key.clone());
                 if matches!(r.content, RowContent::Gap { .. }) {
                     el
@@ -391,7 +382,7 @@ fn timeline_inner<S: TimelineHost>(
         let layout_info = row_height::layout(s, p, &scroll_key);
         let layout = layout_info.hash;
         let row_ctx =
-            stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, e.word_fade, latest_copy);
+            stamp_cache::TimelineRowCtx::new(s, p, id, t, sticky, layout, word_fade, latest_copy);
         let est = layout_info
             .col_w
             .map(|col_w| (col_w, row_height::settling_row(s, id)));
@@ -405,8 +396,8 @@ fn timeline_inner<S: TimelineHost>(
             has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
-            id: Box::from(id),
-            focus_key: shared_focus_key,
+            id: std::rc::Rc::clone(&session_id),
+            focus_key: std::rc::Rc::clone(&scroll_key),
             specs,
             marks: std::rc::Rc::clone(&marks),
             row_ctx,
@@ -456,76 +447,55 @@ fn timeline_inner<S: TimelineHost>(
                     }
                     let highlighted =
                         env_row.row_ctx.highlighted_row.as_deref() == Some(r.key.as_str());
-                    let make_shell = |shape: Option<u64>| row_build::RowShell {
-                        highlighted,
-                        marks: &env_row.marks,
-                        shaped: shape.is_some(),
-                        mark_id: env_row.marks.prepare_row(&r.key, shape),
-                        focus_key: &env_row.focus_key,
-                    };
                     s.with_transcript(&env_row.id, |t| {
-                        let settle_eligible = i < env_row.specs.stamp_settled_rows
-                            && !r.streaming
-                            && !r.is_live_turn_row(&env_row.specs)
-                            && !EAGER_ROWS.get();
-                        if settle_eligible {
-                            let find_ver = s.find_row_version(&r.key);
-                            if let Some(hit) = stamp_cache::lookup(
-                                s,
-                                t,
-                                r,
-                                &env_row.specs,
-                                &env_row.row_ctx,
-                                find_ver,
-                            ) {
-                                if hit.hold_math
-                                    && let Some(m) = s.math_client()
-                                {
-                                    m.hold();
-                                }
-                                let shell = make_shell(hit.shape);
-                                let combined =
-                                    stamp_cache::combine_shell_ver(hit.ver_hash, Some(shell));
-                                return rune::memo(r.key.as_str(), combined, || {
-                                    let build = || {
-                                        r.build_unmemoized(
-                                            s,
-                                            &env_row.pal,
-                                            t,
-                                            &env_row.specs,
-                                            env_row.row_ctx.fade,
-                                            env_row.row_ctx.latest_copy,
-                                        )
-                                    };
-                                    let el = if hit.collect_math {
-                                        rune_kit::math::collect(&r.key, build)
-                                    } else {
-                                        build()
-                                    };
-                                    r.apply_shell(&env_row.pal, Some(shell), el)
-                                });
-                            }
-                            let shape = row_height::shape(s, t, r, env_row.layout);
-                            let write = stamp_cache::CacheWrite { shape, find_ver };
-                            return r.build_with(
-                                s,
-                                &env_row.pal,
-                                t,
-                                &env_row.specs,
-                                &env_row.row_ctx,
-                                Some(make_shell(shape)),
-                                Some(write),
-                            );
-                        }
-                        let shape = row_height::shape(s, t, r, env_row.layout);
-                        r.build_with(
-                            s,
-                            &env_row.pal,
-                            t,
+                        chrome::build_virtual_row_in_transcript(
+                            r,
+                            i,
                             &env_row.specs,
-                            &env_row.row_ctx,
-                            Some(make_shell(shape)),
-                            None,
+                            &env_row.marks,
+                            &env_row.pal,
+                            &env_row.focus_key,
+                            highlighted,
+                            &chrome::VirtualRowHooks {
+                                find_row_version: &|k| s.find_row_version(k),
+                                stamp_lookup: &|find_ver| {
+                                    stamp_cache::lookup(
+                                        s,
+                                        t,
+                                        r,
+                                        &env_row.specs,
+                                        &env_row.row_ctx,
+                                        find_ver,
+                                    )
+                                },
+                                hold_math: &|| {
+                                    if let Some(m) = s.math_client() {
+                                        m.hold();
+                                    }
+                                },
+                                build_unmemoized: &|| {
+                                    r.build_unmemoized(
+                                        s,
+                                        &env_row.pal,
+                                        t,
+                                        &env_row.specs,
+                                        env_row.row_ctx.fade,
+                                        env_row.row_ctx.latest_copy,
+                                    )
+                                },
+                                shape: &|| row_height::shape(s, t, r, env_row.layout),
+                                build_with: &|shell, write| {
+                                    r.build_with(
+                                        s,
+                                        &env_row.pal,
+                                        t,
+                                        &env_row.specs,
+                                        &env_row.row_ctx,
+                                        shell,
+                                        write,
+                                    )
+                                },
+                            },
                         )
                     })
                     .unwrap_or_else(|| {
@@ -540,6 +510,7 @@ fn timeline_inner<S: TimelineHost>(
                 },
             )
             .virtual_rows_version(version)
+            .virtual_rows_append_only()
             .virtual_overscan(BOTTOM_OVERSCAN, 0.25)
             .virtual_row_heights(move |s: &S, i| {
                 if i >= env_h.specs.stable_rows {
@@ -596,7 +567,7 @@ fn timeline_inner<S: TimelineHost>(
                 opencode_i18n::t!("ui.message.copy"),
                 opencode_i18n::t!("plugin.file.view.preview")
             );
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let copy_btn = chrome::copy_preview_button_face(p, &copy_label).on_press(
                 move |s: &mut S, tx: &mut Tx| {
                     if let Some(part) = s.partial_output(&session) {
@@ -611,13 +582,13 @@ fn timeline_inner<S: TimelineHost>(
             ));
         }
         if let Some(why) = s.loading_error(id) {
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let retry_btn = chrome::loading_retry_face(p)
                 .on_press(move |s: &mut S, tx: &mut rune::Tx| s.retry_loading(&session, tx));
             stack = stack.child(chrome::loading_error_row(p, why, retry_btn));
         }
     }
-    let near_id = id.to_owned();
+    let near_id = session_id;
     chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {

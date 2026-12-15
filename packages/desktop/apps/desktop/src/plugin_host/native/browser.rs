@@ -45,7 +45,7 @@ mod history;
 #[cfg(not(target_arch = "wasm32"))]
 mod scope;
 #[cfg(not(target_arch = "wasm32"))]
-mod session_links;
+pub(crate) mod session_links;
 #[cfg(not(target_arch = "wasm32"))]
 mod tab;
 #[cfg(not(target_arch = "wasm32"))]
@@ -628,7 +628,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             return Err("ui.browserSurface cannot display plugin embed tabs".into());
         }
         let pal = p(a);
-        let surface = crate::browser::view::surface(app, &pal, id, app.plugins.panel_scale.get())
+        let surface = crate::browser::view::surface(app, &pal, id, rune::Tracked::untracked(&app.plugins).panel_scale.get())
             .unwrap_or_else(|| col().key("browser-no-page").grow(1.0).w_full());
         let surface = viewport::frame(a, app, id, surface);
         // The node's key lands on this frame, so the page and the engine's states keep their own.

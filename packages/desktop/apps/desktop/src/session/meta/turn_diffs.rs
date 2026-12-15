@@ -11,7 +11,6 @@ use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rustc_hash::FxHashMap;
-use serde_json::Value;
 use session_view::turn_diff::{State as View, TurnDiffFile};
 
 use crate::App;
@@ -103,12 +102,6 @@ enum State {
     Failed { seq: Cell<u64> },
 }
 
-/// Converts raw `FileDiff.Info` JSON objects into exact-fit typed `TurnDiffFile` entries on the
-/// worker thread so `serde_json` `IndexMap`s are dropped before touching `TurnDiffs`.
-fn parse_turn_diffs(raw: Vec<Value>) -> Box<[TurnDiffFile]> {
-    raw.into_iter().map(TurnDiffFile::from_value).collect::<Vec<_>>().into_boxed_slice()
-}
-
 /// Exact heap bytes owned by the typed `TurnDiffFile` slice and its boxed strings.
 fn diffs_heap_bytes(diffs: &[TurnDiffFile]) -> usize {
     diffs
@@ -151,6 +144,7 @@ pub struct TurnDiffs {
 
 impl TurnDiffs {
     /// Sum of cached heap bytes across all `State::Ready` turn-diff entries.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         self.states.values().fold(0usize, |acc, st| match st {
             State::Ready { bytes, .. } => acc.saturating_add(*bytes),
@@ -585,19 +579,16 @@ impl App {
             );
             self.turn_diffs.states.insert(key.clone(), State::Loading);
             self.job(move |server| {
-                let loaded = match server.get_within(&path, std::time::Duration::from_secs(30)) {
-                    Ok(mut v) => v
-                        .get_mut("data")
-                        .and_then(Value::as_array_mut)
-                        .map(std::mem::take)
-                        .or_else(|| v.as_array_mut().map(std::mem::take))
-                        .map(|raw| {
-                            let diffs = parse_turn_diffs(raw);
-                            let bytes = diffs_heap_bytes(&diffs);
-                            (diffs, bytes)
-                        }),
-                    Err(_) => None,
-                };
+                let loaded = server
+                    .get_json_within_with(&path, std::time::Duration::from_secs(30), |bytes| {
+                        TurnDiffFile::parse_json_bytes(bytes).map(Some)
+                    })
+                    .ok()
+                    .flatten()
+                    .map(|diffs| {
+                        let bytes = diffs_heap_bytes(&diffs);
+                        (diffs, bytes)
+                    });
                 Box::new(move |s: &mut App, _| match loaded {
                     Some((diffs, bytes)) => s.turn_diffs.insert_ready(key, diffs, bytes),
                     None => s.turn_diffs.insert_failed(key),

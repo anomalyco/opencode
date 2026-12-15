@@ -128,7 +128,7 @@ fn file_run_height<S: TimelineHost>(
     s: &S,
     session: &str,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> f32 {
     let mut i = 0;
     let mut sub_runs = 0usize;

@@ -130,6 +130,7 @@ impl Glitch {
     }
 
     /// Approximate heap bytes retained by the attached [`Rewind`] tape (`0` when detached).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         match &self.state {
             State::Detached => 0,

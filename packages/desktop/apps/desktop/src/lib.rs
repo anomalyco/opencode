@@ -229,6 +229,7 @@ pub use session_view::{
     subagent_card as agent_rows_view, themes, turns,
 };
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod compaction { pub use session_view::compaction::*; }
 mod copied { pub use session_view::copied::*; }
 mod turn_errors { pub use session_view::turn_errors::*; }
@@ -701,8 +702,8 @@ pub fn run_native() {
     let preview_popup = crate::view::tab_preview::PopupBridge::new();
     let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
-        .init(move || {
-            let mut s = App::new();
+        .init_send(App::prewarm_initial, move |(w, boot)| {
+            let mut s = App::new_in_prewarmed(w, boot);
             crate::shell::perf::install(&mut s, perf_init);
             crate::view::tab_preview::install(&mut s, preview_init);
             s

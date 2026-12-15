@@ -1,6 +1,9 @@
 //! Non-generic group header, tail-window, step-wrapper, and closing-check helpers
 //! outlined from [`super`].
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use opencode_kit::model::Message;
 use rune::{El, col, el, row};
 
 use super::super::blocks::with_key;
@@ -150,6 +153,115 @@ pub(super) fn compute_group_tail_window(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn hash_group_rows_version(
+    key: &str,
+    keys: &[String],
+    flat: bool,
+    flatten: bool,
+    media_ver: Option<u64>,
+    diagram_ver: Option<(Option<u64>, Option<u64>, u64, u32)>,
+    script_file_ver: Option<u64>,
+    text_ver: Option<u64>,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    (
+        key,
+        keys,
+        flat,
+        flatten,
+        media_ver,
+        diagram_ver,
+        script_file_ver,
+        text_ver,
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+#[inline(never)]
+pub(super) fn group_rows_list_base(knobs: &rune_knobs::Knobs, settling_tail: bool) -> El {
+    let fold = crate::disclosure::fold(knobs);
+    let edge = rune::StreamEdge {
+        word_fade: 0.0,
+        ..rune::edge::FEATHER
+    };
+    let list = col()
+        .key("rows")
+        .w_full()
+        .transition(rune::Transition::none())
+        .whole_rows()
+        .growth(rune::GrowthSpec { spring: fold, edge });
+    if settling_tail {
+        list.instant_changes()
+    } else {
+        list
+    }
+}
+
+#[inline(never)]
+pub(super) fn planned_step_gap(items: &GroupPlan, skip: usize, j: usize) -> f32 {
+    if j == 0 {
+        0.0
+    } else {
+        let index = skip + j;
+        (GROUP_GAP - items.edges[index - 1].1 - items.edges[index].0).max(0.0)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn build_planned_step_in_transcript(
+    expanded: &Disclosures,
+    all_messages: &[Message],
+    items: &GroupPlan,
+    span: std::ops::Range<usize>,
+    session: &str,
+    group_key: &str,
+    (skip, count, j): (usize, usize, usize),
+    (top, live, fade, script_diffs): (f32, bool, f32, bool),
+    build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El,
+) -> Option<(El, bool, bool)> {
+    let index = skip + j;
+    let at = &items.at;
+    let (i, n) = items.runs[index];
+    let messages = all_messages.get(span)?;
+    let steps: Vec<Step> = at
+        .get(i..i + n)?
+        .iter()
+        .map(|l| l.step(messages, script_diffs))
+        .collect::<Option<_>>()?;
+    let cx = crate::tools::Ctx {
+        session,
+        live,
+        sticky: top + 28.0 + HEADER_PAD,
+    };
+    let step_fade = if matches!(steps.first(), Some(Step::Text { .. })) {
+        let text_live = live
+            && j + 1 == count
+            && at
+                .get(i)
+                .and_then(|l| match messages.get(l.entry as usize) {
+                    Some(Message::Assistant(a)) => Some((l.part as usize, a)),
+                    _ => None,
+                })
+                .is_some_and(|(pi, a)| a.completed.is_none() && pi + 1 == a.parts.len());
+        if text_live { fade } else { 0.0 }
+    } else {
+        fade
+    };
+    let placeholder = steps
+        .first()
+        .and_then(Step::tool_ref)
+        .is_some_and(|tool| tool.summary().input.empty_input);
+    Some((
+        build_step(cx, &steps, step_fade),
+        closing_step(expanded, group_key, &steps, &items.output),
+        placeholder,
+    ))
+}
+
 #[inline(never)]
 pub(super) fn group_step_row_wrap(
     knobs: &rune_knobs::Knobs,
@@ -246,7 +358,7 @@ pub(super) fn closing_step(
     expanded: &Disclosures,
     group: &str,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> bool {
     if expanded.none_touched() {
         return false;
@@ -283,11 +395,11 @@ pub(super) fn closing_step(
                 } => {
                     !output_after.is_empty()
                         && with_key(format_args!("{msg}-{script}-file-{index}"), |k| {
-                            output_after.get(k).is_some_and(|(e, _)| tool(e))
+                            output_after.get(k).is_some_and(|m| tool(&m.script_id))
                         })
                 }
                 _ => st.tool_ref().is_some_and(|t| {
-                    tool(t.id) || output_after.get(t.id).is_some_and(|(e, _)| tool(e))
+                    tool(t.id) || output_after.get(t.id).is_some_and(|m| tool(&m.script_id))
                 }),
             })
         }
