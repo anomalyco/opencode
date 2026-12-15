@@ -25,7 +25,7 @@ import { Environments } from "../environments.js"
 import { DatabaseBatch } from "../database/batch.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
-import type { SessionMessage } from "./message.js"
+import { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
 import { BlobRefTable, SessionAssetTable, SessionMessageTable, SessionPartTable, SessionTable } from "./sql.js"
 import { SessionStored } from "./stored.js"
@@ -136,7 +136,9 @@ const layer = Layer.effect(
     })
 
     const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow, latest: number) {
-      if (state.seq === latest && state.unchecked.size === 0) return
+      // A move or gap handled during a read may already have caught up past that read's target.
+      const current = state.seq !== undefined && state.seq >= latest
+      if (current && state.unchecked.size === 0) return
       const place = yield* placement(sessionID)
       // Deleted, as while a list waited for its writer.
       if (!place) {
@@ -144,7 +146,7 @@ const layer = Layer.effect(
         return
       }
       // Nothing happened since: only the files that could not be checked are, once the environment answers.
-      if (state.seq === latest) {
+      if (current) {
         if (place.environment) yield* reindex(sessionID, state, place, [...state.unchecked])
         return
       }
@@ -183,7 +185,7 @@ const layer = Layer.effect(
       state.seq = event.durable.seq
     })
 
-    // Dequeue only while holding the lock. A list ahead of the worker needs to see that same event.
+    // Only the worker removes a failed event; the next event or list will recover from the gap.
     const next = Effect.fnUntraced(function* (state: Follow) {
       const event = state.pending.shift()
       if (event) yield* handle(state, event)
@@ -231,8 +233,11 @@ const layer = Layer.effect(
       // Stop at the sequence this read observed, even if the session keeps streaming.
       const latest = yield* Bus.latestSequence(db, sessionID)
       while (state.pending[0] && state.pending[0].durable.seq <= latest) {
-        yield* next(state)
-        if (state.seq !== undefined && state.seq >= latest) return
+        // A cancelled reader must leave the event for the worker waiting on this lock.
+        const event = state.pending[0]
+        yield* handle(state, event)
+        if (state.pending[0] === event) state.pending.shift()
+        if (state.seq !== undefined && state.seq >= latest) break
       }
       yield* catchUp(sessionID, state, latest)
     })
@@ -382,6 +387,8 @@ const lastAssistant = Effect.fnUntraced(function* (db: DatabaseService, sessionI
 /** The message an event may have added media to, or taken it from. */
 function changedMessage(event: SessionEvent.DurableEvent) {
   switch (event.type) {
+    case SessionEvent.Synthetic.type:
+      return SessionMessage.ID.fromEvent(event.id)
     case SessionEvent.InboxDelivered.type:
       return event.data.inboxID
     case SessionEvent.MessageContentUpdated.type:
@@ -683,7 +690,7 @@ const assetRows = Effect.fnUntraced(function* (
     ]
   })
   // Without a home, even a completed tool or reply naming ~/… can produce no candidates.
-  const pendingHome = !environment && message.type === "assistant"
+  const pendingHome = message.type === "assistant" && (!environment || (environment.home && place.home === undefined))
   return { rows, checked: !pendingHome && resolved.every(Option.isSome) }
 })
 
@@ -870,17 +877,17 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
       if (item.type !== "file") return []
       const type = assetType(item.mime, item.name)
       if (!type) return []
+      const target = item.name && reads.has(item.name) ? resolve(item.name) : direct
       const common = {
         slot: `tool:${part.id}:${index}`,
         position: ordinal(at, index),
         source,
         type,
         mime: item.mime,
-        name: item.name,
+        name: target && item.name ? flavor.basename(item.name) : item.name,
         callID: part.id,
       }
       // What `read` shows is a file: its appearances share the file's key, and it stays current.
-      const target = item.name && reads.has(item.name) ? resolve(item.name) : direct
       const read = target ? { candidates: [target] } : {}
       // Any tool may return a URI, so a malformed `media:` one falls through to name nothing.
       if (Schema.is(SessionStored.Ref)(item.uri)) return [{ ...common, ...read, hash: SessionStored.refHash(item.uri) }]

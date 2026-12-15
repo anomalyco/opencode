@@ -43,6 +43,16 @@ const offline = new Set<string>()
 const gates = new Map<string, Effect.Effect<void>>()
 /** Every path checked, as `<id>:<path>`. */
 const checks: string[] = []
+const blockCheck = Effect.fnUntraced(function* (id: string) {
+  const entered = yield* Deferred.make<void>()
+  const resume = yield* Deferred.make<void>()
+  gates.set(id, Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(resume))))
+  return {
+    entered: Deferred.await(entered).pipe(Effect.timeout("5 seconds")),
+    resume: Deferred.succeed(resume, undefined),
+  }
+})
+
 const sandbox = (id: string) => {
   const environment = Environment.make(Environment.ID.make(id), Environment.makeMemoryDriver())
   const files = environment.files
@@ -240,15 +250,13 @@ describe("SessionAsset", () => {
       expect(yield* listed(session)).toEqual(["file:wrk_queue:/p/clip.mp4"])
 
       // Hold the worker inside its first file check. A list queues for the same lock before the next event.
-      const entered = yield* Deferred.make<void>()
-      const resume = yield* Deferred.make<void>()
-      gates.set("wrk_queue", Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(resume))))
+      const worker = yield* blockCheck("wrk_queue")
       const before = checks.length
       yield* settled(session.id)
-      yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"))
+      yield* worker.entered
       const list = yield* listed(session).pipe(Effect.forkChild({ startImmediately: true }))
       yield* rename(session.id)
-      yield* Deferred.succeed(resume, undefined)
+      yield* worker.resume
       expect(yield* Fiber.join(list)).toEqual(["file:wrk_queue:/p/clip.mp4"])
       expect(checks.slice(before)).toEqual(["wrk_queue:/p/tail.png"])
 
@@ -256,6 +264,64 @@ describe("SessionAsset", () => {
       yield* insert(session.id, "msg_missed", 105, user(png), "user")
       expect(yield* listed(session)).toHaveLength(2)
       expect(checks.slice(before)).toContain("wrk_queue:/p/clip.mp4")
+    }),
+  )
+
+  it.live("a cancelled list leaves a queued generation for the worker to publish", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_cancel")
+      yield* write(environment, "/p/output.png")
+      expect(yield* listed(session)).toEqual([])
+      const { wait, events } = yield* record
+      const worker = yield* blockCheck("wrk_cancel")
+      yield* settled(session.id)
+      yield* worker.entered
+      const list = yield* listed(session).pipe(Effect.forkChild({ startImmediately: true }))
+      const reader = yield* blockCheck("wrk_cancel")
+      const bus = yield* Bus.Service
+      const notice = yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID: session.id,
+        text: "Saved image: /p/output.png (test/image).",
+        metadata: { source: "generate_image", state: "completed" },
+      })
+      yield* worker.resume
+      yield* reader.entered
+      yield* Fiber.interrupt(list)
+      yield* reader.resume
+      const added = `session.asset.added ${SessionMessage.ID.fromEvent(notice.id)}:generated:0`
+      yield* wait(added)
+      expect(yield* listed(session)).toEqual(["file:wrk_cancel:/p/output.png"])
+      expect(events).toEqual([added])
+    }),
+  )
+
+  it.live("a list retries an unavailable file even when a queued event is still backing off", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_retry")
+      yield* write(environment, "/p/clip.mp4")
+      yield* insert(session.id, "msg_retry_tail", 101, reply("See `tail.png`"))
+      offline.add("wrk_retry:/p/clip.mp4")
+      expect(yield* listed(session)).toEqual([])
+      offline.delete("wrk_retry:/p/clip.mp4")
+
+      const worker = yield* blockCheck("wrk_retry")
+      yield* settled(session.id)
+      yield* worker.entered
+      const list = yield* listed(session).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* rename(session.id)
+      yield* worker.resume
+      expect(yield* Fiber.join(list)).toEqual(["file:wrk_retry:/p/clip.mp4"])
+    }),
+  )
+
+  it.live("a ready environment retries home paths after a transient home lookup failure", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_home_retry", reply("See ~/report.pdf"))
+      yield* write(environment, "/home/me/report.pdf")
+      sandboxes.set("wrk_home_retry", { ...environment, home: Effect.fail("unavailable") })
+      expect(yield* listed(session)).toEqual([])
+      sandboxes.set("wrk_home_retry", environment)
+      expect(yield* listed(session)).toEqual(["file:wrk_home_retry:/home/me/report.pdf"])
     }),
   )
 
@@ -437,7 +503,7 @@ describe("SessionAsset", () => {
 
       yield* TestClock.adjust("30 seconds")
       yield* rename(flaky.session.id)
-      yield* wait("session.asset.added msg_wrk_backoff:text:0:0")
+      yield* TestClock.withLive(wait("session.asset.added msg_wrk_backoff:text:0:0"))
       expect(events).toEqual(["session.asset.added msg_wrk_backoff:text:0:0"])
     }),
   )

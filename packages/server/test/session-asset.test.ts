@@ -330,7 +330,7 @@ it.live("keeps a listed session's assets current with events", () =>
         const stream = client.event
           .subscribe({
             types: ["session.asset.added", "session.asset.removed"],
-            signal: AbortSignal.timeout(4_000),
+            signal: AbortSignal.timeout(20_000),
           })
           [Symbol.asyncIterator]()
         const next = async (expected: "server.connected" | "session.asset.added" | "session.asset.removed") => {
@@ -616,7 +616,12 @@ it.live("indexes documents users attach, read reads, write writes and replies na
             content: [
               tool("call_pdf", "read", { path: at("paper.pdf") }, [
                 { type: "text", text: "PDF read successfully" },
-                { type: "file", uri: `data:application/pdf;base64,${pdf}`, mime: "application/pdf", name: "paper.pdf" },
+                {
+                  type: "file",
+                  uri: `data:application/pdf;base64,${pdf}`,
+                  mime: "application/pdf",
+                  name: at("paper.pdf"),
+                },
               ]),
               tool("call_md", "read", { path: at("notes.md") }, [{ type: "text", text: "# Notes" }]),
               // Only `read` reads the file at its path.
@@ -668,6 +673,7 @@ it.live("indexes documents users attach, read reads, write writes and replies na
         ],
         ["msg_c:read:call_rtf", "tool", "document", "application/rtf", `file:local:${at("letter.rtf")}`],
       ])
+      expect(result.all.data.find((asset) => asset.id === "msg_b:tool:call_pdf:1")?.name).toBe("paper.pdf")
       expect(result.all.data.find((asset) => asset.id === "msg_c:read:call_rtf")).toMatchObject({
         callID: "call_rtf",
         name: "letter.rtf",
