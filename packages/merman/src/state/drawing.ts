@@ -1,5 +1,5 @@
 import { BorderChars, type BorderCharacters, type BorderStyle } from "@opentui/core"
-import { DiagramCanvas, type DiagramCanvasCell } from "../core/canvas.js"
+import { DiagramCanvas, DiagramCanvasSizeError, type DiagramCanvasCell } from "../core/canvas.js"
 import { directionBetween, orthogonalPathPoints, type DiagramDirection } from "../core/geometry.js"
 import {
   diagramArrowHead,
@@ -220,7 +220,10 @@ export function createStateDiagramDrawing(sourceDiagram: StateDiagram, options: 
     try {
       return createStateDiagramDrawingWithDirection(sourceDiagram, options, direction)
     } catch (error) {
-      if (error instanceof DiagramLayoutError) return undefined
+      // Only retry a failed primary layout for canvas size. Rotating a placement
+      // failure can silently overlap composites and hide their transitions.
+      if (error instanceof DiagramCanvasSizeError) return undefined
+      if (direction === fallbackDirection && error instanceof DiagramLayoutError) return undefined
       throw error
     }
   }

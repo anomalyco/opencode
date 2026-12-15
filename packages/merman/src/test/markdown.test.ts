@@ -473,7 +473,7 @@ ${crowdedState.replace("direction TB", "direction LR")}
   expect(frame).not.toContain("stateDiagram-v2")
 })
 
-test("falls back to a vertical diagram when horizontal composite states cannot be separated", async () => {
+test("shows the source when horizontal composite states cannot be separated", async () => {
   const view = await setup({ width: 80, height: 48 })
   const markdown = new MarkdownRenderable(renderer, {
     id: "markdown-composite-state",
@@ -496,10 +496,10 @@ stateDiagram-v2
   await renderMarkdown(markdown, view.renderOnce)
 
   const frame = view.captureCharFrame()
-  expect(frame).toContain("done")
-  expect(frame).toContain("pending")
-  expect(frame).toContain("failed")
-  expect(frame).not.toContain("stateDiagram-v2")
+  expect(frame).toContain("direction LR")
+  expect(frame).toContain("done --> [*]")
+  expect(frame).toContain("[*] --> pending")
+  expect(frame).toContain("failed --> [*]")
 })
 
 test("renders a Mermaid state fence inside MarkdownRenderable", async () => {
