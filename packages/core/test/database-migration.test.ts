@@ -29,6 +29,8 @@ import automationEventPosition from "@opencode/core/database/migration/202611161
 import automationActiveIndex from "@opencode/core/database/migration/20261116213417_automation_active_index"
 import artifactMigration from "@opencode/core/database/migration/20261125001949_artifact"
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
+import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
+import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -800,6 +802,38 @@ describe("DatabaseMigration", () => {
           { id: "key", value: JSON.stringify({ type: "key", key: "secret" }) },
           { id: "other", value: JSON.stringify(oauth) },
         ])
+      }),
+    )
+  })
+
+  test.each([
+    ["20261210185440_session_asset", false],
+    ["20261211110435_session_asset", true],
+  ] as const)("upgrades draft %s without losing source data or automation settings", async (id, dropped) => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE automation (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO automation VALUES ('task')`)
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`CREATE TABLE blob_v2 (id text PRIMARY KEY)`)
+        yield* db.run(sql`INSERT INTO session_v2 VALUES ('session')`)
+        yield* db.run(sql`INSERT INTO blob_v2 VALUES ('blob')`)
+        yield* DatabaseMigration.applyOnly(db, [automationTimeout])
+        if (dropped) yield* db.run(sql`ALTER TABLE automation DROP COLUMN timeout`)
+        else yield* db.run(sql`UPDATE automation SET timeout = '5m'`)
+        yield* db.run(
+          sql`CREATE TABLE session_asset (id text PRIMARY KEY, session_id text, seq integer, position integer)`,
+        )
+        yield* db.run(sql`CREATE INDEX session_asset_session_seq_idx ON session_asset(session_id, seq, position)`)
+        yield* db.run(sql`INSERT INTO migration VALUES (${id}, 1)`)
+
+        yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
+        yield* DatabaseMigration.applyOnly(db, [automationTimeout, sessionAssetMigration])
+        expect(yield* db.all(sql`SELECT environment_id, text FROM session_asset`)).toEqual([])
+        expect(yield* db.all(sql`SELECT * FROM automation`)).toEqual([{ id: "task", timeout: dropped ? null : "5m" }])
+        expect(yield* db.all(sql`SELECT * FROM session_v2`)).toEqual([{ id: "session" }])
+        expect(yield* db.all(sql`SELECT * FROM blob_v2`)).toEqual([{ id: "blob" }])
       }),
     )
   })
