@@ -417,11 +417,11 @@ const layer = Layer.effect(
       content: Schema.Array(Tool.Content),
       metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
     })
-    const DurableStartData = Schema.Union([
+    const saved = Schema.Union([
       Schema.Struct({ callID: Tool.CallID, input: Schema.optionalKey(Schema.Json), data: Schema.Json }),
       Schema.Struct({ callID: Tool.CallID, result: Settled }),
     ])
-    const decodeDurableStartData = Schema.decodeUnknownOption(DurableStartData)
+    const decodeSaved = Schema.decodeUnknownOption(saved)
     // The input a resumed call reports to execute.after: the hook's input as JSON, the decoded input where JSON
     // cannot hold it, or none.
     const jsonInput = (input: unknown, decoded: unknown): Schema.Json | undefined => {
@@ -443,7 +443,6 @@ const layer = Layer.effect(
       // An automation's own call IDs, which are not nested under a permission parent, as for its other calls.
       callID?: Effect.Effect<Tool.CallID>,
     ): CodeModeTool.Durable => ({
-      data: DurableStartData,
       start: Effect.fn("Tool.durable.start")(function* (name, tool, input, context) {
         // One nested call for the whole durable call: its start, wait and cancel all report the same ID, and it is
         // saved so a wait in another process keeps it.
@@ -505,7 +504,7 @@ const layer = Layer.effect(
         )
       }),
       wait: Effect.fn("Tool.durable.wait")(function* (name, tool, data, context) {
-        const stored = decodeDurableStartData(data)
+        const stored = decodeSaved(data)
         if (Option.isNone(stored))
           return yield* new Tool.Error({ message: `Tool "${name}" cannot resume its durable call.` })
         const record = stored.value
@@ -532,7 +531,7 @@ const layer = Layer.effect(
         )
       }),
       cancel: Effect.fn("Tool.durable.cancel")(function* (name, tool, data, context) {
-        const stored = decodeDurableStartData(data)
+        const stored = decodeSaved(data)
         if (Option.isNone(stored)) return
         const record = stored.value
         if ("result" in record) return
