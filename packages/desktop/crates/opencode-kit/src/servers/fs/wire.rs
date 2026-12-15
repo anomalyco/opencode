@@ -322,20 +322,13 @@ impl<'de> DeserializeSeed<'de> for SkillEntrySeed<'_> {
                 Ok(None)
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut matched: Option<bool> = None;
+                let mut matched = false;
                 let mut content: Option<String> = None;
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
                     match &*k {
                         "path" => {
-                            let is_match = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref()
+                            matched = map.next_value::<StrictLenientStr<'de>>()?.0.as_deref()
                                 == Some(self.0);
-                            matched = Some(is_match);
-                            if !is_match {
-                                content = None;
-                            }
-                        }
-                        "content" if matched == Some(false) => {
-                            map.next_value::<StrictIgnored>()?;
                         }
                         "content" => {
                             content = map.next_value::<StrictLenientString>()?.0;
@@ -345,7 +338,7 @@ impl<'de> DeserializeSeed<'de> for SkillEntrySeed<'_> {
                         }
                     }
                 }
-                Ok((matched == Some(true)).then_some(content))
+                Ok(matched.then_some(content))
             }
         }
         d.deserialize_any(V(self.target))
@@ -423,13 +416,12 @@ pub(super) fn parse_skill_content_bytes(
     bytes: &[u8],
     target_path: &str,
 ) -> Result<Option<String>, String> {
-    crate::json::parse_utf8_with(bytes, |text| {
-        let mut de = serde_json::Deserializer::from_str(text);
-        let found = SkillRootSeed(target_path).deserialize(&mut de)?;
-        de.end()?;
-        Ok(found)
-    })
-    .map_err(|e| e.to_string())
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let found = SkillRootSeed(target_path)
+        .deserialize(&mut de)
+        .map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(found)
 }
 
 struct NonEmptySeq(bool);
