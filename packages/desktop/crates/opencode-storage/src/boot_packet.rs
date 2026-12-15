@@ -105,20 +105,33 @@ impl BootPacket {
         let count = u32::from_le_bytes(head[8..12].try_into().ok()?) as usize;
         let len = u32::from_le_bytes(head[12..16].try_into().ok()?) as usize;
         let sum = u64::from_le_bytes(head[16..24].try_into().ok()?);
-        let payload = bytes.get(HEAD..HEAD + len)?;
+        let end = HEAD.checked_add(len)?;
+        let payload = bytes.get(HEAD..end)?;
+        if count > len / 12 {
+            return None;
+        }
         if twox_hash::XxHash3_64::oneshot(payload) != sum {
             return None;
         }
         let mut entries = Vec::with_capacity(count);
         let mut at = HEAD;
         for _ in 0..count {
-            let h = bytes.get(at..at + 12)?;
+            let start = at.checked_add(12)?;
+            if start > end {
+                return None;
+            }
+            let h = bytes.get(at..start)?;
             let (a, b, v) = (usize::from(u16::from_le_bytes([h[2], h[3]])), usize::from(u16::from_le_bytes([h[4], h[5]])), u32::from_le_bytes(h[8..12].try_into().ok()?) as usize);
-            let start = at + 12;
-            entries.push(Entry { kind: h[0], a: start..start + a, b: start + a..start + a + b, value: start + a + b..start + a + b + v });
-            at = start + a + b + v;
+            let a_end = start.checked_add(a)?;
+            let b_end = a_end.checked_add(b)?;
+            let v_end = b_end.checked_add(v)?;
+            if v_end > end {
+                return None;
+            }
+            entries.push(Entry { kind: h[0], a: start..a_end, b: a_end..b_end, value: b_end..v_end });
+            at = v_end;
         }
-        (at == HEAD + len).then_some(BootPacket { bytes, entries, ..BootPacket::default() })
+        (at == end).then_some(BootPacket { bytes, entries, ..BootPacket::default() })
     }
 
     pub fn generation(&self) -> u32 {
