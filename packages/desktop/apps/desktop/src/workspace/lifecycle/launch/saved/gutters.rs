@@ -6,8 +6,7 @@
 //!
 //! Kept in the app's saved state (the boot record) with the saved session list (`saved_list`).
 
-use opencode_kit::json::lenient::{LenientString, lenient_arms, seq_visitor};
-use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{LenientString, seq_visitor, strict_drain_seq};
 use serde_json::json;
 
 use crate::App;
@@ -18,28 +17,6 @@ const KEY: &str = "rune.launch.gutters";
 /// More containers than a window shows at once; one keyed by a session (a timeline's own) is
 /// left out, so the list doesn't grow with the sessions opened.
 const MOST: usize = 32;
-
-/// Zero-allocation strict JSON drain: uses `deserialize_any` so trailing elements reject lone
-/// surrogates and out-of-range numbers (`1e999`) identically to `serde_json::Value`.
-struct StrictIgnored;
-
-impl<'de> Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
 
 /// Streams up to [`MOST`] string keys from the persisted `rune.launch.gutters` JSON array
 /// without building an intermediate `serde_json::Value` DOM, draining any remaining entries.
@@ -55,7 +32,7 @@ seq_visitor!('de, SavedGutters, SavedGutters(Vec::new()), |seq| {
             keys.push(key);
         }
     }
-    while seq.next_element::<StrictIgnored>()?.is_some() {}
+    strict_drain_seq(seq)?;
     Ok(SavedGutters(keys))
 });
 

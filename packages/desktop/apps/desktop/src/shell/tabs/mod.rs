@@ -512,100 +512,32 @@ pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> Option<Vec<S
     )
 }
 
-struct StrictIgnored;
-
-impl<'de> serde::de::Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> serde::de::Visitor<'de> for V {
-            opencode_kit::json::lenient::lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
 fn parse_zoom_str(raw: &str) -> Option<f32> {
-    use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
-
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        type Value = Option<f32>;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
-        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
-        fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(None) }
-        fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(None) }
-        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> { Ok(Some(v as f32)) }
-        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(Some((v as f64) as f32)) }
-        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(Some((v as f64) as f32)) }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<StrictIgnored>()?.is_some() {}
-            Ok(None)
-        }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-            Ok(None)
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_str(raw);
-    match de.deserialize_any(V) {
-        Ok(zoom) if de.end().is_ok() => zoom,
-        _ => None,
-    }
+    serde_json::from_str::<opencode_kit::json::lenient::StrictLenientF64>(raw)
+        .ok()?
+        .0
+        .map(|v| v as f32)
 }
-fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Option<Vec<String>> {
-    use opencode_kit::json::lenient::KeyStr;
-    use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-    struct StrictOptString(Option<String>);
-    impl<'de> Deserialize<'de> for StrictOptString {
-        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-            struct V;
-            impl<'de> Visitor<'de> for V {
-                type Value = StrictOptString;
-                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-                fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictOptString(None)) }
-                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(StrictOptString(Some(v.to_owned()))) }
-                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(StrictOptString(Some(v))) }
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
-                    Ok(StrictOptString(None))
-                }
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                    Ok(StrictOptString(None))
-                }
-            }
-            d.deserialize_any(V)
-        }
-    }
+fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Option<Vec<String>> {
+    use opencode_kit::json::lenient::{
+        KeyStr, StrictIgnored, StrictLenientString, strict_drain_map, strict_drain_seq,
+    };
+    use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
     struct StrictStringArray(Option<Vec<String>>);
     impl<'de> Deserialize<'de> for StrictStringArray {
         fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
             struct V;
             impl<'de> Visitor<'de> for V {
                 opencode_kit::json::lenient::lenient_arms!(StrictStringArray, StrictStringArray(None));
-                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
                     Ok(StrictStringArray(None))
                 }
                 fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                     let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-                    while let Some(StrictOptString(s)) = seq.next_element::<StrictOptString>()? {
+                    while let Some(StrictLenientString(s)) = seq.next_element::<StrictLenientString>()? {
                         if let Some(s) = s {
                             out.push(s);
                         }
@@ -631,8 +563,8 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
             }
             impl<'de> Visitor<'de> for V<'_> {
                 opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
-                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                    while seq.next_element::<StrictIgnored>()?.is_some() {}
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
                     Ok(None)
                 }
                 fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -661,8 +593,8 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
 
     impl<'de> Visitor<'de> for RootV<'_> {
         opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            while seq.next_element::<StrictIgnored>()?.is_some() {}
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
             Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {

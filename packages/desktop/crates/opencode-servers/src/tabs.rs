@@ -5,7 +5,10 @@
 //! (`lastActiveUrl`). Rune also keeps the composer drafts and side panes there.
 
 use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use opencode_kit::json::lenient::{KeyStr, lenient_arms};
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, StrictLenientU64, lenient_arms,
+    strict_drain_map, strict_drain_seq,
+};
 use opencode_kit::servers::key::{Route, ServerKey, TabKey};
 use serde_json::{Map, Value, json, value::RawValue};
 
@@ -303,112 +306,6 @@ fn decoded<T>(entry: Option<T>, raw: &Value, unread: &mut Vec<Value>) -> Option<
     entry
 }
 
-/// Zero-allocation strict JSON drain: uses `deserialize_any` so ignored values reject lone
-/// surrogates and out-of-range numbers (`1e999`) identically to `serde_json::Value`.
-struct StrictIgnored;
-
-impl<'de> Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct StrictLenientString(Option<String>);
-
-impl<'de> Deserialize<'de> for StrictLenientString {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = StrictLenientString;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictLenientString(None)) }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(StrictLenientString(Some(v.to_owned()))) }
-            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(StrictLenientString(Some(v))) }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientString(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientString(None))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct StrictLenientBool(Option<bool>);
-
-impl<'de> Deserialize<'de> for StrictLenientBool {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = StrictLenientBool;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> { Ok(StrictLenientBool(Some(v))) }
-            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictLenientBool(None)) }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientBool(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientBool(None))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
-
-struct StrictLenientU64(Option<u64>);
-
-impl<'de> Deserialize<'de> for StrictLenientU64 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = StrictLenientU64;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientU64(None)) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictLenientU64(None)) }
-            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictLenientU64(None)) }
-            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(StrictLenientU64(Some(v))) }
-            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(StrictLenientU64(u64::try_from(v).ok())) }
-            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictLenientU64(None)) }
-            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(StrictLenientU64(None)) }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientU64(None))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
-                Ok(StrictLenientU64(None))
-            }
-        }
-        d.deserialize_any(V)
-    }
-}
 struct StrictObjectValue(Option<Value>);
 
 impl<'de> Deserialize<'de> for StrictObjectValue {
@@ -416,8 +313,8 @@ impl<'de> Deserialize<'de> for StrictObjectValue {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(StrictObjectValue, StrictObjectValue(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(StrictObjectValue(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -439,8 +336,8 @@ impl<'de> Deserialize<'de> for StrictOptTabInfo {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(StrictOptTabInfo, StrictOptTabInfo(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(StrictOptTabInfo(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -491,12 +388,12 @@ impl<'de> Deserialize<'de> for StrictTabKindTag {
                 };
                 Ok(StrictTabKindTag(tag))
             }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(StrictTabKindTag(TabKindTag::Other))
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
                 Ok(StrictTabKindTag(TabKindTag::Other))
             }
         }
@@ -510,8 +407,8 @@ impl<'de> Deserialize<'de> for WireSessionTab {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(WireSessionTab, WireSessionTab(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(WireSessionTab(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -554,8 +451,8 @@ impl<'de> Deserialize<'de> for WireTab {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(WireTab, WireTab(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(WireTab(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -638,8 +535,8 @@ impl<'de> Deserialize<'de> for WireClosedTab {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(WireClosedTab, WireClosedTab(None));
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
                 Ok(WireClosedTab(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -673,8 +570,8 @@ pub fn parse_tabs_str(raw: &str) -> (Option<Vec<Tab>>, Vec<Value>) {
     struct V;
     impl<'de> Visitor<'de> for V {
         lenient_arms!((Option<Vec<Tab>>, Vec<Value>), (None, Vec::new()));
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            strict_drain_map(map)?;
             Ok((None, Vec::new()))
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -709,8 +606,8 @@ pub fn parse_closed_tabs_str(raw: &str) -> (Vec<ClosedTab>, Vec<Value>) {
     struct V;
     impl<'de> Visitor<'de> for V {
         lenient_arms!((Vec<ClosedTab>, Vec<Value>), (Vec::new(), Vec::new()));
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            strict_drain_map(map)?;
             Ok((Vec::new(), Vec::new()))
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
@@ -745,8 +642,8 @@ pub fn parse_session_tabs_str(raw: &str) -> Option<Vec<SessionTab>> {
     struct V;
     impl<'de> Visitor<'de> for V {
         lenient_arms!(Option<Vec<SessionTab>>, None);
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            strict_drain_map(map)?;
             Ok(None)
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {

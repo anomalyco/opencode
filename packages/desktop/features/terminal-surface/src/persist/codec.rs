@@ -1,9 +1,9 @@
 //! Persisted terminal workspace models (`StoredPty`, `StoredWorkspace`) and base64url key codec.
 
-use opencode_kit::json::__serde::de::{self, Deserialize};
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::json::__serde::ser::{Serialize, SerializeMap, Serializer};
 use opencode_kit::json::lenient::{
-    KeyStr, LenientBool, LenientI64, LenientString, LenientU64, lenient_arms, map_visitor,
+    KeyStr, LenientBool, LenientI64, LenientString, LenientU64, StrictIgnored, map_visitor,
     seq_visitor,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -202,29 +202,6 @@ impl Serialize for StoredWorkspace {
         map.serialize_entry("active", &self.active)?;
         map.serialize_entry("all", &self.all)?;
         map.end()
-    }
-}
-
-/// Zero-alloc strict ignorer using `deserialize_any` so unpaired surrogate escapes (e.g.
-/// `\uD800`) and overflowed numbers (e.g. `1e999`) are rejected identically to
-/// `serde_json::Value`, unlike `serde::de::IgnoredAny`.
-struct StrictIgnored;
-
-impl<'de> Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> de::Visitor<'de> for V {
-            lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                while seq.next_element::<StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-            fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                while map.next_entry::<KeyStr<'de>, StrictIgnored>()?.is_some() {}
-                Ok(StrictIgnored)
-            }
-        }
-        d.deserialize_any(V)
     }
 }
 
