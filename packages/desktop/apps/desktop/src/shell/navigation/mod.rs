@@ -234,6 +234,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
             model::SectionHeading::Pinned
             | model::SectionHeading::Status(_)
+            | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
             | model::SectionHeading::Archived => 0,
         });
