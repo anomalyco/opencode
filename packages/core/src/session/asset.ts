@@ -135,9 +135,7 @@ const layer = Layer.effect(
       yield* backOff(state, place, indexed.unchecked)
     })
 
-    const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow) {
-      // Read first: an event after it is applied again by `handle`, which changes nothing.
-      const latest = yield* Bus.latestSequence(db, sessionID)
+    const catchUp = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow, latest: number) {
       if (state.seq === latest && state.unchecked.size === 0) return
       const place = yield* placement(sessionID)
       // Deleted, as while a list waited for its writer.
@@ -169,7 +167,7 @@ const layer = Layer.effect(
       // A gap means an event this process never saw, as one published elsewhere, or an index that failed: index the
       // whole session again. So does a move, as paths resolve against the session's directory.
       if (cursor === undefined || event.durable.seq !== cursor + 1 || event.type === SessionEvent.Moved.type)
-        return yield* catchUp(sessionID, state)
+        return yield* catchUp(sessionID, state, yield* Bus.latestSequence(db, sessionID))
       // A run that ends settles the reply it was writing, which no step ended: its text is read now.
       const messageID = SETTLING.has(event.type) ? yield* lastAssistant(db, sessionID) : changedMessage(event)
       // Files that could not be checked are checked again on a later event once the environment answers, but not more
@@ -185,16 +183,21 @@ const layer = Layer.effect(
       state.seq = event.durable.seq
     })
 
+    // Dequeue only while holding the lock. A list ahead of the worker needs to see that same event.
+    const next = Effect.fnUntraced(function* (state: Follow) {
+      const event = state.pending.shift()
+      if (event) yield* handle(state, event)
+    })
+
     // Each session's events in order, one session at a time, so a slow check holds up only its own session.
     const drain = (sessionID: SessionSchema.ID, state: Follow): Effect.Effect<void> =>
       Effect.suspend(() => {
-        const event = state.pending.shift()
-        if (!event) {
+        if (!state.pending.length) {
           state.draining = false
           return Effect.void
         }
         return state.lock
-          .withPermits(1)(handle(state, event))
+          .withPermits(1)(next(state))
           .pipe(
             // What failed is indexed again on the session's next event or list. Interrupted, as when the server
             // stops, it stops.
@@ -224,10 +227,20 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
+    const sync = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, state: Follow) {
+      // Stop at the sequence this read observed, even if the session keeps streaming.
+      const latest = yield* Bus.latestSequence(db, sessionID)
+      while (state.pending[0] && state.pending[0].durable.seq <= latest) {
+        yield* next(state)
+        if (state.seq !== undefined && state.seq >= latest) return
+      }
+      yield* catchUp(sessionID, state, latest)
+    })
+
     /** The rows a session shows now, oldest first: a staged revert hides its message and everything after it. */
     const visible = Effect.fnUntraced(function* (session: Session.Info, where?: SQL) {
       const state = follow(session.id)
-      yield* state.lock.withPermits(1)(catchUp(session.id, state))
+      yield* state.lock.withPermits(1)(sync(session.id, state))
       // Read now: the revert may have been staged or cleared while the list waited for the session's writer.
       const boundary = yield* revertSeq(db, session.id)
       return yield* db

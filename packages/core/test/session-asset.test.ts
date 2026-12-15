@@ -1,8 +1,9 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { eq } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
+import { Event } from "@opencode/schema/session-asset"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { BlobStore } from "@opencode/core/blob-store"
 import { BlobV2Table } from "@opencode/core/blob-store/sql"
@@ -39,7 +40,7 @@ const cold = new Set<string>()
 const failing = new Set<string>()
 const refused = new Set<string>()
 const offline = new Set<string>()
-const gates = new Map<string, Deferred.Deferred<void>>()
+const gates = new Map<string, Effect.Effect<void>>()
 /** Every path checked, as `<id>:<path>`. */
 const checks: string[] = []
 const sandbox = (id: string) => {
@@ -53,7 +54,7 @@ const sandbox = (id: string) => {
       stat: (file) =>
         Effect.gen(function* () {
           const gate = gates.get(id)
-          if (gate) yield* Deferred.await(gate)
+          if (gate) yield* gate
           checks.push(`${id}:${file}`)
           if (failing.has(id) || offline.has(`${id}:${file}`))
             return yield* new Environment.Failed({ path: file, cause: "offline", transient: true })
@@ -178,30 +179,33 @@ const user = (data: string) =>
   })
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
-/** Every asset event from now on, as `type id`. */
+/** Every asset event from now on, as `type id`. Keep early arrivals for the next wait. */
 const record = Effect.gen(function* () {
   const bus = yield* Bus.Service
   const events: string[] = []
-  yield* bus.subscribe().pipe(
+  const received = yield* Queue.unbounded<string>()
+  yield* bus.subscribe([Event.Added, Event.Updated, Event.Removed]).pipe(
     Stream.runForEach((event) =>
       Effect.sync(() => {
-        if (event.type === "session.asset.added" || event.type === "session.asset.updated")
-          events.push(`${event.type} ${(event.data as { asset: { id: string } }).asset.id}`)
-        if (event.type === "session.asset.removed")
-          events.push(`${event.type} ${(event.data as { assetID: string }).assetID}`)
+        const id = event.type === "session.asset.removed" ? event.data.assetID : event.data.asset.id
+        const item = `${event.type} ${id}`
+        events.push(item)
+        Queue.offerUnsafe(received, item)
       }),
     ),
     Effect.forkScoped({ startImmediately: true }),
   )
   yield* Effect.yieldNow
-  return events
+  const wait = (expected: string) =>
+    Queue.take(received).pipe(
+      Effect.repeat({ until: (item) => item === expected }),
+      Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => Effect.die(new Error(`Missing ${expected}; got ${events.join(", ")}`)),
+      }),
+    )
+  return { events, wait }
 })
-
-const until = (done: () => boolean) =>
-  Effect.gen(function* () {
-    const deadline = Date.now() + 5_000
-    while (!done() && Date.now() < deadline) yield* Effect.sleep("10 millis")
-  })
 
 const settled = (sessionID: Session.ID) =>
   Bus.Service.use((bus) => bus.publish(SessionEvent.Execution.Succeeded, { sessionID }))
@@ -209,7 +213,7 @@ const settled = (sessionID: Session.ID) =>
 describe("SessionAsset", () => {
   it.live("indexes one session's events while another's environment doesn't answer", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       const slow = yield* seed("wrk_slow")
       const fast = yield* seed("wrk_fast")
       yield* write(slow.environment, "/p/clip.mp4")
@@ -217,14 +221,64 @@ describe("SessionAsset", () => {
       expect(yield* listed(fast.session)).toEqual([])
 
       const gate = yield* Deferred.make<void>()
-      gates.set("wrk_slow", gate)
+      gates.set("wrk_slow", Deferred.await(gate))
       yield* write(fast.environment, "/p/clip.mp4")
       yield* settled(slow.session.id)
       yield* settled(fast.session.id)
-      yield* until(() => events.includes("session.asset.added msg_wrk_fast:text:0:0"))
+      yield* wait("session.asset.added msg_wrk_fast:text:0:0")
       expect(events).toContain("session.asset.added msg_wrk_fast:text:0:0")
       gates.delete("wrk_slow")
       yield* Deferred.succeed(gate, undefined)
+    }),
+  )
+
+  it.live("a list applies queued events without probing unrelated files, but rebuilds across a gap", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_queue")
+      yield* write(environment, "/p/clip.mp4")
+      yield* insert(session.id, "msg_tail", 101, reply("See `tail.png`"))
+      expect(yield* listed(session)).toEqual(["file:wrk_queue:/p/clip.mp4"])
+
+      // Hold the worker inside its first file check. A list queues for the same lock before the next event.
+      const entered = yield* Deferred.make<void>()
+      const resume = yield* Deferred.make<void>()
+      gates.set("wrk_queue", Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(resume))))
+      const before = checks.length
+      yield* settled(session.id)
+      yield* Deferred.await(entered).pipe(Effect.timeout("5 seconds"))
+      const list = yield* listed(session).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* rename(session.id)
+      yield* Deferred.succeed(resume, undefined)
+      expect(yield* Fiber.join(list)).toEqual(["file:wrk_queue:/p/clip.mp4"])
+      expect(checks.slice(before)).toEqual(["wrk_queue:/p/tail.png"])
+
+      // A message persisted without a live event still has to be discovered on the next read.
+      yield* insert(session.id, "msg_missed", 105, user(png), "user")
+      expect(yield* listed(session)).toHaveLength(2)
+      expect(checks.slice(before)).toContain("wrk_queue:/p/clip.mp4")
+    }),
+  )
+
+  it.live("settles the unfinished reply when the run ends without a step end", () =>
+    Effect.gen(function* () {
+      const { session, environment } = yield* seed("wrk_unfinished")
+      yield* write(environment, "/p/still.png")
+      yield* insert(
+        session.id,
+        "msg_unfinished",
+        101,
+        JSON.stringify({
+          time: { created: 130 },
+          agent: "build",
+          model: { providerID: "test", id: "test" },
+          content: [{ type: "text", text: "Rendering `still.png`" }],
+        }),
+      )
+      expect(yield* listed(session)).toEqual([])
+      const { wait } = yield* record
+      yield* settled(session.id)
+      yield* wait("session.asset.added msg_unfinished:text:0:0")
+      expect(yield* listed(session)).toEqual(["file:wrk_unfinished:/p/still.png"])
     }),
   )
 
@@ -232,7 +286,7 @@ describe("SessionAsset", () => {
     Effect.gen(function* () {
       const hung = yield* seed("wrk_hung")
       yield* write(hung.environment, "/p/clip.mp4")
-      gates.set("wrk_hung", yield* Deferred.make<void>())
+      gates.set("wrk_hung", Effect.never)
       const list = yield* listed(hung.session).pipe(Effect.forkChild({ startImmediately: true }))
       yield* advance(() => list.pollUnsafe() !== undefined)
       // Not checked, so a mention with no bytes waits.
@@ -242,7 +296,7 @@ describe("SessionAsset", () => {
 
   it.live("keeps a file's row while its environment fails, and checks it again once it answers", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       const flaky = yield* seed("wrk_flaky")
       yield* write(flaky.environment, "/p/clip.mp4")
       expect(yield* listed(flaky.session)).toEqual(["file:wrk_flaky:/p/clip.mp4"])
@@ -257,13 +311,13 @@ describe("SessionAsset", () => {
       failing.delete("wrk_flaky")
       yield* flaky.environment.files.remove("/p/clip.mp4")
       expect(yield* listed(flaky.session)).toEqual([])
-      expect(events).toContain("session.asset.removed msg_wrk_flaky:text:0:0")
+      yield* wait("session.asset.removed msg_wrk_flaky:text:0:0")
     }),
   )
 
   it.live("follows a session listed while its environment is cold, and checks its files once it is ready", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       cold.add("wrk_cold")
       const sleeping = yield* seed("wrk_cold")
       yield* write(sleeping.environment, "/p/clip.mp4")
@@ -274,7 +328,7 @@ describe("SessionAsset", () => {
       yield* Bus.Service.use((bus) =>
         bus.publish(SessionEvent.Renamed, { sessionID: sleeping.session.id, title: "Awake" }),
       )
-      yield* until(() => events.includes("session.asset.added msg_wrk_cold:text:0:0"))
+      yield* wait("session.asset.added msg_wrk_cold:text:0:0")
       expect(events).toContain("session.asset.added msg_wrk_cold:text:0:0")
     }),
   )
@@ -292,7 +346,7 @@ describe("SessionAsset", () => {
 
   it.live("tells clients of no row a staged revert hides when it first indexes a session", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       const db = (yield* Database.Service).db
       const reverted = yield* seed("wrk_reverted", user(png), "user")
       yield* db
@@ -319,7 +373,7 @@ describe("SessionAsset", () => {
       // Events reach subscribers in order, so a later session's first list marks the end of this one's.
       const marker = yield* seed("wrk_marker", user(png), "user")
       yield* listed(marker.session)
-      yield* until(() => events.includes("session.asset.added msg_wrk_marker:file:0"))
+      yield* wait("session.asset.added msg_wrk_marker:file:0")
       expect(events.filter((event) => !event.includes("wrk_marker"))).toEqual([
         "session.asset.added msg_wrk_reverted:file:0",
       ])
@@ -370,7 +424,7 @@ describe("SessionAsset", () => {
 
   it.effect("waits before events check again files its ready environment could not check", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       const flaky = yield* seed("wrk_backoff")
       yield* write(flaky.environment, "/p/clip.mp4")
       offline.add("wrk_backoff:/p/clip.mp4")
@@ -383,14 +437,14 @@ describe("SessionAsset", () => {
 
       yield* TestClock.adjust("30 seconds")
       yield* rename(flaky.session.id)
-      yield* advance(() => events.length > 0)
+      yield* wait("session.asset.added msg_wrk_backoff:text:0:0")
       expect(events).toEqual(["session.asset.added msg_wrk_backoff:text:0:0"])
     }),
   )
 
   it.live("tells clients of no change to rows a staged revert hides, and hides them from a stale session", () =>
     Effect.gen(function* () {
-      const events = yield* record
+      const { events, wait } = yield* record
       const db = (yield* Database.Service).db
       const staged = yield* seed("wrk_staged")
       yield* write(staged.environment, "/p/clip.mp4")
@@ -421,7 +475,7 @@ describe("SessionAsset", () => {
 
       const marker = yield* seed("wrk_staged_marker", user(png), "user")
       yield* listed(marker.session)
-      yield* until(() => events.includes("session.asset.added msg_wrk_staged_marker:file:0"))
+      yield* wait("session.asset.added msg_wrk_staged_marker:file:0")
       expect(events.filter((event) => event.includes("wrk_staged") && !event.includes("marker"))).toEqual([
         "session.asset.added msg_wrk_staged:text:0:0",
       ])
