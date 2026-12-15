@@ -314,10 +314,11 @@ fn rename_is_served() {
     use opencode_pty::protocol::{SubscriptionEvent, read_subscription_event};
 
     let mut daemon = Daemon::start();
-    assert!(daemon.registration.features.is_empty());
+    // Renaming is part of protocol 9 itself: no feature announces it.
+    assert_eq!(daemon.registration.features, ["scope"]);
     assert!(matches!(
         daemon.request(Request::Ping),
-        Response::Pong { protocol: 9, features, .. } if features.is_empty()
+        Response::Pong { protocol: 9, features, .. } if features == ["scope"]
     ));
     let (owner, response) = daemon.own(None);
     assert!(matches!(response, Response::Owned));
@@ -600,6 +601,7 @@ fn pipe_processes_survive_handoff_and_stay_out_of_pty_lists() {
         group_id: "ownership".into(),
         output_path: output_file.clone(),
         metadata: Default::default(),
+        scope: Default::default(),
     }) else {
         panic!("create pipe");
     };
@@ -671,6 +673,7 @@ fn pipe_processes_do_not_inherit_the_daemons_blocked_signals() {
             group_id: "ownership".into(),
             output_path: daemon.root.join(format!("{name}.out")),
             metadata: Default::default(),
+            scope: Default::default(),
         }) else {
             panic!("create pipe");
         };

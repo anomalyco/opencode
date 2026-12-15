@@ -118,7 +118,20 @@ export type CreatePipeInput = {
   /** Absolute; truncated on open, symlinks refused. */
   readonly outputPath: string
   readonly metadata: Metadata
+  /** The daemon's when unset. A daemon without the `scope` feature ignores it. */
+  readonly scope?: PipeScope
 }
+
+/**
+ * Whose the processes a pipe command starts are: structured concurrency for its process group.
+ *
+ * - `"daemon"`: the daemon's. They are detached from the command, so what a successful command left running keeps
+ *   running.
+ * - `"command"`: the command's own. Its process group is a scope that closes when the command exits, however it exits.
+ *   The daemon stops whatever still runs there before it reaps the command, while the group's ID cannot have been
+ *   reused, and reports the exit only once nothing does.
+ */
+export type PipeScope = "command" | "daemon"
 
 export interface Interface {
   readonly list: (sessionID?: Session.ID) => Effect.Effect<Info[], UnavailableError>
@@ -439,6 +452,7 @@ const makeLayer = (options: Options = {}) =>
               group_id: input.groupID,
               output_path: input.outputPath,
               metadata: input.metadata,
+              ...(input.scope === "command" ? { scope: input.scope } : {}),
             },
             true,
           )

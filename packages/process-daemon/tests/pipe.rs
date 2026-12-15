@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use opencode_pty::service::{
-    CreatePipe, CreatePty, MAX_METADATA_BYTES, PipeMetadata, ProcessExit, ProcessInfo, ProcessMode,
-    ProcessSignal, TerminalId, TerminalLifecycle, TerminalService,
+    CreatePipe, CreatePty, MAX_METADATA_BYTES, PipeMetadata, PipeScope, ProcessExit, ProcessInfo,
+    ProcessMode, ProcessSignal, TerminalId, TerminalLifecycle, TerminalService,
 };
 
 /// A unique temporary path, removed when dropped even if a test fails.
@@ -37,6 +37,7 @@ fn pipe(script: &str, output: &Path) -> CreatePipe {
         group_id: "pipe".to_string(),
         output_path: output.to_path_buf(),
         metadata: PipeMetadata::new(),
+        scope: PipeScope::Daemon,
     }
 }
 
@@ -44,6 +45,19 @@ fn pipe(script: &str, output: &Path) -> CreatePipe {
 fn start(service: &TerminalService, script: &str) -> (ProcessInfo, TempPath) {
     let file = TempPath::new("out");
     let info = service.create_pipe(pipe(script, &file.0)).unwrap();
+    (info, file)
+}
+
+/// Like `start`, for a command that owns what it starts: its process group
+/// closes with it.
+fn start_scoped(service: &TerminalService, script: &str) -> (ProcessInfo, TempPath) {
+    let file = TempPath::new("out");
+    let info = service
+        .create_pipe(CreatePipe {
+            scope: PipeScope::Command,
+            ..pipe(script, &file.0)
+        })
+        .unwrap();
     (info, file)
 }
 
@@ -603,6 +617,111 @@ fn a_failed_commands_background_process_that_ignores_term_is_killed() {
     // Forgetting the record neither kills the sleeper nor cancels escalation.
     assert!(alive(pid));
     wait_dead(pid, Duration::from_secs(5));
+}
+
+#[test]
+fn a_scoped_command_stops_its_background_processes_at_a_successful_exit() {
+    let service = TerminalService::default();
+    let (info, file) = start_scoped(&service, "sleep 30 >/dev/null 2>&1 & echo $!");
+    let finished = run(&service, info.id, &file);
+    assert_eq!(finished.exit.exit_code, Some(0));
+    // Stopped before the exit was reported, with no grace to sit out.
+    assert!(
+        finished.elapsed < Duration::from_secs(2),
+        "{:?}",
+        finished.elapsed
+    );
+    // Only its parent's reaping of the zombie can still be pending.
+    wait_dead(
+        finished.output.trim().parse().unwrap(),
+        Duration::from_secs(1),
+    );
+    assert!(!alive(info.pid.unwrap() as i32));
+}
+
+#[test]
+fn a_scoped_command_with_nothing_left_running_exits_at_once() {
+    let service = TerminalService::default();
+    let (info, file) = start_scoped(&service, "echo done");
+    let finished = run(&service, info.id, &file);
+    assert_eq!(finished.exit.exit_code, Some(0));
+    assert_eq!(finished.output, "done\n");
+    assert!(
+        finished.elapsed < Duration::from_secs(1),
+        "{:?}",
+        finished.elapsed
+    );
+    assert!(!alive(info.pid.unwrap() as i32));
+}
+
+#[test]
+fn a_scoped_commands_background_process_that_ignores_term_is_killed_before_the_exit() {
+    let service = TerminalService::default();
+    // The sleeper inherits SIG_IGN even if the leader exits before it execs.
+    let (info, file) = start_scoped(&service, "trap '' TERM; sleep 30 >/dev/null 2>&1 & echo $!");
+    let finished = run(&service, info.id, &file);
+    assert_eq!(finished.exit.exit_code, Some(0));
+    // The exit waited out the SIGTERM grace, with the leader unreaped.
+    assert!(
+        finished.elapsed >= Duration::from_secs(2),
+        "{:?}",
+        finished.elapsed
+    );
+    wait_dead(
+        finished.output.trim().parse().unwrap(),
+        Duration::from_secs(1),
+    );
+}
+
+#[test]
+fn a_scoped_command_a_signal_ended_stops_its_background_processes() {
+    let service = TerminalService::default();
+    let (info, file) = start_scoped(
+        &service,
+        "sleep 30 >/dev/null 2>&1 & echo $!; kill -KILL $$",
+    );
+    let finished = run(&service, info.id, &file);
+    assert_eq!(finished.exit.signal.as_deref(), Some("SIGKILL"));
+    wait_dead(
+        finished.output.trim().parse().unwrap(),
+        Duration::from_secs(1),
+    );
+}
+
+#[test]
+fn a_scoped_command_spares_a_descendant_that_left_the_group() {
+    let service = TerminalService::default();
+    let marker = TempPath::new("left");
+    // The leader exits once the descendant has its own session and has printed its PID.
+    let (info, file) = start_scoped(
+        &service,
+        &format!(
+            r#"perl -e 'use POSIX; POSIX::setsid(); $| = 1; print "$$\n"; open(my $made, ">", $ARGV[0]); sleep 30' '{0}' & while [ ! -e '{0}' ]; do sleep 0.05; done"#,
+            marker.0.display()
+        ),
+    );
+    let finished = run(&service, info.id, &file);
+    let escaped = KillOnDrop(finished.output.trim().parse().unwrap());
+    assert_eq!(finished.exit.exit_code, Some(0));
+    // It left the group, so it survives until `escaped` drops.
+    assert!(alive(escaped.0));
+}
+#[test]
+fn terminate_ends_a_scoped_commands_grace() {
+    let service = TerminalService::default();
+    let (info, file) = start_scoped(&service, "trap '' TERM; sleep 30 >/dev/null 2>&1 & echo $!");
+    let sleeper: i32 = first_line(&file).parse().unwrap();
+    // The leader has exited by now, and its waiter is sitting out the grace.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alive(sleeper));
+    let started = Instant::now();
+    service.terminate(info.id).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    wait_dead(sleeper, Duration::from_secs(1));
 }
 
 #[test]

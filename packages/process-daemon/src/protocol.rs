@@ -6,13 +6,15 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::service::{
-    PipeMetadata, ProcessExit, ProcessInfo, ProcessMode, ProcessSignal, TerminalId,
+    PipeMetadata, PipeScope, ProcessExit, ProcessInfo, ProcessMode, ProcessSignal, TerminalId,
 };
 
 pub const PROTOCOL_VERSION: u32 = 9;
 /// Additive capabilities of this daemon. Breaking changes bump
-/// `PROTOCOL_VERSION`; everything in protocol 9 needs no feature.
-pub const FEATURES: &[&str] = &[];
+/// `PROTOCOL_VERSION`; everything else in protocol 9 needs no feature.
+///
+/// - `scope`: `create_pipe` takes `scope`.
+pub const FEATURES: &[&str] = &["scope"];
 
 pub fn features() -> Vec<String> {
     FEATURES.iter().map(|feature| feature.to_string()).collect()
@@ -61,6 +63,10 @@ pub enum Request {
         group_id: String,
         output_path: PathBuf,
         metadata: PipeMetadata,
+        /// Whose the processes the command starts are. Needs the `scope`
+        /// feature: a daemon without it ignores the field and keeps them.
+        #[serde(default, skip_serializing_if = "PipeScope::is_daemon")]
+        scope: PipeScope,
     },
     List {
         mode: ProcessMode,
@@ -363,9 +369,9 @@ mod tests {
     }
 
     #[test]
-    fn version_9_has_no_features() {
+    fn version_9_lists_its_features() {
         assert_eq!(PROTOCOL_VERSION, 9);
-        assert!(features().is_empty());
+        assert_eq!(features(), ["scope"]);
         // `features` is required.
         assert!(
             serde_json::from_value::<Response>(
@@ -374,7 +380,7 @@ mod tests {
             .is_err()
         );
         round_trip::<Response>(
-            json!({"type": "pong", "instance_id": "a", "pid": 1, "protocol": 9, "features": []}),
+            json!({"type": "pong", "instance_id": "a", "pid": 1, "protocol": 9, "features": ["scope"]}),
         );
     }
 
@@ -407,9 +413,25 @@ mod tests {
         });
         assert!(matches!(
             round_trip::<Request>(pipe.clone()),
-            Request::CreatePipe { output_path, metadata, .. }
+            Request::CreatePipe { output_path, metadata, scope: PipeScope::Daemon, .. }
                 if output_path == std::path::Path::new("/tmp/out") && metadata["command"] == "true"
         ));
+        // `scope` is optional, and left out again when it is the daemon's.
+        let mut scoped = pipe.clone();
+        scoped["scope"] = json!("command");
+        assert!(matches!(
+            round_trip::<Request>(scoped),
+            Request::CreatePipe {
+                scope: PipeScope::Command,
+                ..
+            }
+        ));
+        let mut detached = pipe.clone();
+        detached["scope"] = json!("daemon");
+        assert_eq!(
+            serde_json::to_value(serde_json::from_value::<Request>(detached).unwrap()).unwrap(),
+            pipe
+        );
         for field in ["output_path", "metadata", "env"] {
             let mut missing = pipe.clone();
             missing.as_object_mut().unwrap().remove(field);

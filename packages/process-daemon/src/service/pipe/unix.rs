@@ -5,6 +5,10 @@
 //!
 //! - The waiter observes the exit with `WNOWAIT` so it can signal a failed
 //!   command's group while the leader still reserves its ID, then reaps it.
+//!   A command that owns what it starts (`PipeScope::Command`) has its group
+//!   closed as a scope (`ExitedGroup`): the leader stays unreaped until
+//!   the group is empty, so no signal is ever sent to a group ID that could
+//!   have been reused.
 //! - The reader polls a cancel pipe as well as the output pipe, so shutdown
 //!   never waits on a pipe that a descendant which left the process group
 //!   still holds open.
@@ -26,7 +30,15 @@ use nix::errno::Errno;
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 
 use super::{DRAIN_AFTER_EXIT, Exit, OutputSink, exit_message, start_pipe};
-use crate::service::{CreatePipe, ProcessSignal, TerminalHandle, TerminalId};
+use crate::service::{CreatePipe, PipeScope, ProcessSignal, TerminalHandle, TerminalId};
+
+/// How long what a command left running gets to end on SIGTERM before SIGKILL.
+const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How long SIGKILL gets to empty a closing group before its leader's exit is
+/// reported anyway.
+const KILL_WAIT: Duration = Duration::from_secs(1);
+/// How often a closing group is checked for survivors.
+const GROUP_POLL: Duration = Duration::from_millis(20);
 
 /// Serializes pipe creation against `spawn`. macOS has no `pipe2`, so std
 /// creates a pipe and then marks it close-on-exec; a fork in between would
@@ -121,6 +133,7 @@ impl TerminalHandle {
         drop(command);
         let process = Arc::new(Process {
             pid: child.id(),
+            scope: request.scope,
             child: Mutex::new(Some(child)),
         });
 
@@ -170,6 +183,8 @@ fn reset_signals() -> io::Result<()> {
 #[derive(Debug)]
 pub(in crate::service) struct Process {
     pid: u32,
+    /// Whose the processes in the leader's group are.
+    scope: PipeScope,
     child: Mutex<Option<Child>>,
 }
 
@@ -180,6 +195,15 @@ impl Process {
 
     fn wait(&self, escalations: WaitGroup) -> io::Result<Exit> {
         let exit = wait_exit(self.pid);
+        if self.scope == PipeScope::Command {
+            // The group is the command's scope, and closes with it. Only an
+            // exit that was observed left a zombie to hold the group by.
+            match exit.as_ref().ok().and_then(|_| ExitedGroup::hold(self)) {
+                Some(group) => group.close(),
+                None => self.reap(),
+            }
+            return exit;
+        }
         // Like the old spawner, leave background processes alone on a signal
         // death (no numeric code). Only a non-zero exit code stops them.
         let failed = matches!(exit, Ok(Exit::Code(code)) if code != 0);
@@ -199,8 +223,11 @@ impl Process {
     /// group ID may belong to someone else.
     pub(super) fn kill(&self) {
         let child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        // What an exited leader left running is the daemon's, and spared. In
+        // the command's own scope the waiter is stopping it anyway: this ends
+        // its grace.
         if child.is_some()
-            && !has_exited(self.pid)
+            && (self.scope == PipeScope::Command || !has_exited(self.pid))
             && let Ok(pid) = i32::try_from(self.pid)
         {
             // SAFETY: the unreaped child keeps its PID and group ID reserved.
@@ -245,7 +272,7 @@ impl Process {
 /// The PGID stays reserved while the original group has members. If it empties
 /// during the grace, killpg gives ESRCH unless the number has been recycled.
 fn escalate(pgid: libc::pid_t, pending: WaitGroup) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + STOP_GRACE;
     if let Err(error) = std::thread::Builder::new()
         .name(format!("opencode-pty-escalate-{pgid}"))
         .spawn(move || {
@@ -257,6 +284,106 @@ fn escalate(pgid: libc::pid_t, pending: WaitGroup) {
         eprintln!("process group {pgid}: cannot schedule SIGKILL: {error}");
         unsafe { libc::killpg(pgid, libc::SIGKILL) };
     }
+}
+
+/// A command's process group as a scope, held from the moment its leader's
+/// exit is observed until the leader is reaped. The zombie keeps the group ID
+/// from being given to another process, so every signal sent through this
+/// reaches the command's own processes or no one. Dropping it reaps the
+/// leader, which gives the ID up: nothing can signal the group after that.
+struct ExitedGroup<'a> {
+    leader: &'a Process,
+    pgid: libc::pid_t,
+}
+
+impl<'a> ExitedGroup<'a> {
+    /// Call only once the leader's exit has been observed and before anything
+    /// reaps it. Never holds group 0, the daemon's own, nor group 1:
+    /// `kill(-1)` signals every process the daemon may signal.
+    fn hold(leader: &'a Process) -> Option<Self> {
+        let pgid = libc::pid_t::try_from(leader.pid).ok()?;
+        (pgid > 1).then_some(Self { leader, pgid })
+    }
+
+    /// Closes the scope: stops whatever still runs in the group, with SIGTERM
+    /// and then SIGKILL once [`STOP_GRACE`] passes, waits for it to end, and
+    /// only then reaps the leader.
+    fn close(self) {
+        self.signal(libc::SIGTERM);
+        if !self.emptied(STOP_GRACE) {
+            self.signal(libc::SIGKILL);
+            self.emptied(KILL_WAIT);
+        }
+    }
+
+    fn signal(&self, signal: libc::c_int) {
+        // SAFETY: the unreaped leader still reserves its group ID.
+        unsafe { libc::killpg(self.pgid, signal) };
+    }
+
+    /// Waits until nothing but the exited leader is left in the group.
+    /// Returns false if `timeout` passes first.
+    fn emptied(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while has_survivors(self.pgid) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(GROUP_POLL);
+        }
+        true
+    }
+}
+
+impl Drop for ExitedGroup<'_> {
+    fn drop(&mut self) {
+        self.leader.reap();
+    }
+}
+
+/// Whether a process other than the exited, unreaped leader still runs in its
+/// group. Linux counts the zombie leader as a member, so signal 0 always
+/// succeeds there: look at every process instead. A `/proc` that cannot be
+/// read gives no survivors, which leaves them with the SIGTERM already sent.
+#[cfg(target_os = "linux")]
+fn has_survivors(pgid: libc::pid_t) -> bool {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<libc::pid_t>().ok())
+            // SAFETY: getpgid only reads the group of a process that may be gone.
+            .is_some_and(|pid| {
+                pid != pgid && unsafe { libc::getpgid(pid) } == pgid && is_running(pid)
+            })
+    })
+}
+
+/// Whether the process is more than a zombie waiting for its parent, which
+/// has nothing left to stop.
+#[cfg(target_os = "linux")]
+fn is_running(pid: libc::pid_t) -> bool {
+    let Ok(stat) = std::fs::read(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    // The state follows the command name, which can hold spaces and parentheses.
+    stat.iter()
+        .rposition(|&byte| byte == b')')
+        .and_then(|end| stat.get(end + 2))
+        .is_some_and(|&state| state != b'Z' && state != b'X')
+}
+
+/// Whether a process other than the exited, unreaped leader still runs in its
+/// group. macOS and the BSDs skip zombies when signalling a group, so signal 0
+/// succeeds only while a member runs.
+#[cfg(not(target_os = "linux"))]
+fn has_survivors(pgid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 sends nothing, and the unreaped leader still reserves
+    // its group ID.
+    unsafe { libc::killpg(pgid, 0) == 0 }
 }
 
 /// Reads errno right after a `kill`/`killpg` result. A zombie group with no

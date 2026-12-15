@@ -229,6 +229,12 @@ const daemonIt = testEffect(
     Layer.provide(noFlagOverrides),
   ),
 )
+// Code Mode on the real process daemon, which runs local commands in production.
+const daemonCodeModeIt = testEffect(
+  AppNodeBuilder.build(nodes, [...daemonReplacements, PluginSupervisor.node.replace(shellPluginSupervisor)]).pipe(
+    Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode")),
+  ),
+)
 const parity = {
   live: (name: string, body: Parameters<typeof it.live>[1], options?: Parameters<typeof it.live>[2]) => {
     it.live(`${name} (spawned)`, body, options)
@@ -256,6 +262,9 @@ const fakeDaemonLayer = AppNodeBuilder.build(nodes, [
   ),
 ])
 const fakeDaemonIt = testEffect(fakeDaemonLayer.pipe(Layer.provide(noFlagOverrides)))
+const fakeDaemonCodeModeIt = testEffect(
+  fakeDaemonLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "full_codemode"))),
+)
 const permissionIt = testEffect(
   AppNodeBuilder.build(LayerNode.group([nodes, PermissionSaved.node]), [
     SessionExecution.node.replace(executionNode),
@@ -1193,12 +1202,12 @@ describe("ShellTool", () => {
     }),
   )
 
-  noCodeModeTimeoutIt.live("drops a timeout a Code Mode shell call still passes and runs the command", () =>
+  noCodeModeTimeoutIt.live("runs a Code Mode shell command that ends before the timeout it passes", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          const result = yield* runScript(registry, "call-dropped-timeout", {
+          const result = yield* runScript(registry, "call-passed-timeout", {
             code: `return await tools.shell({ command: ${JSON.stringify(helloCommand)}, timeout: 5000 })`,
           })
           expect(result.status).toBe("completed")
@@ -1208,6 +1217,161 @@ describe("ShellTool", () => {
     }),
   )
 
+  noCodeModeTimeoutIt.live("gives Code Mode shells an optional timeout with no default or maximum", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const snapshot = yield* registry.snapshot()
+          const pinned = CodeModeCatalog.build(snapshot.codeModeCatalog!).blocks.filter(
+            (block) => block._tag === "tool",
+          )
+          expect(pinned[0]!.text).toContain(
+            "Commands run until they exit, unless a timeout is passed: it stops the command and the call throws.",
+          )
+          expect(pinned[0]!.text).toContain("timeout?:")
+          expect(pinned[0]!.text).toContain("Without it, the command runs until it exits.")
+          expect(pinned[0]!.text).not.toContain("default 600000")
+          expect(pinned[0]!.text).not.toContain("background?:")
+        }),
+      )
+    }),
+  )
+
+  // A command leads its own process group, so a signal sent to the group fails once nothing is left in it.
+  const leftRunning = "echo $$ > pid; sleep 60 >/dev/null 2>&1 &"
+  const leaderPid = (directory: string) =>
+    Effect.promise(() => Bun.file(path.join(directory, "pid")).text()).pipe(Effect.map(Number))
+  // The request that created `command` on the fake daemon, once it has arrived there.
+  const createdPipe = (command: string) =>
+    Effect.sync(() =>
+      fake?.requests.find(
+        (request) =>
+          request.op === "create_pipe" && (request.metadata as { command?: string } | undefined)?.command === command,
+      ),
+    ).pipe(
+      Effect.repeat({ until: (request) => request !== undefined, schedule: Schedule.spaced("20 millis") }),
+      Effect.map((request) => request!),
+    )
+
+  const scopeRequestTest = isWindows ? fakeDaemonCodeModeIt.live.skip : fakeDaemonCodeModeIt.live
+  scopeRequestTest("runs what a Code Mode shell command starts in the command's own scope", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const run = yield* runScript(registry, "call-scope-command", {
+            code: `return await tools.shell({ command: "work-scoped" })`,
+          }).pipe(Effect.forkScoped)
+          const request = yield* createdPipe("work-scoped")
+          expect(request.scope).toBe("command")
+          // The daemon keeps the scope with the command, so a server that takes the command back has nothing to redo.
+          expect(request.metadata).not.toHaveProperty("scope")
+          const info = yield* runningShell("work-scoped")
+          fake?.exit(fake.processes.find((item) => item.pipe?.output_path === info.file)!.id, 0)
+          expect((yield* Fiber.join(run)).status).toBe("completed")
+        }),
+      ).pipe(Effect.scoped)
+    }),
+  )
+
+  fakeDaemonIt.live("leaves what a direct shell command starts in the daemon's scope", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const jobs = yield* Job.Service
+          const settled = yield* executeTool(
+            registry,
+            call({ command: "work-detached", background: true }, "call-scope-daemon"),
+          )
+          expect(yield* createdPipe("work-detached")).not.toHaveProperty("scope")
+          yield* jobs.cancel(ID.make(String(settled.metadata?.shellID)))
+        }),
+      )
+    }),
+  )
+
+  // The server reaps a command it spawned as soon as the command exits, and the ID of a process group nobody is left
+  // in can then go to another process. A signal sent to the group from here could reach that process, so the server
+  // sends none: only the daemon, which still holds the exited command, closes the command's scope.
+  const spawnedTest = isWindows ? noCodeModeTimeoutIt.live.skip : noCodeModeTimeoutIt.live
+  spawnedTest("never signals the process group of a Code Mode shell command the server itself spawned", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-scope-spawned", {
+            code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          process.kill(-pid, "SIGKILL")
+        }),
+      )
+    }),
+  )
+
+  // The features of the real daemon this test's server started, from its registration.
+  const daemonFeatures = Effect.gen(function* () {
+    const root = path.join((yield* Global.Service).state, "pty")
+    // No registration when the binary could not run and the server spawned the command itself.
+    return yield* Effect.tryPromise(async () => {
+      const [registration] = await Array.fromAsync(new Bun.Glob("*/service.json").scan({ cwd: root, absolute: true }))
+      return registration ? ((await Bun.file(registration).json()) as { features: string[] }).features : []
+    }).pipe(Effect.orElseSucceed((): string[] => []))
+  })
+
+  // A daemon without the `scope` feature ignores the request, and so does the server's own spawner when no daemon
+  // runs: the command's processes are then left as a direct call's are.
+  const daemonScopeTest = isWindows ? daemonCodeModeIt.live.skip : daemonCodeModeIt.live
+  daemonScopeTest("stops what a Code Mode shell command left running before its call settles (daemon)", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const result = yield* runScript(registry, "call-scope-exit-daemon", {
+            code: `return await tools.shell({ command: ${JSON.stringify(leftRunning)} })`,
+          })
+          expect(result.status).toBe("completed")
+          expect(JSON.parse(result.output.output)).toMatchObject({ exitCode: 0 })
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          if ((yield* daemonFeatures).includes("scope")) {
+            // The scope closed before the call settled: nothing is left in the group.
+            expect(() => process.kill(-pid, 0)).toThrow()
+            return
+          }
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          process.kill(-pid, "SIGKILL")
+        }),
+      )
+    }),
+  )
+
+  const directTest = isWindows ? it.live.skip : it.live
+  directTest("leaves what a direct shell command left running alone when it exits", () =>
+    withTempDir((tmp) => {
+      reset()
+      return withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          const settled = yield* executeTool(
+            registry,
+            call({ command: "echo $$ > pid; sleep 60 >/dev/null 2>&1 &" }, "call-direct-left-running"),
+          )
+          expect(settled.status).toBe("completed")
+          const pid = yield* leaderPid(tmp.path)
+          expect(pid).toBeGreaterThan(0)
+          // Still running, as before: only a Code Mode call stops its command's process group.
+          expect(() => process.kill(-pid, 0)).not.toThrow()
+          process.kill(-pid, "SIGKILL")
+        }),
+      )
+    }),
+  )
   codeModeIt.live("runs a durable Code Mode shell through its plugin hooks", () =>
     withTempDir((tmp) => {
       reset()

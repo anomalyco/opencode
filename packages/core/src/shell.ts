@@ -83,6 +83,16 @@ type CreateInput = Shell.CreateInput & {
   // Keep the finished command past the exited cap until `release`, so a call that has not read its result yet
   // (one waiting across a restart, or a suspended Code Mode call) still finds it.
   retain?: boolean
+  // Whose the processes the command starts are, as structured concurrency has it. "command": the command's own. Its
+  // process group is a scope that closes when the command ends, however it ends, so nothing it started outlives it,
+  // and it only counts as ended once they are gone. A Code Mode call has no background parameter, so its command owns
+  // what it starts. "daemon", the default: they are detached from the command, and what a successful one left running
+  // keeps running, as a direct call's dev server does.
+  // Only the process daemon can close a command's scope: it still holds the exited command unreaped then, so the
+  // group's ID cannot have been reused when it signals the group. A command the server spawns itself, or one in
+  // another environment, keeps what it left running, and so does every command on Windows, where the daemon's job
+  // would also take what a command launched to stay.
+  scope?: PersistentPty.PipeScope
   // Where the working directory lives, and so where the command runs. The Location's own environment when unset.
   environment?: Environment.Interface
 }
@@ -136,6 +146,7 @@ type RunCreateInput = {
   readonly toolCall: ToolCall | undefined
   readonly waited: boolean
   readonly retain: boolean | undefined
+  readonly scope: PersistentPty.PipeScope
   readonly outputPath: string
 }
 
@@ -648,6 +659,7 @@ export const daemonNode = makeGlobalNode({
                 groupID: location.project.id,
                 outputPath: input.outputPath,
                 metadata: input.metadata,
+                scope: input.scope,
               })
               .pipe(Effect.map(wrapPipe)),
         })
@@ -1021,6 +1033,8 @@ const layer = () =>
           toolCall: input.toolCall,
           waited: input.waited === true,
           retain: input.retain,
+          // Only the process daemon closes a command's scope; a command spawned here keeps what it left running.
+          scope: input.scope === "command" && target.local && process.platform !== "win32" ? "command" : "daemon",
           outputPath: storagePath,
         }
 
