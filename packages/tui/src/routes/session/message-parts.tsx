@@ -123,6 +123,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
   const thinkingSyntax = createSyntaxStyleMemo(() =>
     generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
   )
+  const math = useInlineMath()
   return (
     <Show
       when={ctx.markdownMode() === "rendered"}
@@ -139,6 +140,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
       }
     >
       <markdown
+        ref={math}
         streaming={props.streaming}
         syntaxStyle={thinkingSyntax()}
         content={props.content}

@@ -1,7 +1,7 @@
 import type { InlineMathRenderer } from "@opencode/plugin/tui/context"
 import type { MarkdownInlineHook, MarkdownRenderable } from "@opentui/core"
 import { createEffect, on, untrack } from "solid-js"
-import { usePlugin } from "../plugin/context"
+import { useInlineMathRenderer } from "../plugin/context"
 
 // Every block that can hold inline math holds one of these.
 const MATH_FILTER = ["$", "\\("]
@@ -12,7 +12,7 @@ const MATH_FILTER = ["$", "\\("]
  * and `$$…$$` and `\[…\]` reach its `math` code-block renderer. Without one, math stays text.
  */
 export function useInlineMath() {
-  return createInlineMath(usePlugin().inlineMath)
+  return createInlineMath(useInlineMathRenderer())
 }
 
 /** `useInlineMath()` with the renderer it draws through. */

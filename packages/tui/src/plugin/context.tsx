@@ -774,3 +774,9 @@ export function usePlugin() {
   if (!value) throw new Error("PluginProvider is missing")
   return value
 }
+
+/** The active inline math renderer, or none outside a PluginProvider (e.g. components rendered on their own). */
+export function useInlineMathRenderer(): () => InlineMathRenderer | undefined {
+  const value = useContext(PluginContext)
+  return value ? value.inlineMath : () => undefined
+}
