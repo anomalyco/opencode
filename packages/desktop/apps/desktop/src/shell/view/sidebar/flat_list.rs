@@ -68,10 +68,18 @@ impl LastViewedStore {
         self.0.borrow().version
     }
 
-    pub(crate) fn get(&self, id: &str) -> i64 {
+    pub(crate) fn seed_if_missing(&self, id: &str, updated: i64) -> (i64, bool) {
         let mut inner = self.0.borrow_mut();
         inner.ensure_loaded();
-        inner.timestamps.get(id).copied().unwrap_or(0)
+        if let Some(&ts) = inner.timestamps.get(id) {
+            return (ts, false);
+        }
+        inner.timestamps.insert(id.to_owned(), updated);
+        (updated, true)
+    }
+
+    pub(crate) fn flush(&self) {
+        self.0.borrow().save();
     }
 
     pub(crate) fn mark_viewed(&self, id: &str, ts: i64) {
@@ -393,7 +401,8 @@ fn session_row(
 fn server_dot_color(p: &Pal, key: &ServerKey) -> Color {
     match crate::servers::health::indicator(key) {
         Indicator::Healthy => p.success,
-        _ => p.danger,
+        Indicator::Unreachable | Indicator::Incompatible | Indicator::Auth => p.danger,
+        Indicator::Unknown | Indicator::Connecting => p.faint,
     }
 }
 
@@ -488,6 +497,8 @@ pub(super) fn view(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
     let mut unread: Vec<&SessionInfo> = Vec::new();
     let mut idle: Vec<&SessionInfo> = Vec::new();
 
+    let mut seeded = false;
+    let store = s.kernel.slots.untracked(&LAST_VIEWED);
     for ses in sessions {
         if ses.parent.is_some() || ses.archived().is_some() {
             continue;
@@ -496,12 +507,16 @@ pub(super) fn view(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
             running.push(ses);
             continue;
         }
-        let last_viewed = s.kernel.slots.untracked(&LAST_VIEWED).get(ses.id.as_str());
+        let (last_viewed, was_new) = store.seed_if_missing(ses.id.as_str(), ses.updated);
+        seeded |= was_new;
         if ses.updated > last_viewed && active_id != Some(ses.id.as_str()) {
             unread.push(ses);
         } else {
             idle.push(ses);
         }
+    }
+    if seeded {
+        store.flush();
     }
 
     running.sort_unstable_by(|a, b| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
