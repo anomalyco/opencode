@@ -7,11 +7,9 @@ mod wire;
 
 use std::time::Duration;
 
-use serde_json::Value;
-
 use super::probe::{HttpBase, RequestError};
 use crate::client::Server;
-use crate::wire_error::{WireError, WireKind};
+use crate::wire_error::WireError;
 
 /// What an entry is (`FileSystemEntry.type`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -67,19 +65,23 @@ fn get_listing(http: &HttpBase, path: &str, timeout: Duration) -> Result<Listing
     let server = http.apply_auth(Server::anonymous(base));
     let raw = server
         .get_json_within_with(path, timeout, wire::parse_listing_bytes)
-        .map_err(wire_error_to_request)?;
+        .map_err(RequestError::from)?;
     raw.into_listing()
 }
 
-fn wire_error_to_request(e: WireError) -> RequestError {
-    match e.kind {
-        WireKind::TimedOut => RequestError::Timeout,
-        WireKind::Status { status, .. } => RequestError::Status(status),
-        WireKind::Unreachable(_) | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => RequestError::transport(e.to_string()),
-        WireKind::Redirected { .. } => RequestError::intercepted(e.to_string()),
-        WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => RequestError::intercepted(e.to_string()),
-        WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::body(e.to_string()),
-    }
+/// Streams `GET /api/fs/list` on an existing [`Server`] connection without building a
+/// `serde_json::Value` DOM.
+pub(crate) fn list_from_server(
+    server: &Server,
+    location: &str,
+    path: &str,
+) -> Result<Listing, RequestError> {
+    let query = [Some(("location%5Bdirectory%5D", location)), Some(("path", path))];
+    let url = with_query("/api/fs/list", &query);
+    let raw = server
+        .get_json_within_with(&url, LIST_TIMEOUT, wire::parse_listing_bytes)
+        .map_err(RequestError::from)?;
+    raw.into_listing()
 }
 
 /// `GET /api/fs/find` paths streamed directly from UTF-8 JSON bytes without building a
@@ -137,25 +139,6 @@ fn with_query(path: &str, params: &[Option<(&str, &str)>]) -> String {
     if q.is_empty() { path.to_owned() } else { format!("{path}?{}", q.join("&")) }
 }
 
-/// `{ location: { directory }, data: [{ path, type }] }`, each path made absolute.
-pub(crate) fn listing(v: Value) -> Result<Listing, RequestError> {
-    let location = v["location"]["directory"].as_str().ok_or_else(|| RequestError::body("no location"))?.to_owned();
-    let entries = v["data"]
-        .as_array()
-        .ok_or_else(|| RequestError::body("no data"))?
-        .iter()
-        .filter_map(|e| {
-            let kind = match e["type"].as_str()? {
-                "directory" => Kind::Directory,
-                "file" => Kind::File,
-                _ => return None,
-            };
-            let absolute = absolute_path(e["path"].as_str()?, &location);
-            Some(Entry { name: crate::path::basename(&absolute).to_owned(), kind, absolute })
-        })
-        .collect();
-    Ok(Listing { location, entries })
-}
 
 /// `pickerAbsolutePath` (`domain.ts:77-82`): `input` as is when rooted, else under `current`,
 /// with `.` and `..` resolved and forward slashes.

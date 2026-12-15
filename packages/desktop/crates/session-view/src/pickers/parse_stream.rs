@@ -129,7 +129,7 @@ impl<'de> Visitor<'de> for ProvidersVisitor {
     }
 }
 
-fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
     decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
 }
 
@@ -189,7 +189,7 @@ impl<'de> Visitor<'de> for AgentsVisitor {
     }
 }
 
-fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
+pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
     decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
 }
 
@@ -270,7 +270,7 @@ impl<'de> Visitor<'de> for ConfigVisitor {
     }
 }
 
-fn parse_config_str(raw: &str) -> Option<ModelRef> {
+pub(super) fn parse_config_str(raw: &str) -> Option<ModelRef> {
     decode_str(raw, ConfigVisitor, || None)
 }
 
@@ -685,7 +685,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
     }
 }
 
-fn parse_models_stream(
+pub(super) fn parse_models_stream(
     raw: &str,
     names: &HashMap<String, String>,
     now: i64,

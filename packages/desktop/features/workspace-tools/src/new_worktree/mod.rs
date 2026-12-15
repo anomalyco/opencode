@@ -4,6 +4,7 @@
 //! (`POST /api/worktree` from the project's checkout, `workspaces/create.ts`) and then the
 //! session in it (`new-session/composer-adapter.ts`).
 
+mod reclaim;
 mod typeahead;
 
 use std::collections::{HashMap, HashSet};
@@ -233,6 +234,13 @@ impl BranchPicker {
         self.is_open() || self.typeahead.pending()
     }
 
+    fn close(&mut self) {
+        self.popover = Popover::Closed;
+        self.search = TextEdit::new("");
+        self.active.clear();
+        let _ = self.typeahead.step(typeahead::Event::Closed);
+    }
+
     /// The rows, and whether they are stale (dimmed while a query the rows don't match waits).
     fn rows(&self) -> (Vec<String>, bool) {
         (self.typeahead.shown.clone(), self.typeahead.stale)
@@ -322,9 +330,7 @@ fn cycle_location(host: &mut dyn NewWorktreeHost, project: &str, root: String) {
         .cloned();
     // A new target closes the picker (`retarget`).
     if host.new_worktree().picker.is_open() {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
+        host.new_worktree_mut().picker.close();
     }
     match (place, existing) {
         (Place::Checkout, _) => choose_new_worktree(host, project, root),
@@ -460,25 +466,33 @@ pub fn worktree_updated(host: &dyn NewWorktreeHost, project: &str) {
 }
 
 pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: &str, branches: Option<Vec<String>>) -> bool {
+    let generation = {
+        let picker = &host.new_worktree().picker;
+        let generation = picker.typeahead.take_reply_gen(directory, search);
+        if !picker.is_open()
+            || directory != picker.directory
+            || !picker.typeahead.accepts_reply(search, generation, branches.is_some())
+        {
+            return false;
+        }
+        generation
+    };
     let picker = &mut host.new_worktree_mut().picker;
-    if directory != picker.directory {
-        return false;
-    }
-    picker.typeahead.step(typeahead::Event::Answered { query: search, items: branches.clone() });
+    picker.typeahead.step(typeahead::Event::Answered { query: search, generation, items: branches.clone() });
     if search.is_empty() && let Some(list) = branches {
         picker.typeahead.step(typeahead::Event::Synced(&list));
         picker.listed = Some(list);
     }
     let keys: Vec<&str> = picker.typeahead.shown.iter().map(String::as_str).collect();
     picker.active.step(HighlightEvent::Rows(&keys));
-    picker.is_open()
+    true
 }
 
 /// Opens the branch picker on the open draft's checkout.
 pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
     tx.instant();
     let directory = host.draft_dir().to_owned();
-    let (initial, effects) = {
+    let (reval_gen, effects) = {
         let picker = &mut host.new_worktree_mut().picker;
         // A new checkout drops the last one's list (`retarget`).
         if picker.directory != directory {
@@ -491,13 +505,14 @@ pub fn open_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
         picker.active.clear();
         let initial = picker.listed.clone();
         let effects = picker.typeahead.step(typeahead::Event::Opened { initial: initial.as_deref(), failed: false, now: tx.clock() });
-        (initial, effects)
+        let reval_gen = initial.is_some().then(|| picker.typeahead.next_revalidation_gen());
+        (reval_gen, effects)
     };
     host.set_composer_focused(false);
     branch_effects(host, effects, tx);
     // Every open revalidates the list, keeping the last on screen meanwhile (`branch-machine.ts:159-172`).
-    if initial.is_some() {
-        ask_branches(host, String::new());
+    if let Some(generation) = reval_gen {
+        ask_branches(host, String::new(), generation);
     }
 }
 
@@ -507,11 +522,7 @@ pub fn close_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
 
 fn close_branch_picker_for(host: &mut dyn NewWorktreeHost, why: Close, tx: &mut Tx) {
     tx.instant();
-    {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
-    }
+    host.new_worktree_mut().picker.close();
     if why == Close::Keys && !host.is_stage() {
         host.set_composer_focused(true);
     }
@@ -536,14 +547,17 @@ fn branch_effects(host: &dyn NewWorktreeHost, effects: rune::machine::Effects<ty
     for effect in effects {
         match effect {
             typeahead::Effect::WakeAt(due) => tx.wake_at(due),
-            typeahead::Effect::Request(query) => ask_branches(host, query),
+            typeahead::Effect::Request { query, generation } => ask_branches(host, query, generation),
         }
     }
 }
 
 /// Asks the server for the checkout's branches matching `search`.
-fn ask_branches(host: &dyn NewWorktreeHost, search: String) {
-    host.send_request(Request::Branches { directory: host.new_worktree().picker.directory.clone(), search });
+fn ask_branches(host: &dyn NewWorktreeHost, search: String, generation: u64) {
+    let picker = &host.new_worktree().picker;
+    let directory = picker.directory.clone();
+    picker.typeahead.record_request(directory.clone(), search.clone(), generation);
+    host.send_request(Request::Branches { directory, search });
 }
 
 fn branch_rows(host: &dyn NewWorktreeHost) -> Vec<String> {

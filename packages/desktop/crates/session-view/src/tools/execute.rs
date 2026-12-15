@@ -13,9 +13,10 @@ pub(super) use viewable::{can_view_code, forget_viewable_sessions, viewable_cach
 
 use std::borrow::Cow;
 
+use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
 use rune::{El, Tx, col, el, icon, row, text};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 
 use super::console::{capped, console};
 use super::plain::{linked, strip_ansi};
@@ -258,6 +259,34 @@ pub fn error(c: &Call) -> Option<String> {
     })
 }
 
+type RawInputEntry<'a> = (Cow<'a, str>, &'a RawValue);
+
+struct RawInputEntries<'a>(Option<Vec<RawInputEntry<'a>>>);
+
+map_visitor!('de, RawInputEntries<'de>, RawInputEntries(None), |map| {
+    let mut out: Vec<RawInputEntry<'de>> = Vec::new();
+    while let Some((KeyStr(key), val)) = map.next_entry::<KeyStr<'de>, &'de RawValue>()? {
+        if let Some(slot) = out.iter_mut().find(|(k, _)| *k == key) {
+            slot.1 = val;
+        } else {
+            out.push((key, val));
+        }
+    }
+    Ok(RawInputEntries(Some(out)))
+});
+
+fn format_raw_input_value(raw: &str) -> String {
+    if raw.starts_with('"') {
+        return serde_json::from_str::<String>(raw).unwrap_or_default();
+    }
+    if matches!(raw, "null" | "true" | "false") {
+        return raw.to_owned();
+    }
+    serde_json::from_str::<Value>(raw)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_default()
+}
+
 fn chevron(p: &Pal, open: bool) -> El {
     let glyph = if open { &rune_theme_opencode::icons::CHEVRON_DOWN } else { &rune_theme_opencode::icons::CHEVRON_RIGHT };
     icon(glyph, 12.0).color(p.icon_muted).group_color(p.text)
@@ -324,14 +353,12 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
     let raw_meta = raw_input_range.map(|_| c.payload.raw_metadata());
     if let Some((start, end)) = raw_input_range
         && let Some(raw_in) = raw_meta.as_deref().and_then(|m| m.get(start as usize..end as usize))
-        && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_in)
-        && !obj.is_empty()
+        && let Ok(RawInputEntries(Some(entries))) = serde_json::from_str::<RawInputEntries<'_>>(raw_in)
+        && !entries.is_empty()
     {
         let mut list = col().key("input").w_full().gap(2.0).pl(13.0);
-        for (key, val) in &obj {
-            let shown = val
-                .as_str()
-                .map_or_else(|| serde_json::to_string_pretty(val).unwrap_or_default(), str::to_owned);
+        for (key, raw_val) in entries {
+            let shown = format_raw_input_value(raw_val.get());
             list = list.child(
                 row().w_full().gap(6.0).child(text(format!("{key}:")).font(TOOL_CODE).color(p.muted))
                     .child(readable(p, text(shown).font(TOOL_CODE).color(p.text).wrap_anywhere()).shrink().min_w(0.0)),

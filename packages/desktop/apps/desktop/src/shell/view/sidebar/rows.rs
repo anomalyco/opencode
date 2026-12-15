@@ -129,6 +129,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
 }
 
 /// A group's lead: a project's avatar, a server's glyph, or Other's dots.
+#[derive(Clone, Copy)]
 pub(super) enum Lead<'a> {
     Project(&'a model::Project),
     Server,
@@ -140,89 +141,120 @@ pub(super) enum Lead<'a> {
 /// project's pencil (shown on hover, over the count) starts a session there.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lead, section: bool, first: bool, collapsed: bool, open: usize, new_session: Option<(String, opencode_kit::servers::ServerKey)>, project_menu: Option<(String, opencode_kit::servers::ServerKey)>) -> El {
-    let toggle_key = key.to_owned();
-    let glyph = match lead {
-        Lead::Project(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
-        Lead::Server => icon(&ic::SERVER, 14.0).color(p.icon_muted),
-        Lead::Other => icon(&ic::OUTLINE_DOTS, 14.0).color(p.icon_muted),
-    };
-    let (font, ink, hover_ink) = if section { (SECTION, p.faint, p.muted) } else { (GROUP, p.muted, p.text) };
-    let button = row()
-        .key("toggle")
-        .role("button")
-        .label(label.clone())
-        .expanded(!collapsed)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h_full()
-        .px(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            let c = &mut s.project_state.customize.collapsed;
-            let next = !c.get(&toggle_key).copied().unwrap_or(false);
-            c.insert(toggle_key.clone(), next);
-        })
-        .child(el().size(16.0, 16.0).center().child(glyph))
-        .child(text(label).font(font).color(ink).group_color(hover_ink).grow(1.0).shrink().truncate().dir(rune::Direction::Auto));
     let menu_anchor = format!("{key}-menu");
     let menu_open = project_menu.is_some() && s.popup.open_at(&menu_anchor);
-    let opts_btn = project_menu.map(|(pid, server)| {
-        let anchor = menu_anchor.clone();
-        let b = super::super::home::projects::icon_button(p, &anchor, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
-            .menu_button(anchor.clone(), move |s: &mut App, tx: &mut Tx| {
-                let menu = Menu::new(t!("common.moreOptions"))
-                    .align(rune::Align::End)
-                    .gap(4.0)
-                    .item(Item::new("edit", t!("dialog.project.edit.title")))
-                    .separator()
-                    .item(Item::new("close", t!("common.close")));
-                let (srv, id) = (server.clone(), pid.clone());
-                popup::open_drawn(s, menu, anchor.clone(), tx, move |s: &mut App, picked, tx| match picked {
-                    Some("edit") => s.open_project_settings(&srv, &id, tx),
-                    Some("close") => s.close_project(&srv, &id, tx),
-                    _ => {}
-                });
-            });
-        if menu_open { b } else { b.group_opacity(0.0, 1.0) }
+    let icons_ver = matches!(lead, Lead::Project(_)).then(|| {
+        let _ = &*s.appearance_state.icons;
+        (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
-    let mut end = el().key("end").size(20.0, 20.0).center();
-    if collapsed && open > 0 {
-        let count = text(open.to_string()).key("count").font(LABEL).color(p.faint);
-        end = end.child(if new_session.is_some() { if menu_open { count.opacity(0.0) } else { count.group_opacity(1.0, 0.0) } } else { count });
-    }
-    if let Some((dir, server)) = new_session {
-        let b = super::super::home::projects::icon_button(p, &format!("{key}-new"), t!("command.session.new"), &ic::EDIT, false)
-            .absolute(0.0, 0.0)
+    let lead_key = match &lead {
+        Lead::Project(pr) => (
+            0u8,
+            Some((pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())),
+        ),
+        Lead::Server => (1u8, None),
+        Lead::Other => (2u8, None),
+    };
+    let hdr_key = format!("head-{key}");
+    let hdr_ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            icons_ver,
+            lead_key,
+            (key, label.as_str(), section, first, collapsed, open, menu_open),
+            new_session.as_ref().map(|(dir, srv)| (dir.as_str(), srv.as_str())),
+            project_menu.as_ref().map(|(pid, srv)| (pid.as_str(), srv.as_str())),
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(hdr_key.as_str(), hdr_ver, || {
+        let toggle_key = key.to_owned();
+        let glyph = match lead {
+            Lead::Project(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
+            Lead::Server => icon(&ic::SERVER, 14.0).color(p.icon_muted),
+            Lead::Other => icon(&ic::OUTLINE_DOTS, 14.0).color(p.icon_muted),
+        };
+        let (font, ink, hover_ink) = if section { (SECTION, p.faint, p.muted) } else { (GROUP, p.muted, p.text) };
+        let button = row()
+            .key("toggle")
+            .role("button")
+            .label(label.clone())
+            .expanded(!collapsed)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h_full()
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                if server != *crate::servers::runtime::active(s) {
-                    crate::servers::runtime::switch(s, &server);
-                }
-                s.new_session_in(&dir, tx)
-            });
-        end = end.child(if menu_open { b } else { b.group_opacity(0.0, 1.0) });
-    }
-    let r = row()
-        .key(format!("head-{key}"))
-        .w_full()
-        .pr(4.0)
-        .center_y()
-        .radius(6.0)
-        .hover_group()
-        .child(button)
-        .children(opts_btn)
-        .child(end);
-    if section {
-        r.h(24.0).mt(if first { 0.0 } else { 8.0 })
-    } else if menu_open {
-        r.h(28.0).fill(p.hover).hover(p.hover)
-    } else {
-        r.h(28.0).hover(p.hover)
-    }
+                tx.instant();
+                let c = &mut s.project_state.customize.collapsed;
+                let next = !c.get(&toggle_key).copied().unwrap_or(false);
+                c.insert(toggle_key.clone(), next);
+            })
+            .child(el().size(16.0, 16.0).center().child(glyph))
+            .child(text(label).font(font).color(ink).group_color(hover_ink).grow(1.0).shrink().truncate().dir(rune::Direction::Auto));
+        let opts_btn = project_menu.map(|(pid, server)| {
+            let anchor = menu_anchor.clone();
+            let b = super::super::home::projects::icon_button(p, &anchor, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
+                .menu_button(anchor.clone(), move |s: &mut App, tx: &mut Tx| {
+                    let menu = Menu::new(t!("common.moreOptions"))
+                        .align(rune::Align::End)
+                        .gap(4.0)
+                        .item(Item::new("edit", t!("dialog.project.edit.title")))
+                        .separator()
+                        .item(Item::new("close", t!("common.close")));
+                    let (srv, id) = (server.clone(), pid.clone());
+                    popup::open_drawn(s, menu, anchor.clone(), tx, move |s: &mut App, picked, tx| match picked {
+                        Some("edit") => s.open_project_settings(&srv, &id, tx),
+                        Some("close") => s.close_project(&srv, &id, tx),
+                        _ => {}
+                    });
+                });
+            if menu_open { b } else { b.group_opacity(0.0, 1.0) }
+        });
+        let mut end = el().key("end").size(20.0, 20.0).center();
+        if collapsed && open > 0 {
+            let count = text(open.to_string()).key("count").font(LABEL).color(p.faint);
+            end = end.child(if new_session.is_some() { if menu_open { count.opacity(0.0) } else { count.group_opacity(1.0, 0.0) } } else { count });
+        }
+        if let Some((dir, server)) = new_session {
+            let b = super::super::home::projects::icon_button(p, &format!("{key}-new"), t!("command.session.new"), &ic::EDIT, false)
+                .absolute(0.0, 0.0)
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if server != *crate::servers::runtime::active(s) {
+                        crate::servers::runtime::switch(s, &server);
+                    }
+                    s.new_session_in(&dir, tx)
+                });
+            end = end.child(if menu_open { b } else { b.group_opacity(0.0, 1.0) });
+        }
+        let r = row()
+            .key(hdr_key.clone())
+            .w_full()
+            .pr(4.0)
+            .center_y()
+            .radius(6.0)
+            .hover_group()
+            .child(button)
+            .children(opts_btn)
+            .child(end);
+        if section {
+            r.h(24.0).mt(if first { 0.0 } else { 8.0 })
+        } else if menu_open {
+            r.h(28.0).fill(p.hover).hover(p.hover)
+        } else {
+            r.h(28.0).hover(p.hover)
+        }
+    })
 }
 
 /// A section's title (`SectionHeader`, `recent-sessions.tsx:651-660`): 24 tall, `px-2`.

@@ -3,10 +3,10 @@
 //! then the app's own (those with a `/name`), filtered by the draft's first word.
 //! Picking an app command runs it at once; a server command fills in `/name `.
 
-use std::borrow::Borrow;
+mod wire;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_kit::client::Server;
@@ -14,12 +14,17 @@ use opencode_kit::integration::location_query;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rune::{Chord, Cx, El, Latest, TextEdit, Tx, Waker};
-use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::suggestions::machine::Popover;
-use crate::suggestions::popover::{PopoverRow, PopoverSpec, boundary, data_list, popup, suggest_search};
+use crate::suggestions::popover::{PopoverRow, PopoverSpec, boundary, popup, suggest_search};
 use crate::suggestions::{Suggest, SuggestionsHost};
+
+use wire::{SlotKey, SlotKeyRef};
+pub use wire::commands;
+
+/// Hard LRU cap on cached `(ServerKey, directory)` `/api/command` slots (preserving active location).
+const MAX_SLASH_LOCATIONS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
@@ -88,20 +93,21 @@ impl SlotState {
     fn commands(&self) -> &[Command] {
         match self {
             Self::Idle => &[],
-            Self::Stale { commands }
-            | Self::Loading { commands, .. }
-            | Self::Loaded { commands }
-            | Self::Failed { commands } => commands,
+            Self::Stale { commands } | Self::Loading { commands, .. } | Self::Loaded { commands } | Self::Failed { commands } => commands,
+        }
+    }
+
+    fn commands_cap(&self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::Stale { commands } | Self::Loading { commands, .. } | Self::Loaded { commands } | Self::Failed { commands } => commands.capacity(),
         }
     }
 
     fn take_commands(self) -> Vec<Command> {
         match self {
             Self::Idle => Vec::new(),
-            Self::Stale { commands }
-            | Self::Loading { commands, .. }
-            | Self::Loaded { commands }
-            | Self::Failed { commands } => commands,
+            Self::Stale { commands } | Self::Loading { commands, .. } | Self::Loaded { commands } | Self::Failed { commands } => commands,
         }
     }
 }
@@ -171,51 +177,6 @@ impl PopoverState {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct SlotKey(ServerKey, String);
-
-impl Hash for SlotKey {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.parts().hash(state);
-    }
-}
-
-trait SlotKeyRef {
-    fn parts(&self) -> (&ServerKey, &str);
-}
-
-impl SlotKeyRef for SlotKey {
-    fn parts(&self) -> (&ServerKey, &str) {
-        (&self.0, &self.1)
-    }
-}
-
-impl SlotKeyRef for (&ServerKey, &str) {
-    fn parts(&self) -> (&ServerKey, &str) {
-        (self.0, self.1)
-    }
-}
-
-impl<'a> Borrow<dyn SlotKeyRef + 'a> for SlotKey {
-    fn borrow(&self) -> &(dyn SlotKeyRef + 'a) {
-        self
-    }
-}
-
-impl PartialEq for dyn SlotKeyRef + '_ {
-    fn eq(&self, other: &Self) -> bool {
-        self.parts() == other.parts()
-    }
-}
-
-impl Eq for dyn SlotKeyRef + '_ {}
-
-impl Hash for dyn SlotKeyRef + '_ {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.parts().hash(state);
-    }
-}
-
 /// Explicit state machine tracking whether `Slash::fetch` may still be running or holding an
 /// untaken answer so idle ticks skip `Latest::take()` without losing completions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -239,12 +200,18 @@ fn step_fetch_gate(state: &mut FetchGate, event: FetchGateEvent) {
 }
 
 #[derive(Default)]
+struct SlotEntry { state: SlotState, last_used: Cell<u64> }
+
+fn next_tick(clock: &Cell<u64>) -> u64 { let n = clock.get().wrapping_add(1); clock.set(n); n }
+fn touch_slot(clock: &Cell<u64>, entry: &SlotEntry) { entry.last_used.set(next_tick(clock)); }
+
+#[derive(Default)]
 pub struct Slash {
     /// Offline/fixture commands used when no live server is connected.
     fixture: Vec<Command>,
-    /// Server- and directory-scoped `/api/command` cache so commands never bleed across servers
-    /// or composer directories.
-    slots: HashMap<SlotKey, SlotState>,
+    /// Bounded server- and directory-scoped `/api/command` LRU cache.
+    slots: HashMap<SlotKey, SlotEntry>,
+    clock: Cell<u64>,
     seq: Seq,
     popover: PopoverState,
     fetch: Latest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
@@ -265,9 +232,7 @@ impl Slash {
     }
 
     /// True while a `/api/command` fetch is in flight or waiting to be taken.
-    pub fn has_pending_fetch(&self) -> bool {
-        self.fetch_gate.get() == FetchGate::InFlight
-    }
+    pub fn has_pending_fetch(&self) -> bool { self.fetch_gate.get() == FetchGate::InFlight }
 
     /// Loads offline/fixture commands (used when no live server is connected).
     pub fn load_fixture(&mut self, commands: Vec<Command>) {
@@ -280,31 +245,88 @@ impl Slash {
     pub fn invalidate(&mut self, server: &ServerKey, dir: Option<&str>) {
         match dir.filter(|d| !d.is_empty()) {
             Some(d) => {
-                if let Some(slot) = self.slots.get_mut(&(server, d) as &dyn SlotKeyRef) {
-                    step_slot(&mut self.seq, slot, SlotEvent::Invalidated);
+                if let Some(entry) = self.slots.get_mut(&(server, d) as &dyn SlotKeyRef) {
+                    step_slot(&mut self.seq, &mut entry.state, SlotEvent::Invalidated);
                 }
             }
             None => {
-                for (k, slot) in &mut self.slots {
-                    if k.0 == *server {
-                        step_slot(&mut self.seq, slot, SlotEvent::Invalidated);
-                    }
+                for (k, entry) in &mut self.slots {
+                    if k.0 == *server { step_slot(&mut self.seq, &mut entry.state, SlotEvent::Invalidated); }
                 }
             }
         }
     }
+
+    pub fn has_server(&self, server: &ServerKey) -> bool { self.slots.keys().any(|k| k.0 == *server) }
 
     /// Drops all cached `/api/command` slots for `server` when its connection is removed or replaced.
     pub fn forget_server(&mut self, server: &ServerKey) {
         self.slots.retain(|k, _| k.0 != *server);
+        let _ = self.shrink_slots();
         *self.projection.get_mut() = None;
     }
 
-    fn active_commands(&self, live: bool, server: &ServerKey, dir: &str) -> &[Command] {
-        if !live {
-            return &self.fixture;
+    fn evict_lru(&mut self, keep: &SlotKey) {
+        while self.slots.len() > MAX_SLASH_LOCATIONS {
+            let Some(victim) = self.slots.iter()
+                .filter(|(k, e)| *k != keep && !matches!(e.state, SlotState::Loading { .. }))
+                .min_by_key(|(_, e)| e.last_used.get())
+                .map(|(k, _)| k.clone())
+            else { break };
+            self.slots.remove(&victim);
         }
-        self.slots.get(&(server, dir) as &dyn SlotKeyRef).map_or(&[], SlotState::commands)
+    }
+
+    fn shrink_slots(&mut self) -> bool {
+        if self.slots.is_empty() {
+            if self.slots.capacity() > 0 { self.slots.shrink_to_fit(); return true; }
+            return false;
+        }
+        if self.slots.capacity() > self.slots.len().max(8).saturating_mul(2) {
+            let len = self.slots.len();
+            self.slots.shrink_to(len);
+            return true;
+        }
+        false
+    }
+
+    /// Untracked pre-check whether maintenance pruning would drop dead server/directory slots or slack.
+    pub fn has_prunable(&self, keep_server: &dyn Fn(&ServerKey) -> bool, keep_dir: &dyn Fn(&ServerKey, &str) -> bool) -> bool {
+        let slack = (self.slots.is_empty() && self.slots.capacity() > 0)
+            || self.slots.capacity() > self.slots.len().max(8).saturating_mul(2);
+        slack || self.slots.iter().any(|(k, e)| !keep_server(&k.0) || (!matches!(e.state, SlotState::Loading { .. }) && !keep_dir(&k.0, &k.1)))
+    }
+
+    /// Drops cached command lists for removed servers and inactive directories while keeping active/loading slots.
+    pub fn prune_maintenance(&mut self, keep_server: &dyn Fn(&ServerKey) -> bool, keep_dir: &dyn Fn(&ServerKey, &str) -> bool) -> bool {
+        let before = self.slots.len();
+        self.slots.retain(|k, e| keep_server(&k.0) && (matches!(e.state, SlotState::Loading { .. }) || keep_dir(&k.0, &k.1)));
+        let removed = self.slots.len() != before;
+        let shrunk = self.shrink_slots();
+        if removed { *self.projection.get_mut() = None; }
+        removed || shrunk
+    }
+
+    /// Approximate heap bytes retained by fixture commands, `/api/command` slots, and fuzzy projection.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = wire::commands_bytes(&self.fixture, self.fixture.capacity())
+            .saturating_add(self.slots.capacity().saturating_mul(size_of::<SlotKey>() + size_of::<SlotEntry>() + 1));
+        for (k, e) in &self.slots {
+            total = total.saturating_add(k.1.capacity()).saturating_add(wire::commands_bytes(e.state.commands(), e.state.commands_cap()));
+        }
+        if let Ok(proj) = self.projection.try_borrow()
+            && let Some((_, list, arena)) = proj.as_ref()
+        {
+            total = total.saturating_add(wire::projection_bytes(list, arena));
+        }
+        total
+    }
+
+    fn active_commands(&self, live: bool, server: &ServerKey, dir: &str) -> &[Command] {
+        if !live { return &self.fixture; }
+        let Some(entry) = self.slots.get(&(server, dir) as &dyn SlotKeyRef) else { return &[] };
+        touch_slot(&self.clock, entry);
+        entry.state.commands()
     }
 }
 
@@ -365,17 +387,6 @@ pub trait SlashHost {
     }
 }
 
-/// `/api/command`'s `{ data: [{ name, description }] }`, or the fixture's list.
-pub fn commands(v: &Value) -> Vec<Command> {
-    data_list(v)
-        .filter_map(|c| {
-            Some(Command {
-                name: c["name"].as_str()?.to_owned(),
-                description: c["description"].as_str().unwrap_or("").to_owned(),
-            })
-        })
-        .collect()
-}
 
 /// `parseSlashCommand`: the name after a leading `/` and the trimmed rest.
 pub fn parse_slash(text: &str) -> Option<(&str, &str)> {
@@ -580,12 +591,11 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
         let updated = result.is_some();
         let matched = {
             let slash = host.slash_mut();
-            if let Some(slot) = slash.slots.get_mut(&(&srv, directory.as_str()) as &dyn SlotKeyRef) {
-                let matched = matches!(slot, SlotState::Loading { attempt: a, .. } if *a == attempt);
-                step_slot(&mut slash.seq, slot, SlotEvent::Answered { attempt, result });
-                if matched && updated {
-                    *slash.projection.get_mut() = None;
-                }
+            if let Some(entry) = slash.slots.get_mut(&(&srv, directory.as_str()) as &dyn SlotKeyRef) {
+                let matched = matches!(entry.state, SlotState::Loading { attempt: a, .. } if a == attempt);
+                step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Answered { attempt, result });
+                touch_slot(&slash.clock, entry);
+                if matched && updated { *slash.projection.get_mut() = None; }
                 matched
             } else {
                 false
@@ -613,30 +623,38 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
     }
     let (active_server, active_dir) =
         active_key.unwrap_or_else(|| (host.slash_server_key(), host.slash_directory()));
-    let needs_fetch = match host.slash().slots.get(&(&active_server, active_dir.as_str()) as &dyn SlotKeyRef) {
-        None | Some(SlotState::Idle | SlotState::Stale { .. }) => true,
-        Some(SlotState::Failed { .. }) => just_opened,
-        Some(SlotState::Loading { .. } | SlotState::Loaded { .. }) => false,
+    let needs_fetch = {
+        let slash = host.slash();
+        match slash.slots.get(&(&active_server, active_dir.as_str()) as &dyn SlotKeyRef) {
+            None => true,
+            Some(entry) => {
+                touch_slot(&slash.clock, entry);
+                match entry.state {
+                    SlotState::Idle | SlotState::Stale { .. } => true,
+                    SlotState::Failed { .. } => just_opened,
+                    SlotState::Loading { .. } | SlotState::Loaded { .. } => false,
+                }
+            }
+        }
     };
-    if !needs_fetch {
-        return changed;
-    }
+    if !needs_fetch { return changed; }
     let Some(server) = host.slash_live_server() else { return changed };
     let key = SlotKey(active_server.clone(), active_dir.clone());
     let slash = host.slash_mut();
-    for (k, slot) in &mut slash.slots {
-        if *k != key {
-            step_slot(&mut slash.seq, slot, SlotEvent::Superseded);
-        }
+    for (k, entry) in &mut slash.slots {
+        if *k != key { step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Superseded); }
     }
-    let slot = slash.slots.entry(key).or_default();
-    let Some(attempt) = step_slot(&mut slash.seq, slot, SlotEvent::Ensure { retry_failed: just_opened }) else {
-        return changed;
-    };
+    let inserted = !slash.slots.contains_key(&key);
+    let tick = next_tick(&slash.clock);
+    let entry = slash.slots.entry(key.clone()).or_default();
+    entry.last_used.set(tick);
+    let attempt = step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Ensure { retry_failed: just_opened });
+    if inserted { slash.evict_lru(&key); }
+    let Some(attempt) = attempt else { return changed };
     slash.step_gate(FetchGateEvent::Armed);
     slash.fetch.request(active_dir, move |directory| {
         let path = format!("/api/command{}", location_query((!directory.is_empty()).then_some(directory.as_str())));
-        let result = server.get(&path).ok().map(|v| commands(&v));
+        let result = server.get_json_within_with(&path, wire::COMMANDS_TIMEOUT, wire::parse_commands_bytes).ok();
         (active_server, directory, attempt, result)
     });
     changed
