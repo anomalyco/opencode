@@ -638,7 +638,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             resync::on_active_landed(s, epoch, tx);
         }
-        Incoming::Projects(mut projects) => {
+        Incoming::Projects { mut projects, epoch } => {
+            if epoch != s.stops.active_sync.projects_epoch() {
+                return false;
+            }
             s.stops.active_sync.projects_landed();
             let latest: HashMap<&str, i64> = Tracked::untracked(&s.sessions).iter().fold(HashMap::new(), |mut m, info| {
                 let e = m.entry(info.project.as_str()).or_insert(0);
@@ -658,6 +661,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::DefaultDirectory(directory) => crate::start_location::answered(s, directory),
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
         Incoming::ProjectOpened { requested, location, projects, session } => {
+            // The reply carries the fresh post-registration list: invalidate any older in-flight
+            // `/api/project` read and settle the project fetch before applying it.
+            s.stops.active_sync.next_projects_epoch();
+            s.stops.active_sync.projects_landed();
             let pid = location.project_id.clone();
             s.apply_project_opened(&requested, location, projects, session, tx);
             if opencode_kit::model::project_git(&pid)

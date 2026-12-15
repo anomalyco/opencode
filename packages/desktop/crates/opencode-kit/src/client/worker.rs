@@ -715,7 +715,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let ok = match r {
                         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
                         Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(|sessions| Incoming::Sessions { sessions, epoch })),
-                        Request::Projects => send_res(server.projects().map(Incoming::Projects)),
+                        Request::Projects { epoch } => send_res(server.projects().map(|projects| Incoming::Projects { projects, epoch })),
                         Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
                         Request::Info(id) => send_res(server.fetch_session(&id).map(Incoming::Info)),
