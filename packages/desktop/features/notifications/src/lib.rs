@@ -18,6 +18,7 @@ mod events;
 mod extensions;
 pub mod host;
 pub mod plugin;
+pub mod preview;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};

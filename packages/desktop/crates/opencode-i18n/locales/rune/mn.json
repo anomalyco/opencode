@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Юу ч илгээгдсэнгүй",
   "rune.send.nothingSentSentence": "Юу ч илгээгдсэнгүй.",
   "rune.send.retry": "Дахин оролдох",
-  "rune.send.slow": "Илгээж байна · сервер хараахан хариулаагүй · хадгалагдсан бөгөөд хариу ирэхгүй бол шалгана",
+  "rune.send.slow": "Илгээсээр байна…",
   "rune.send.unconfirmed": "Баталгаажаагүй",
   "rune.send.uploading.description": "Дууссаны дараа дахин илгээнэ үү.",
   "rune.send.uploading.title": "Хавсралтууд байршуулагдсаар байна",

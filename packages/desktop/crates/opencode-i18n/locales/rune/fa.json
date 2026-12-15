@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "چیزی ارسال نشد",
   "rune.send.nothingSentSentence": "چیزی ارسال نشد.",
   "rune.send.retry": "تلاش دوباره",
-  "rune.send.slow": "در حال ارسال · سرور هنوز پاسخ نداده است · پیام نگه داشته شده و اگر پاسخی نیاید بررسی می‌شود",
+  "rune.send.slow": "هنوز در حال ارسال…",
   "rune.send.unconfirmed": "تأیید نشده",
   "rune.send.uploading.description": "پس از پایان، دوباره بفرستید.",
   "rune.send.uploading.title": "پیوست‌ها هنوز در حال بارگذاری‌اند",

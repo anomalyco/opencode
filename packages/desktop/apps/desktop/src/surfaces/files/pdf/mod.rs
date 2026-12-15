@@ -122,6 +122,7 @@ pub struct PdfPreviews;
 impl PdfPreviews {
     /// Approximate heap bytes retained by active PDF preview registrations and the loopback PDF
     /// server (excluding PDF payloads already accounted under `app.files.docs`).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         #[cfg(target_arch = "wasm32")]
         {
@@ -169,19 +170,12 @@ impl PdfPreviews {
 }
 
 /// Returns `true` when no inline PDF preview entries are active (fast-path guard).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_empty(app: &App) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        true
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.kernel
-            .slots
-            .try_untracked(&PDF_PREVIEWS)
-            .is_none_or(|p| p.entries.is_empty())
-    }
+    app.kernel
+        .slots
+        .try_untracked(&PDF_PREVIEWS)
+        .is_none_or(|p| p.entries.is_empty())
 }
 
 /// Returns `true` when `poll` has pending work (engine status transition, spawning/reopening a
@@ -228,19 +222,12 @@ pub(crate) fn has_pending_work(app: &App) -> bool {
 }
 
 /// Whether `tab_id` belongs to an inline Files-pane PDF preview (hidden from user browser tabs).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_pdf_tab(app: &App, tab_id: u64) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, tab_id);
-        false
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        app.kernel
-            .slots
-            .try_untracked(&PDF_PREVIEWS)
-            .is_some_and(|p| p.tab_to_file.contains_key(&tab_id))
-    }
+    app.kernel
+        .slots
+        .try_untracked(&PDF_PREVIEWS)
+        .is_some_and(|p| p.tab_to_file.contains_key(&tab_id))
 }
 
 /// Browser tab IDs for inline PDF previews currently visible in any open pane (or actively loading).
@@ -281,58 +268,45 @@ pub fn active_visible_tab_ids(app: &App) -> Vec<u64> {
 }
 
 /// Handles an engine-initiated tab close for an inline PDF preview tab.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, tab_id);
-        false
+    let Some(key) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
+        return false;
+    };
+    let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+    if pdfs.focused_tab == Some(tab_id) {
+        pdfs.focused_tab = None;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let Some(key) = app.kernel.slots.get_mut(&PDF_PREVIEWS).tab_to_file.remove(&tab_id) else {
-            return false;
-        };
-        let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-        if pdfs.focused_tab == Some(tab_id) {
-            pdfs.focused_tab = None;
-        }
-        if let Some(entry) = pdfs.entries.get_mut(&key) {
-            entry.step(PdfPhaseEvent::TabDetached(tab_id));
-        }
-        pdfs.rev = pdfs.rev.wrapping_add(1);
-        crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
-        true
+    if let Some(entry) = pdfs.entries.get_mut(&key) {
+        entry.step(PdfPhaseEvent::TabDetached(tab_id));
     }
+    pdfs.rev = pdfs.rev.wrapping_add(1);
+    crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
+    true
 }
 
 /// Closes every inline PDF preview tab and revokes all loopback tokens (window close / quit).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn close_all(app: &mut App) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
+    if is_empty(app) {
+        return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
+    let entries = std::mem::take(&mut app.kernel.slots.get_mut(&PDF_PREVIEWS).entries);
     {
-        if is_empty(app) {
-            return;
+        let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
+        pdfs.tab_to_file.clear();
+        pdfs.focused_tab = None;
+        pdfs.rev = pdfs.rev.wrapping_add(1);
+    }
+    let srv = PdfHttpServer::global().ok();
+    for entry in entries.into_values() {
+        if let Some(ref s) = srv {
+            s.revoke(&entry.token);
         }
-        let entries = std::mem::take(&mut app.kernel.slots.get_mut(&PDF_PREVIEWS).entries);
+        if let Some(tid) = entry.tab_id()
+            && app.workspace_panes.browser.host.tab(tid).is_some()
         {
-            let pdfs = app.kernel.slots.get_mut(&PDF_PREVIEWS);
-            pdfs.tab_to_file.clear();
-            pdfs.focused_tab = None;
-            pdfs.rev = pdfs.rev.wrapping_add(1);
-        }
-        let srv = PdfHttpServer::global().ok();
-        for entry in entries.into_values() {
-            if let Some(ref s) = srv {
-                s.revoke(&entry.token);
-            }
-            if let Some(tid) = entry.tab_id()
-                && app.workspace_panes.browser.host.tab(tid).is_some()
-            {
-                app.workspace_panes.browser.host.close_tab(tid);
-            }
+            app.workspace_panes.browser.host.close_tab(tid);
         }
     }
 }

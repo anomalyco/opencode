@@ -1,7 +1,7 @@
 //! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
 //! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
-//! `sidebar.section`, and `sidebar.header`, plus dependency-memoized `titlebar_items` and
+//! `sidebar.section`, `sidebar.header`, and `sidebar.footer`, plus dependency-memoized `titlebar_items` and
 //! `composer_pills`. Every slot goes through [`surfaces::render_opt_lazy`](super::surfaces::render_opt_lazy),
 //! so idle frames enter zero JS VMs and construct zero `Data::Map` props on memo hits.
 
@@ -201,7 +201,7 @@ pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
         Route::Session { id, .. } => {
             let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()));
+            let dir = app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str()));
             (server, dir)
         }
         Route::Draft(id) => {
@@ -229,7 +229,7 @@ pub fn slot_with_orders(
     compact: bool,
 ) -> Vec<(i64, El)> {
     let Some(found) = some_slots(app, name) else { return Vec::new() };
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
     let ph = hash_of(&(session, directory, active, compact, true));
     let props = || {
         map([
@@ -317,6 +317,11 @@ pub fn sidebar_section_slots(app: &App, p: &Pal) -> Vec<El> {
 /// Plugins' `sidebar.header` compact action slot content in the left navigation sidebar header.
 pub fn sidebar_header_slots(app: &App, p: &Pal) -> Vec<El> {
     context_slots(app, p, SlotName::SidebarHeader)
+}
+
+/// Plugins' `sidebar.footer` slot content below the session list in the left navigation sidebar.
+pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
+    context_slots(app, p, SlotName::SidebarFooter)
 }
 
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.

@@ -135,7 +135,7 @@ fn window_slot_context<'a>(
     let (server, active_dir) = active_context(app);
     let sid = norm_opt_str(session_id);
     let dir = sid
-        .and_then(|id| app.session(id).map(|s| Cow::Borrowed(s.directory.as_str())))
+        .and_then(|id| app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str())))
         .or(active_dir)
         .filter(|d| !d.is_empty());
     (norm_opt_str(Some(server)), dir, sid)

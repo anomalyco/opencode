@@ -15,7 +15,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["console"] }
 
 [build-dependencies]
-rune-i18n = { workspace = true, features = ["codegen"] }
+rune-i18n = { workspace = true, default-features = false, features = ["codegen"] }
 
 [lints]
 workspace = true

@@ -551,6 +551,27 @@ fn image_format(mime: &str) -> Option<&'static str> {
     }
 }
 
+fn audio_format(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next()?.trim() {
+        // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+        "audio/opus" => Some("opus"),
+        "audio/aac" => Some("aac"),
+        "audio/x-aac" => Some("x-aac"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/mp4" => Some("mp4"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mkv" => Some("mkv"),
+        "audio/mka" | "audio/x-matroska" => Some("mka"),
+        "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/mpga" => Some("mpga"),
+        "audio/pcm" => Some("pcm"),
+        "audio/webm" => Some("webm"),
+        _ => None,
+    }
+}
+
 fn video_format(mime: &str) -> Option<&'static str> {
     match mime {
         "video/x-matroska" => Some("mkv"),
@@ -629,6 +650,13 @@ fn inline_validated_base64(asset: &MediaAsset) -> Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
+fn media_source(asset: &MediaAsset) -> Result<Value> {
+    match asset.remote_url() {
+        Some(uri) if uri.starts_with("s3://") => Ok(json!({ "s3Location": { "uri": uri } })),
+        _ => Ok(json!({ "bytes": inline_validated_base64(asset)? })),
+    }
+}
+
 fn lower_media_blocks(
     part: &MediaPart,
     document_names: &mut HashSet<String>,
@@ -649,11 +677,14 @@ fn lower_media_blocks(
             part.media.media_type
         )));
     }
+    if let Some(format) = audio_format(&mime) {
+        let source = media_source(&part.media)?;
+        return Ok(vec![
+            json!({ "audio": { "format": format, "source": source } }),
+        ]);
+    }
     if let Some(format) = video_format(&mime) {
-        let source = match part.media.remote_url() {
-            Some(uri) if uri.starts_with("s3://") => json!({ "s3Location": { "uri": uri } }),
-            _ => json!({ "bytes": inline_validated_base64(&part.media)? }),
-        };
+        let source = media_source(&part.media)?;
         return Ok(vec![
             json!({ "video": { "format": format, "source": source } }),
         ]);
@@ -1054,16 +1085,12 @@ fn lower_tool_result(
                         mime,
                         filename,
                     } => {
-                        let asset = if let Some(u) = uri {
-                            MediaAsset::parse_data_url(u).unwrap_or_else(|| {
-                                MediaAsset::from_url(u.clone()).media_type(mime.clone())
-                            })
-                        } else if let Some(d) = data {
-                            MediaAsset::from_base64(d.clone(), mime.clone())
-                        } else {
-                            return Err(AiError::invalid_request(
-                                "Bedrock Converse tool-result file must provide data or uri",
-                            ));
+                        let asset = match uri.as_deref() {
+                            Some(url) if url.starts_with("s3://") => MediaAsset::from_url(url).media_type(mime),
+                            _ => MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
+                                .ok_or_else(|| AiError::invalid_request(
+                                    "Bedrock Converse tool-result file must provide data or uri",
+                                ))?,
                         };
                         let media_part = MediaPart {
                             media: asset,
@@ -1131,7 +1158,7 @@ fn lower_messages(
         .then(|| MistralIdNormalizer::from_messages(normalized));
     let metadata_key = request.model.metadata_key();
     let hoist_images = !keep_tool_images_inline(request.model.id());
-    // Nova and GLM reject video inside toolResult. Keep all parallel results before their media.
+    // toolResult has no audio block, and Nova and GLM reject nested video. Keep parallel results before their media.
     let mut pending_media: Vec<Value> = Vec::new();
 
     let flush_media = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
@@ -1242,10 +1269,14 @@ fn lower_messages(
                     let (tool_use_id, items, status) =
                         lower_tool_result(part, &mut document_names, &mut mistral)?;
                     let (moved, mut kept): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
-                        item.get("video").is_some() || (hoist_images && item.get("image").is_some())
+                        item.get("audio").is_some()
+                            || item.get("video").is_some()
+                            || (hoist_images && item.get("image").is_some())
                     });
                     if kept.is_empty() && !moved.is_empty() {
-                        let text = if moved.iter().any(|item| item.get("video").is_some()) {
+                        let text = if moved.iter().any(|item| item.get("audio").is_some()) {
+                            "Audio retrieved."
+                        } else if moved.iter().any(|item| item.get("video").is_some()) {
                             "Video retrieved."
                         } else {
                             "See attached image."

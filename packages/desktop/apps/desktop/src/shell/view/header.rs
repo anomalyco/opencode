@@ -228,7 +228,7 @@ pub(super) fn header_with_context(
 /// details, and any third-party `session.header` plugin slots). In a narrow window the location's
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext { toggle_in_strip: crate::panels::view::toggle_in_strip(s), launch: false, plugins: None };
     header_in_with_toggle(s, p, info, t, scope, context)
@@ -492,7 +492,8 @@ fn fit(
         // of candidate. Reconstruct location + title_box from the header's fixed
         // insets, toggle, action margin and actions, not two moving child widths.
         let hdr_key = header_key(scope);
-        let toggle = rune::memo::layout_in_with(&hdr_key, "toggle-space", |r| r[2]).unwrap_or(0.0);
+        // Fit against the destination, not every tick of the live spacer.
+        let toggle = sidebar::collapsed_width(s);
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;

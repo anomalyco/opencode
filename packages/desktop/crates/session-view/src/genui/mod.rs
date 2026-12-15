@@ -190,7 +190,7 @@ pub fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src:
                 let seg_fade = if animate && (!streaming || seg_live) { fade } else { 0.0 };
                 let el = crate::style::markdown_styled_wrap_scanned::<S, _>(
                     p, &src[r.clone()], seg_fade, seg_live, animate, markdown_style(p, p.text, width), marks,
-                    crate::copied::current(s), None, || Some(crate::images::md_media(s, session)), chips, None,
+                    crate::copied::shared(s), || None, || Some(crate::images::md_media(s, session)), chips, None,
                     links.clone(), crate::style::CodeWrap::of(s, &seg_scope), None, None,
                 );
                 // The first run is the root and keeps its blocks' keys from before any fence.

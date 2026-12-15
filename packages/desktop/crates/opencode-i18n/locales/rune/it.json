@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Non è stato inviato nulla",
   "rune.send.nothingSentSentence": "Non è stato inviato nulla.",
   "rune.send.retry": "Riprova",
-  "rune.send.slow": "Invio in corso · il server non ha ancora risposto · il messaggio è conservato e verrà controllato se non arriva risposta",
+  "rune.send.slow": "Invio ancora in corso…",
   "rune.send.unconfirmed": "Non confermato",
   "rune.send.uploading.description": "Invia di nuovo quando hanno finito.",
   "rune.send.uploading.title": "Gli allegati sono ancora in caricamento",

@@ -1,4 +1,4 @@
-# OpenCode plugin API reference (contract 1.20)
+# OpenCode plugin API reference (contract 1.21)
 
 > Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit. For a walkthrough, read [Writing a plugin](writing-a-plugin.md).
 
@@ -6,7 +6,7 @@ Contents: [Versioning](#versioning) · [Modules and globals](#modules-and-global
 
 ## Versioning
 
-Contract versions are `MAJOR.MINOR`. This is contract `1.20`.
+Contract versions are `MAJOR.MINOR`. This is contract `1.21`.
 
 - A plugin names the contract it targets in plugin.toml: `contract = "1.0"`.
 - Minor versions (1.1, 1.2, …) only add: new optional properties on `ui.*` nodes and specs, new semantic tokens (each with a 1.0 fallback token), new services, methods, signals, contribution kinds and enum values. A plugin that targets 1.0 runs unchanged on every 1.x host.
@@ -1032,6 +1032,7 @@ A fixed place in the app's shell that a slot fills.
 | `"session.message.menu"` | Custom rows appended to a timeline message's action and context menu. Receives `{ sessionId, messageId, role, text }`. Since 1.14. |
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
 | `"sidebar.header"` | Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`. Since 1.15. |
+| `"sidebar.footer"` | Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`. Since 1.21. |
 | `"window.overlay"` | A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`. Since 1.14. |
 
 ### HostSettingsPage

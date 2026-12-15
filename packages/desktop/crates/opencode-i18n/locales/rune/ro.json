@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nu s-a trimis nimic",
   "rune.send.nothingSentSentence": "Nu s-a trimis nimic.",
   "rune.send.retry": "Reîncercați",
-  "rune.send.slow": "Se trimite · serverul nu a răspuns încă · mesajul este păstrat și va fi verificat dacă nu vine niciun răspuns",
+  "rune.send.slow": "Încă se trimite…",
   "rune.send.unconfirmed": "Neconfirmat",
   "rune.send.uploading.description": "Trimite din nou după ce se termină.",
   "rune.send.uploading.title": "Atașamentele încă se încarcă",

@@ -120,6 +120,51 @@ impl NotificationsHost for App {
             .map(|s| s.title.to_string())
     }
 
+    fn session_reply_text(&self, session_id: &str) -> Option<String> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session_id)?;
+        for msg in transcript.messages.iter().rev() {
+            match msg {
+                opencode_kit::model::Message::User { .. } => break,
+                opencode_kit::model::Message::Assistant(a) => {
+                    for part in a.parts.iter().rev() {
+                        if let opencode_kit::model::Part::Text { text } = part
+                            && !text.is_blank()
+                        {
+                            return Some(text.as_cow().into_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn session_error_text(&self, session_id: &str) -> Option<String> {
+        let transcript = rune::Tracked::untracked(&self.transcripts).get(session_id)?;
+        for msg in transcript.messages.iter().rev() {
+            match msg {
+                opencode_kit::model::Message::User { .. } => break,
+                opencode_kit::model::Message::Assistant(a) => {
+                    if let Some(failure) = a.failure() {
+                        let detail = failure.message.trim();
+                        if !detail.is_empty() {
+                            return Some(detail.to_owned());
+                        }
+                    }
+                    if let Some(error) = a.error() {
+                        let detail = error.trim();
+                        if !detail.is_empty() {
+                            return Some(detail.to_owned());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn root_session_id<'a>(&'a self, session_id: &'a str) -> &'a str {
         self.root_of(session_id)
     }

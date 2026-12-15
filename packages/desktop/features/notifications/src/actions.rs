@@ -107,7 +107,9 @@ pub fn buttons(n: rune_notify::Notification, ask: &Ask) -> rune_notify::Notifica
             let n = n.info("kind", "question").info("field", field);
             match choice {
                 Choice::Text => n.reply("answer", opencode_i18n::t!("ui.question.custom.placeholder"), opencode_i18n::t!("common.submit")),
-                Choice::Boolean => n.action("true", "Yes").action("false", "No"),
+                Choice::Boolean => n
+                    .action("true", opencode_i18n::t!("provider.connect.form.yes"))
+                    .action("false", opencode_i18n::t!("provider.connect.form.no")),
                 Choice::Options { options, own } => {
                     let n = options.iter().fold(n, |n, (value, label)| n.action(format!("pick:{value}"), label));
                     if *own {

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Midagi ei saadetud",
   "rune.send.nothingSentSentence": "Midagi ei saadetud.",
   "rune.send.retry": "Proovi uuesti",
-  "rune.send.slow": "Saatmine · server pole veel vastanud · sõnum on alles ja seda kontrollitakse, kui vastust ei tule",
+  "rune.send.slow": "Saatmine jätkub…",
   "rune.send.unconfirmed": "Kinnitamata",
   "rune.send.uploading.description": "Saada uuesti, kui need on valmis.",
   "rune.send.uploading.title": "Manuseid laaditakse veel üles",

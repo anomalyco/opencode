@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "কিছুই পাঠানো হয়নি",
   "rune.send.nothingSentSentence": "কিছুই পাঠানো হয়নি।",
   "rune.send.retry": "আবার চেষ্টা করুন",
-  "rune.send.slow": "পাঠানো হচ্ছে · সার্ভার এখনও উত্তর দেয়নি · এটি রাখা আছে, উত্তর না এলে যাচাই করা হবে",
+  "rune.send.slow": "এখনও পাঠানো হচ্ছে…",
   "rune.send.unconfirmed": "নিশ্চিত হয়নি",
   "rune.send.uploading.description": "শেষ হলে আবার পাঠান।",
   "rune.send.uploading.title": "সংযুক্তিগুলো এখনও আপলোড হচ্ছে",

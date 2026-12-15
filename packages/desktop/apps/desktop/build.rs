@@ -6,10 +6,13 @@ include!("host_chunks.rs");
 fn main() {
     println!("cargo:rerun-if-changed=host_chunks.rs");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUILD_CHANNEL");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_PACKAGED");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_WINDOW_TITLE");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_VERSION");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_BUNDLE_ID");
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_URL_SCHEME");
+    println!("cargo:rerun-if-env-changed=CI");
+    println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_TRACK_GIT_HEAD");
     #[allow(clippy::disallowed_methods)]
     let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     // A build recording the profile-guided optimisation profile (`apps/desktop/scripts/pgo.ps1`) writes it
@@ -40,19 +43,24 @@ fn main() {
     }
     let manifest_dir = env("CARGO_MANIFEST_DIR").unwrap_or_default();
     let out_dir = env("OUT_DIR").unwrap_or_default();
-    let packaged = env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local");
+    let manifest_path = std::path::Path::new(&manifest_dir);
+    let out_path = std::path::Path::new(&out_dir);
+    let packaged = env("OPENCODE_RUNE_BUILD_CHANNEL").is_some_and(|c| c != "local")
+        || env("OPENCODE_RUNE_PACKAGED").as_deref() == Some("1");
+    let ci_or_explicit_opt_in = env("CI").is_some_and(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+        || env("OPENCODE_RUNE_TRACK_GIT_HEAD").as_deref() == Some("1");
     let release_profile = std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none();
     let wasm = env("CARGO_CFG_TARGET_ARCH").as_deref() == Some("wasm32");
     let office = std::env::var_os("CARGO_FEATURE_OFFICE").is_some();
     let force_embed = env("OPENCODE_RUNE_EMBED_PLUGINS").as_deref() == Some("1");
+    let rune_pin = embed_rune_pin_commit(manifest_path);
     if packaged || release_profile || wasm || force_embed {
-        embed_js_plugins(std::path::Path::new(&manifest_dir), std::path::Path::new(&out_dir), wasm, office);
+        embed_js_plugins(manifest_path, out_path, wasm, office, rune_pin.as_deref());
     } else {
         println!("cargo:rustc-cfg=disk_builtins");
-        write_disk_builtins_stub(std::path::Path::new(&out_dir));
+        write_disk_builtins_stub(out_path);
     }
-    embed_build_commit(std::path::Path::new(&manifest_dir), packaged || release_profile);
-    embed_rune_pin_commit(std::path::Path::new(&manifest_dir));
+    embed_build_commit(manifest_path, packaged || ci_or_explicit_opt_in);
     if env("CARGO_CFG_TARGET_OS").as_deref() != Some("windows") {
         return;
     }
@@ -131,18 +139,139 @@ pub static TSCONFIG: &str = \"\";
 /// in a browser.
 const WASM_EXCLUDED_PLUGINS: &[&str] = &["browser", "pairing", "ssh", "updater", "wsl"];
 
+const FNV1A_64_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV1A_64_PRIME: u64 = 0x0100_0000_01b3;
+const FNV1A_128_OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+const FNV1A_128_PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+
+fn fnv1a_64_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h = (h ^ u64::from(b)).wrapping_mul(FNV1A_64_PRIME);
+    }
+    h
+}
+
+fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
+    let len = (bytes.len() as u64).to_le_bytes();
+    for &b in len.iter().chain(bytes) {
+        *h = (*h ^ u128::from(b)).wrapping_mul(FNV1A_128_PRIME);
+    }
+}
+
+/// Computes a compiler identity combining the pinned `anomalyco/rune` revision with a probe `.psbc`
+/// module (whose header encodes `PSBC` magic, format version, and `bytecode_format_id()`, and whose
+/// body reflects `rune-psychoscript`'s transform/codegen). Returns `None` when the Rune pin is
+/// unavailable (for example under a local `path` override) so `.psbc` cache reuse is disabled.
+fn psbc_compiler_fingerprint(rune_pin: Option<&str>, strip_source: bool) -> Option<Vec<u8>> {
+    let pin = rune_pin?;
+    let probe = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("psbc-probe".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                if strip_source {
+                    rune_psychoscript::precompile_module_stripped("__cache_probe__.js", "module.exports = 0;")
+                } else {
+                    rune_psychoscript::precompile_module("__cache_probe__.js", "module.exports = 0;")
+                }
+            })
+            .ok()?
+            .join()
+            .ok()?
+            .ok()
+    })?;
+    let mut fp = Vec::with_capacity(pin.len() + 1 + probe.len());
+    fp.extend_from_slice(pin.as_bytes());
+    fp.push(0);
+    fp.extend_from_slice(&probe);
+    Some(fp)
+}
+
+fn psbc_cache_key(compiler_fp: &[u8], strip_source: bool, id: &str, rel: &str, src: &str) -> u128 {
+    let mut h = FNV1A_128_OFFSET;
+    let mode = if strip_source { "stripped" } else { "full" };
+    for part in [b"psbc-v1".as_slice(), compiler_fp, mode.as_bytes(), id.as_bytes(), rel.as_bytes(), src.as_bytes()] {
+        fnv1a_128_field(&mut h, part);
+    }
+    h
+}
+
+fn uncached_psbc_path(psbc_root: &std::path::Path, id: &str, rel: &str) -> std::path::PathBuf {
+    let mut path = psbc_root.join(id);
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            path.push(format!("{part}.psbc"));
+        } else {
+            path.push(part);
+        }
+    }
+    path
+}
+
+fn catalog_cache_key(id: &str, locales: &[(String, Vec<u8>)]) -> u128 {
+    let mut h = FNV1A_128_OFFSET;
+    fnv1a_128_field(&mut h, b"catalog-v1");
+    fnv1a_128_field(&mut h, id.as_bytes());
+    for (name, bytes) in locales {
+        fnv1a_128_field(&mut h, name.as_bytes());
+        fnv1a_128_field(&mut h, bytes);
+    }
+    h
+}
+
+fn cache_hit(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+/// Writes `bytes` to `dest` via a sibling temporary file + rename so an interrupted build never
+/// leaves a truncated content-addressed cache entry on disk.
+fn write_cache_atomic(dest: &std::path::Path, bytes: &[u8], tag: usize) {
+    let Some(name) = dest.file_name().and_then(std::ffi::OsStr::to_str) else {
+        panic!("invalid cache path {}", dest.display());
+    };
+    let tmp = dest.with_file_name(format!(".{name}.{}.{tag}.tmp", std::process::id()));
+    std::fs::write(&tmp, bytes).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
+    if let Err(rename_err) = std::fs::rename(&tmp, dest) {
+        std::fs::remove_file(&tmp).ok();
+        if !cache_hit(dest) {
+            panic!("rename {} -> {}: {rename_err}", tmp.display(), dest.display());
+        }
+    }
+}
+
+struct CompileJob<'a> {
+    id: &'a str,
+    rel: &'a str,
+    src: &'a str,
+    out_path: std::path::PathBuf,
+    atomic_cache: bool,
+}
+
 /// The built-in Psychoscript JS plugins (every `plugins/<id>/` with a `plugin.toml`), embedded
-/// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode here so
-/// launch decodes bytecode directly; its raw JS/TS source text is omitted from `.rdata` once
-/// compiled (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.toml`,
-/// `icons/*.svg`, and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and
-/// non-English plugin catalogs are omitted to keep the Wasm module lean and avoid booting unused
-/// plugin VMs.
-fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm: bool, office: bool) {
+/// as `js_builtins.rs`. Every script module is precompiled to portable `.psbc` bytecode and
+/// cached under `OUT_DIR/psbc-cache/` by content hash so reruns only recompile changed scripts
+/// and changed locale catalogs. Raw JS/TS source text is omitted from `.rdata` once compiled
+/// (while `HASHES`, `CONTRIBUTIONS`, `SIGNALS`, `CODE_LANGUAGES`, `plugin.manifest.json`,
+/// `icons/*.svg`, and `catalog-*.bin` are preserved). On `wasm32`, desktop-only plugins and non-English plugin
+/// catalogs are omitted to keep the Wasm module lean and avoid booting unused plugin VMs.
+fn embed_js_plugins(
+    manifest_dir: &std::path::Path,
+    out: &std::path::Path,
+    wasm: bool,
+    office: bool,
+    rune_pin: Option<&str>,
+) {
     use std::fmt::Write as _;
     let root = manifest_dir.join("../../plugins");
+    // Watch `plugins/` itself only so newly added or removed plugin directories trigger a rerun;
+    // unchanged scripts and catalogs hit `OUT_DIR/psbc-cache/` without recompiling.
     println!("cargo:rerun-if-changed={}", root.display());
+    let cache_dir = out.join("psbc-cache");
     let psbc_root = out.join("plugins_psbc");
+    std::fs::create_dir_all(&cache_dir)
+        .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
+    let compiler_fp = psbc_compiler_fingerprint(rune_pin, wasm);
     let mut consts = String::new();
     let mut code = String::from(
         "pub type BuiltinFile = (&'static str, &'static str);\npub type BuiltinPsbc = (&'static str, &'static [u8]);\npub type BuiltinRecord = (&'static str, &'static [BuiltinFile], &'static [BuiltinPsbc], &'static [u8]);\npub static BUILTINS: &[BuiltinRecord] = &[\n",
@@ -167,7 +296,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     struct PluginBundle {
         id: String,
         files: Vec<(String, std::path::PathBuf)>,
-        manifest_json: Option<std::path::PathBuf>,
+        manifest_json: std::path::PathBuf,
         scripts: Vec<(String, String)>,
         catalog: std::path::PathBuf,
     }
@@ -178,25 +307,27 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
             continue;
         }
         let id = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut manifest_json: Option<std::path::PathBuf> = None;
-        if wasm {
-            if WASM_EXCLUDED_PLUGINS.contains(&id.as_str()) || (id == "microsoft-office" && !office) {
-                continue;
-            }
-            println!("cargo:rerun-if-changed={}", toml.display());
-            let manifest_src = std::fs::read_to_string(&toml)
-                .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
-            let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
-                .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
-            if !manifest.os.is_empty() && !manifest.os.contains(&opencode_plugin_spec::Platform::Web) {
-                continue;
-            }
-            let json = serde_json::to_string(&manifest)
-                .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
-            let json_path = out.join(format!("manifest-{id}.json"));
-            write_if_changed(&json_path, json.as_bytes());
-            manifest_json = Some(json_path);
+        if wasm
+            && (WASM_EXCLUDED_PLUGINS.contains(&id.as_str())
+                || (id == "microsoft-office" && !office))
+        {
+            continue;
         }
+        println!("cargo:rerun-if-changed={}", toml.display());
+        let manifest_src = std::fs::read_to_string(&toml)
+            .unwrap_or_else(|e| panic!("read built-in plugin manifest {id}/plugin.toml: {e}"));
+        let manifest: opencode_plugin_spec::Manifest = toml_edit::de::from_str(&manifest_src)
+            .unwrap_or_else(|e| panic!("parse built-in plugin manifest {id}/plugin.toml: {e}"));
+        if wasm
+            && !manifest.os.is_empty()
+            && !manifest.os.contains(&opencode_plugin_spec::Platform::Web)
+        {
+            continue;
+        }
+        let json = serde_json::to_string(&manifest)
+            .unwrap_or_else(|e| panic!("serialize built-in plugin manifest {id}: {e}"));
+        let manifest_json = out.join(format!("manifest-{id}.json"));
+        write_if_changed(&manifest_json, json.as_bytes());
         println!("cargo:rerun-if-changed={}", dir.display());
         let mut files = Vec::new();
         walk(&dir, &dir, &mut files);
@@ -211,28 +342,43 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
                 name == "en" || name == "fill/en"
             });
         }
-        // FNV-1a over each file's path and bytes, in order: stable across toolchains, so a record
-        // matches as long as this plugin's own files are the same.
-        let hash = files.iter().flat_map(|(rel, path)| [rel.as_bytes().to_vec(), vec![0], std::fs::read(path).unwrap_or_default(), vec![0]]).flatten().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+        // Single read per file: computes the stable 64-bit FNV-1a plugin hash (matching
+        // `plugin_host::dormant`), gathers locale bytes for catalog caching, and loads scripts once.
+        let mut hash = FNV1A_64_OFFSET;
+        let mut locales: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut non_locale_files: Vec<(String, std::path::PathBuf)> = Vec::with_capacity(files.len());
+        for (rel, path) in files {
+            let read_res = std::fs::read(&path);
+            let bytes = read_res.as_deref().unwrap_or(&[]);
+            hash = fnv1a_64_update(hash, rel.as_bytes());
+            hash = fnv1a_64_update(hash, &[0]);
+            hash = fnv1a_64_update(hash, bytes);
+            hash = fnv1a_64_update(hash, &[0]);
+            if let Some(name) = rel.strip_prefix("locales/").and_then(|s| s.strip_suffix(".json")) {
+                println!("cargo:rerun-if-changed={}", path.display());
+                if let Ok(raw) = read_res {
+                    locales.push((name.to_owned(), raw));
+                }
+                continue;
+            }
+            if is_script(&rel) {
+                let raw = read_res
+                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
+                let src = String::from_utf8(raw)
+                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
+                scripts.push((rel.clone(), src));
+            }
+            non_locale_files.push((rel, path));
+        }
         writeln!(hashes, "    ({id:?}, {:?}),", format!("{hash:016x}")).ok();
         // Its `locales/*.json` become one table (`plugin_host::catalogs`), read in place: a start parses
         // no JSON, and only the interface language's and English's strings are ever touched.
-        let locales: Vec<(String, std::path::PathBuf)> = files.iter().filter_map(|(rel, path)| Some((rel.strip_prefix("locales/")?.strip_suffix(".json")?.to_owned(), path.clone()))).collect();
-        files.retain(|(rel, _)| !(rel.starts_with("locales/") && rel.ends_with(".json")));
-        let catalog = out.join(format!("catalog-{id}.bin"));
-        write_if_changed(&catalog, &catalog_table(&locales));
-        for (_, path) in &locales {
-            println!("cargo:rerun-if-changed={}", path.display());
+        let catalog_key = catalog_cache_key(&id, &locales);
+        let catalog = cache_dir.join(format!("catalog-{id}-{catalog_key:032x}.bin"));
+        if !cache_hit(&catalog) {
+            write_cache_atomic(&catalog, &catalog_table(&locales), bundles.len());
         }
-        let scripts: Vec<(String, String)> = files
-            .iter()
-            .filter(|(rel, _)| is_script(rel))
-            .map(|(rel, path)| {
-                let src = std::fs::read_to_string(path)
-                    .unwrap_or_else(|e| panic!("read built-in plugin script {id}/{rel}: {e}"));
-                (rel.clone(), src)
-            })
-            .collect();
         let js_sources: Vec<&str> = scripts.iter().map(|(_, src)| src.as_str()).collect();
         let mut kinds: Vec<String> = js_sources
             .iter()
@@ -249,34 +395,52 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
         if let Some(langs) = code_languages(&js_sources) {
             writeln!(languages, "    ({id:?}, &{langs:?}),").ok();
         }
-        bundles.push(PluginBundle { id, files, manifest_json, scripts, catalog });
+        bundles.push(PluginBundle { id, files: non_locale_files, manifest_json, scripts, catalog });
     }
 
-    // Precompile every built-in script module in parallel across host cores into `.psbc`.
+    // Precompile only uncached built-in script modules in parallel across host cores into `.psbc`
+    // (or all scripts when the Rune pin is unavailable and `.psbc` cache reuse is disabled).
     // On wasm32, strip embedded JS source text from `.psbc` bytecode to save ~504 KB raw.
-    let jobs: Vec<(usize, &str, &str, &str)> = bundles
-        .iter()
-        .enumerate()
-        .flat_map(|(idx, b)| b.scripts.iter().map(move |(rel, src)| (idx, b.id.as_str(), rel.as_str(), src.as_str())))
-        .collect();
-    let compiled = precompile_jobs(&jobs, wasm);
     let mut psbc_by_plugin: Vec<Vec<(&str, std::path::PathBuf)>> = vec![Vec::new(); bundles.len()];
-    for ((plugin_idx, id, rel, _), result) in jobs.iter().zip(compiled) {
-        let bytes = result.unwrap_or_else(|msg| panic!("failed to precompile built-in plugin {id}/{rel}: {msg}"));
-        let mut psbc_path = psbc_root.join(id);
-        let mut parts = rel.split('/').peekable();
-        while let Some(part) = parts.next() {
-            if parts.peek().is_none() {
-                psbc_path.push(format!("{part}.psbc"));
+    let mut misses: Vec<CompileJob<'_>> = Vec::new();
+    for (idx, bundle) in bundles.iter().enumerate() {
+        for (rel, src) in &bundle.scripts {
+            let (out_path, cached) = if let Some(fp) = compiler_fp.as_deref() {
+                let key = psbc_cache_key(fp, wasm, &bundle.id, rel, src);
+                let path = cache_dir.join(format!("mod-{key:032x}.psbc"));
+                let hit = cache_hit(&path);
+                (path, hit)
             } else {
-                psbc_path.push(part);
+                (uncached_psbc_path(&psbc_root, &bundle.id, rel), false)
+            };
+            if !cached {
+                misses.push(CompileJob {
+                    id: &bundle.id,
+                    rel,
+                    src,
+                    out_path: out_path.clone(),
+                    atomic_cache: compiler_fp.is_some(),
+                });
+            }
+            psbc_by_plugin[idx].push((rel.as_str(), out_path));
+        }
+    }
+    if !misses.is_empty() {
+        let compiled = precompile_jobs(&misses, wasm);
+        for (job_idx, (job, result)) in misses.iter().zip(compiled).enumerate() {
+            let bytes = result.unwrap_or_else(|msg| {
+                panic!("failed to precompile built-in plugin {}/{}: {msg}", job.id, job.rel)
+            });
+            if job.atomic_cache {
+                write_cache_atomic(&job.out_path, &bytes, job_idx);
+            } else {
+                if let Some(parent) = job.out_path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .unwrap_or_else(|e| panic!("create {}: {e}", parent.display()));
+                }
+                write_if_changed(&job.out_path, &bytes);
             }
         }
-        if let Some(parent) = psbc_path.parent() {
-            std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("create {}: {e}", parent.display()));
-        }
-        write_if_changed(&psbc_path, &bytes);
-        psbc_by_plugin[*plugin_idx].push((*rel, psbc_path));
     }
 
     for (bundle, psbc_files) in bundles.iter().zip(psbc_by_plugin) {
@@ -284,26 +448,30 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
             psbc_files.iter().map(|(rel, _)| *rel).collect();
         writeln!(code, "    ({:?}, &[", bundle.id).ok();
         for (rel, path) in &bundle.files {
+            // `plugin.toml` was already watched above and is replaced with its build-time
+            // serialized `plugin.manifest.json` on all targets so startup avoids `toml_edit`
+            // parsing (and `wasm32` omits `toml_edit` / `winnow` entirely).
+            if rel == "plugin.toml" {
+                continue;
+            }
             println!("cargo:rerun-if-changed={}", path.display());
             // Omit raw JS/TS source text once precompiled to `.psbc` so embedded builds do not
             // carry duplicate source strings alongside bytecode in `.rdata`.
             if compiled_paths.contains(rel.as_str()) {
                 continue;
             }
-            // On wasm32, replace raw `plugin.toml` with its build-time serialized
-            // `plugin.manifest.json` so `opencode-plugin-runtime` omits `toml_edit` / `winnow`.
-            if wasm && rel == "plugin.toml" {
-                continue;
-            }
             let name = format!("FILE_{}", consts.lines().count());
             writeln!(consts, "const {name}: &str = include_str!({:?});", path.display().to_string()).ok();
             writeln!(code, "        ({rel:?}, {name}),").ok();
         }
-        if let Some(manifest_path) = &bundle.manifest_json {
-            let name = format!("FILE_{}", consts.lines().count());
-            writeln!(consts, "const {name}: &str = include_str!({:?});", manifest_path.display().to_string()).ok();
-            writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
-        }
+        let name = format!("FILE_{}", consts.lines().count());
+        writeln!(
+            consts,
+            "const {name}: &str = include_str!({:?});",
+            bundle.manifest_json.display().to_string()
+        )
+        .ok();
+        writeln!(code, "        (\"plugin.manifest.json\", {name}),").ok();
         code.push_str("    ], &[\n");
         for (rel, psbc_path) in psbc_files {
             writeln!(code, "        ({rel:?}, include_bytes!({:?})),", psbc_path.display().to_string()).ok();
@@ -317,7 +485,7 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     hashes.push_str("];\n");
     code = consts + &code + &contributions + &signals + &languages + &hashes;
     if wasm {
-        emit_wasm_host_chunks(manifest_dir, out, &mut code);
+        emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
     } else {
         code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
         let tsconfig = root.join("tsconfig.json");
@@ -331,15 +499,14 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
     }
     write_if_changed(&out.join("js_builtins.rs"), code.as_bytes());
 
-    fn precompile_jobs(jobs: &[(usize, &str, &str, &str)], strip_source: bool) -> Vec<Result<Vec<u8>, String>> {
+    fn precompile_jobs(jobs: &[CompileJob<'_>], strip_source: bool) -> Vec<Result<Vec<u8>, String>> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         if jobs.is_empty() {
             return Vec::new();
         }
         // Always run on 8 MiB worker threads (never the build script's 1 MiB Windows main stack).
         let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
+            .map_or(1, std::num::NonZeroUsize::get)
             .clamp(1, jobs.len());
         let next = AtomicUsize::new(0);
         let run = || -> Vec<(usize, Result<Vec<u8>, String>)> {
@@ -349,11 +516,11 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
                 if idx >= jobs.len() {
                     break;
                 }
-                let (_, _, rel, src) = jobs[idx];
+                let job = &jobs[idx];
                 let res = if strip_source {
-                    rune_psychoscript::precompile_module_stripped(rel, src)
+                    rune_psychoscript::precompile_module_stripped(job.rel, job.src)
                 } else {
-                    rune_psychoscript::precompile_module(rel, src)
+                    rune_psychoscript::precompile_module(job.rel, job.src)
                 }
                 .map_err(|e| e.message);
                 local.push((idx, res));
@@ -463,16 +630,17 @@ fn embed_js_plugins(manifest_dir: &std::path::Path, out: &std::path::Path, wasm:
 /// then per language its name (offset, length) and the offset of its entries, then every key
 /// (offset, length) sorted, then per language one (offset, length) per key (`u32::MAX` length when
 /// it lacks the key), then the strings.
-fn catalog_table(locales: &[(String, std::path::PathBuf)]) -> Vec<u8> {
-    let read = |path: &std::path::Path| -> Option<std::collections::BTreeMap<String, String>> {
-        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+fn catalog_table(locales: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let parse = |bytes: &[u8]| -> Option<std::collections::BTreeMap<String, String>> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let json: serde_json::Value = serde_json::from_str(text).ok()?;
         Some(json.as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
     };
     // `fill/<lang>` holds machine translations of the keys the plugin's own `<lang>` lacks; the
     // plugin's own file is laid over it, so a translation the catalog gains wins.
     let mut merged: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>> = Default::default();
-    for (name, path) in locales.iter().filter(|(n, _)| n.starts_with("fill/")).chain(locales.iter().filter(|(n, _)| !n.starts_with("fill/"))) {
-        if let Some(strings) = read(path) {
+    for (name, raw) in locales.iter().filter(|(n, _)| n.starts_with("fill/")).chain(locales.iter().filter(|(n, _)| !n.starts_with("fill/"))) {
+        if let Some(strings) = parse(raw) {
             merged.entry(name.strip_prefix("fill/").unwrap_or(name).to_owned()).or_default().extend(strings);
         }
     }
@@ -508,16 +676,18 @@ fn catalog_table(locales: &[(String, std::path::PathBuf)]) -> Vec<u8> {
 }
 
 /// The build's commit (`OPENCODE_RUNE_COMMIT`) and `.rdata` provenance stamp
-/// (`OPENCODE_RUNE_BUILD_STAMP`). Resolved from git only in release or packaged builds (or when
-/// `OPENCODE_RUNE_COMMIT` is set explicitly), so local dev builds never watch `.git/HEAD` and
-/// don't recompile `opencode-desktop` on every commit, rebase, or checkout.
-fn embed_build_commit(manifest_dir: &std::path::Path, stamped: bool) {
+/// (`OPENCODE_RUNE_BUILD_STAMP`). Always honors an explicit `OPENCODE_RUNE_COMMIT` override.
+/// Resolves `git rev-parse HEAD` and watches `.git/HEAD` + `.git/logs/HEAD` only when
+/// `track_git_head` is set (packaged builds, CI, or `OPENCODE_RUNE_TRACK_GIT_HEAD=1`); untracked
+/// local builds emit no commit SHA so they neither recompile `opencode-desktop` on every commit,
+/// rebase, or checkout nor embed a stale SHA across commits.
+fn embed_build_commit(manifest_dir: &std::path::Path, track_git_head: bool) {
     println!("cargo:rerun-if-env-changed=OPENCODE_RUNE_COMMIT");
     #[allow(clippy::disallowed_methods)]
     let env_sha = std::env::var("OPENCODE_RUNE_COMMIT").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let sha = if let Some(sha) = env_sha {
         Some(sha)
-    } else if stamped {
+    } else if track_git_head {
         let git = |args: &[&str]| {
             std::process::Command::new("git")
                 .args(args)
@@ -542,30 +712,28 @@ fn embed_build_commit(manifest_dir: &std::path::Path, stamped: bool) {
     }
 }
 
-/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), derived directly from
-/// the workspace `Cargo.toml` so exported `rune.perf.v1` traces stay in sync with the pinned Rune
-/// commit without duplicating a hand-maintained string literal.
-fn embed_rune_pin_commit(manifest_dir: &std::path::Path) {
+/// The pinned `anomalyco/rune` short revision (`OPENCODE_RUNE_PIN_COMMIT`), parsed from the
+/// workspace `Cargo.toml` via `toml_edit::Document::parse` (zero `serde_json` conversion) so
+/// exported `rune.perf.v1` traces stay in sync with the pinned Rune commit and `.psbc` cache keys
+/// invalidate on pin bumps.
+fn embed_rune_pin_commit(manifest_dir: &std::path::Path) -> Option<String> {
     let manifest = manifest_dir.join("../../Cargo.toml");
     println!("cargo:rerun-if-changed={}", manifest.display());
-    let Ok(src) = std::fs::read_to_string(&manifest) else {
-        return;
-    };
-    let Ok(doc) = toml_edit::de::from_str::<serde_json::Value>(&src) else {
-        return;
-    };
-    let Some(rev) = doc
+    let src = std::fs::read_to_string(&manifest).ok()?;
+    let doc = toml_edit::Document::parse(&src).ok()?;
+    let rev = doc
+        .as_item()
         .get("workspace")
         .and_then(|w| w.get("dependencies"))
         .and_then(|d| d.get("rune"))
         .and_then(|r| r.get("rev"))
-        .and_then(serde_json::Value::as_str)
-    else {
-        return;
-    };
-    let rev = rev.trim();
+        .and_then(toml_edit::Item::as_str)?
+        .trim();
     if rev.len() >= 7 && rev.bytes().all(|b| b.is_ascii_hexdigit()) {
         let short = &rev[..rev.len().min(10)];
         println!("cargo:rustc-env=OPENCODE_RUNE_PIN_COMMIT={short}");
+        Some(rev.to_owned())
+    } else {
+        None
     }
 }

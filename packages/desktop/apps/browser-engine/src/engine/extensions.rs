@@ -507,6 +507,7 @@ impl EngineManager {
             self.events.clone(),
             #[cfg(not(target_os = "linux"))]
             (),
+            None,
         );
         let media_gate = Arc::new(crate::media_gate::TabMediaGate::new());
         let display = TabDisplayHandler::new(

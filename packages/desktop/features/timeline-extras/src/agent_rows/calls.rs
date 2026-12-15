@@ -3,7 +3,7 @@
 //! ended, or when the next call to it began, whichever came first; a call cut short by the next
 //! is Steered.
 
-use opencode_kit::model::{Message, Part, ToolStatus};
+use opencode_kit::model::{Message, NoticeKind, Part, ToolStatus};
 
 use super::{AgentRowsHost, Run, State, answer, step_of_summary, steps_in, steps_of};
 
@@ -152,4 +152,67 @@ fn tool_step(p: &Part) -> Option<String> {
         Part::Tool(t) => Some(step_of_summary(&t.name, t.payload.summary())),
         _ => None,
     }
+}
+
+/// Trailing live foreground `task`/`subagent` call in `active_id` (whether explicit child ID has
+/// landed or `subagents::child_of` resolves it by title before `execution.started` arrives).
+fn active_foreground_subagent<'a>(
+    host: &'a dyn AgentRowsHost,
+    active_id: &str,
+) -> Option<&'a str> {
+    if !host.running_sessions().contains(active_id) {
+        return None;
+    }
+    let last = host
+        .transcript(active_id)?
+        .messages
+        .iter()
+        .rev()
+        .find(|m| !matches!(m, Message::Notice(n) if !matches!(n.kind, NoticeKind::Idle)));
+    let Some(Message::Assistant(step)) = last else {
+        return None;
+    };
+    if step.completed.is_some() || step.has_error() {
+        return None;
+    }
+    step.parts.iter().rev().find_map(|p| match p {
+        Part::Tool(t)
+            if t.status == ToolStatus::Running
+                && matches!(t.name.as_str(), "task" | "subagent") =>
+        {
+            Some(t.payload.summary().subagent_session().unwrap_or(&t.id))
+        }
+        _ => None,
+    })
+}
+
+/// Returns `(witness_subagent_id, all_running_loaded)` for `active_id` (`include_self` includes a
+/// running subagent page's own `subagent-bar`, never a root parent session).
+pub(super) fn find_shown_running_subagent<'a>(
+    host: &'a dyn AgentRowsHost,
+    active_id: &str,
+    include_self: bool,
+) -> (Option<&'a str>, bool) {
+    let mut all_loaded = true;
+    for r in host.running_sessions() {
+        if !include_self && r == active_id {
+            continue;
+        }
+        let Some(info) = host.session_info(r) else {
+            all_loaded = false;
+            continue;
+        };
+        if info.parent.is_some() && super::descends(host, r, active_id) {
+            return (Some(r.as_str()), all_loaded);
+        }
+    }
+    let witness = host
+        .child_job_of(active_id)
+        .or_else(|| active_foreground_subagent(host, active_id));
+    (witness, all_loaded)
+}
+
+/// Whether `active_id` displays a running subagent row needing 1 Hz elapsed refreshes.
+pub fn has_shown_running_subagent_row(host: &dyn AgentRowsHost, active_id: &str) -> bool {
+    find_shown_running_subagent(host, active_id, false).0.is_some()
 }

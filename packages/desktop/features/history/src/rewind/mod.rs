@@ -79,12 +79,12 @@ pub struct RewindState {
     /// The message whose menu is open: `(session_id, message_id)`.
     pub menu: Option<(String, String)>,
     /// Each session's rewinds, undos and redos (`machine.rs`).
-    sessions: HashMap<String, SessionRevert>,
+    pub(crate) sessions: HashMap<String, SessionRevert>,
     /// Each session's prompt on its way back after a Stop (`take_back.rs`).
-    taking: Vec<take_back::TakeBack>,
+    pub(crate) taking: Vec<take_back::TakeBack>,
     /// Failed step keys (`{session_id}:{assistant_id}:{created_ms}`) whose prompt was already
     /// recalled on a limit/Go refusal.
-    recalled: HashSet<String>,
+    pub(crate) recalled: HashSet<String>,
 }
 
 impl RewindState {
@@ -665,6 +665,7 @@ fn restore_pills(
         Session(&'b str),
     }
     let mentions = mention::user_mentions(id);
+    let attachments = model::user_file_mentions(id);
     let mut marks: Vec<(Range<usize>, SpanKind<'_>)> = session_view::user_parts::recorded_mentions(body, &mentions)
         .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind)))
         .collect();
@@ -697,7 +698,12 @@ fn restore_pills(
                         let sid = resolve_skill_id(val);
                         format!("skill:{}", sid.as_deref().unwrap_or(val))
                     }
-                    MentionKind::File | MentionKind::Image | MentionKind::Directory => format!("file:{val}"),
+                    MentionKind::File | MentionKind::Image | MentionKind::Directory => {
+                        match attachments.get(&body[..r.start].encode_utf16().count()) {
+                            Some(key) => format!("attachment:{key}"),
+                            None => format!("file:{val}"),
+                        }
+                    }
                     MentionKind::Session => format!("session:{val}"),
                 }
             }

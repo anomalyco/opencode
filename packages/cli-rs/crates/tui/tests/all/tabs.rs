@@ -243,6 +243,37 @@ fn a_background_tab_reads_its_pending_permission() {
     assert!(waiting, "{}", h.app.text());
 }
 
+// An explicit server's layout is `tabs-<key>.json`: the local layout stays out of it and unchanged, though both name
+// the same sessions (#70890).
+#[test]
+fn an_explicit_server_keeps_its_own_tabs() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    let storage = paths.state.join(CHANNEL).join("tui");
+    std::fs::create_dir_all(&storage).unwrap();
+    let mut local = json!({ "cwd": {} });
+    local["cwd"][cwd()] = json!({ "tabs": [{ "sessionID": "ses_b" }] });
+    std::fs::write(storage.join("tabs.json"), local.to_string()).unwrap();
+    let deps = Deps {
+        config: support::config(support::decode(r#"{ "animations": false }"#)),
+        roots: support::roots(paths, CHANNEL),
+        events: true,
+        ..support::deps(Arc::new(Memory::new(routes())))
+    };
+    let args = opencode_tui::Args { storage_key: Some("remote".into()), ..opencode_tui::Args::default() };
+    let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
+    let read = |name: &str| -> Value {
+        let text = std::fs::read_to_string(storage.join(name)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    };
+    let remote = json!([{ "sessionID": "ses_a", "title": "Fix the parser" }]);
+    let written = h.app.wait_until(WAIT, || read("tabs-remote.json")["cwd"][cwd()]["tabs"] == remote);
+    assert!(written, "{}", read("tabs-remote.json"));
+    let ids: Vec<String> = h.tui.tabs.tabs(&h.tui).iter().map(|tab| tab.session_id.clone()).collect();
+    assert_eq!(ids, ["ses_a"]);
+    assert_eq!(read("tabs.json"), local);
+}
+
 #[test]
 fn closing_a_session_whose_tab_another_tui_closed_selects_its_former_neighbour() {
     let home = opencode_util::temp::tempdir().unwrap();

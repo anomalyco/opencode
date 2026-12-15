@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "لم يُرسل شيء",
   "rune.send.nothingSentSentence": "لم يُرسل شيء.",
   "rune.send.retry": "إعادة المحاولة",
-  "rune.send.slow": "جارٍ الإرسال · لم يردّ الخادم بعد · تم الاحتفاظ بالرسالة، وسيتم التحقق منها إن لم يصل رد",
+  "rune.send.slow": "لا يزال الإرسال جاريًا…",
   "rune.send.unconfirmed": "غير مؤكد",
   "rune.send.uploading.description": "أرسل مرة أخرى بعد انتهائها.",
   "rune.send.uploading.title": "لا تزال المرفقات قيد الرفع",

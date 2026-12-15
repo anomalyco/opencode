@@ -1,10 +1,8 @@
 //! State, line selection, and in-file search (`⌘F`) for [`CodeViewer`](super::CodeViewer).
 
-use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -15,12 +13,15 @@ mod content;
 mod find;
 
 pub use crate::prepared::Prepared;
-use crate::prepared::{BAND_LINES, Prior, band_keys, fresh_line_ids};
-use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, RowHeights, SourceLines, lang_for_path};
+use crate::prepared::{BAND_LINES, LineIds, Prior, fresh_line_ids};
+use crate::{
+    CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, LineHeights, SourceLines,
+    lang_for_path,
+};
 
 pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};
-pub(crate) use find::Slab;
+pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
@@ -32,8 +33,9 @@ pub struct CodeDocState {
     trailing: bool,
     digits: u32,
     /// Monotonic identity per logical line, preserved across unchanged prefixes and suffixes.
-    pub(super) line_ids: Arc<[u32]>,
-    pub(super) row_keys: Arc<[Box<str>]>,
+    pub(super) line_ids: LineIds,
+    /// Band index range whose lines were 100% replaced on reload, formatted as `"cbn{lid}"`.
+    pub(super) replaced_bands: Range<u32>,
     mounted_cur: Cell<(u32, u32)>,
     mounted_prev: Cell<(u32, u32)>,
     /// The selected lines and the gesture on the line numbers making them (rune-kit's shared machine).
@@ -51,12 +53,11 @@ pub struct CodeDocState {
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
     /// Find closes or the text changes: a keystroke scans it, never folds the file.
     pub(super) slab: Slab,
-    /// `(1-based line, byte_range_in_line)`
-    pub(super) matches: Vec<(u32, Range<usize>)>,
-    pub(super) by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    /// Compact `12 B` hits sorted by `(line, start)` for `O(log M)` per-line `partition_point`.
+    pub(super) matches: Vec<FileMatch>,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
-    pub(crate) heights: RowHeights,
+    pub(crate) heights: LineHeights,
     pub rev: u64,
     pub keys_rev: u64,
     /// The line (1-based) the keyboard's line cursor is on: the view's one Tab stop, which Up
@@ -97,8 +98,8 @@ impl CodeDocState {
             wrap: false,
             trailing: false,
             digits: 3,
-            line_ids: Arc::from([]),
-            row_keys: Arc::from([]),
+            line_ids: LineIds::Empty,
+            replaced_bands: 0..0,
             mounted_cur: Cell::new((u32::MAX, 0)),
             mounted_prev: Cell::new((0, 0)),
             lines: LineSelection::default(),
@@ -114,9 +115,8 @@ impl CodeDocState {
             find: DocFind::Closed,
             slab: Slab::Absent,
             matches: Vec::new(),
-            by_line_matches: HashMap::new(),
             scroll: Default::default(),
-            heights: RowHeights::default(),
+            heights: LineHeights::default(),
             rev: 1,
             keys_rev: 1,
             cursor: 1,
@@ -146,8 +146,7 @@ impl CodeDocState {
         self.trailing = content.ends_with('\n');
         let count = self.line_count();
         self.line_ids = fresh_line_ids(count);
-        self.row_keys = band_keys(count);
-        crate::prepared::register_band_keys_rest(self.row_keys.len());
+        self.replaced_bands = 0..0;
         self.digits = digits_for(count);
         self.hovered_line = None;
         self.reset_syntax_state(16);
@@ -200,10 +199,9 @@ impl CodeDocState {
         let old_source = std::mem::replace(&mut self.source, prepared.source);
         self.sync_pending_after_refresh(max_pending_c);
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
-        crate::prepared::register_band_keys_rest(prepared.row_keys.len());
-        self.row_keys = prepared.row_keys;
+        self.replaced_bands = prepared.replaced_bands;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
-        let old_matches = (std::mem::take(&mut self.matches), std::mem::take(&mut self.by_line_matches));
+        let old_matches = std::mem::take(&mut self.matches);
         if large {
             crate::prepared::drop_off_ui((old_source, old_ids, old_slab, old_matches, stale_chunks));
         }
@@ -219,7 +217,6 @@ impl CodeDocState {
                 self.slab = Slab::Ready(find.slab);
                 if same {
                     self.matches = find.matches;
-                    self.by_line_matches = find.by_line;
                 } else {
                     // The query changed during the read: found again as a keystroke finds.
                     self.recompute_matches();
@@ -253,10 +250,20 @@ impl CodeDocState {
         true
     }
 
-    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).copied().unwrap_or(0) }
+    pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).unwrap_or(0) }
 
-    pub(crate) fn band_key(&self, b: usize) -> Cow<'_, str> {
-        self.row_keys.get(b).map_or_else(|| Cow::Owned(format!("cb{b}")), |k| Cow::Borrowed(&**k))
+    /// Formats band `b`'s virtual-row key onto a stack buffer (`"cbn{lid}"` for replaced bands,
+    /// `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
+    #[inline]
+    pub(crate) fn emit_band_key(&self, b: usize, emit: &mut dyn FnMut(&str)) {
+        let (prefix, n) =
+            if u32::try_from(b).is_ok_and(|bu| self.replaced_bands.contains(&bu)) {
+                let lid = self.line_ids.get(b.saturating_mul(BAND_LINES as usize)).unwrap_or(0);
+                ("cbn", lid as usize)
+            } else {
+                ("cb", b)
+            };
+        opencode_ui::virtual_key::emit_index_key(prefix, n, emit);
     }
 
     pub(crate) fn begin_build(&self) {
@@ -285,11 +292,11 @@ impl CodeDocState {
     fn step_content(&mut self, event: ContentEvent) {
         if self.content.step(event) == ContentEffect::ClearText {
             (self.slab, self.source, self.trailing) = (Slab::Absent, SourceLines::default(), false);
-            (self.line_ids, self.row_keys) = (Arc::from([]), Arc::from([]));
+            (self.line_ids, self.replaced_bands) = (LineIds::Empty, 0..0);
             self.reset_syntax_state(0);
             self.heights.clear();
             self.hovered_line = None;
-            (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
+            self.matches = Vec::new();
             self.bump_keys();
         }
     }
@@ -331,7 +338,9 @@ impl CodeDocState {
         };
         tx.instant();
         self.cursor = to;
-        tx.scroll_into_view(self.band_key(((to - 1) / BAND_LINES) as usize).into_owned());
+        let mut band = String::new();
+        self.emit_band_key(((to - 1) / BAND_LINES) as usize, &mut |k| band.push_str(k));
+        tx.scroll_into_view(band);
         tx.scroll_into_view(format!("cl{to}"));
         tx.focus(format!("cl{to}"), true);
         true
@@ -396,13 +405,7 @@ impl CodeDocState {
         }
         let last = self.lines();
         let mut at = start_line.clamp(1, last);
-        use std::fmt::Write as _;
-        let mut key = String::with_capacity("cl".len() + u32::MAX.ilog10() as usize + 1);
-        let mut height = |n: u32| {
-            key.clear();
-            write!(key, "cl{n}").ok();
-            self.heights.get(&key).unwrap_or(LINE_H)
-        };
+        let height = |n: u32| self.heights.get(n).unwrap_or(LINE_H);
         while dy < 0.0 && at > 1 {
             at -= 1;
             dy += height(at);

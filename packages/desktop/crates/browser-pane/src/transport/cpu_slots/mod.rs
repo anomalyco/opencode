@@ -729,6 +729,40 @@ impl SharedCpuSlots {
         drop(removed);
     }
 
+    /// Approximate Rust heap bytes retained by CPU OSR staging buffers (`DoubleBgra` `Arc<Vec<u8>>`
+    /// and `Rgba(Vec<u8>)`) and slot-bookkeeping maps. Excludes OS-mapped shared memory (`HostShmSlot`).
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let Ok(s) = self.state.try_lock() else { return 0 };
+        let mut total = s.tabs.capacity().saturating_mul(size_of::<(u64, TabCpuSlots)>() + 1);
+        for tab in s.tabs.values() {
+            total = total.saturating_add(tab.slots.capacity().saturating_mul(size_of::<HostShmSlot>()));
+            let staging = match &tab.staging {
+                StagingBuffer::None => 0,
+                StagingBuffer::Rgba(buf) => buf.capacity(),
+                StagingBuffer::Bgra(bgra) => {
+                    let bufs = match &bgra.buffers {
+                        [Some(x), Some(y)] if Arc::ptr_eq(x, y) => size_of::<Vec<u8>>().saturating_add(x.capacity()),
+                        [x, y] => [x, y].into_iter().flatten().fold(0usize, |a, b| a.saturating_add(size_of::<Vec<u8>>()).saturating_add(b.capacity())),
+                    };
+                    let rects = match &bgra.spare_sync {
+                        SpareSync::BehindBy(r) => r.capacity().saturating_mul(size_of::<[u32; 4]>()),
+                        SpareSync::Unsynced => 0,
+                    };
+                    bufs.saturating_add(rects)
+                }
+            };
+            total = total.saturating_add(staging);
+        }
+        #[cfg(unix)]
+        if let Ok(pending) = s.pending_grant_fds.try_lock() {
+            total = total.saturating_add(pending.capacity().saturating_mul(size_of::<((u64, u64), Vec<std::os::fd::OwnedFd>)>() + 1));
+            for fds in pending.values() {
+                total = total.saturating_add(fds.capacity().saturating_mul(size_of::<std::os::fd::OwnedFd>()));
+            }
+        }
+        total
+    }
+
     pub(super) fn clear_all(&self) {
         let drained: Vec<TabCpuSlots> = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);

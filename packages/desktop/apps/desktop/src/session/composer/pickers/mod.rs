@@ -28,7 +28,11 @@ impl PickerHost for App {
         &self.composer_ext.pickers
     }
     fn pickers_mut(&mut self) -> &mut Pickers {
+        crate::model_prefs::ensure_loaded(self);
         &mut self.composer_ext.pickers
+    }
+    fn picker_prepare_prefs(&mut self) {
+        crate::model_prefs::ensure_loaded(self);
     }
     fn picker_provider_mark(&self, p: &crate::palette::Pal, provider: &str) -> Option<rune::El> {
         Some(crate::widgets::provider_mark(provider, p.icon))
@@ -102,6 +106,7 @@ impl PickerHost for App {
         self.shortcut(ev, tx)
     }
     fn picker_model_opening(&mut self, tx: &mut Tx) {
+        crate::model_prefs::ensure_loaded(self);
         crate::plugin_host::notify_picker_opening(self, Kind::Model, tx);
         let dir = match &*self.route {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).filter(|d| !d.is_empty()),
@@ -479,5 +484,5 @@ impl App {
 }
 
 pub(crate) mod saved;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;

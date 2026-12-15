@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Er is niets verstuurd",
   "rune.send.nothingSentSentence": "Er is niets verstuurd.",
   "rune.send.retry": "Opnieuw proberen",
-  "rune.send.slow": "Verzenden · de server heeft nog niet geantwoord · het bericht blijft bewaard en wordt gecontroleerd als er geen antwoord komt",
+  "rune.send.slow": "Nog bezig met verzenden…",
   "rune.send.unconfirmed": "Niet bevestigd",
   "rune.send.uploading.description": "Verstuur opnieuw zodra ze klaar zijn.",
   "rune.send.uploading.title": "Bijlagen worden nog geüpload",

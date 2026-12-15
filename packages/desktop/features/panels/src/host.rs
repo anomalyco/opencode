@@ -37,10 +37,14 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Project ID of session `sid`, if known and non-global (borrowed, zero-alloc).
+    fn session_project_id_str(&self, sid: &str) -> Option<&str> {
+        let _ = sid;
+        None
+    }
     /// Project ID of session `sid` (empty if global or unknown).
     fn session_project_id(&self, sid: &str) -> String {
-        let _ = sid;
-        String::new()
+        self.session_project_id_str(sid).unwrap_or_default().to_owned()
     }
     /// Whether session `sid` currently shows its session header (and thus the top-right
     /// side-region toggle button). False while a missing/error state panel replaces the session.
@@ -69,8 +73,8 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn sidebar_resizing(&self) -> bool {
         false
     }
-    /// Clears any active docked-sidebar transcript width hold; returns `true` if a hold was active.
-    fn clear_sidebar_width_hold(&mut self) -> bool {
+    /// The docked sidebar is moving the split through live layout.
+    fn sidebar_flying(&self) -> bool {
         false
     }
     /// Whether an active drag affecting `pane` should commit on 32 pt bucket boundaries (either a

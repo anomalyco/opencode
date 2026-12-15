@@ -521,6 +521,52 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
     );
     assert!(!msg_req.http_request.headers.contains_key("authorization"));
 }
+// Mirrors `packages/ai/test/keyless-auth.test.ts`: core sends a company sign-in's token as `authorization`.
+#[test]
+fn azure_without_api_key_keeps_the_callers_authorization_header() {
+    let client = compile_client();
+    let provider = azure::Azure::resource("fixture")
+        .without_api_key()
+        .header("authorization", "Bearer identity-token")
+        .build()
+        .unwrap();
+    for api in ["responses", "chat-completions", "messages"] {
+        let model = provider
+            .model_with("gpt-local", ModelDefinition::api(api))
+            .unwrap();
+        let headers = client
+            .compile_request(&Request::prompt(model.clone(), "Hi"))
+            .unwrap()
+            .http_request
+            .headers;
+        assert_eq!(
+            headers.get("authorization").map(String::as_str),
+            Some("Bearer identity-token"),
+            "{api}"
+        );
+        assert!(!headers.contains_key("api-key"), "{api}");
+        assert!(!headers.contains_key("x-api-key"), "{api}");
+
+        // A per-request key still replaces it.
+        let keyed = client
+            .compile_request(&Request::prompt(model, "Hi").api_key("azure-key"))
+            .unwrap()
+            .http_request
+            .headers;
+        assert!(!keyed.contains_key("authorization"), "{api}");
+        let header = if api == "messages" {
+            "x-api-key"
+        } else {
+            "api-key"
+        };
+        assert_eq!(
+            keyed.get(header).map(String::as_str),
+            Some("azure-key"),
+            "{api}"
+        );
+    }
+}
+
 // =============================================================================
 // 4. AZURE OPENAI RESPONSES (3 / 3 recorded cassettes)
 // =============================================================================

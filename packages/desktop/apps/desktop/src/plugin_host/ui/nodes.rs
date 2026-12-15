@@ -188,8 +188,8 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
     // The field draws its editor's text, caret and focus: the render runs again as they change.
     cx::read(cx::Dep::Editor(plugin.as_str().into(), index));
     cx::with_app(|app| {
-        let editors = app.plugins.editors.borrow();
-        let Some(edit) = editors.get(&(plugin.clone(), index)) else { return Ok(el()) };
+        let editors = rune::Tracked::untracked(&app.plugins).editors.borrow();
+        let Some(edit) = editors.get(&plugin, index) else { return Ok(el()) };
         if a.string("variant") == Some("filter") {
             return Ok(filter_field(a, edit, plugin, index, in_aux));
         }
@@ -199,10 +199,12 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
         if a.flag("multiline") || a.flag("lineNumbers") {
             return Ok(super::code_field::build(a, edit, plugin, index, handed_keys(a)));
         }
+        let pal = p(a);
         let read_only = a.flag("readOnly") || in_aux;
         let edit_plugin = plugin.clone();
         let mut input = rune_kit::TextInput::new(edit)
             .placeholder(a.string("placeholder").unwrap_or_default().to_owned())
+            .selection_style(pal.field_selection)
             .invalid(a.flag("invalid"))
             .disabled(a.flag("disabled"));
         // A read-only field draws as usual and takes no edit.
@@ -227,7 +229,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
             match named_icon(name) {
                 rune::IconSource::Static(ic) => input = input.leading_icon(ic),
                 rune::IconSource::Dynamic(ic) => {
-                    let k = kit(&p(a));
+                    let k = kit(&pal);
                     input = input.leading(rune::icon(ic, k.text_size(16.0)).color(k.c.icon_muted).a11y_hidden());
                 }
             }
@@ -284,7 +286,7 @@ fn field(a: &mut NodeArgs) -> Result<El, String> {
                 fire_submit(app, &plugin, index, on_submit_cb.as_ref(), tx);
             });
         }
-        Ok(input.build(&kit(&p(a))))
+        Ok(input.build(&kit(&pal)))
     })
     .ok_or_else(|| "ui.field draws only in a render".to_owned())?
 }
@@ -404,9 +406,9 @@ impl FilterTarget {
             }
             Self::Review => {
                 let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
-                let all: Vec<String> = sr.map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
+                let list = sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default();
                 let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
-                (crate::review::data::filter_review_files(&all, query), cur)
+                (list, cur)
             }
         }
     }
@@ -417,7 +419,7 @@ impl FilterTarget {
             Self::Review => {
                 if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
                     sr.show(path);
-                    sr.tree.reveal(path, tx);
+                    sr.reveal_in_tree(path, tx);
                 }
                 crate::review::request_missing_file_texts(app, sid);
             }
@@ -465,6 +467,7 @@ fn filter_field(a: &NodeArgs, edit: &rune::TextEdit, plugin: String, index: usiz
             .placeholder(placeholder)
             .width(None)
             .height(28.0)
+            .selection_style(pal.field_selection)
             .build(&kit(&pal))
             .key(key);
     }
@@ -617,7 +620,7 @@ fn flyout_row(a: &mut NodeArgs) -> Result<El, String> {
     let plugin = cx::rendering();
     let expanded = plugin.as_ref().is_some_and(|plugin| {
         cx::read(cx::Dep::Flyout(plugin.clone()));
-        cx::with_app(|app| app.plugins.overlay.flyout_row(plugin) == Some(key.as_str())).unwrap_or(false)
+        cx::with_app(|app| rune::Tracked::untracked(&app.plugins).overlay.flyout_row(plugin) == Some(key.as_str())).unwrap_or(false)
     });
     let lead_icon = a.string("icon").map(str::to_owned);
     let menu_style = lead_icon.is_none();

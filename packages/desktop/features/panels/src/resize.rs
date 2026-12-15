@@ -132,21 +132,37 @@ impl SideState {
     }
 }
 
-/// Explicit flight state for a width slot (`side-region` / `header-side-slot`) that detaches
-/// `El::live_width` at rest so settled exterior shell nodes never trip Rune's
-/// `node_has_boundary_hazard` or block `ParkedSubtrees`.
+/// Width slots attach at the laid-out source, then publish their destination after
+/// layout. Only the live property knows when it has actually arrived: an intervening
+/// layout pass may already report the destination while the spring is still moving.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SlotPhase {
-    /// Settled at `width` with static `El::w(width)` and no `live_width` binding.
     Resting(f32),
-    /// First commit entering a `SIDE_SPRING` flight from rest: `live_width` attaches at `from` so
-    /// Rune's initial `LatchOp::Snap` seeds `P_LIVE_W` at `from`, and an `on_layout_any` arming
-    /// handler publishes `slot.set(target)` on the next frame to launch the spring smoothly.
-    Arming { from: f32, target: f32 },
-    /// Actively animating on `SIDE_SPRING` toward `target` with `live_width` already latched.
-    Flying { target: f32 },
-    /// Actively tracking a resize drag with unsmoothed `El::live_width`.
+    Arming(SlotFlight),
+    Flying(SlotFlight),
     Dragging,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SlotFlight {
+    pub from: f32,
+    pub target: f32,
+    pub token: u64,
+    pub session: u64,
+}
+
+pub(crate) struct SlotMotion {
+    pub phase: Cell<SlotPhase>,
+    pub settled: rune::Tracked<()>,
+}
+
+impl SlotMotion {
+    fn new(width: f32) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            phase: Cell::new(SlotPhase::Resting(width)),
+            settled: rune::Tracked::new(()),
+        })
+    }
 }
 
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
@@ -156,14 +172,14 @@ pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
     pub side_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `side_slot_w`.
-    pub(crate) side_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) side_motion: std::rc::Rc<SlotMotion>,
     /// Last `laid_w` observed by `side_region` so mid-flight width changes retarget even after
     /// `shell()` refreshes `SideState::laid_w` earlier in the same view build.
     pub(crate) side_slot_laid_w: Cell<f32>,
     /// Space in the chat header for the review toggle and its gap.
     pub header_slot_w: rune::Live<f32>,
     /// Per-window flight state machine for `header_slot_w`.
-    pub(crate) header_slot_phase: std::rc::Rc<Cell<SlotPhase>>,
+    pub(crate) header_motion: std::rc::Rc<SlotMotion>,
     /// Inner `side-column` width (`w`).
     pub side_w: rune::Live<f32>,
     /// Lower split pane height (`split_h.round()`).
@@ -180,10 +196,10 @@ impl Default for PanelLiveSizes {
     fn default() -> Self {
         Self {
             side_slot_w: rune::Live::new(0.0),
-            side_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(0.0))),
+            side_motion: SlotMotion::new(0.0),
             side_slot_laid_w: Cell::new(0.0),
             header_slot_w: rune::Live::new(36.0),
-            header_slot_phase: std::rc::Rc::new(Cell::new(SlotPhase::Resting(36.0))),
+            header_motion: SlotMotion::new(36.0),
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),

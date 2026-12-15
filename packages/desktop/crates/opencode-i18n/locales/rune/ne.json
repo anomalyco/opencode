@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "केही पठाइएन",
   "rune.send.nothingSentSentence": "केही पठाइएन।",
   "rune.send.retry": "पुन: प्रयास गर्नुहोस्",
-  "rune.send.slow": "पठाइँदैछ · सर्भरले अझै जवाफ दिएको छैन · यो राखिएको छ, र जवाफ नआए जाँच गरिनेछ",
+  "rune.send.slow": "अझै पठाइँदै छ…",
   "rune.send.unconfirmed": "पुष्टि भएन",
   "rune.send.uploading.description": "सकिएपछि फेरि पठाउनुहोस्।",
   "rune.send.uploading.title": "संलग्नकहरू अझै अपलोड हुँदैछन्",

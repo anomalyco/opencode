@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Chưa gửi gì",
   "rune.send.nothingSentSentence": "Chưa gửi gì.",
   "rune.send.retry": "Thử lại",
-  "rune.send.slow": "Đang gửi · máy chủ chưa trả lời · tin nhắn được giữ lại và sẽ được kiểm tra nếu không có phản hồi",
+  "rune.send.slow": "Vẫn đang gửi…",
   "rune.send.unconfirmed": "Chưa được xác nhận",
   "rune.send.uploading.description": "Hãy gửi lại khi tải lên xong.",
   "rune.send.uploading.title": "Tệp đính kèm vẫn đang tải lên",

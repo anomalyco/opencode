@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nieko neišsiųsta",
   "rune.send.nothingSentSentence": "Nieko neišsiųsta.",
   "rune.send.retry": "Bandyti dar kartą",
-  "rune.send.slow": "Siunčiama · serveris dar neatsakė · žinutė išsaugota ir bus patikrinta, jei atsakymas neateis",
+  "rune.send.slow": "Vis dar siunčiama…",
   "rune.send.unconfirmed": "Nepatvirtinta",
   "rune.send.uploading.description": "Siųskite dar kartą, kai jie baigs.",
   "rune.send.uploading.title": "Priedai vis dar įkeliami",

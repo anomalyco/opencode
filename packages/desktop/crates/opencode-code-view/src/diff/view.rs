@@ -42,8 +42,8 @@ pub fn default_file_header(p: &Pal, path: &str, status: FileStatus, adds: usize,
         .child(text(name.to_owned()).key("name").font(NAME_TY).color(p.text))
         .children((!dir.is_empty()).then(|| text(dir.to_owned()).key("dir").font(PATH_TY).color(p.muted).shrink().min_w(0.0).truncate_fade()));
     let counts = row().key("counts").gap(8.0).center_y()
-        .children((adds + dels > 0).then(|| text(format!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
-        .children((adds + dels > 0).then(|| text(format!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
     row().key("file-header").w_full().px(16.0).py(8.0).gap(8.0).center_y().fill(p.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border).border_layout().child(title).child(counts)
 }
@@ -103,7 +103,19 @@ impl<S: 'static> DiffViewer<S> {
                 });
         }
         if let Some(notes) = self.notes.clone() {
-            let gutters: Vec<f32> = (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect();
+            let gutters = match st.only() {
+                Some(active_f) => NoteGutters::Single {
+                    file: active_f,
+                    width: if active_f < st.files().len() {
+                        dv.annotation_gutter_w(&st.state, active_f)
+                    } else {
+                        0.0
+                    },
+                },
+                None => NoteGutters::All(
+                    (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect(),
+                ),
+            };
             dv = bind_notes_hooks(dv, s, *p, get.clone(), notes, gutters);
         }
         let root = dv.build(s, &k);
@@ -167,7 +179,21 @@ fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut:
     })
 }
 
-fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: Vec<f32>) -> DiffView<S> {
+enum NoteGutters {
+    Single { file: usize, width: f32 },
+    All(Vec<f32>),
+}
+
+impl NoteGutters {
+    fn width(&self, file: usize) -> f32 {
+        match self {
+            Self::Single { file: active, width } => if *active == file { *width } else { 0.0 },
+            Self::All(gutters) => gutters.get(file).copied().unwrap_or(0.0),
+        }
+    }
+}
+
+fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: NoteGutters) -> DiffView<S> {
     let quiet = notes.plus_quiet(s);
     let (sg, sn, cg, cn, mg, mn) = (get.clone(), notes.clone(), get.clone(), notes.clone(), get.clone(), notes.clone());
     dv.touch_select_code(true)
@@ -186,7 +212,7 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
         })
         .marked_line(move |s: &S, f, side, line| (mg)(s).files().get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
-            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.get(meta.file).copied().unwrap_or(0.0), row_el)
+            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.width(meta.file), row_el)
         })
 }
 
@@ -407,15 +433,26 @@ fn build_narrow_line<S: 'static>(
         .children(tint.map(|t| el().key("bar").absolute(0.0, 0.0).w(BAR_W).h_full().fill(t.bar)))
         .children(line_no.map(|n| text(fmt_u32(n, &mut num_buf)).font(l.mono).color(fg)));
     if let Some(at) = line_no.map(|n| LineRef::new(side, n)) { num = bind_narrow_drag(num, r.get_mut.clone(), r.notes.clone(), meta.file, idx, at, path.to_owned()); }
-    let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
     let has_word_bgs = tint.is_some() && !changes.is_empty();
-    let mut ct = if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
-        let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
-        if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+    let fast_spans = (!has_word_bgs && !line_text.contains('\t')).then(|| match line_no {
+        Some(n) => {
+            let ch = doc.syntax.chunk_of(meta.file, side, n);
+            l.chunk_color_spans(ch.as_deref(), (n.saturating_sub(1) % crate::CHUNK_LINES) as usize, line_text.len())
+        }
+        None => Some(crate::highlight::empty_color_spans()),
+    }).flatten();
+    let mut ct = if let Some(cspans) = fast_spans {
+        if cspans.is_empty() { text(line_text) } else { text(line_text).color_spans_shared(cspans) }
     } else {
-        let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
-        let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
-        rich(shown, spans)
+        let hl = line_no.map_or_else(Default::default, |n| doc.line_highlights(meta.file, LineRef::new(side, n), line_text));
+        if !has_word_bgs && let Some(cspans) = l.color_spans(line_text.len(), &hl.runs, &[], None) {
+            let (shown, cspans) = crate::expand_tabs_color_cow(line_text, cspans);
+            if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
+        } else {
+            let bgs: Vec<_> = tint.map_or_else(Vec::new, |t| changes.iter().cloned().map(|rg| (rg, t.word)).collect());
+            let (shown, spans) = expand_tabs(line_text, l.spans(line_text.len(), &hl.runs, &bgs, tint.map(|t| (t.word, t.word_text))));
+            rich(shown, spans)
+        }
     }.font(l.mono).color(l.plain).span_radius(3.0).selectable(true).selection_color(l.selection);
     let wrap = doc.wrap();
     ct = if wrap { ct.w_full().wrap_anywhere() } else { ct.single_line() };

@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "何も送信されませんでした",
   "rune.send.nothingSentSentence": "何も送信されませんでした。",
   "rune.send.retry": "再試行",
-  "rune.send.slow": "送信中 · サーバーはまだ応答していません · 保持されており、応答がなければ確認します",
+  "rune.send.slow": "まだ送信中です…",
   "rune.send.unconfirmed": "未確認",
   "rune.send.uploading.description": "完了したらもう一度送信してください。",
   "rune.send.uploading.title": "添付ファイルはまだアップロード中です",

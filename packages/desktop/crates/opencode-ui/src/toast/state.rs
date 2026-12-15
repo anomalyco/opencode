@@ -1,130 +1,32 @@
 //! Toast stack transitions, pulse state machine, timers, visibility, keyboard shortcuts, and
 //! high-level toast builders.
 
-use std::sync::OnceLock;
+mod inner;
 
-use rune::{Anim, Curve, Easing, Key, KeyEvent, LiveRegion, Tx};
-use rune_kit::{ToastEffect, ToastEvent, ToastPage, ToastStack, ToastStackState, ToastTimer};
+use rune::{Key, KeyEvent, LiveRegion, Tx};
+use rune_kit::{ToastEvent, ToastPage, ToastStack, ToastStackState};
 
-use super::{DURATION, Entry, FailureNotice, MOVE, STACK, Shown, ToastAction, ToastHost};
-
-/// `pulseToast`'s length and peak.
-const PULSE_SECS: f32 = 0.16;
-const PULSE_PEAK: f32 = 1.025;
-/// How long a pulse asked for in a change waits, so it rises in a later frame's commit: the
-/// change that asked may land at once (a tab closed, a page opened), and its rise with it.
-const PULSE_WAIT: f64 = 0.012;
-
-/// Desktop's `pulseToast`: a toast shown again while it's in front grows 2.5% and back over
-/// 160 ms on one ease-out (`element.animate([{ scale: 1 }, { scale: 1.025 }, { scale: 1 }], {
-/// duration: 160, easing: "ease-out" })`), as two tweens that meet at the peak.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) enum Pulse {
-    #[default]
-    Still,
-    /// Asked for at `at`: it rises once a later frame polls.
-    Pending { id: u64, at: f64 },
-    /// Growing to the peak, which it reaches at `until`.
-    Rising { id: u64, until: f64 },
-    /// Back to its size, which it reaches at `until`.
-    Falling { id: u64, until: f64 },
-}
-
-pub(super) enum PulseEvent {
-    Start { id: u64, now: f64 },
-    /// Start in a later frame (`Pulse::Pending`).
-    Later { id: u64, now: f64 },
-    Tick { now: f64 },
-}
-
-impl Pulse {
-    /// Steps the pulse; returns when to wake for its next phase.
-    pub(super) fn step(&mut self, event: PulseEvent) -> Option<f64> {
-        let (rise, fall) = pulse_phases();
-        *self = match (*self, event) {
-            (_, PulseEvent::Start { id, now }) => Pulse::Rising { id, until: now + f64::from(rise) },
-            (_, PulseEvent::Later { id, now }) => Pulse::Pending { id, at: now },
-            (Pulse::Pending { id, at }, PulseEvent::Tick { now }) if now + 1e-3 >= at + PULSE_WAIT => {
-                Pulse::Rising { id, until: now + f64::from(rise) }
-            }
-            (Pulse::Rising { id, until }, PulseEvent::Tick { now }) if now + 1e-3 >= until => {
-                Pulse::Falling { id, until: until + f64::from(fall) }
-            }
-            (Pulse::Falling { until, .. }, PulseEvent::Tick { now }) if now + 1e-3 >= until => Pulse::Still,
-            (pulse, PulseEvent::Tick { .. }) => pulse,
-        };
-        self.due()
-    }
-
-    pub(super) fn due(&self) -> Option<f64> {
-        match *self {
-            Pulse::Still => None,
-            Pulse::Pending { at, .. } => Some(at + PULSE_WAIT),
-            Pulse::Rising { until, .. } | Pulse::Falling { until, .. } => Some(until),
-        }
-    }
-
-    /// Toast `id`'s scale and how it moves there while it pulses.
-    pub(super) fn of(&self, id: u64) -> Option<(f32, Anim)> {
-        let (rise, fall) = pulse_phases();
-        match *self {
-            Pulse::Rising { id: at, .. } if at == id => {
-                Some((PULSE_PEAK, Anim::new(Curve::tween(rise, pulse_easing(true)))))
-            }
-            Pulse::Falling { id: at, .. } if at == id => {
-                Some((1.0, Anim::new(Curve::tween(fall, pulse_easing(false)))))
-            }
-            _ => None,
-        }
-    }
-}
-
-/// Seconds to the peak and back: the peak is halfway through the eased progress, which
-/// `ease-out` reaches early.
-fn pulse_phases() -> (f32, f32) {
-    static SPLIT: OnceLock<f32> = OnceLock::new();
-    let half = *SPLIT.get_or_init(|| {
-        let (mut lo, mut hi) = (0.0f32, 1.0f32);
-        for _ in 0..40 {
-            let mid = (lo + hi) / 2.0;
-            if Easing::EASE_OUT.eval(mid) < 0.5 { lo = mid } else { hi = mid }
-        }
-        (lo + hi) / 2.0
-    });
-    (PULSE_SECS * half, PULSE_SECS * (1.0 - half))
-}
-
-/// Each phase's share of the one ease-out, as a tween from its start to its end value.
-fn pulse_easing(rising: bool) -> Easing {
-    static STOPS: OnceLock<[&'static [[f32; 2]]; 2]> = OnceLock::new();
-    let stops = STOPS.get_or_init(|| {
-        let (rise, _) = pulse_phases();
-        let split = rise / PULSE_SECS;
-        let phase = |from: f32, to: f32| -> &'static [[f32; 2]] {
-            let points: Vec<[f32; 2]> = (0..=32)
-                .map(|i| {
-                    let x = i as f32 / 32.0;
-                    let p = Easing::EASE_OUT.eval(from + (to - from) * x);
-                    let start = Easing::EASE_OUT.eval(from);
-                    let end = Easing::EASE_OUT.eval(to);
-                    [x, (p - start) / (end - start)]
-                })
-                .collect();
-            Box::leak(points.into_boxed_slice())
-        };
-        [phase(0.0, split), phase(split, 1.0)]
-    });
-    Easing::Piecewise(if rising { stops[0] } else { stops[1] })
-}
+pub(super) use self::inner::Pulse;
+use self::inner::{
+    RetitleTiming, apply_retitle_meta, apply_toast_effects, check_timer_due, config_reloaded_title,
+    finish_hotkey_focus, format_announcement, format_entry_key, is_plain_escape, is_toast_hotkey,
+    maybe_pulse_later, prepare_failure, prepare_noted, prepare_update_meta, pulse_due_ready,
+    should_expand_for_focus, step_pulse_tick,
+};
+pub use self::inner::{plain, write_title};
+use super::{DURATION, Entry, FailureNotice, MOVE, Shown, ToastAction, ToastHost};
 
 /// Toast ids that `event` removes from `stack` without `ToastStack::step` emitting
-/// [`ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
+/// [`rune_kit::ToastEffect::Closed`]: explicit dismissals (`Dismissed`) and a new toast displacing a
 /// buried toast with the same key (`Shown`).
 fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
     match event {
-        ToastEvent::Dismissed { id: Some(id), .. } => {
-            stack.entries().iter().filter(|e| e.id == *id).map(|e| e.id).collect()
-        }
+        ToastEvent::Dismissed { id: Some(id), .. } => stack
+            .entries()
+            .iter()
+            .filter(|e| e.id == *id)
+            .map(|e| e.id)
+            .collect(),
         ToastEvent::Dismissed { id: None, .. } => stack.entries().iter().map(|e| e.id).collect(),
         ToastEvent::Shown { key, .. } => {
             // A matching front toast updates in place (keeping its id); a buried match is
@@ -132,7 +34,12 @@ fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
             if stack.front().is_some_and(|f| f.key == *key) {
                 Vec::new()
             } else {
-                stack.entries().iter().filter(|e| e.key == *key).map(|e| e.id).collect()
+                stack
+                    .entries()
+                    .iter()
+                    .filter(|e| e.key == *key)
+                    .map(|e| e.id)
+                    .collect()
             }
         }
         _ => Vec::new(),
@@ -142,75 +49,83 @@ fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
 /// Steps the stack, applies non-close effects, and returns every toast id that left the stack
 /// (via `ToastEffect::Closed`, explicit dismissal, or buried-toast replacement) so callers can
 /// finish binding front state before notifying [`ToastHost::on_closed`].
+#[inline(never)]
 fn step_stack<S: ToastHost>(
     s: &mut S,
     event: ToastEvent<Shown<S::CustomAction>>,
-    mut tx: Option<&mut Tx>,
+    tx: Option<&mut Tx>,
 ) -> Vec<u64> {
     let mut closed = removed_by(&s.toast().stack, &event);
     let effects = s.toast_mut().stack.step(event);
-    for effect in effects {
-        let wake = match effect {
-            ToastEffect::WakeAt(due) => Some(due),
-            // A toast shown again in front pulses (`pulseToast`), unless motion is reduced.
-            ToastEffect::Pulse(id) if !s.reduced_motion() => {
-                let now = s.clock();
-                s.toast_mut().pulse.step(PulseEvent::Start { id, now })
-            }
-            ToastEffect::Closed(id) => {
-                closed.push(id);
-                None
-            }
-            ToastEffect::Pulse(_) => None,
-        };
-        // Without a `Tx`, the next poll wakes for it.
-        if let (Some(due), Some(tx)) = (wake, tx.as_deref_mut()) {
-            tx.wake_at(due);
-        }
-    }
+    let (reduced, now) = (s.reduced_motion(), s.clock());
+    apply_toast_effects(
+        effects,
+        &mut s.toast_mut().pulse,
+        reduced,
+        now,
+        tx,
+        &mut closed,
+    );
     closed
 }
 
 /// Steps the stack and carries out what it asks.
-pub(super) fn step<S: ToastHost>(s: &mut S, event: ToastEvent<Shown<S::CustomAction>>, tx: Option<&mut Tx>) {
+#[inline(never)]
+pub(super) fn step<S: ToastHost>(
+    s: &mut S,
+    event: ToastEvent<Shown<S::CustomAction>>,
+    tx: Option<&mut Tx>,
+) {
     for id in step_stack(s, event, tx) {
         s.on_closed(id);
     }
 }
 
 /// The stack key `show` gives `entry` (`showToast`'s key): its title first, then the rest.
+#[inline(never)]
 fn entry_key<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>, secs: Option<f64>) -> String {
     let action = entry.action.as_ref().map(|a| match a {
         ToastAction::Reveal(label, _) => label.clone(),
         ToastAction::CopyDetails(_) => "details".to_owned(),
         ToastAction::Custom(c) => s.custom_action_meta(c).dedup,
     });
-    let buttons: Vec<(&str, &str, bool)> = entry.buttons.iter().map(|b| (b.key.unwrap_or(""), b.label.as_str(), b.secondary)).collect();
-    let parts = [entry.description.as_deref(), entry.quote.as_deref(), entry.next.as_deref()].map(|p| p.unwrap_or(""));
-    format!("{}\u{1f}{}\u{1f}{secs:?}\u{1f}{action:?}\u{1f}{buttons:?}", entry.title, parts.join("\u{1f}"))
+    let buttons: Vec<(&str, &str, bool)> = entry
+        .buttons
+        .iter()
+        .map(|b| (b.key.unwrap_or(""), b.label.as_str(), b.secondary))
+        .collect();
+    let parts = [
+        entry.description.as_deref(),
+        entry.quote.as_deref(),
+        entry.next.as_deref(),
+    ]
+    .map(|p| p.unwrap_or(""));
+    format_entry_key(&entry.title, parts, secs, action.as_deref(), &buttons)
 }
 
 /// Shows `entry` in front, for `secs` or until dismissed; returns its stack id. A copy still in
 /// front updates in place, and a buried one comes to the front (`showToast`'s key).
+#[inline(never)]
 pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option<f64>) -> u64 {
     let key = entry_key(s, &entry, secs);
-    let parts = [entry.description.as_deref(), entry.quote.as_deref(), entry.next.as_deref()].map(|p| p.unwrap_or(""));
     let now = s.clock();
-    let words = std::iter::once(entry.title.as_str())
-        .chain(parts)
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .fold(String::new(), |mut out, w| {
-            match out.chars().next_back() {
-                None => {}
-                Some('.' | ':' | '!' | '?') => out.push(' '),
-                Some(_) => out.push_str(". "),
-            }
-            out.push_str(w);
-            out
-        });
+    let words = format_announcement(
+        &entry.title,
+        entry.description.as_deref(),
+        entry.quote.as_deref(),
+        entry.next.as_deref(),
+    );
     s.announce(words, LiveRegion::Polite);
-    let closed = step_stack(s, ToastEvent::Shown { key, options: Shown::Status(Box::new(entry)), secs, now }, None);
+    let closed = step_stack(
+        s,
+        ToastEvent::Shown {
+            key,
+            options: Shown::Status(Box::new(entry)),
+            secs,
+            now,
+        },
+        None,
+    );
     // A toast shown from a handler or a poll times out on the next poll's wake.
     let front = s.toast().stack.front().map(|f| f.id);
     if let Some(id) = front
@@ -229,31 +144,38 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
 /// sessions archived") changes in place instead of stacking a toast per step. Its key follows its
 /// title, as `show` makes it. The pulse rises in a later frame (`Pulse::Pending`). Whether it
 /// still showed.
+#[inline(never)]
 pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool {
-    let now = s.clock();
-    let entries = s.toast_mut().stack.entries_mut();
-    let Some(at) = entries.iter().position(|e| e.id == id) else { return false };
-    // The front is the last entry.
-    entries[at..].rotate_left(1);
-    let Some(e) = entries.last_mut() else { return false };
-    if let Shown::Status(entry) = &mut e.options {
-        title.clone_into(&mut entry.title);
-    }
-    // The key is `{title}{rest}`: swap the title in place, keeping `rest` and its buffer.
-    match e.key.find('\u{1f}') {
-        Some(i) => e.key.replace_range(..i, title),
-        None => title.clone_into(&mut e.key),
-    }
-    e.timer = match e.timer {
-        ToastTimer::Forever => ToastTimer::Forever,
-        ToastTimer::Paused { .. } => ToastTimer::Paused { left: secs },
-        ToastTimer::Running { .. } => ToastTimer::Running { due: now + secs },
+    let (now, reduced) = (s.clock(), s.reduced_motion());
+    let owned = {
+        let toast = s.toast_mut();
+        let entries = toast.stack.entries_mut();
+        let Some(at) = entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        // The front is the last entry.
+        entries[at..].rotate_left(1);
+        let Some(e) = entries.last_mut() else {
+            return false;
+        };
+        if let Shown::Status(entry) = &mut e.options {
+            title.clone_into(&mut entry.title);
+        }
+        apply_retitle_meta(
+            &mut e.key,
+            &mut e.timer,
+            &mut toast.pulse,
+            title,
+            RetitleTiming {
+                id,
+                now,
+                secs,
+                reduced_motion: reduced,
+            },
+        )
     };
-    s.set_status(title.to_owned());
-    s.announce(title.to_owned(), LiveRegion::Polite);
-    if !s.reduced_motion() {
-        s.toast_mut().pulse.step(PulseEvent::Later { id, now });
-    }
+    s.set_status(owned.clone());
+    s.announce(owned, LiveRegion::Polite);
     true
 }
 
@@ -261,24 +183,32 @@ pub fn retitle<S: ToastHost>(s: &mut S, id: u64, title: &str, secs: f64) -> bool
 /// without a pulse: a progress toast's words, loader, bar and buttons move on in place, and its
 /// time turns to `secs` (`None` stays until dismissed) from now. It keeps its id and handle.
 /// Whether it still showed.
-pub fn update_id<S: ToastHost>(s: &mut S, id: u64, mut entry: Entry<S::CustomAction>, secs: Option<f64>) -> bool {
-    let Some(at) = s.toast().stack.entries().iter().position(|e| e.id == id) else { return false };
+#[inline(never)]
+pub fn update_id<S: ToastHost>(
+    s: &mut S,
+    id: u64,
+    mut entry: Entry<S::CustomAction>,
+    secs: Option<f64>,
+) -> bool {
+    let Some(at) = s.toast().stack.entries().iter().position(|e| e.id == id) else {
+        return false;
+    };
     let key = entry_key(s, &entry, secs);
     let now = s.clock();
     // The stack holds every toast's time while spread out or hidden; a new time waits with them.
-    let held = s.toast().stack.stack().expanded() || s.toast().stack.page() == rune_kit::ToastPage::Hidden;
-    let timer = match secs {
-        None => ToastTimer::Forever,
-        Some(left) if held => ToastTimer::Paused { left },
-        Some(left) => ToastTimer::Running { due: now + left },
-    };
-    let status = match &s.toast().stack.entries()[at].options {
-        Shown::Status(old) if old.title == entry.title && old.description == entry.description => None,
-        _ => Some(match entry.description.as_deref() {
-            Some(d) => format!("{}: {d}", entry.title),
-            None => entry.title.clone(),
-        }),
-    };
+    let held = s.toast().stack.stack().expanded() || s.toast().stack.page() == ToastPage::Hidden;
+    let same_words = matches!(
+        &s.toast().stack.entries()[at].options,
+        Shown::Status(old) if old.title == entry.title && old.description == entry.description
+    );
+    let (timer, status) = prepare_update_meta(
+        &entry.title,
+        entry.description.as_deref(),
+        same_words,
+        secs,
+        held,
+        now,
+    );
     let e = &mut s.toast_mut().stack.entries_mut()[at];
     if let Shown::Status(old) = &e.options {
         entry.handle = old.handle;
@@ -297,128 +227,142 @@ pub fn update_id<S: ToastHost>(s: &mut S, id: u64, mut entry: Entry<S::CustomAct
 
 /// Toast `id`, if it still shows, comes to the front and pulses, as a toast shown again in front
 /// does (`pulseToast`): asking again for work it already shows. Whether it still showed.
+#[inline(never)]
 pub fn raise_id<S: ToastHost>(s: &mut S, id: u64) -> bool {
-    let now = s.clock();
-    let entries = s.toast_mut().stack.entries_mut();
-    let Some(at) = entries.iter().position(|e| e.id == id) else { return false };
+    let (now, reduced) = (s.clock(), s.reduced_motion());
+    let toast = s.toast_mut();
+    let entries = toast.stack.entries_mut();
+    let Some(at) = entries.iter().position(|e| e.id == id) else {
+        return false;
+    };
     // The front is the last entry.
     entries[at..].rotate_left(1);
-    if !s.reduced_motion() {
-        s.toast_mut().pulse.step(PulseEvent::Later { id, now });
-    }
+    maybe_pulse_later(&mut toast.pulse, id, now, reduced);
     true
+}
+
+#[inline(never)]
+fn say_str<S: ToastHost>(s: &mut S, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
+    show(s, Entry::new(title, description, false), Some(DURATION));
 }
 
 /// Shows a message that leaves after [`DURATION`] s.
 pub fn say<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) {
-    let (title, description) = noted(s, title.into(), description.into());
-    show(s, Entry::new(title, description, false), Some(DURATION));
+    say_str(s, title.into(), description.into());
+}
+
+#[inline(never)]
+fn succeed_str<S: ToastHost>(s: &mut S, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
+    let e = Entry {
+        icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK),
+        ..Entry::new(title, description, false)
+    };
+    show(s, e, Some(DURATION));
 }
 
 /// A success (`variant: "success"`): a message that leaves after [`DURATION`] s, after Desktop's
 /// `circle-check`.
 pub fn succeed<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) {
-    let (title, description) = noted(s, title.into(), description.into());
-    let e = Entry { icon: Some(&rune_theme_opencode::icons::CIRCLE_CHECK), ..Entry::new(title, description, false) };
-    show(s, e, Some(DURATION));
+    succeed_str(s, title.into(), description.into());
 }
 
 /// A line from the server's worker threads (`Incoming::Status`) that isn't a failure: an export
 /// saved, the configuration reloaded, or the event stream's own line.
+#[inline(never)]
 pub fn from_server<S: ToastHost>(s: &mut S, e: String) {
-    if e == "Configuration reloaded" {
+    if let Some(title) = config_reloaded_title(&e) {
         s.set_status(String::new());
-        return succeed(s, opencode_i18n::t!("command.config.reload.done"), String::new());
+        return succeed_str(s, title.to_owned(), String::new());
     }
     s.set_status(e);
 }
 
 /// Shows a structured failure toast (what happened, why, optional server quote and next step, plus
 /// a Copy details action) until dismissed, interrupting screen-reader speech.
+#[inline(never)]
 pub fn fail_details<S: ToastHost>(s: &mut S, notice: FailureNotice<'_>) -> u64 {
-    let (title, _) = noted(s, notice.what.to_owned(), notice.status_summary.to_owned());
-    let cut = |t: &str| t.trim().chars().take(240).collect::<String>();
+    let prep = prepare_failure(notice);
+    s.set_status(prep.status);
     let entry = Entry {
-        quote: notice.quote.map(cut),
-        next: notice.next.map(cut),
-        action: Some(ToastAction::CopyDetails(notice.details.to_owned())),
-        ..Entry::new(title, Some(cut(notice.why)), true)
+        quote: prep.quote,
+        next: prep.next,
+        action: Some(ToastAction::CopyDetails(prep.details)),
+        ..Entry::new(prep.title, Some(prep.why), true)
     };
     let id = show(s, entry, None);
     s.announce_urgent();
     id
 }
 
-/// Desktop's titles for a failed write (`prompt.toast.*`, `session.delete.failed.title`…).
-pub fn write_title(method: &str, path: &str) -> &'static str {
-    let path = path.split('?').next().unwrap_or(path);
-    let last = path.rsplit('/').next().unwrap_or("");
-    let session_only = path.strip_prefix("/api/session/").is_some_and(|rest| !rest.contains('/'));
-    match (method, last) {
-        ("POST", "prompt" | "agent" | "model") => opencode_i18n::t!("prompt.toast.promptSendFailed.title"),
-        ("POST", "command") => opencode_i18n::t!("prompt.toast.commandSendFailed.title"),
-        ("POST", "shell") => opencode_i18n::t!("prompt.toast.shellSendFailed.title"),
-        ("POST", "session") => opencode_i18n::t!("prompt.toast.sessionCreateFailed.title"),
-        ("POST", "reload") => opencode_i18n::t!("command.config.reload.failed"),
-        ("PATCH", _) if session_only => opencode_i18n::t!("rune.toast.renameFailed"),
-        ("DELETE", _) if session_only => opencode_i18n::t!("session.delete.failed.title"),
-        // Desktop's ⌃B move, and anything else, says only this.
-        _ => opencode_i18n::t!("common.requestFailed"),
-    }
-}
-
-/// An error's words without the OS's code: "No such file or directory".
-pub fn plain(e: &str) -> String {
-    let e = e.trim();
-    let e = match e.rfind(" (os error ") {
-        Some(i) if e.ends_with(')') => &e[..i],
-        _ => e,
-    };
-    opencode_kit::plain_error::plain_error(e)
-}
-
 /// The calm line for a server that has stayed silent: stays until [`dismiss_id`] clears it and
 /// is not a failure. Returns its stack id.
+#[inline(never)]
 pub fn waiting<S: ToastHost>(s: &mut S, title: &str) -> u64 {
     let (title, description) = noted(s, title.to_owned(), String::new());
     show(s, Entry::new(title, description, true), None)
 }
 
-/// Shows a failure toast that waits until dismissed, and records the message on the host status.
-pub fn fail<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) {
-    let (title, description) = noted(s, title.into(), description.into());
+#[inline(never)]
+fn fail_str<S: ToastHost>(s: &mut S, title: String, description: String) {
+    let (title, description) = noted(s, title, description);
     show(s, Entry::new(title, description, true), None);
     // A failure interrupts what a reader is saying (`role="alert"`).
     s.announce_urgent();
 }
 
+/// Shows a failure toast that waits until dismissed, and records the message on the host status.
+pub fn fail<S: ToastHost>(s: &mut S, title: impl Into<String>, description: impl Into<String>) {
+    fail_str(s, title.into(), description.into());
+}
+
 /// Records a toast's words on the host status; returns its title and its description, trimmed and
 /// cut at 240 characters, or `None`.
+#[inline(never)]
 pub fn noted<S: ToastHost>(s: &mut S, title: String, desc: String) -> (String, Option<String>) {
-    let trimmed = desc.trim();
-    s.set_status(if trimmed.is_empty() { title.clone() } else { [title.as_str(), ": ", trimmed].concat() });
-    let description = (!trimmed.is_empty()).then(|| trimmed.chars().take(240).collect());
+    let (status, title, description) = prepare_noted(title, desc);
+    s.set_status(status);
     (title, description)
 }
 
 /// Shows the upload toast (when a first upload starts), in front of existing toasts.
+#[inline(never)]
 pub fn uploads_shown<S: ToastHost>(s: &mut S) {
-    if s.toast().stack.entries().iter().any(|e| matches!(e.options, Shown::Uploads)) {
+    if s.toast()
+        .stack
+        .entries()
+        .iter()
+        .any(|e| matches!(e.options, Shown::Uploads))
+    {
         return;
     }
     let now = s.clock();
-    step(s, ToastEvent::Shown { key: "\u{1}uploads".into(), options: Shown::Uploads, secs: None, now }, None);
+    step(
+        s,
+        ToastEvent::Shown {
+            key: "\u{1}uploads".into(),
+            options: Shown::Uploads,
+            secs: None,
+            now,
+        },
+        None,
+    );
 }
 
 /// Dismisses the newest status toast, if any.
+#[inline(never)]
 pub fn dismiss<S: ToastHost>(s: &mut S) -> bool {
-    let Some(id) = s.toast().current().map(|e| e.id) else { return false };
+    let Some(id) = s.toast().current().map(|e| e.id) else {
+        return false;
+    };
     let now = s.clock();
     step(s, ToastEvent::Dismissed { id: Some(id), now }, None);
     true
 }
 
 /// Dismisses toast `id` if it is still showing.
+#[inline(never)]
 pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
     if s.toast().stack.entries().iter().any(|e| e.id == id) {
         let now = s.clock();
@@ -428,78 +372,79 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
 
 /// Closes toasts whose time ran out, and the upload toast once no upload is left; wakes for the
 /// next timer.
+#[inline(never)]
 pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    let pulsed = match s.toast().pulse.due() {
-        Some(due) if now + 1e-3 >= due => {
-            if let Some(next) = s.toast_mut().pulse.step(PulseEvent::Tick { now }) {
-                tx.wake_at(next);
-            }
-            true
-        }
-        Some(due) => {
-            tx.wake_at(due);
-            false
-        }
-        None => false,
+    let pulsed = if pulse_due_ready(s.toast().pulse.due(), now, tx) {
+        step_pulse_tick(&mut s.toast_mut().pulse, now, tx);
+        true
+    } else {
+        false
     };
     toast_timers(s, now, tx) || pulsed
 }
 
 /// The window went off screen or came back: toasts' timers pause while hidden, as Sonner pauses
 /// them while `document.hidden`.
+#[inline(never)]
 pub fn visibility<S: ToastHost>(s: &mut S, shown: bool, tx: &mut Tx) {
-    let page = if shown { ToastPage::Shown } else { ToastPage::Hidden };
+    let page = if shown {
+        ToastPage::Shown
+    } else {
+        ToastPage::Hidden
+    };
     // The host's clock moves on in polls, which a hidden window may not have run.
     let now = tx.clock();
     step(s, ToastEvent::Page { page, now }, Some(tx));
 }
 
+#[inline(never)]
 fn toast_timers<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     // Keyboard focus on a toast spreads the stack and holds its timers, as the hotkey does, so
     // a toast never closes under the control a keyboard user is about to press.
-    if !s.toast().stack.stack().expanded()
-        && !s.toast().stack.entries().is_empty()
-        && tx.focused().is_some_and(|k| k.starts_with("toast-"))
-    {
+    let stack = &s.toast().stack;
+    if should_expand_for_focus(stack.stack().expanded(), stack.entries().is_empty(), tx) {
         step(s, ToastEvent::Hotkey { now }, Some(tx));
         tx.motion_curve(MOVE);
     }
-    let uploads = s.toast().stack.entries().iter().find(|e| matches!(e.options, Shown::Uploads)).map(|e| e.id);
+    let uploads = s
+        .toast()
+        .stack
+        .entries()
+        .iter()
+        .find(|e| matches!(e.options, Shown::Uploads))
+        .map(|e| e.id);
     if let Some(id) = uploads.filter(|_| !s.has_uploads()) {
         tx.animated();
         step(s, ToastEvent::Dismissed { id: Some(id), now }, Some(tx));
         return true;
     }
-    let Some(due) = s.toast().stack.next_due() else { return false };
-    if now + 1e-3 >= due {
-        tx.animated();
+    if check_timer_due(s.toast().stack.next_due(), now, tx) {
         step(s, ToastEvent::Tick { now }, Some(tx));
         return true;
     }
-    tx.wake_at(due);
     false
 }
 
 /// Sonner's hotkey, Alt+T wherever focus is, spreads the stack and focuses it (its document
 /// `keydown`, which takes nothing from the field typed in).
+#[inline(never)]
 pub fn hotkey<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
-    let t = |c: char| c.eq_ignore_ascii_case(&'t');
-    let on_t = tx.key_base().is_some_and(t)
-        || matches!(&ev.key, Key::Command(c) if t(*c))
-        || matches!(&ev.key, Key::Text(x) if x.chars().eq(['t']) || x.chars().eq(['T']));
-    if !ev.mods.alt || !on_t || s.toast().stack.entries().is_empty() || s.toast().stack.stack().expanded() {
+    if !is_toast_hotkey(ev, tx)
+        || s.toast().stack.entries().is_empty()
+        || s.toast().stack.stack().expanded()
+    {
         return;
     }
     let now = s.clock();
     step(s, ToastEvent::Hotkey { now }, Some(tx));
-    tx.motion_curve(MOVE);
     // The list takes focus from the field typed in, as `listRef.current.focus()` does.
     s.on_focus_taken();
-    tx.focus(STACK, false);
+    finish_hotkey_focus(tx);
 }
 
 /// Escape with focus in the stack puts a spread-out stack back (Sonner's `keydown`: Escape while
 /// `document.activeElement` is the list or inside it), and lets whatever else hears it continue.
+#[inline(never)]
 pub(super) fn stack_key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && s.toast().stack.stack() == ToastStackState::Expanded {
         let now = tx.clock();
@@ -510,13 +455,18 @@ pub(super) fn stack_key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> 
 }
 
 /// Escape dismisses a persistent failure toast in front when no higher overlay owns the key.
+#[inline(never)]
 pub fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let plain_esc = ev.key == Key::Escape && !ev.mods.cmd && !ev.mods.ctrl && !ev.mods.alt && !ev.mods.shift;
+    if !is_plain_escape(ev) {
+        return false;
+    }
     let dismissible = s.toast().current().is_some_and(|e| {
         e.persistent
-            && !e.action.as_ref().is_some_and(|a| matches!(a, ToastAction::Custom(c) if s.custom_action_blocks_escape(c)))
+            && !e.action.as_ref().is_some_and(
+                |a| matches!(a, ToastAction::Custom(c) if s.custom_action_blocks_escape(c)),
+            )
     });
-    if plain_esc && dismissible {
+    if dismissible {
         tx.instant();
         let id = s.toast().current().map(|e| e.id);
         dismiss(s);

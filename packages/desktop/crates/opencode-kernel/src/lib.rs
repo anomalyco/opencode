@@ -80,6 +80,20 @@ impl<S> Kernel<S> {
     pub fn register_overlay_dismiss(&mut self, id: &'static str, on_dismiss: OverlayDismissFn<S>) {
         self.overlay_dispatcher.register(id, on_dismiss);
     }
+
+    /// Approximate heap bytes owned by the kernel's own tables and registries (disjoint from
+    /// per-feature state values stored inside `slots`), deduplicating shared `Arc` tables against
+    /// `seen`.
+    pub fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        self.features
+            .capacity()
+            .saturating_mul(size_of::<&'static str>())
+            .saturating_add(self.slots.estimated_bytes())
+            .saturating_add(self.overlays.estimated_bytes())
+            .saturating_add(self.overlay_dispatcher.estimated_bytes(seen))
+            .saturating_add(self.scheduler.estimated_bytes(seen))
+            .saturating_add(self.commands.estimated_bytes())
+    }
 }
 
 impl<S> fmt::Debug for Kernel<S> {

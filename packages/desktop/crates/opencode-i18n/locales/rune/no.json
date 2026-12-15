@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ingenting ble sendt",
   "rune.send.nothingSentSentence": "Ingenting ble sendt.",
   "rune.send.retry": "Prøv igjen",
-  "rune.send.slow": "Sender · serveren har ikke svart ennå · meldingen er tatt vare på og blir sjekket hvis det ikke kommer svar",
+  "rune.send.slow": "Sender fortsatt…",
   "rune.send.unconfirmed": "Ikke bekreftet",
   "rune.send.uploading.description": "Send på nytt når de er ferdige.",
   "rune.send.uploading.title": "Vedleggene lastes fortsatt opp",

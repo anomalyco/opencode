@@ -17,8 +17,8 @@
 use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{
-    Assistant, AssistantCold, Attachment, ColdChunk, Compaction, Message, Part, TextPhase,
-    ToolPart, ToolStatus, Transcript,
+    Assistant, AssistantCold, Attachment, Compaction, Message, Part, TextPhase, ToolPart,
+    ToolStatus, Transcript,
 };
 use rune::time::Instant;
 
@@ -29,7 +29,7 @@ use crate::session_pages::cold_pack::{
 
 mod diagnostics;
 
-pub(in crate::shell::perf) use self::diagnostics::ExportDiagnostics;
+pub(in crate::shell::perf) use self::diagnostics::{AllocatorDiagnostics, ExportDiagnostics};
 use self::diagnostics::{
     ColdChunkDiagnostics, EligibilityDiagnostics, IneligibleReasonBytes, ToolOutputDiagnostics,
     ToolOutputPartition, ToolPayloadDiagnostics,
@@ -169,7 +169,9 @@ impl TranscriptAccumulator {
                 k.capacity()
                     .saturating_add(t.session.capacity())
                     .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
-                    .saturating_add(t.append_proof_bytes()),
+                    .saturating_add(t.append_proof_bytes())
+                    .saturating_add(t.index_bytes())
+                    .saturating_add(t.cold_index_bytes()),
             );
             let class = inspector.classify_active(k.as_str(), t, now);
             self.record_active_class(t, class);
@@ -213,7 +215,7 @@ impl TranscriptAccumulator {
         }
         // Pass 5: stored cold chunks.
         for &(_, t, _) in &planned {
-            self.walk_cold_chunks(t.cold_chunks(), seen_bytes);
+            self.walk_cold_chunks(t, seen_bytes);
         }
     }
 
@@ -235,7 +237,9 @@ impl TranscriptAccumulator {
                 k.capacity()
                     .saturating_add(t.session.capacity())
                     .saturating_add(t.messages.capacity().saturating_mul(size_of::<Message>()))
-                    .saturating_add(t.append_proof_bytes()),
+                    .saturating_add(t.append_proof_bytes())
+                    .saturating_add(t.index_bytes())
+                    .saturating_add(t.cold_index_bytes()),
             );
             items.push((k.as_str(), t));
         }
@@ -251,7 +255,7 @@ impl TranscriptAccumulator {
                 OutputBucket::BgIneligible(IneligibleReason::ParkedServer),
                 seen_bytes,
             );
-            self.walk_cold_chunks(t.cold_chunks(), seen_bytes);
+            self.walk_cold_chunks(t, seen_bytes);
         }
     }
 
@@ -294,6 +298,7 @@ impl TranscriptAccumulator {
         let diag = ExportDiagnostics {
             pose_scroll: rune::present::PoseTelemetry::default(),
             timeline_veto: None,
+            allocator: None,
             tool_outputs: ToolOutputDiagnostics {
                 partition: self.partition,
                 cold: self.cold,
@@ -407,11 +412,14 @@ impl TranscriptAccumulator {
         total
     }
 
-    fn walk_cold_chunks(&mut self, cold: &[ColdChunk], seen_bytes: &mut HashSet<usize>) {
+    fn walk_cold_chunks(&mut self, t: &Transcript, seen_bytes: &mut HashSet<usize>) {
+        // Always charge this transcript's independently owned `Vec<ColdChunk>` capacity (including
+        // slack), even when every `ColdChunk` pointer inside it is shared with another transcript.
+        self.add_overhead(t.cold.vec_bytes());
+        let cold = t.cold_chunks();
         if cold.is_empty() {
             return;
         }
-        self.add_overhead(cold.len().saturating_mul(size_of::<ColdChunk>()));
         for chunk in cold {
             self.cold.total_chunk_refs = self.cold.total_chunk_refs.saturating_add(1);
             if !seen_bytes.insert(chunk.ptr_id()) {
@@ -433,8 +441,8 @@ impl TranscriptAccumulator {
             self.partition.cold_stored_bytes =
                 self.partition.cold_stored_bytes.saturating_add(stored);
             let meta_overhead = chunk
-                .first_id()
-                .len()
+                .overhead_bytes()
+                .saturating_add(chunk.first_id().len())
                 .saturating_add(chunk.last_id().len())
                 .saturating_add(chunk.min_id().len())
                 .saturating_add(chunk.max_id().len())
@@ -443,6 +451,40 @@ impl TranscriptAccumulator {
             self.add_overhead(meta_overhead);
         }
     }
+}
+
+/// Deduplicated heap bytes for one detached `Message` (e.g. inside `Pages::ready` or `peeked`),
+/// without mutating `ToolOutputDiagnostics` counters.
+pub(super) fn message_heap_bytes(msg: &Message, seen_bytes: &mut HashSet<usize>) -> usize {
+    match msg {
+        Message::User { id, text } => id.capacity().saturating_add(text.resident_bytes_dedup(seen_bytes)),
+        Message::Assistant(a) => detached_assistant_bytes(a, seen_bytes),
+        Message::Note { id, text, step, .. } => id
+            .capacity()
+            .saturating_add(text.capacity())
+            .saturating_add(size_of::<Assistant>())
+            .saturating_add(detached_assistant_bytes(step, seen_bytes)),
+        Message::Compaction(c) => compaction_heap_bytes(c),
+        Message::Notice(n) => notice_heap_bytes(n, seen_bytes),
+    }
+}
+
+fn detached_assistant_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize {
+    let mut total = assistant_base_bytes(a, seen_bytes);
+    for part in &a.parts {
+        total = total.saturating_add(match part {
+            Part::Text { text } => text.resident_bytes_dedup(seen_bytes),
+            Part::Reasoning { text, .. } => text.resident_bytes_dedup(seen_bytes),
+            Part::Tool(tool) => {
+                let overhead = tool_part_overhead_bytes(tool, seen_bytes);
+                let pb = tool.payload.attributed_bytes(seen_bytes);
+                overhead
+                    .saturating_add(pb.other_bytes)
+                    .saturating_add(pb.output_bytes)
+            }
+        });
+    }
+    total
 }
 
 fn assistant_base_bytes(a: &Assistant, seen_bytes: &mut HashSet<usize>) -> usize {

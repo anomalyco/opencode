@@ -583,7 +583,11 @@ fn subagent_tile<S: TimelineHost>(
     };
     let time = raw_time.map(|(ms, running)| TimeSpec { key: odo_key.as_deref(), ms, running, mode: opts.timer, reduced_motion: opts.reduced_motion });
     let right = tiles::right_meta(p, pres.right_word, rhs_agent, time);
-    let slot_el = tiles::slot(p, opts, TileKind::Subagent, pres.tile_state);
+    let glyph = resolved.as_deref()
+        .and_then(|child| s.subagent_model_ref(child))
+        .and_then(|m| crate::pickers::mark::icon_for(&m.provider, None, Some(&m.id)))
+        .unwrap_or_else(|| tiles::glyph_of(TileKind::Subagent));
+    let slot_el = tiles::slot_with_glyph(p, opts, TileKind::Subagent, pres.tile_state, glyph);
     let err = e.error.clone().or(run_err);
     let said = subagent_said(pres.a11y_word, &name, &title, err.as_deref());
     let mut line = match resolved.filter(|_| s.can_open_subagent()) {

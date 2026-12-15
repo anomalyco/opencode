@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "کچھ نہیں بھیجا گیا",
   "rune.send.nothingSentSentence": "کچھ نہیں بھیجا گیا۔",
   "rune.send.retry": "دوبارہ کوشش کریں",
-  "rune.send.slow": "بھیجا جا رہا ہے · سرور نے ابھی جواب نہیں دیا · یہ محفوظ ہے، اور جواب نہ آنے پر جانچا جائے گا",
+  "rune.send.slow": "ابھی بھی بھیجا جا رہا ہے…",
   "rune.send.unconfirmed": "تصدیق نہیں ہوئی",
   "rune.send.uploading.description": "مکمل ہونے پر دوبارہ بھیجیں۔",
   "rune.send.uploading.title": "منسلکات ابھی اپ لوڈ ہو رہے ہیں",

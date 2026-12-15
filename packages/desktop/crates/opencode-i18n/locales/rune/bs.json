@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Ništa nije poslano",
   "rune.send.nothingSentSentence": "Ništa nije poslano.",
   "rune.send.retry": "Pokušaj ponovo",
-  "rune.send.slow": "Šalje se · server još nije odgovorio · poruka je sačuvana i bit će provjerena ako odgovor ne stigne",
+  "rune.send.slow": "Još se šalje…",
   "rune.send.unconfirmed": "Nije potvrđeno",
   "rune.send.uploading.description": "Pošalji ponovo kad završe.",
   "rune.send.uploading.title": "Privici se još prenose",

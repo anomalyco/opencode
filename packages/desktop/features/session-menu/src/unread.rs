@@ -164,6 +164,32 @@ pub fn current_generation() -> u64 {
     MANUAL.with_borrow(|state| state.generation().unwrap_or(0))
 }
 
+/// Approximate heap bytes retained by the UI-thread manual-unread mark cache.
+pub fn estimated_bytes() -> usize {
+    MANUAL.with(|cell| {
+        let Ok(state) = cell.try_borrow() else {
+            return 0;
+        };
+        let marks = match &*state {
+            State::Waiting => return 0,
+            State::Booted { marks, .. }
+            | State::BootedDirty { marks, .. }
+            | State::Ready { marks, .. } => marks,
+        };
+        let mut total =
+            marks.len().saturating_mul(size_of::<(String, BTreeSet<String>)>().saturating_mul(2));
+        for (srv, set) in marks {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(set.len().saturating_mul(size_of::<String>().saturating_mul(2)));
+            for sid in set {
+                total = total.saturating_add(sid.capacity());
+            }
+        }
+        total
+    })
+}
+
 /// Whether the manual unread marks have loaded (`manualReady`).
 pub fn ready(host: &dyn SessionMenuHost) -> bool {
     host.menus().unread_generation != 0

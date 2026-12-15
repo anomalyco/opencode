@@ -21,7 +21,7 @@ use opencode_kit::model::Transcript;
 
 use crate::{App, Route, Source};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
 #[derive(Default)]
@@ -104,6 +104,7 @@ pub struct Glitch {
     /// Closed fallback handed to `Scrub::view`'s lens only if a stale UI callback fires after close.
     closed_scrub: Scrub,
     /// Where the Dev › Rewind story's card sits (`story.rs`).
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub demo_y: f32,
 }
 
@@ -120,7 +121,7 @@ impl Glitch {
         self.state.step(Event::Close);
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(super) fn scrub_mut(&mut self) -> Option<&mut Scrub> {
         match &mut self.state {
             State::Scrubbing { scrub, .. } => Some(scrub),
@@ -129,6 +130,7 @@ impl Glitch {
     }
 
     /// Approximate heap bytes retained by the attached [`Rewind`] tape (`0` when detached).
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         match &self.state {
             State::Detached => 0,

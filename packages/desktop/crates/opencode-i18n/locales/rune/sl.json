@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "Nič ni bilo poslano",
   "rune.send.nothingSentSentence": "Nič ni bilo poslano.",
   "rune.send.retry": "Poskusi znova",
-  "rune.send.slow": "Pošiljanje · strežnik še ni odgovoril · sporočilo je shranjeno in bo preverjeno, če odgovor ne pride",
+  "rune.send.slow": "Še vedno se pošilja…",
   "rune.send.unconfirmed": "Ni potrjeno",
   "rune.send.uploading.description": "Pošljite znova, ko se končajo.",
   "rune.send.uploading.title": "Priloge se še nalagajo",

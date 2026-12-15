@@ -24,11 +24,12 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rune_kit::diff::{FileDiff, Hunk};
-use rune_kit::syntax::{Highlight, LEXER_DIGEST, web_ready_generation};
+use rune_kit::syntax::{LEXER_DIGEST, web_ready_generation};
 
-pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
+pub(super) use chunks::DiffLineHighlights;
 use chunks::{PreparedChunk, PreparedHunk};
 use key::{BUILTIN_HIGHLIGHTER_ID, DiffKey};
+pub(super) use key::{GapSpan, Item, file_gaps, static_virtual_row_key};
 
 /// Active cache limits: up to 32 diff cards or 4 MiB of prepared items and token slices.
 const DIFF_PREP_CAP: usize = 32;
@@ -186,9 +187,14 @@ impl PreparedDiff {
         }
     }
 
-    pub(super) fn hunk_line_highlights(&self, hi: usize, h: &Hunk, li: usize) -> &[Highlight] {
+    pub(super) fn hunk_line_highlights(
+        &self,
+        hi: usize,
+        h: &Hunk,
+        li: usize,
+    ) -> DiffLineHighlights<'_> {
         let Some(hunk_slot) = self.hunks.get(hi) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         let prepared_hunk = if let Some(existing) = hunk_slot.get() {
             existing
@@ -203,10 +209,10 @@ impl PreparedDiff {
             built
         };
         let Some((ci, range, local_li)) = prepared_hunk.chunk_for_line(li) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         let Some(chunk_slot) = prepared_hunk.chunks.get(ci) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         if let Some(chunk) = chunk_slot.get() {
             return chunk.line_highlights(local_li);
@@ -221,12 +227,17 @@ impl PreparedDiff {
         chunk.line_highlights(local_li)
     }
 
-    pub(super) fn gap_line_highlights(&self, gi: usize, fd: &FileDiff, off: usize) -> &[Highlight] {
+    pub(super) fn gap_line_highlights(
+        &self,
+        gi: usize,
+        fd: &FileDiff,
+        off: usize,
+    ) -> DiffLineHighlights<'_> {
         let Some(&gap) = self.gaps.get(gi) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         let Some(hunk_slot) = self.gap_hunks.get(gi) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         let prepared_hunk = if let Some(existing) = hunk_slot.get() {
             existing
@@ -241,10 +252,10 @@ impl PreparedDiff {
             built
         };
         let Some((ci, range, local_off)) = prepared_hunk.chunk_for_line(off) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         let Some(chunk_slot) = prepared_hunk.chunks.get(ci) else {
-            return &[];
+            return DiffLineHighlights::EMPTY;
         };
         if let Some(chunk) = chunk_slot.get() {
             return chunk.line_highlights(local_off);

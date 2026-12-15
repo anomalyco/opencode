@@ -163,7 +163,7 @@
   "rune.send.nothingSent": "არაფერი გაიგზავნა",
   "rune.send.nothingSentSentence": "არაფერი გაიგზავნა.",
   "rune.send.retry": "ხელახლა ცდა",
-  "rune.send.slow": "იგზავნება · სერვერს ჯერ არ უპასუხია · შეტყობინება შენახულია და შემოწმდება, თუ პასუხი არ მოვა",
+  "rune.send.slow": "ჯერ კიდევ იგზავნება…",
   "rune.send.unconfirmed": "დაუდასტურებელი",
   "rune.send.uploading.description": "ხელახლა გაგზავნეთ, როცა დასრულდება.",
   "rune.send.uploading.title": "მიმაგრებული ფაილები ჯერ კიდევ იტვირთება",
