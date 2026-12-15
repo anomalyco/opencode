@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -278,6 +279,49 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
     ])
     expect((yield* run("worktree_list", {})).worktrees).not.toContainEqual({ directory, strategy: "git" })
+
+    // External git worktree changes are reconciled on list in both directions.
+    const external = path.join(parent.path, "external")
+    yield* Effect.promise(() => $`git worktree add --detach ${external} HEAD`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toContainEqual({ directory: external, strategy: "git" })
+    yield* Effect.promise(() => $`git worktree remove ${external}`.cwd(location.directory).quiet())
+    yield* Effect.promise(() => $`git worktree prune`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toEqual([{ directory: location.directory }])
+  }),
+)
+
+it.live("returns an empty worktree list outside a git repository", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    const database = yield* Database.Service
+    yield* database.db
+      .insert(ProjectTable)
+      .values({
+        id: location.project.id,
+        worktree: location.directory,
+        sandboxes: [],
+        time_created: 1,
+        time_updated: 1,
+      })
+      .onConflictDoUpdate({ target: ProjectTable.id, set: { worktree: location.directory } })
+      .run()
+      .pipe(Effect.orDie)
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const session = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const registry = yield* Tool.Service
+    const result = yield* executeTool(registry, {
+      sessionID: session.id,
+      ...toolIdentity,
+      call: {
+        type: "tool-call",
+        id: "call-worktree-list-non-git",
+        name: "execute",
+        input: { code: "return await tools.opencode.worktree_list()" },
+      },
+    })
+    expect(JSON.parse(result.content?.[0]?.type === "text" ? result.content[0].text : "")).toEqual({ worktrees: [] })
   }),
 )
 
