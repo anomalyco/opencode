@@ -16,9 +16,28 @@ if [ "$OPENCODE_CHANNEL" != latest ]; then
 fi
 
 if ! dry_run; then
+  # Fetch the Sigstore trusted root once before fanning out: parallel `gh attestation verify`
+  # processes on a cold runner otherwise race on gh's shared local TUF cache and fail with
+  # "public good verifier is not available (initialization may have failed)".
+  trusted_root=$(mktemp) || die "Failed to create temporary file"
+  for attempt in 1 2 3; do
+    if gh attestation trusted-root > "$trusted_root" && [ -s "$trusted_root" ]; then break; fi
+    [ "$attempt" -lt 3 ] || die "Failed to fetch Sigstore trusted root"
+    sleep "$attempt"
+  done
+  verify_attestation() {
+    local file=$1 attempt
+    for attempt in 1 2 3; do
+      if gh attestation verify "$file" --repo anomalyco/opencode --signer-workflow anomalyco/opencode/.github/workflows/release.yml --custom-trusted-root "$trusted_root" > /dev/null; then
+        return 0
+      fi
+      [ "$attempt" -lt 3 ] || return 1
+      sleep "$attempt"
+    done
+  }
   pids=()
   for file in "$npm_dir"/*.tgz; do
-    gh attestation verify "$file" --repo anomalyco/opencode --signer-workflow anomalyco/opencode/.github/workflows/release.yml > /dev/null &
+    verify_attestation "$file" &
     pids+=("$!")
     if [ "${#pids[@]}" -ge 8 ]; then
       for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || die "Attestation verification failed"; done
@@ -26,6 +45,7 @@ if ! dry_run; then
     fi
   done
   for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || die "Attestation verification failed"; done
+  rm -f "$trusted_root"
 fi
 
 shopt -s nullglob
