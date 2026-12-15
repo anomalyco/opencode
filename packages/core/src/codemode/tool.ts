@@ -360,14 +360,14 @@ const RunData = Schema.Struct({
 type RunData = typeof RunData.Type
 
 /**
- * The format of the run state saved beside a snapshot. Bump it when a change to `RunState` or the calls it records,
- * `agent()`'s `AgentData`, any durable tool's start data, or what a durable wait or cancel expects to receive means an
- * older saved run must not resume, even though it still decodes. The program bytes need no OpenCode version check:
- * psychoscript pins them to the engine build that wrote them and refuses another's with a `SnapshotError`, so a run
- * saved before an update resumes after it. It does not pin OpenCode's host data: without a bump old snapshots resume
- * with stale data. On the update that bumps it, the new build still cancels the old run's in-flight durable work by
- * passing the old saved data to the new cancel, so cancel must accept the previous shape; its errors are ignored, so
- * the work could be left running.
+ * The format of the run state saved beside a snapshot. Bump it on any change to the data a saved run holds: `RunState`
+ * and the calls it records, `agent()`'s `AgentData`, any durable tool's start data, or what a durable wait or cancel
+ * expects to receive. psychoscript pins the program bytes to the engine build that wrote them and refuses another's
+ * with a `SnapshotError`, so no OpenCode version check is needed and a run saved before an update resumes after it. It
+ * does not pin OpenCode's host data: without a bump, old snapshots resume with stale data. On the update that bumps it,
+ * the new build still cancels the old run's in-flight durable work by passing the old saved data to the new cancel
+ * (when the old `RunState` still decodes), so cancel must accept the previous shape; its errors are ignored, so the work
+ * could be left running.
  */
 const RUN_STATE_FORMAT = "run-state/1"
 
