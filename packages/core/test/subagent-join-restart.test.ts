@@ -280,6 +280,159 @@ describe("subagent_join held subagent restart recovery", () => {
     }),
   )
 
+  it.effect("resumes a claimed reused subagent with the saved afterSeq cursor so earlier held turns report", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_restart_resume_cursor_parent")
+      const child = sessionID("ses_restart_resume_cursor_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Resumed cursor" })
+      yield* store.claim(child)
+      yield* seedAssistant(database, child, 1, "Round 1")
+      yield* seedIdle(database, child, 2, "succeeded")
+      yield* seedAssistant(database, child, 4, "Turn 1 analysis")
+      yield* seedIdle(database, child, 5, "succeeded")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Resumed cursor",
+        timeCreated: 2,
+        afterSeq: 3,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(
+        scope,
+        ({ sessionID: id }) =>
+          Effect.gen(function* () {
+            if (id !== child) return
+            expect(yield* jobs.subagentAfterSeq(child)).toBe(3)
+            const seq = yield* Bus.latestSequence(database.db, child)
+            yield* seedAssistant(database, child, seq + 1, "Turn 2 tests passed")
+            yield* seedIdle(database, child, seq + 2, "succeeded")
+          }),
+        drains,
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).toContain(child)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.id).toBe(notificationID)
+      const body = messageText(messages[0])
+      expect(body).toContain("Turn 1 analysis")
+      expect(body).toContain("Turn 2 tests passed")
+      expect(body.indexOf("Turn 1 analysis")).toBeLessThan(body.indexOf("Turn 2 tests passed"))
+      expect(body).not.toContain("Round 1")
+      expect(yield* claimValue(database, child)).toBeNull()
+      expect(yield* jobRows(database, child)).toEqual([])
+    }),
+  )
+
+  it.effect("keeps the saved afterSeq cursor when a resumed turn holds again before the next turn", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const parent = sessionID("ses_restart_rehold_cursor_parent")
+      const child = sessionID("ses_restart_rehold_cursor_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reheld cursor" })
+      yield* store.claim(child)
+      yield* seedAssistant(database, child, 1, "Round 1")
+      yield* seedIdle(database, child, 2, "succeeded")
+      yield* seedAssistant(database, child, 4, "Turn 1 analysis")
+      yield* seedIdle(database, child, 5, "succeeded")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Reheld cursor",
+        timeCreated: 2,
+        afterSeq: 3,
+      })
+
+      const drains: SessionID[] = []
+      let turns = 0
+      const secondShell = "sh_restart_rehold_second"
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(
+        scope,
+        ({ sessionID: id }) =>
+          Effect.gen(function* () {
+            if (id !== child) return
+            turns++
+            const seq = yield* Bus.latestSequence(database.db, child)
+            if (turns === 1) {
+              yield* seedAssistant(database, child, seq + 1, "Turn 2 tests passed")
+              yield* seedIdle(database, child, seq + 2, "succeeded")
+              yield* jobs.start({
+                id: secondShell,
+                type: "shell",
+                recovery: { kind: "shell", sessionID: child, shellID: secondShell, command: "bun test" },
+                background: true,
+                run: Effect.never,
+              })
+              return
+            }
+            yield* seedAssistant(database, child, seq + 1, "Turn 3 tests passed")
+            yield* seedIdle(database, child, seq + 2, "succeeded")
+          }),
+        drains,
+      )
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+
+      expect(turns).toBe(1)
+      expect(drains).toContain(child)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect((yield* jobRows(database, child))[0]?.recovery).toMatchObject({ afterSeq: 3 })
+
+      // The next turn runs while the second owned job still blocks, so the held cursor stays pinned.
+      yield* execution.wake(child)
+      yield* execution.awaitIdle(child)
+      expect(turns).toBe(2)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect((yield* jobRows(database, child))[0]?.recovery).toMatchObject({ afterSeq: 3 })
+
+      yield* jobs.cancel(secondShell, { quiet: true })
+      yield* execution.awaitIdle(parent)
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.id).toBe(notificationID)
+      const body = messageText(messages[0])
+      expect(body).toContain("Turn 1 analysis")
+      expect(body).toContain("Turn 2 tests passed")
+      expect(body).toContain("Turn 3 tests passed")
+      expect(body.indexOf("Turn 1 analysis")).toBeLessThan(body.indexOf("Turn 2 tests passed"))
+      expect(body.indexOf("Turn 2 tests passed")).toBeLessThan(body.indexOf("Turn 3 tests passed"))
+      expect(body).not.toContain("Round 1")
+      expect(yield* claimValue(database, child)).toBeNull()
+      expect(yield* jobRows(database, child)).toEqual([])
+    }),
+  )
+
   it.effect("keeps a held ancestor waiting for a nested held grandchild without duplicating job rows", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -393,6 +546,25 @@ function seedAssistant(
       time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(1) },
     }),
   )
+  return database.db
+    .insert(SessionMessageTable)
+    .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
+    .run()
+    .pipe(Effect.orDie)
+}
+
+function seedIdle(
+  database: Database.Service["Service"],
+  sessionID: SessionID,
+  seq: number,
+  outcome: SessionMessage.Idle["outcome"],
+) {
+  const id = SessionMessage.ID.make(`msg_seed_idle_${sessionID}_${seq}`)
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeMessage(SessionMessage.Idle.make({ id, type: "idle", outcome, time: { created: DateTime.makeUnsafe(0) } }))
   return database.db
     .insert(SessionMessageTable)
     .values({ id, session_id: sessionID, type, seq, time_created: 0, data })

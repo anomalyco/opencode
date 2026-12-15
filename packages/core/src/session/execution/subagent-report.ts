@@ -400,9 +400,11 @@ export const make = (deps: Deps) => {
       (reportEligible && (shouldHoldOutcome(outcome) || outcome.type === "failed"))
         ? yield* joinEnabled(sessionID)
         : false
+    const savedAfterSeq =
+      join && priorHeld === undefined ? yield* deps.jobs.subagentAfterSeq(sessionID) : undefined
     const holdEligible = join && shouldHoldOutcome(outcome) && reportEligible
     if (holdEligible) {
-      const startedSeq = priorHeld ? priorHeld.startedSeq : period?.startedSeq
+      const startedSeq = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
       const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
       let provisioned = false
       let heldNow = false
@@ -453,7 +455,7 @@ export const make = (deps: Deps) => {
         }
       }
     }
-    const cursor = priorHeld ? priorHeld.startedSeq : period?.startedSeq
+    const cursor = priorHeld ? priorHeld.startedSeq : (savedAfterSeq ?? period?.startedSeq)
     const boundGeneration = period?.boundGeneration ?? priorHeld?.boundGeneration
     if (priorHeld) held.delete(sessionID)
     const jobState = yield* deps.jobs.prepareSubagentReport(sessionID, boundGeneration)

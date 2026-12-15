@@ -225,6 +225,8 @@ export interface Interface {
   readonly acknowledged: (id: string) => Effect.Effect<Deferred.Deferred<void> | undefined>
   /** Marks a live running job held across an idle period, keeping its status running until acknowledged/cancelled. */
   readonly hold: (id: string, afterSeq?: number) => Effect.Effect<void>
+  /** The saved report cursor of a live subagent job, preserved across restart resume. */
+  readonly subagentAfterSeq: (id: string) => Effect.Effect<number | undefined>
   /** Waits while a live job is held. Returns immediately when the job is not held. */
   readonly awaitHeld: (id: string) => Effect.Effect<void>
   /** Releases a held job without acknowledging its notification. */
@@ -855,7 +857,7 @@ export const make = Effect.gen(function* () {
         const job = jobs.get(id)
         if (!job || job.info.status !== "running") return [undefined, jobs] as const
         const recovery =
-          afterSeq !== undefined && job.recovery?.kind === "subagent"
+          afterSeq !== undefined && job.recovery?.kind === "subagent" && job.recovery.afterSeq === undefined
             ? { ...job.recovery, afterSeq }
             : job.recovery
         const changed = recovery !== job.recovery
@@ -869,6 +871,11 @@ export const make = Effect.gen(function* () {
         return [undefined, new Map(jobs).set(id, next)] as const
       }),
     )
+  })
+
+  const subagentAfterSeq: Interface["subagentAfterSeq"] = Effect.fnUntraced(function* (id) {
+    const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
+    return job?.recovery?.kind === "subagent" ? job.recovery.afterSeq : undefined
   })
 
   const awaitHeld: Interface["awaitHeld"] = Effect.fnUntraced(function* (id) {
@@ -1115,6 +1122,7 @@ export const make = Effect.gen(function* () {
     backgroundJobs: JobList.read(db, state.jobs),
     acknowledged,
     hold,
+    subagentAfterSeq,
     awaitHeld,
     unhold,
     rehydrate,
