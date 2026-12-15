@@ -120,28 +120,20 @@ fn cell_is_plain_stop(snap: &TerminalSnapshot, col: u16, row: u16) -> bool {
     }
 }
 
-/// Returns `row_data.text` directly when `row` is a single non-wrapped row whose cells map 1:1
-/// (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+/// Returns `row_data.text` directly in O(1) when `row` is a single non-wrapped row whose cells
+/// map 1:1 (1 ASCII byte == 1 display column, width 1) with zero wide/spacer/multi-codepoint clusters.
+#[inline]
 fn single_row_ascii_text(snap: &TerminalSnapshot, col: u16, row: u16) -> Option<&str> {
     let rows = &snap.screen_rows;
     let r = usize::from(row);
     let row_data = rows.get(r)?;
-    if usize::from(col) >= row_data.cells.len() {
+    if !row_data.ascii_1to1 || usize::from(col) >= row_data.cells.len() {
         return None;
     }
     if (r > 0 && rows[r - 1].wrapped) || (row_data.wrapped && r + 1 < rows.len()) {
         return None;
     }
-    if row_data.text.len() != row_data.cells.len() || !row_data.text.is_ascii() {
-        return None;
-    }
-    let simple = row_data.cells.iter().all(|cell| {
-        !cell.flags.contains(CellFlags::WIDE_SPACER_TAIL)
-            && !cell.flags.contains(CellFlags::WIDE)
-            && cell.width <= 1
-            && cell.grapheme.slice_range().is_none()
-    });
-    simple.then_some(&*row_data.text)
+    Some(&*row_data.text)
 }
 
 /// The byte range inside `text` covered by a URL or file reference within `text[start..end]`.
