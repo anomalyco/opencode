@@ -251,6 +251,19 @@ export const Plugin = {
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
 
+      // Resuming joins the child's active run. When something else interrupts the child (e.g.
+      // opencode.session.interrupt), that run ends interrupted, and re-raising it here would interrupt the whole Code
+      // Mode run and every sibling agent() with it. Fail only this call instead.
+      const resume = Effect.fnUntraced(function* () {
+        const exit = yield* Effect.exit(sessions.resume(childID))
+        if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+          return yield* new CodeModeAgents.CallError({
+            message: `The agent was interrupted (session ${childID})`,
+            limit: false,
+          })
+        return yield* exit
+      })
+
       // A resumed child can end its turn while its own resumed script is still running. The script's notice is a later
       // turn that wakes the child, so wait for it and resume the child again before reading its reply. Closing the
       // child here would cancel the script it is still waiting on and report the interim text as the result. The
@@ -270,9 +283,7 @@ export const Plugin = {
           )
           if (!hasNotice) return undefined
           turn++
-          const next = yield* Effect.result(
-            sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
-          )
+          const next = yield* Effect.result(resume().pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)))
           if (Result.isFailure(next)) return next.failure
         }
         return undefined
@@ -303,9 +314,7 @@ export const Plugin = {
         Effect.gen(function* () {
           // A failed turn both records the assistant error and fails resume; read the message either way, so retries
           // and limit detection use the child's durable outcome rather than the transient resume error.
-          const resumed = yield* Effect.result(
-            sessions.resume(childID).pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)),
-          )
+          const resumed = yield* Effect.result(resume().pipe(Effect.catchTag("Session.ClosedError", () => Effect.void)))
           const background = fullCodemode ? yield* awaitScripts() : undefined
           const last = yield* lastAssistant(childID)
           if (last?.error !== undefined) return yield* failed(assistantCallError(childID, last.error))
@@ -320,7 +329,7 @@ export const Plugin = {
           if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
             return yield* failed(schemaMissError(childID))
           yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
-          const reminder = yield* Effect.result(sessions.resume(childID))
+          const reminder = yield* Effect.result(resume())
           const reminded = yield* recordedOutput(childID, output)
           if (reminded !== undefined) return reminded.value
           if (Result.isFailure(reminder)) {
