@@ -130,7 +130,7 @@ export const Plugin = {
         editor.add({
           name: "prompt",
           description:
-            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow. Subagents started with the subagent tool already return results through their final response, so don't use this for their reporting or progress updates.",
+            "Send a user-requested instruction to another independent session, immediately or queued. Use only when the user asks for cross-session communication or it is necessary within an explicitly requested cross-session workflow.",
           input: PromptInput,
           output: Schema.Struct({ delivered: Schema.Boolean }),
           options: { namespace: "opencode.session", codemode: true },
