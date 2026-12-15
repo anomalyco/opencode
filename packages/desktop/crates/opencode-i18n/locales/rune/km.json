@@ -129,6 +129,8 @@
   "rune.fork.slow": "កំពុងរង់ចាំម៉ាស៊ីនមេ…",
   "rune.home.automation.done": "រួចរាល់ {{count}}",
   "rune.home.automation.running": "កំពុងដំណើរការ {{count}}",
+  "rune.home.folderDrop.hover": "ទម្លាក់ថតឯកសារមួយដើម្បីបើកគម្រោង",
+  "rune.home.folderDrop.confirm": "អ្នកបានទម្លាក់ថតឯកសារនេះនៅលើទំព័រដើម។",
   "rune.home.import.notExport": "មិនមែនជាការនាំចេញសម័យទេ",
   "rune.home.noServer.checking": "កំពុងពិនិត្យរកម៉ាស៊ីនមេ",
   "rune.home.noServer.copyCommand": "ចម្លងពាក្យបញ្ជា",

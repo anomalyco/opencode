@@ -129,6 +129,8 @@
   "rune.fork.slow": "Väntar på servern…",
   "rune.home.automation.done": "{{count}} klara",
   "rune.home.automation.running": "{{count}} körs",
+  "rune.home.folderDrop.hover": "Släpp en mapp för att öppna ett projekt",
+  "rune.home.folderDrop.confirm": "Du släppte den här mappen på Hem.",
   "rune.home.import.notExport": "Inte en sessionsexport",
   "rune.home.noServer.checking": "Söker efter server",
   "rune.home.noServer.copyCommand": "Kopiera kommando",

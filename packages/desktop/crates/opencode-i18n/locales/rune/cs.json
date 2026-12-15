@@ -129,6 +129,8 @@
   "rune.fork.slow": "Čeká se na server…",
   "rune.home.automation.done": "Hotovo: {{count}}",
   "rune.home.automation.running": "Běží: {{count}}",
+  "rune.home.folderDrop.hover": "Přetáhněte složku pro otevření projektu",
+  "rune.home.folderDrop.confirm": "Tuto složku jste upustili na domovské stránce.",
   "rune.home.import.notExport": "Nejde o export relace",
   "rune.home.noServer.checking": "Hledání serveru",
   "rune.home.noServer.copyCommand": "Kopírovat příkaz",

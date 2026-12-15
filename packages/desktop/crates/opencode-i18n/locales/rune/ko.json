@@ -129,6 +129,8 @@
   "rune.fork.slow": "서버를 기다리는 중…",
   "rune.home.automation.done": "{{count}}개 완료",
   "rune.home.automation.running": "{{count}}개 실행 중",
+  "rune.home.folderDrop.hover": "프로젝트를 열려면 폴더를 놓으세요",
+  "rune.home.folderDrop.confirm": "이 폴더를 홈에 놓았습니다.",
   "rune.home.import.notExport": "세션 내보내기 파일이 아닙니다",
   "rune.home.noServer.checking": "서버 확인 중",
   "rune.home.noServer.copyCommand": "명령어 복사",

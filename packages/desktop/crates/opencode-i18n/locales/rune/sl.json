@@ -129,6 +129,8 @@
   "rune.fork.slow": "Čakanje na strežnik…",
   "rune.home.automation.done": "Končano: {{count}}",
   "rune.home.automation.running": "Teče: {{count}}",
+  "rune.home.folderDrop.hover": "Spustite mapo za odpiranje projekta",
+  "rune.home.folderDrop.confirm": "To mapo ste spustili na Domov.",
   "rune.home.import.notExport": "To ni izvoz seje",
   "rune.home.noServer.checking": "Iskanje strežnika",
   "rune.home.noServer.copyCommand": "Kopiraj ukaz",

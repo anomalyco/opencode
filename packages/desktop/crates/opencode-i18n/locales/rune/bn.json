@@ -129,6 +129,8 @@
   "rune.fork.slow": "সার্ভারের জন্য অপেক্ষা করা হচ্ছে…",
   "rune.home.automation.done": "{{count}}টি সম্পন্ন",
   "rune.home.automation.running": "{{count}}টি চলছে",
+  "rune.home.folderDrop.hover": "প্রকল্প খুলতে একটি ফোল্ডার ছাড়ুন",
+  "rune.home.folderDrop.confirm": "আপনি এই ফোল্ডারটি হোমে ছেড়েছেন।",
   "rune.home.import.notExport": "এটি সেশন এক্সপোর্ট নয়",
   "rune.home.noServer.checking": "সার্ভার খোঁজা হচ্ছে",
   "rune.home.noServer.copyCommand": "কমান্ড কপি করুন",

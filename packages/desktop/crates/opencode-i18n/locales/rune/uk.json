@@ -129,6 +129,8 @@
   "rune.fork.slow": "Очікування сервера…",
   "rune.home.automation.done": "Готово: {{count}}",
   "rune.home.automation.running": "Виконується: {{count}}",
+  "rune.home.folderDrop.hover": "Перетягніть папку, щоб відкрити проєкт",
+  "rune.home.folderDrop.confirm": "Ви перетягнули цю папку на головний екран.",
   "rune.home.import.notExport": "Це не експорт сесії",
   "rune.home.noServer.checking": "Пошук сервера",
   "rune.home.noServer.copyCommand": "Копіювати команду",

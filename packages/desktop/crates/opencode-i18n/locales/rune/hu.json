@@ -129,6 +129,8 @@
   "rune.fork.slow": "Várakozás a kiszolgálóra…",
   "rune.home.automation.done": "{{count}} kész",
   "rune.home.automation.running": "{{count}} fut",
+  "rune.home.folderDrop.hover": "Húzzon ide egy mappát egy projekt megnyitásához",
+  "rune.home.folderDrop.confirm": "Ezt a mappát a Kezdőlapra ejtette.",
   "rune.home.import.notExport": "Nem munkamenet-exportálás",
   "rune.home.noServer.checking": "Kiszolgáló keresése",
   "rune.home.noServer.copyCommand": "Parancs másolása",

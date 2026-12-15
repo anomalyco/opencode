@@ -129,6 +129,8 @@
   "rune.fork.slow": "سرور دی اُڈیک ہو رہی اے…",
   "rune.home.automation.done": "{{count}} مکمل",
   "rune.home.automation.running": "{{count}} چل رہے نیں",
+  "rune.home.folderDrop.hover": "ਪ੍ਰੋਜੈਕਟ ਖੋਲ੍ਹਣ ਲਈ ਫੋਲਡਰ ਛੱਡੋ",
+  "rune.home.folderDrop.confirm": "ਤੁਸੀਂ ਇਹ ਫੋਲਡਰ ਹੋਮ ਉੱਤੇ ਛੱਡਿਆ ਹੈ।",
   "rune.home.import.notExport": "ایہہ سیشن ایکسپورٹ نئیں",
   "rune.home.noServer.checking": "سرور ویکھیا جا رہیا اے",
   "rune.home.noServer.copyCommand": "کمانڈ کاپی کرو",

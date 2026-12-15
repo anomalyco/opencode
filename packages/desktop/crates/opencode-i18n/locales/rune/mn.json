@@ -129,6 +129,8 @@
   "rune.fork.slow": "Серверийг хүлээж байна…",
   "rune.home.automation.done": "{{count}} дууссан",
   "rune.home.automation.running": "{{count}} ажиллаж байна",
+  "rune.home.folderDrop.hover": "Төсөл нээхийн тулд хавтас унагана уу",
+  "rune.home.folderDrop.confirm": "Та энэ хавтсыг Нүүр хуудас руу унагасан.",
   "rune.home.import.notExport": "Сессийн экспорт биш",
   "rune.home.noServer.checking": "Сервер шалгаж байна",
   "rune.home.noServer.copyCommand": "Тушаалыг хуулах",

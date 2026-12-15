@@ -129,6 +129,8 @@
   "rune.fork.slow": "กำลังรอเซิร์ฟเวอร์…",
   "rune.home.automation.done": "เสร็จแล้ว {{count}}",
   "rune.home.automation.running": "กำลังทำงาน {{count}}",
+  "rune.home.folderDrop.hover": "วางโฟลเดอร์เพื่อเปิดโปรเจกต์",
+  "rune.home.folderDrop.confirm": "คุณวางโฟลเดอร์นี้บนหน้าแรกแล้ว",
   "rune.home.import.notExport": "ไม่ใช่ไฟล์ส่งออกเซสชัน",
   "rune.home.noServer.checking": "กำลังตรวจหาเซิร์ฟเวอร์",
   "rune.home.noServer.copyCommand": "คัดลอกคำสั่ง",

@@ -129,6 +129,8 @@
   "rune.fork.slow": "サーバーを待っています…",
   "rune.home.automation.done": "{{count}} 件完了",
   "rune.home.automation.running": "{{count}} 件実行中",
+  "rune.home.folderDrop.hover": "フォルダーをドロップしてプロジェクトを開く",
+  "rune.home.folderDrop.confirm": "このフォルダーをホームにドロップしました。",
   "rune.home.import.notExport": "セッションのエクスポートではありません",
   "rune.home.noServer.checking": "サーバーを確認しています",
   "rune.home.noServer.copyCommand": "コマンドをコピー",

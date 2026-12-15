@@ -129,6 +129,8 @@
   "rune.fork.slow": "სერვერს ველოდებით…",
   "rune.home.automation.done": "{{count}} დასრულდა",
   "rune.home.automation.running": "{{count}} მუშაობს",
+  "rune.home.folderDrop.hover": "პროექტის გასახსნელად ჩააგდეთ საქაღალდე",
+  "rune.home.folderDrop.confirm": "თქვენ ჩააგდეთ ეს საქაღალდე მთავარზე.",
   "rune.home.import.notExport": "ეს სესიის ექსპორტი არ არის",
   "rune.home.noServer.checking": "სერვერი მოწმდება",
   "rune.home.noServer.copyCommand": "ბრძანების კოპირება",

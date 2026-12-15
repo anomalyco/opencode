@@ -172,6 +172,18 @@ pub fn pick(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: 
     pick_settling(host, server, title, tx, on_pick, None);
 }
 
+/// Whether `server`'s folders are this computer's own filesystem (the app's local server, or a
+/// server on its loopback port). Remote servers never receive paths chosen here.
+pub fn is_local_server(host: &dyn ProjectsHost, server: &ServerKey) -> bool {
+    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
+    let own = host.own_server_base();
+    !host.is_live()
+        || entry.as_ref().map_or_else(
+            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
+            |e| e.conn.local(own.as_deref()),
+        )
+}
+
 fn safe_local_dir(candidates: &[&str]) -> Option<std::path::PathBuf> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -266,13 +278,7 @@ fn open_dialog(
 /// [`pick`], and `on_cancel` runs when the pick ends with nothing: Cancel, Escape, a press
 /// outside, a folder dialog that failed, another pick taking its place, or its server going.
 pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
-    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
-    let own = host.own_server_base();
-    let local = !host.is_live()
-        || entry.as_ref().map_or_else(
-            || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
-            |e| e.conn.local(own.as_deref()),
-        );
+    let local = is_local_server(host, server);
     tx.instant();
     if local {
         // Explicit existing local directory prevents Windows `IFileOpenDialog` from failing with

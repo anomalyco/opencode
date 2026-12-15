@@ -129,6 +129,8 @@
   "rune.fork.slow": "Αναμονή για τον διακομιστή…",
   "rune.home.automation.done": "{{count}} ολοκληρώθηκαν",
   "rune.home.automation.running": "{{count}} εκτελούνται",
+  "rune.home.folderDrop.hover": "Αποθέστε έναν φάκελο για να ανοίξετε ένα έργο",
+  "rune.home.folderDrop.confirm": "Αποθέσατε αυτόν τον φάκελο στην Αρχική.",
   "rune.home.import.notExport": "Δεν είναι εξαγωγή συνεδρίας",
   "rune.home.noServer.checking": "Έλεγχος για διακομιστή",
   "rune.home.noServer.copyCommand": "Αντιγραφή εντολής",

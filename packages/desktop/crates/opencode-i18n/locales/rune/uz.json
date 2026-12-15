@@ -129,6 +129,8 @@
   "rune.fork.slow": "Server kutilmoqda…",
   "rune.home.automation.done": "{{count}} tayyor",
   "rune.home.automation.running": "{{count}} ishlamoqda",
+  "rune.home.folderDrop.hover": "Loyihani ochish uchun jildni tashlang",
+  "rune.home.folderDrop.confirm": "Siz ushbu jildni Bosh sahifaga tashladingiz.",
   "rune.home.import.notExport": "Sessiya eksporti emas",
   "rune.home.noServer.checking": "Server tekshirilmoqda",
   "rune.home.noServer.copyCommand": "Buyruqni nusxalash",

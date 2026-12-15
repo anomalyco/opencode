@@ -129,6 +129,8 @@
   "rune.fork.slow": "सर्भरको प्रतीक्षा गरिँदैछ…",
   "rune.home.automation.done": "{{count}} सकियो",
   "rune.home.automation.running": "{{count}} चलिरहेका",
+  "rune.home.folderDrop.hover": "परियोजना खोल्न फोल्डर छोड्नुहोस्",
+  "rune.home.folderDrop.confirm": "तपाईंले यो फोल्डर गृहपृष्ठमा छोड्नुभयो।",
   "rune.home.import.notExport": "सत्र निर्यात होइन",
   "rune.home.noServer.checking": "सर्भर जाँच हुँदैछ",
   "rune.home.noServer.copyCommand": "आदेश प्रतिलिपि गर्नुहोस्",

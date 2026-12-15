@@ -129,6 +129,8 @@
   "rune.fork.slow": "S'està esperant el servidor…",
   "rune.home.automation.done": "{{count}} acabades",
   "rune.home.automation.running": "{{count}} en execució",
+  "rune.home.folderDrop.hover": "Deixa anar una carpeta per obrir un projecte",
+  "rune.home.folderDrop.confirm": "Has deixat anar aquesta carpeta a l'inici.",
   "rune.home.import.notExport": "No és una exportació de sessió",
   "rune.home.noServer.checking": "S'està cercant el servidor",
   "rune.home.noServer.copyCommand": "Copia l'ordre",

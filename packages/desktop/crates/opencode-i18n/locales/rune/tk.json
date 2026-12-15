@@ -129,6 +129,8 @@
   "rune.fork.slow": "Serwere garaşylýar…",
   "rune.home.automation.done": "{{count}} tamamlandy",
   "rune.home.automation.running": "{{count}} işleýär",
+  "rune.home.folderDrop.hover": "Taslama açmak üçün papkany taşlaň",
+  "rune.home.folderDrop.confirm": "Siz bu papkany Baş sahypa taşladyňyz.",
   "rune.home.import.notExport": "Sessiýa eksporty däl",
   "rune.home.noServer.checking": "Serwer barlanýar",
   "rune.home.noServer.copyCommand": "Buýrugy göçür",

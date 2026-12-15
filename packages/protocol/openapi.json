@@ -21915,6 +21915,9 @@
               "home_memory": {
                 "type": "boolean"
               },
+              "home_folder_drop": {
+                "type": "boolean"
+              },
               "project_overlay": {
                 "type": "boolean"
               },

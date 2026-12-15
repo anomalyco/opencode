@@ -129,6 +129,8 @@
   "rune.fork.slow": "Menunggu server…",
   "rune.home.automation.done": "{{count}} selesai",
   "rune.home.automation.running": "{{count}} berjalan",
+  "rune.home.folderDrop.hover": "Letakkan folder untuk membuka proyek",
+  "rune.home.folderDrop.confirm": "Anda menjatuhkan folder ini di Beranda.",
   "rune.home.import.notExport": "Bukan ekspor sesi",
   "rune.home.noServer.checking": "Memeriksa server",
   "rune.home.noServer.copyCommand": "Salin perintah",

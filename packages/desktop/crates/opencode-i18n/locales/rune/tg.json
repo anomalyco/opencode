@@ -129,6 +129,8 @@
   "rune.fork.slow": "Интизори сервер…",
   "rune.home.automation.done": "{{count}} анҷом ёфт",
   "rune.home.automation.running": "{{count}} иҷро мешавад",
+  "rune.home.folderDrop.hover": "Барои кушодани лоиҳа ҷузвдонро партоед",
+  "rune.home.folderDrop.confirm": "Шумо ин ҷузвдонро дар Саҳифаи асосӣ партофтед.",
   "rune.home.import.notExport": "Содироти сессия нест",
   "rune.home.noServer.checking": "Сервер ҷустуҷӯ мешавад",
   "rune.home.noServer.copyCommand": "Нусха бардоштани фармон",

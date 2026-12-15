@@ -129,6 +129,8 @@
   "rune.fork.slow": "في انتظار الخادم…",
   "rune.home.automation.done": "مكتمل: {{count}}",
   "rune.home.automation.running": "قيد التشغيل: {{count}}",
+  "rune.home.folderDrop.hover": "أفلت مجلداً لفتح مشروع",
+  "rune.home.folderDrop.confirm": "لقد أسقطت هذا المجلد في الصفحة الرئيسية.",
   "rune.home.import.notExport": "ليس تصديرًا لجلسة",
   "rune.home.noServer.checking": "جارٍ البحث عن الخادم",
   "rune.home.noServer.copyCommand": "نسخ الأمر",

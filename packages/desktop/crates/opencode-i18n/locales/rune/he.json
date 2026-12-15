@@ -129,6 +129,8 @@
   "rune.fork.slow": "ממתין לשרת…",
   "rune.home.automation.done": "{{count}} הושלמו",
   "rune.home.automation.running": "{{count}} פועלות",
+  "rune.home.folderDrop.hover": "שחררו תיקייה כדי לפתוח פרויקט",
+  "rune.home.folderDrop.confirm": "שחררת את התיקייה הזו במסך הבית.",
   "rune.home.import.notExport": "זה לא ייצוא של הפעלה",
   "rune.home.noServer.checking": "בודק אם יש שרת",
   "rune.home.noServer.copyCommand": "העתקת הפקודה",

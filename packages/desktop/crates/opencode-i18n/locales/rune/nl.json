@@ -129,6 +129,8 @@
   "rune.fork.slow": "Wachten op de server…",
   "rune.home.automation.done": "{{count}} klaar",
   "rune.home.automation.running": "{{count}} bezig",
+  "rune.home.folderDrop.hover": "Zet een map neer om een project te openen",
+  "rune.home.folderDrop.confirm": "Je hebt deze map op Home neergezet.",
   "rune.home.import.notExport": "Geen sessie-export",
   "rune.home.noServer.checking": "Server zoeken",
   "rune.home.noServer.copyCommand": "Opdracht kopiëren",

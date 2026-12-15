@@ -129,6 +129,8 @@
   "rune.fork.slow": "Čeka se server…",
   "rune.home.automation.done": "Gotovo: {{count}}",
   "rune.home.automation.running": "Pokrenuto: {{count}}",
+  "rune.home.folderDrop.hover": "Ispustite fasciklu da otvorite projekat",
+  "rune.home.folderDrop.confirm": "Ispustili ste ovu fasciklu na Početnoj.",
   "rune.home.import.notExport": "Nije izvoz sesije",
   "rune.home.noServer.checking": "Traženje servera",
   "rune.home.noServer.copyCommand": "Kopiraj komandu",

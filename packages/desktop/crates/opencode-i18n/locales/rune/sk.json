@@ -129,6 +129,8 @@
   "rune.fork.slow": "Čaká sa na server…",
   "rune.home.automation.done": "Hotovo: {{count}}",
   "rune.home.automation.running": "Beží: {{count}}",
+  "rune.home.folderDrop.hover": "Presuňte priečinok na otvorenie projektu",
+  "rune.home.folderDrop.confirm": "Tento priečinok ste pustili na domovskej obrazovke.",
   "rune.home.import.notExport": "Nejde o export relácie",
   "rune.home.noServer.checking": "Hľadá sa server",
   "rune.home.noServer.copyCommand": "Kopírovať príkaz",

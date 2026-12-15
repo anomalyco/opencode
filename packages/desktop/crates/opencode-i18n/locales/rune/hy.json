@@ -129,6 +129,8 @@
   "rune.fork.slow": "Սպասում ենք սերվերին…",
   "rune.home.automation.done": "{{count}} ավարտված",
   "rune.home.automation.running": "{{count}} ընթացքում",
+  "rune.home.folderDrop.hover": "Բաց թողեք պանակ՝ նախագիծ բացելու համար",
+  "rune.home.folderDrop.confirm": "Դուք գցեցիք այս պանակը Գլխավոր էջում։",
   "rune.home.import.notExport": "Նիստի արտահանում չէ",
   "rune.home.noServer.checking": "Սերվերը ստուգվում է",
   "rune.home.noServer.copyCommand": "Պատճենել հրամանը",

@@ -78,6 +78,9 @@ pub(crate) fn screen(el: El, covered: bool) -> El {
                 if tree_drag(s, _paths) {
                     return false;
                 }
+                if !covered && crate::folder_drop::accepts(s, _paths) {
+                    return true;
+                }
             }
             !covered && accepts_drop(s)
         })
@@ -93,7 +96,18 @@ pub(crate) fn composer(el: El) -> El {
 
 pub fn hover(s: &mut App, over: bool, tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    let over = over && !tx.drag_paths().is_some_and(|paths| crate::diag_viewer::is_single_external_runecap_for(s, paths));
+    {
+        let (runecap, folder) = {
+            let paths = tx.drag_paths();
+            (
+                paths.is_some_and(|paths| crate::diag_viewer::is_single_external_runecap_for(s, paths)),
+                over && paths.is_some_and(|paths| crate::folder_drop::accepts(s, paths)),
+            )
+        };
+        crate::folder_drop::hover(s, folder, tx);
+        opencode_feature_composer_input::dropzone::hover(s, over && !runecap && !folder, tx);
+    }
+    #[cfg(target_arch = "wasm32")]
     opencode_feature_composer_input::dropzone::hover(s, over, tx);
 }
 
@@ -122,8 +136,14 @@ fn mention(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
 
 pub fn drop(s: &mut App, paths: &[PathBuf], tx: &mut Tx) {
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
-        return;
+    {
+        if crate::diag_viewer::try_open_dropped_paths(s, paths, tx) {
+            return;
+        }
+        if crate::folder_drop::accepts(s, paths) {
+            crate::folder_drop::drop(s, paths, tx);
+            return;
+        }
     }
     opencode_feature_composer_input::dropzone::drop(s, paths, tx);
 }

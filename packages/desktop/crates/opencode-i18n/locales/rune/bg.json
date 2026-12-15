@@ -129,6 +129,8 @@
   "rune.fork.slow": "Изчакване на сървъра…",
   "rune.home.automation.done": "Готови: {{count}}",
   "rune.home.automation.running": "Изпълняват се: {{count}}",
+  "rune.home.folderDrop.hover": "Пуснете папка, за да отворите проект",
+  "rune.home.folderDrop.confirm": "Пуснахте тази папка на Начало.",
   "rune.home.import.notExport": "Не е експорт на сесия",
   "rune.home.noServer.checking": "Търсене на сървър",
   "rune.home.noServer.copyCommand": "Копиране на командата",

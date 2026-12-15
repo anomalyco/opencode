@@ -129,6 +129,8 @@
   "rune.fork.slow": "አገልጋዩን በመጠበቅ ላይ…",
   "rune.home.automation.done": "{{count}} ተጠናቋል",
   "rune.home.automation.running": "{{count}} እየሰራ ነው",
+  "rune.home.folderDrop.hover": "ፕሮጀክት ለመክፈት አቃፊ ይጣሉ",
+  "rune.home.folderDrop.confirm": "ይህን አቃፊ በመነሻ ገጽ ላይ ጣሉት።",
   "rune.home.import.notExport": "የክፍለ ጊዜ ወደ ውጭ መላኪያ አይደለም",
   "rune.home.noServer.checking": "አገልጋይ እየተፈለገ ነው",
   "rune.home.noServer.copyCommand": "ትዕዛዙን ቅዳ",
