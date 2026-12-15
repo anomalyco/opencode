@@ -8,6 +8,44 @@ import { Provider } from "@opencode/core/provider"
 const run = <A, E>(effect: (http: HttpClient.HttpClient) => Effect.Effect<A, E>) =>
   Effect.runPromise(HttpClient.HttpClient.pipe(Effect.flatMap(effect), Effect.provide(FetchHttpClient.layer)))
 
+test.each([404, 405])("offers standard Auto tiers when metadata discovery is unsupported (%s)", async (status) => {
+  const server = Bun.serve({ port: 0, fetch: () => new Response(null, { status }) })
+  try {
+    expect(await run((http) => CopilotModels.loadTiers(http, server.url.origin, {}))).toEqual([
+      "efficiency",
+      "balance",
+      "intelligence",
+    ])
+  } finally {
+    await server.stop(true)
+  }
+})
+
+test("keeps the readable enabled Auto tiers when metadata has entries it can't read", async () => {
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        auto: {
+          tiers: [
+            { id: "efficiency", type: "auto", status: { enabled: true } },
+            { id: "balance", type: "auto", status: "enabled" },
+            { id: "intelligence", type: "auto", status: { enabled: true } },
+            { id: "manual", type: "manual", status: { enabled: true } },
+          ],
+        },
+      }),
+  })
+  try {
+    expect(await run((http) => CopilotModels.loadTiers(http, server.url.origin, {}))).toEqual([
+      "efficiency",
+      "intelligence",
+    ])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 test("defensively syncs advertised Copilot models", async () => {
   const server = Bun.serve({
     port: 0,
@@ -124,6 +162,45 @@ test("defensively syncs advertised Copilot models", async () => {
   }
 })
 
+test("offers PDF input only on the Copilot APIs that accept PDF parts", async () => {
+  const item = (id: string, endpoint: string) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: `${id}-2026-08-01`,
+    supported_endpoints: [endpoint],
+    capabilities: {
+      family: id,
+      limits: {
+        max_output_tokens: 1000,
+        max_prompt_tokens: 8000,
+        vision: {
+          max_prompt_image_size: 10000000,
+          max_prompt_images: 10,
+          supported_media_types: ["image/png", "application/pdf"],
+        },
+      },
+      supports: { tool_calls: true, vision: true },
+    },
+  })
+  const server = Bun.serve({
+    port: 0,
+    fetch: () =>
+      Response.json({
+        data: [item("gemini", "/chat/completions"), item("claude", "/v1/messages"), item("gpt", "/responses")],
+      }),
+  })
+
+  try {
+    const models = await run((http) => CopilotModels.get(http, server.url.origin, {}, []))
+    expect(models.get(Model.ID.make("gemini"))?.capabilities.input).toEqual(["text", "image"])
+    expect(models.get(Model.ID.make("claude"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+    expect(models.get(Model.ID.make("gpt"))?.capabilities.input).toEqual(["text", "image", "pdf"])
+  } finally {
+    await server.stop(true)
+  }
+})
+
 test("prices cache reads from either token price spelling", async () => {
   // API version 2026-08-01 renamed cache_price to cache_read_price; older payloads still use cache_price.
   const item = (id: string, prices: Record<string, number>) => ({
@@ -164,6 +241,39 @@ test("prices cache reads from either token price spelling", async () => {
       cache: { read: 0.25 },
     })
     expect(models.get(Model.ID.make("unpriced"))?.cost[0]).toMatchObject({ cache: { read: 0 } })
+  } finally {
+    await server.stop(true)
+  }
+})
+
+test("sends a thinking budget only from Copilot Messages variants", async () => {
+  const item = (id: string, endpoint: string) => ({
+    model_picker_enabled: true,
+    id,
+    name: id,
+    version: `${id}-2026-08-01`,
+    supported_endpoints: [endpoint],
+    capabilities: {
+      family: id,
+      limits: { max_output_tokens: 1000, max_prompt_tokens: 8000 },
+      supports: { tool_calls: true, max_thinking_budget: 10000 },
+    },
+  })
+  const server = Bun.serve({
+    port: 0,
+    fetch: () => Response.json({ data: [item("messages", "/v1/messages"), item("chat", "/chat/completions")] }),
+  })
+  try {
+    const models = await run((http) => CopilotModels.get(http, server.url.origin, {}, []))
+
+    expect(models.get(Model.ID.make("messages"))?.variants).toEqual([
+      { id: Model.VariantID.make("max"), settings: { thinking: { type: "enabled", budgetTokens: 9999 } } },
+      { id: Model.VariantID.make("high"), settings: { thinking: { type: "enabled", budgetTokens: 5000 } } },
+    ])
+    expect(models.get(Model.ID.make("chat"))?.variants).toEqual([
+      { id: Model.VariantID.make("max"), settings: {} },
+      { id: Model.VariantID.make("high"), settings: {} },
+    ])
   } finally {
     await server.stop(true)
   }

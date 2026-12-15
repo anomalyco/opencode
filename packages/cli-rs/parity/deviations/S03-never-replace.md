@@ -23,6 +23,8 @@ commands use any version.
   `service-local.json` and never sees the shared service; this client defaults to channel `latest` and shares
   `service.json`, where no TS binary reports `local`, so it uses that service of any version and logs the mismatch.
 - An older service that is still starting is waited for, then restarted; TS replaces it at once.
+- An open window of an older client can start its own service again first. Both clients replace that one too, but this one
+  takes it after five.
 
 Every other command uses a service of any version (`ensure` gets no version requirement). A service
 that keeps timing out is left running, and `ensure` fails with "Background service at <url> (pid

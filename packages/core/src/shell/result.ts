@@ -76,6 +76,12 @@ export function metadata(output: Output) {
   }
 }
 
+// A command can print text that looks like an exit notice. Keep the boundary
+// between the command's own text and the notice the shell appended.
+export function backgroundMetadata(output: Output) {
+  return { outputLength: (output.output || noOutput(output.exit)).length }
+}
+
 export function notification(input: {
   shellID: string
   jobID?: string
@@ -95,6 +101,7 @@ export function notification(input: {
       ...(input.jobID !== undefined ? { jobID: input.jobID } : {}),
       state: input.state,
       ...(input.output ? metadata(input.output) : {}),
+      ...(input.jobID !== undefined && input.output ? backgroundMetadata(input.output) : {}),
     },
   }
 }

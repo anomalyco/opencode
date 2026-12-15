@@ -10,7 +10,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
-use opencode_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
+use opencode_tui_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
 use opentui::prelude::Color;
 use serde_json::{Value, json};
 
@@ -195,12 +195,15 @@ fn turning_animations_off_and_on_takes_effect_at_once() {
 
 // A spinner out of sight costs no frames and no wakeups, after at most two. `TestApp::idle` sleeps as `App::run`
 // does. Tabs are off: a busy tab's indicator animates by design (`tabs.rs`). Only `ses_a` runs, so `ses_b` shows
-// no spinner. The devtools sampler wakes the app every 2 s whatever shows, without a frame.
+// no spinner. The devtools sampler wakes the app every 2 s whatever shows, without a frame, and leaving a session
+// frees its rows, which wakes it once more for the release (`features/release.rs`).
 #[test]
 fn a_spinner_out_of_sight_costs_no_frames_and_no_wakeups() {
     for case in ["another session", "animations off", "a dialog beside it"] {
         let h = mount_with(json!({ "enabled": false }), true, &["ses_a"]);
         settle(&h);
+        // The footer asks the terminal for its cell size for three seconds.
+        h.app.advance(Duration::from_secs(3));
         let shown = h.app.idle(Duration::from_secs(1));
         assert!((25..=26).contains(&shown.frames) && shown.wakeups <= shown.frames + 1, "{case}: shown {shown:?}");
         match case {
@@ -220,6 +223,7 @@ fn a_spinner_out_of_sight_costs_no_frames_and_no_wakeups() {
             continue;
         }
         assert!(hiding.frames <= 2 && hiding.wakeups <= 3, "{case}: hiding {hiding:?}");
-        assert!(hidden.frames == 0 && hidden.wakeups <= 2, "{case}: hidden {hidden:?}");
+        let release = u64::from(case == "another session");
+        assert!(hidden.frames == 0 && hidden.wakeups <= 2 + release, "{case}: hidden {hidden:?}");
     }
 }

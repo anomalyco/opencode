@@ -7,8 +7,9 @@ import { Frames } from "./frames.js"
 import { Identity } from "./identity.js"
 import { Machine } from "./index.js"
 import { Machines } from "./machines.js"
+import { Mux } from "./mux.js"
 import { Noise } from "./noise.js"
-import { FromWorker, Hello, ToWorker, WORKER_VERSION } from "./wire.js"
+import { FromWorker, Hello, PROTOCOL_MAX, PROTOCOL_MIN, ToWorker, WORKER_VERSION } from "./wire.js"
 
 // The handshake that opens a link between the home (the OpenCode server) and a machine that connects to it: a worker
 // today, any client later. The side that opens the connection calls `dial`; the home calls `accept`. Both end holding
@@ -32,7 +33,7 @@ import { FromWorker, Hello, ToWorker, WORKER_VERSION } from "./wire.js"
 // Bytes are copied on the way in and on the way out, as in noise.ts.
 
 const text = (value: string) => new TextEncoder().encode(value)
-const PROTOCOL = Hello.fields.protocol.literal
+const PROTOCOL = PROTOCOL_MAX
 // Matches Rust opencode-worker's `is_valid_machine_name`: `Machines.Name` (^[a-z][a-z0-9-]{1,62}$ and != "local").
 const isWelcomeName = Schema.is(Machines.Name)
 const isValidWelcomeName = (name: string): boolean => isWelcomeName(name)
@@ -82,6 +83,8 @@ export const Resumable = Schema.Struct({
    */
   key: Schema.optionalKey(Schema.String),
   transport: Schema.Struct({ send: CipherStateSnapshot, receive: CipherStateSnapshot }),
+  /** Present on protocol 4 (`mux-v1`) links so a hibernating socket restores channel 1 credits and IDs. */
+  mux: Schema.optionalKey(Mux.ResumableState),
 })
 export type Resumable = typeof Resumable.Type
 
@@ -98,6 +101,8 @@ export interface ServeOptions {
    * can close gracefully when an authenticated worker's hello was rejected and let the hint reach it.
    */
   readonly helloRefused?: () => void
+  /** Receiver credit budgets for protocol 4 (`mux-v1`) links (for example `Mux.WORKERD_BUDGETS` on Durable Objects). */
+  readonly budgets?: Mux.Budgets
 }
 
 /** The carrier ended: the connection under it closed. */
@@ -210,7 +215,7 @@ export const parseHello = (bytes: Uint8Array): ParsedHello => {
   const message = Option.flatMap(decodeUtf8(bytes), decodeJson)
   const version = Option.flatMap(message, decodeHelloProtocol)
   if (Option.isNone(message) || Option.isNone(version)) return unreadable
-  if (version.value.protocol !== PROTOCOL)
+  if (version.value.protocol < PROTOCOL_MIN || version.value.protocol > PROTOCOL_MAX)
     return { _tag: "Rejected", reason: { type: "protocol-mismatch", worker: version.value.protocol, server: PROTOCOL } }
   const hello = decodeHello(message.value)
   if (Option.isNone(hello)) return unreadable
@@ -244,9 +249,9 @@ const serveWith = Effect.fnUntraced(function* (
         .encode({
           type: "hello-refused",
           reason: "protocol-mismatch",
-          minProtocol: PROTOCOL,
-          maxProtocol: PROTOCOL,
-          ...(parsed.reason.worker < parsed.reason.server ? { recommendedVersion: WORKER_VERSION } : {}),
+          minProtocol: PROTOCOL_MIN,
+          maxProtocol: PROTOCOL_MAX,
+          ...(parsed.reason.worker < PROTOCOL_MIN ? { recommendedVersion: WORKER_VERSION } : {}),
         })
         .pipe(
           Effect.flatMap((bytes) => Frames.write(carrier, accepted.ciphers.send, bytes)),
@@ -261,7 +266,7 @@ const serveWith = Effect.fnUntraced(function* (
   return yield* open(carrier, { ...accepted, hello: parsed.hello }, options)
 })
 
-/** A link past its hello: its frames, and `options.persist` told of every change to its ciphers from now on. */
+/** A link past its hello: its frames or mux session, and `options.persist` told of every cipher change from now on. */
 const open = Effect.fnUntraced(function* (
   carrier: Carrier,
   link: {
@@ -270,11 +275,15 @@ const open = Effect.fnUntraced(function* (
     readonly key?: string
     readonly transport: Noise.Transport
     readonly ciphers: Frames.Ciphers
+    readonly mux?: Mux.ResumableState
+    readonly sendSettings?: boolean
   },
   options: ServeOptions,
 ) {
   const persist = options.persist
+  const isMux = link.hello.protocol === 4
   const state = { sending: false, receiving: false, cleared: false }
+  let muxRef: Mux.Session<Exclude<FromWorker, Hello>, ToWorker> | undefined
   const clear = () => {
     if (!persist || state.cleared) return
     state.cleared = true
@@ -283,6 +292,8 @@ const open = Effect.fnUntraced(function* (
   const save = () => {
     if (!persist) return
     if (state.sending || state.receiving) return clear()
+    const muxSnapshot = isMux ? muxRef?.snapshot() : undefined
+    if (isMux && !muxSnapshot) return clear()
     // A failed cipher ends the link: nothing is resumable.
     const transport = link.transport.snapshot()
     if (Result.isFailure(transport)) return clear()
@@ -292,40 +303,73 @@ const open = Effect.fnUntraced(function* (
       hello: link.hello,
       ...(link.key === undefined ? {} : { key: link.key }),
       transport: transport.success,
+      ...(muxSnapshot === undefined ? {} : { mux: muxSnapshot }),
     })
   }
-  save()
+  const continues = isMux ? Mux.continues : Frames.continues
   const ciphers: Frames.Ciphers = persist
     ? {
         send: {
           encrypt: (plaintext) => {
             const result = link.ciphers.send.encrypt(plaintext)
-            state.sending = Result.isSuccess(result) && Frames.continues(plaintext)
-            save()
+            state.sending = Result.isSuccess(result) && continues(plaintext)
+            if (!isMux) {
+              save()
+              return result
+            }
+            clear()
             return result
           },
         },
         receive: {
           decrypt: (ciphertext) => {
             const result = link.ciphers.receive.decrypt(ciphertext)
-            state.receiving = Result.isSuccess(result) && Frames.continues(result.success)
-            save()
+            state.receiving = Result.isSuccess(result) && continues(result.success)
+            // On mux links, clear immediately on decrypt so a mid-turn state never persists an un-applied frame;
+            // Mux.open calls onStateChange() right after handleFrame updates credits.
+            if (!isMux) {
+              save()
+              return result
+            }
+            clear()
             return result
           },
         },
       }
     : link.ciphers
-  const frames = yield* Frames.open(carrier, ciphers, workerCodec, { prioritize: prioritizeToWorker })
-  return {
-    machine: link.machine,
-    connection: {
+  if (!isMux) {
+    save()
+    const frames = yield* Frames.open(carrier, ciphers, workerCodec, { prioritize: prioritizeToWorker })
+    const connection: Machine.Connection = {
       hello: link.hello,
       ...(link.key === undefined ? {} : { key: link.key }),
       send: frames.send,
       messages: frames.messages,
       describe: carrier.describe,
-    },
+    }
+    return { machine: link.machine, connection }
   }
+  const desc = carrier.describe?.()
+  const isRelayed = desc?.type === "iroh" && desc.route?.path === "relayed"
+  const mux = yield* Mux.open(carrier, ciphers, workerCodec, {
+    role: "home",
+    budgets: options.budgets,
+    relayed: isRelayed,
+    sendSettings: link.sendSettings ?? true,
+    initialState: link.mux,
+    onStateChange: save,
+  })
+  muxRef = mux
+  save()
+  const connection: Machine.Connection = {
+    hello: link.hello,
+    ...(link.key === undefined ? {} : { key: link.key }),
+    send: mux.send,
+    messages: mux.messages,
+    describe: carrier.describe,
+    mux,
+  }
+  return { machine: link.machine, connection }
 })
 
 /**
@@ -368,6 +412,7 @@ export const resume = Effect.fn("Link.resume")(function* (
     sent: Number(state.transport.send.nonce % BigInt(interval)),
     received: Number(state.transport.receive.nonce % BigInt(interval)),
   })
+  if (state.hello.protocol === 4 && !state.mux) return yield* new Refused()
   return yield* open(
     carrier,
     {
@@ -376,6 +421,8 @@ export const resume = Effect.fn("Link.resume")(function* (
       ...(state.key === undefined ? {} : { key: state.key }),
       transport,
       ciphers,
+      ...(state.mux === undefined ? {} : { mux: state.mux }),
+      sendSettings: false,
     },
     options,
   )
@@ -511,6 +558,50 @@ export const connect = Effect.fn("Link.connect")(function* (carrier: Carrier, op
   const dialed = yield* dial(carrier, options)
   const frames = yield* Frames.open(carrier, dialed, { decode: toWorker.decode, encode: fromWorker.encode })
   return { machine: dialed.machine, send: frames.send, messages: frames.messages }
+})
+
+export interface ConnectMuxOptions extends DialOptions {
+  readonly hello: Hello & { readonly protocol: 4 }
+  readonly budgets?: Mux.Budgets
+  readonly onOpen?: Mux.OpenOptions["onOpen"]
+}
+
+/**
+ * Worker-side protocol 4 (`mux-v1`) connection helper (and TypeScript reference for the Rust worker).
+ * Sends `Hello { protocol: 4 }` in wire-v3 framing, waits for the home's initial `SETTINGS` frame (or returns
+ * `Refused` if the home replied with wire-v3 `hello-refused`), then opens a `Mux` session as `role: "worker"`.
+ */
+export const connectMux = Effect.fn("Link.connectMux")(function* (carrier: Carrier, options: ConnectMuxOptions) {
+  const dialed = yield* dial(carrier, options)
+  const encodedHello = yield* fromWorker.encode(options.hello).pipe(Effect.mapError(() => new Refused()))
+  yield* Frames.write(carrier, dialed.send, encodedHello).pipe(Effect.mapError(() => new Refused()))
+  // First post-Welcome frame from home must be mux-v1 SETTINGS (0x10). A wire-v3 frame (0x00/0x01) means hello-refused.
+  const firstPlaintext = yield* carrier.receive.pipe(
+    Effect.flatMap((ciphertext) => Effect.fromResult(dialed.receive.decrypt(ciphertext))),
+    Effect.mapError(() => new Refused()),
+  )
+  if (!Mux.isMuxFrame(firstPlaintext)) return yield* new Refused()
+  const firstFrame = yield* Effect.fromResult(Mux.decodeFrame(firstPlaintext)).pipe(
+    Effect.mapError(() => new Refused()),
+  )
+  if (firstFrame._tag !== "Settings") return yield* new Refused()
+  const mux = yield* Mux.open(carrier, dialed, { decode: toWorker.decode, encode: fromWorker.encode }, {
+    role: "worker",
+    budgets: options.budgets,
+    sendSettings: true,
+    onOpen: options.onOpen,
+    initialState: {
+      cs: firstFrame.settings.controlCredit,
+      cr: (options.budgets ?? Mux.DEFAULT_BUDGETS).control,
+      cc: 0,
+      cw: (options.budgets ?? Mux.DEFAULT_BUDGETS).control,
+      nc: 2,
+      lr: 0,
+      mb: firstFrame.settings.maxBulkPayload ?? Mux.MAX_PAYLOAD,
+      ps: true,
+    },
+  })
+  return { machine: dialed.machine, mux, send: mux.send, messages: mux.messages }
 })
 
 /** The next message, refused unless it has exactly the length its step's layout gives it, before Noise reads it. */

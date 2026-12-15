@@ -52,8 +52,8 @@ pub struct Options {
     pub command: Vec<OsString>,
     /// Added to the inherited environment (the service config's `env`).
     pub env: Vec<(String, String)>,
-    /// The oldest pre-existing service to use ([`discover::older`]); an older one is replaced. Accept any version started
-    /// by this call to avoid a replacement loop.
+    /// The oldest service to use ([`discover::older`]); an older one is replaced, up to [`REPLACEMENTS`] times. Accept any
+    /// version started by this call to avoid a replacement loop.
     pub version: Option<String>,
     pub timing: Timing,
 }
@@ -85,6 +85,9 @@ pub struct Error(pub String);
 /// Probes in a row without an answer before a registered service counts as unresponsive.
 const UNRESPONSIVE: u32 = 3;
 
+/// Older services `ensure` replaces before it takes one, so it never fights another client for long.
+const REPLACEMENTS: u32 = 5;
+
 /// Returns a ready service, starting one when needed. `on_start` runs once, with the first reason: before a service of
 /// another version is stopped, or before the first contender starts.
 pub async fn ensure(
@@ -99,6 +102,7 @@ pub async fn ensure(
         timeouts: None,
         announced: false,
         spawned: false,
+        replaced: 0,
         on_start,
     };
     let start = Instant::now();
@@ -128,6 +132,7 @@ struct Run<'a> {
     timeouts: Option<(Registration, u32)>,
     announced: bool,
     spawned: bool,
+    replaced: u32,
     on_start: &'a mut (dyn FnMut(Reason) + Send),
 }
 
@@ -143,9 +148,11 @@ impl Run<'_> {
             (Some(info), true) => self.unresponsive(info).await?,
             _ => self.timeouts = None,
         }
-        // Only a service registered in `file` before this call started one is held to the version (TS checks its own
-        // file alone); one registered elsewhere is the TS binary's of another channel.
-        let required = self.options.version.as_deref().filter(|_| !self.spawned);
+        // Only a service registered in `file` that this call did not start is held to the version (TS checks its own file
+        // alone); one registered elsewhere is the TS binary's of another channel. It stays held to it after this call starts
+        // one: an open window of an older client starts its own when the old one stops, and is often first.
+        let ours = info.as_ref().is_some_and(|info| self.pool.owns(info.pid));
+        let required = self.options.version.as_deref().filter(|_| !ours && self.replaced < REPLACEMENTS);
         let matches = |version: &str| required.is_none_or(|required| !discover::older(version, required));
         let answered = match probe.service {
             Some(service) => Some((service, file.clone(), required.is_some())),
@@ -215,13 +222,14 @@ impl Run<'_> {
 
     // A ready service hands off terminals before replacement. If stopping fails, the next round discovers it again.
     async fn replace(&mut self, service: &LocalService, handoff: bool) {
+        self.replaced += 1;
         self.announce_reason(Reason::VersionMismatch { previous: service.version.clone() });
         if !handoff {
             log::warn!("Background service is not ready; replacement cannot preserve persistent terminals");
         }
         let pty = if handoff { stop::Pty::Handoff } else { stop::Pty::Clear };
-        if let Err(error) = stop::stop(self.transport.clone(), &self.options.file, pty, self.options.timing.stop).await
-        {
+        let (file, stop) = (&self.options.file, self.options.timing.stop);
+        if let Err(error) = stop::replace(self.transport.clone(), file, &service.registration, pty, stop).await {
             log::warn!("failed to stop the background service of another version: {error}");
         }
         self.pool.evict(service.registration.pid);

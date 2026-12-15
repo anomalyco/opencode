@@ -283,6 +283,15 @@ describe("Patch", () => {
     ).toBe('He said "hi"\n')
   })
 
+  test("matches canonically equivalent context and old lines without rewriting the rest of the file", () => {
+    const result = Patch.derive(
+      "coffee.txt",
+      [{ changeContext: "café", oldLines: ["the\u0301"], newLines: ["tea"] }],
+      "cafe\u0301\nthé\n",
+    )
+    expect(result.content).toBe("cafe\u0301\ntea\n")
+  })
+
   test("matches Unicode minus signs and spaces", () => {
     expect(
       Patch.derive("minus.txt", [{ oldLines: ["value - 1"], newLines: ["value - 2"] }], "value − 1\n").content,

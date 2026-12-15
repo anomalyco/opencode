@@ -1,6 +1,6 @@
 // Rich media (RM): a user's image attachment shows as a media tile, and a click opens the media viewer over the
-// session's media, with its header and the Details panel. `+` zooms the picture and an arrow pans it, which the details
-// report once the on-screen message has gone; then the Keys panel, and Escape closing each in turn.
+// session's media, with its header and the Details panel. `+` zooms the picture and shift and an arrow pan it, which
+// the details report once the on-screen message has gone; then the Keys panel, and Escape closing each in turn.
 import { assistant, defineApp, session, user } from "../../lib/app"
 
 // packages/tui/test/fixture/media/image.png
@@ -34,7 +34,7 @@ export default defineApp({
     // The "Zoom" message stays on the picture for 1.2 s.
     { wait: 1500 },
     { checkpoint: "zoomed", until: "% ·" },
-    { keys: ["right"] },
+    { keys: ["shift+right"] },
     { wait: 1500 },
     { checkpoint: "panned", until: "% ·" },
     { keys: ["?"] },

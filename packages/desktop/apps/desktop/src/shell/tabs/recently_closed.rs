@@ -1,0 +1,140 @@
+//! `+` and New session's right-click: Desktop's "Recently closed" menu
+//! (`recently-closed-tabs-menu.tsx`), 224 pt wide, under its "Search recently closed" field. Up
+//! to ten closed tabs that had a prompt, newest first, reopen at the end of the strip; recent
+//! sessions without a tab fill the rest of ten and open as a new tab. With Experimental › Snooze
+//! tabs on, the snoozed tabs lead it. Each row leads with its
+//! project's avatar, and the field narrows both lists by title.
+
+use std::borrow::Cow;
+
+use opencode_kit::model::SessionInfo;
+use rune::{PopupAnchor, Tx};
+use rustc_hash::FxHashSet;
+
+use crate::App;
+use crate::popup::{self, Item, Menu};
+use crate::tabs::tab_title;
+
+/// How many entries the menu lists in all.
+const LIMIT: usize = 10;
+
+/// The menu's width (`w-56`). Its two titles and ten rows fit without scrolling, as in
+/// Desktop's two-thirds-of-the-window cap.
+const WIDTH: f32 = 224.0;
+
+/// Opens the menu at `at`, drawn on every platform for its search field, as Desktop draws it.
+#[inline]
+pub fn open(s: &mut App, at: impl Into<PopupAnchor>, tx: &mut Tx) {
+    open_inner(s, at.into(), tx);
+}
+
+fn open_inner(s: &mut App, at: PopupAnchor, tx: &mut Tx) {
+    tx.instant();
+    popup::open_searchable(
+        s,
+        opencode_i18n::t!("session.tabs.closed.search"),
+        menu,
+        at,
+        tx,
+        |s: &mut App, picked, tx| {
+            tx.instant();
+            let Some(picked) = picked else { return };
+            if let Some(uid) = picked.strip_prefix("wake:") {
+                crate::tabs::snooze::wake(s, uid, crate::tabs::snooze::How::Picked, tx);
+            } else if let Some(id) = picked.strip_prefix("closed:") {
+                s.reopen_closed(Some(id), true, tx);
+            } else if let Some(id) = picked.strip_prefix("recent:") {
+                s.open(id, tx);
+            }
+        },
+    );
+}
+
+fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if hay.is_ascii() && needle_lower.is_ascii() {
+        let needle = needle_lower.as_bytes();
+        return hay.as_bytes().windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle));
+    }
+    hay.to_lowercase().contains(needle_lower)
+}
+
+/// The rows whose titles hold `query`, ignoring case.
+fn menu(s: &App, query: &str) -> Menu {
+    let trimmed = query.trim();
+    let query: Cow<'_, str> = if trimmed.is_ascii() {
+        if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            Cow::Owned(trimmed.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(trimmed)
+        }
+    } else {
+        Cow::Owned(trimmed.to_lowercase())
+    };
+    let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
+    let row = |key: &str, id: &str, title: &str, dir: &str| Item::new(format!("{key}:{id}"), tab_title(title)).project(dir);
+    let entries: Vec<_> = s
+        .gestures
+        .closed
+        .list(&s.tabs)
+        .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
+        .filter(|e| e.prompted)
+        .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| &*i.title)))
+        .take(LIMIT)
+        .collect();
+    let closed: Vec<Item> = entries
+        .iter()
+        .map(|e| {
+            let info = s.session(&e.tab.id);
+            let title = info.map_or(e.tab.title.as_str(), |i| &*i.title);
+            let dir = if e.tab.directory.is_empty() { info.map_or("", |i| i.directory.as_str()) } else { e.tab.directory.as_str() };
+            row("closed", &e.tab.id, title, dir)
+        })
+        .collect();
+    let need = LIMIT.saturating_sub(closed.len());
+    let active = crate::servers::runtime::active(s);
+    let active_hidden = crate::servers::registry::is_hidden(s, active);
+    let mut recent: Vec<&SessionInfo> = if active_hidden || need == 0 {
+        Vec::new()
+    } else {
+        // The ids already listed (open tabs and closed rows), probed once per session instead of
+        // scanning both lists for each one.
+        let listed: FxHashSet<&str> = s.tabs.iter().map(|t| t.id.as_str()).chain(entries.iter().map(|e| e.tab.id.as_str())).collect();
+        s.sessions
+            .iter()
+            .filter(|i| i.parent.is_none() && !listed.contains(i.id.as_str()) && matches(&i.title))
+            // A snoozed session is listed once, under Snoozed.
+            .filter(|i| !crate::tabs::snooze::holds(s, active, &i.id))
+            .collect()
+    };
+    // Newest first (`compareSessionTime`), using clamped recency (`recent_page.active_ms`).
+    let cmp_recent = |a: &&SessionInfo, b: &&SessionInfo| {
+        s.recent_page.active_ms(b).cmp(&s.recent_page.active_ms(a)).then_with(|| a.id.cmp(&b.id))
+    };
+    if recent.len() > need {
+        recent.select_nth_unstable_by(need, cmp_recent);
+        recent.truncate(need);
+    }
+    recent.sort_unstable_by(cmp_recent);
+    let recent: Vec<Item> = recent.into_iter().map(|i| row("recent", &i.id, &i.title, &i.directory)).collect();
+    // Experimental › Snooze tabs: the snoozed tabs lead, so one is reachable with no tab left.
+    let snoozed: Vec<Item> = crate::tabs::snooze::rows(s, matches);
+    let none = closed.is_empty() && recent.is_empty() && snoozed.is_empty();
+    let mut menu = Menu::new(opencode_i18n::t!("home.recentlyClosed")).width(WIDTH).rows_before_scroll(13.5);
+    if !snoozed.is_empty() {
+        menu = menu.group(opencode_i18n::t!("rune.tabs.snooze.snoozed")).items(snoozed);
+    }
+    if !closed.is_empty() {
+        menu = menu.group(opencode_i18n::t!("home.recentlyClosed")).items(closed);
+    }
+    if !recent.is_empty() {
+        menu = menu.group(opencode_i18n::t!("palette.group.recentSessions")).items(recent);
+    }
+    if none {
+        let empty = if query.is_empty() { opencode_i18n::t!("session.tabs.closed.empty") } else { opencode_i18n::t!("session.search.noResults") };
+        menu = menu.item(Item::new("empty", empty).enabled(false));
+    }
+    menu
+}

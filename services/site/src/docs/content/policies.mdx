@@ -200,6 +200,13 @@ delivers; its own policies keep applying either way.
 | `skill.use`  | A [skill](/skills) by its ID                                      |
 | `plugin.use` | A [plugin](/plugins) by unversioned package name or absolute path |
 
+A Git or URL plugin is allowed by its exact source as npm records it: a plugin listed as
+`https://github.com/acme/plugin` is recorded as `git+https://github.com/acme/plugin.git`,
+and `acme/plugin` as `github:acme/plugin`. Wildcards don't allow these, since a wildcard
+over a URL is not a safe boundary; only a bare `*` does. A `file:` or other local plugin
+is matched by its absolute path, and an npm alias by the package it installs. A deny also
+matches the plugin as written in config.
+
 ```jsonc
 {
   "policies": [
@@ -292,14 +299,14 @@ Ordinary settings let the nearest configuration win. Policies reverse that: stat
 from broader configuration are evaluated later, so they override narrower ones. Managed
 configuration and the connected Console always outrank user and project files.
 
-| Authority   | Source                                                                                                         |
-| ----------- | -------------------------------------------------------------------------------------------------------------- |
-| 1 (highest) | macOS managed preferences (`/Library/Managed Preferences/ai.opencode.managed.plist`)                           |
-| 2           | System `opencode.json(c)` (`/Library/Application Support/opencode`, `/etc/opencode`, `%ProgramData%\opencode`) |
-| 3           | Connected OpenCode Console workspace                                                                           |
-| 4           | Global `~/.config/opencode/opencode.json(c)`                                                                   |
-| 5           | Direct `opencode.json(c)`; outer directories beat inner ones                                                   |
-| 6 (lowest)  | `.opencode/opencode.json(c)`; outer directories beat inner ones                                                |
+| Authority   | Source                                                                                                                                                               |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1 (highest) | MDM / Group Policy: macOS managed preferences (`/Library/Managed Preferences/ai.opencode.managed.plist`) or the Windows registry (`HKLM\SOFTWARE\Policies\opencode`) |
+| 2           | System `opencode.json(c)` (`/Library/Application Support/opencode`, `/etc/opencode`, `%ProgramData%\opencode`)                                                       |
+| 3           | Connected OpenCode Console workspace                                                                                                                                 |
+| 4           | Global `~/.config/opencode/opencode.json(c)`                                                                                                                         |
+| 5           | Direct `opencode.json(c)`; outer directories beat inner ones                                                                                                         |
+| 6 (lowest)  | `.opencode/opencode.json(c)`; outer directories beat inner ones                                                                                                      |
 
 A repository cannot re-enable a provider you deny globally:
 

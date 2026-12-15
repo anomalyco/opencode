@@ -31,7 +31,6 @@ export const goModels: GoModel[] = [
     name: "Gemini 4 Argon",
     requests: 220,
     allowance: 15,
-    featured: true,
   },
   { id: "glm-5.2", name: "GLM-5.2", requests: 880, allowance: 60 },
   { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", requests: 1050, allowance: 15 },
@@ -100,6 +99,15 @@ export const goModels: GoModel[] = [
     fresh: true,
     limitedTime: true,
   },
+  {
+    id: "muse-ember-1.1-free",
+    name: "Muse Ember 1.1 Free",
+    requests: Infinity,
+    allowance: Infinity,
+    fresh: true,
+    limitedTime: true,
+    regions: true,
+  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -135,6 +143,7 @@ const plusLimits: Record<string, [number, number]> = {
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],
+  "muse-ember-1.1-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -169,6 +178,7 @@ const teamsLimits: Record<string, [number, number]> = {
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],
+  "muse-ember-1.1-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.

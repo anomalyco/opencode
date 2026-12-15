@@ -1,16 +1,16 @@
-//! The quiet footer's context ring as a pixel image in one cell, for the setting `session.context_ring: pixels`.
+//! The prompt footer's context ring as a pixel image in one cell.
 //!
 //! Where the terminal has shown it draws kitty graphics Unicode placeholders and OpenTUI sends the cell as plain
 //! text, the ring is text: the host sends each image once with a virtual placement, and the footer writes U+10EEEE
 //! with row and column diacritics in a foreground colour that carries the image's id. That holds in Ghostty, and
-//! inside tmux when tmux passes the images through to kitty or Ghostty. Elsewhere with kitty graphics, kitty among
-//! them, the footer shows the image through OpenTUI's direct placement, and without them it draws glyphs.
+//! inside tmux when tmux passes the images through to kitty or Ghostty. In kitty the footer shows the image
+//! through OpenTUI's direct placement. Everywhere else it draws glyphs: a terminal may answer the graphics
+//! query and still show no image placed this way, as xterm.js does, which would leave the cell empty.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use base64::Engine;
-use opencode_local::cli_config::ContextRing;
 use opencode_plugin::abi;
 use opentui::native::{CapabilityFlags, Multiplexer};
 
@@ -33,9 +33,8 @@ pub(crate) struct Images {
     watching: Cell<bool>,
 }
 
-/// How the footer draws its context ring: the setting `session.context_ring`, `"quarters"` by default and wherever
-/// the chosen way cannot show. `pixels` answers `{ "placeholders": [w, h] }` or `{ "pixels": [w, h] }` with the
-/// cell's size in pixels.
+/// How the footer draws its context ring: `{ "placeholders": [w, h] }` or `{ "pixels": [w, h] }` with the cell's size in
+/// pixels, or `"quarters"` where no image shows.
 pub(crate) fn context_ring(tui: &Tui) -> Value {
     let answer = answer(tui);
     *tui.frame.ring.told.borrow_mut() = Some(answer.clone());
@@ -43,15 +42,8 @@ pub(crate) fn context_ring(tui: &Tui) -> Value {
 }
 
 fn answer(tui: &Tui) -> Value {
-    let chosen = tui.config().info.session.as_ref().and_then(|session| session.context_ring);
-    match chosen.unwrap_or(ContextRing::Quarters) {
-        ContextRing::Slices => json!("slices"),
-        ContextRing::Quarters => json!("quarters"),
-        ContextRing::Pixels => {
-            watch(tui);
-            if dimmed(tui) { Way::Glyphs.answer() } else { way(tui).answer() }
-        }
-    }
+    watch(tui);
+    if dimmed(tui) { Way::Glyphs.answer() } else { way(tui).answer() }
 }
 
 /// Whether a translucent layer dims the footer: a dialog's backdrop, the lost connection's, or the sidebar over the
@@ -61,15 +53,14 @@ fn dimmed(tui: &Tui) -> bool {
     tui.dialogs.is_open() || crate::features::overlays::reconnecting_shown(tui) || tui.frame.sidebar_floats()
 }
 
-/// A layer that may dim the footer showed or went: before the next frame, has the footer read the setting again if its
-/// answer changed.
+/// A layer that may dim the footer showed or went: before the next frame, has the footer ask again if the answer changed.
 pub(crate) fn layered(tui: &Tui) {
     tui.app.defer(bind!(tui, |tui, _| {
         retell(&tui);
     }));
 }
 
-/// Has the footer read the setting again if its answer changed; whether it did.
+/// Has the footer ask again if the answer changed; whether it did.
 fn retell(tui: &Tui) -> bool {
     let told = tui.frame.ring.told.borrow().clone();
     let changed = told.is_some_and(|told| told != answer(tui));
@@ -187,18 +178,16 @@ fn decide(told: &Told<'_>, cell: Option<(u16, u16)>, tmux: Option<bool>) -> Way 
     let Some(cell) = cell else { return Way::Glyphs };
     match told.multiplexer {
         // The terminal answered the graphics query and named itself in XTVERSION as one that draws placeholders.
-        // WezTerm and Konsole answer the query but draw no placeholders. Where OpenTUI sends text with an explicit
+        // Where OpenTUI sends text with an explicit
         // width (OSC 66: kitty since 0.40) it wraps every cell that is not ASCII in it, and inside it kitty draws no
         // image, so the image takes OpenTUI's direct placement there.
-        Multiplexer::None if told.graphics => {
-            match told.true_colour
-                && !told.explicit_width
-                && told.named.is_some_and(|(name, version)| placeholders(name, version))
-            {
-                true => Way::Placeholders(cell, false),
-                false => Way::Direct(cell),
+        Multiplexer::None if told.graphics => match told.named {
+            Some((name, version)) if told.true_colour && !told.explicit_width && placeholders(name, version) => {
+                Way::Placeholders(cell, false)
             }
-        }
+            Some((name, _)) if DIRECT.iter().any(|known| name.eq_ignore_ascii_case(known)) => Way::Direct(cell),
+            _ => Way::Glyphs,
+        },
         // Only tmux directly around the client, as its own XTVERSION reply says: a multiplexer inside tmux would hide
         // it.
         Multiplexer::Tmux
@@ -211,6 +200,9 @@ fn decide(told: &Told<'_>, cell: Option<(u16, u16)>, tmux: Option<bool>) -> Way 
         _ => Way::Glyphs,
     }
 }
+
+/// The terminals seen to show a directly placed image, by their XTVERSION name.
+const DIRECT: [&str; 2] = ["kitty", "ghostty"];
 
 /// Whether the terminal `name` at `version`, from its XTVERSION reply, draws Unicode placeholders: kitty since 0.28,
 /// and every public Ghostty (its nightly builds say `0.0.0-<date>`).
@@ -307,7 +299,7 @@ fn command(bytes: &mut Vec<u8>, control: &str, payload: &[u8], tmux: bool) {
 }
 
 /// Once at start and after each resize, waits a while for the terminal to report its cell size and capabilities,
-/// which OpenTUI reports as no event, and has the footer read the setting again when its answer changed.
+/// which OpenTUI reports as no event, and has the footer ask again when the answer changed.
 fn watch(tui: &Tui) {
     if tui.frame.ring.watching.replace(true) {
         return;
@@ -327,7 +319,7 @@ fn poll(tui: &Tui, left: u8) {
     );
 }
 
-/// Has the footer read the setting again.
+/// Has the footer ask again.
 fn tell(tui: &Tui) {
     crate::plugins::host::tell_size(tui);
 }
@@ -349,6 +341,7 @@ mod tests {
             ("WezTerm", "20240203-110809-5046fc22"),
             ("tmux", "3.8"),
             ("foot", "1.28.0"),
+            ("xterm.js", "6.1.0"),
         ];
         let draws = ["kitty 0.49.2", "ghostty 1.2.3", "ghostty 0.0.0-20261116.r18851"];
         let clients = [
@@ -396,7 +389,11 @@ mod tests {
                                 outside += usize::from(!inside);
                                 through += usize::from(inside);
                             }
-                            Way::Direct(_) => assert!(multiplexer == Multiplexer::None && told.graphics),
+                            Way::Direct(_) => {
+                                assert!(multiplexer == Multiplexer::None && told.graphics);
+                                let shows = |(name, _): (&str, &str)| ["kitty", "ghostty"].contains(&name);
+                                assert!(named.is_some_and(shows), "{named:?} may leave the cell empty");
+                            }
                             Way::Glyphs => {}
                         }
                     }

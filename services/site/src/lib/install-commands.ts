@@ -39,5 +39,12 @@ export const sdkInstalls = [
   { id: "bun", command: "bun add @opencode/sdk" },
 ] as const
 
+/** @opencode/ai and opencode-ai (Rust) install commands. */
+export const aiInstalls = [
+  { id: "bun", command: "bun add @opencode/ai" },
+  { id: "npm", command: "npm i @opencode/ai" },
+  { id: "cargo", command: "cargo add opencode-ai" },
+] as const
+
 /** The desktop app's Homebrew cask (opencode-desktop = 2.2.5). */
 export const desktopInstall = { id: "cask", command: "brew install --cask opencode-desktop" }

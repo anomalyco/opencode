@@ -16,6 +16,7 @@ use opencode_local::service_config::{Edit, ServiceConfig};
 use opencode_service::connect::{self, Env};
 use opencode_service::delegate;
 use opencode_service::discover::{self, Found};
+use opencode_service::probe::{self, Decision};
 use opencode_service::stop::{self, Poll, Pty};
 use opencode_service::ts_command::TsCommand;
 use opencode_util::{bail, error};
@@ -104,15 +105,20 @@ impl Local {
     }
 
     /// `ServiceConfig.assertRemoteAllowed`: fails when a policy turns remote access off. `client` is the service's, else
-    /// the running one's; with none running there is no policy to ask. It starts nothing and changes nothing, so it
-    /// runs before the consent, the tunnel and the restart.
+    /// the ready one registered for this channel, whose setting the TS setter changes (a service of another channel
+    /// has its own policy); with none there is no policy to ask. It starts nothing and changes nothing, so it runs
+    /// before the consent, the tunnel and the restart.
     pub async fn assert_remote_allowed(&self, client: Option<&Client>) -> error::Result<()> {
         let running = match client {
             Some(client) => client.clone(),
-            None => match self.discover().await {
-                Some(found) => found.service.endpoint.client(self.transport())?,
-                None => return Ok(()),
-            },
+            None => {
+                let Some(info) = registration::read(&self.file()) else { return Ok(()) };
+                let probe = probe::probe(self.transport.as_ref(), &info, probe::REQUEST_TIMEOUT).await;
+                match probe.service.filter(|service| probe::decide(service, None) == Decision::Reuse) {
+                    Some(service) => service.endpoint.client(self.transport())?,
+                    None => return Ok(()),
+                }
+            }
         };
         let directory = Some(self.paths.config.to_string_lossy().into_owned());
         let entries = running.config_get(&ConfigGetInput { location: Some(LocationQueryInput { directory }) }).await?;

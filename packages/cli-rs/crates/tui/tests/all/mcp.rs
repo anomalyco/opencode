@@ -270,7 +270,7 @@ fn mcp_error_view_goes_back_copies_and_investigates() {
     kit.wait_for("Do not expose credentials.");
     assert!(!kit.tui.dialogs.is_open());
     let textarea = kit.tui.textarea.borrow().clone().unwrap();
-    assert_eq!(textarea.cursor_offset(), opencode_ui::prompt_input::end(&textarea));
+    assert_eq!(textarea.cursor_offset(), opencode_tui_ui::prompt_input::end(&textarea));
     let text = textarea.text();
     for part in [
         "Investigate why this OpenCode component failed in the current project.",
@@ -369,7 +369,7 @@ fn mcp_skill_load_error_shows_its_message_on_prompt_submit() {
         ..support::deps(Arc::new(fake))
     };
     let h = support::mount(100, 30, deps);
-    h.wait_for("opencode");
+    h.wait_for("commands");
     h.tui.keymap.dispatch("prompt.skills", None);
     h.wait_for("team:deploy");
     h.app.press("return");

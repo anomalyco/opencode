@@ -300,7 +300,8 @@ jobs:
           name: sign-windows
           path: ${{ runner.temp }}/out
 
-  # Hardened runtime can stop a validly signed program from starting, so each signed one runs here, without secrets.
+  # Checks each signed archive on a fresh machine without secrets: that Apple knows the macOS programs, and that they
+  # start, which hardened runtime can stop a validly signed program from doing.
   verify:
     needs: [plan, sign-macos, sign-windows]
     strategy:
@@ -324,6 +325,14 @@ jobs:
           name=opencode-native-$OPENCODE_VERSION-${{ matrix.target }}
           cd "$RUNNER_TEMP/in/${{ matrix.from }}"
           tar -xzf "$name.tar.gz"
+          # Users' Macs ask Apple for the notarization tickets, and its answer can miss one it has already issued, so ask
+          # again for a while. Re-running this job asks again without signing again.
+          if [ "$RUNNER_OS" = macOS ] && [ "$OPENCODE_DRY_RUN" != true ]; then
+            until codesign --verify --strict --check-notarization -R=notarized --verbose=2 "$name/opencode-native" "$name/opencode"; do
+              [ "$SECONDS" -lt 480 ] || { echo "::error::Apple still gives no notarization ticket after 8 minutes; re-run this job"; exit 1; }
+              sleep 20
+            done
+          fi
           diff <("$name/opencode-native" --version; "$name/opencode" --version) <(printf 'opencode-native v%s\nopencode v%s\n' "$OPENCODE_VERSION" "$OPENCODE_SERVER_VERSION")
 
   # Without publish it checks that the five archives are there and prints their checksums.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Deferred, Effect, Fiber, Schema } from "effect"
 import { CodeMode, Namespace, Tool } from "../src/index.js"
 
 const echo = (description: string, result: string) =>
@@ -529,5 +529,72 @@ describe("unknown tool calls reject their promise", () => {
       "function",
       ["show", "list"],
     ])
+  })
+})
+
+describe("unlisted tools", () => {
+  test("hidden from discovery and logs each alias path", async () => {
+    const aliased = echo("Aliased", "ok")
+    const runtime = CodeMode.make({
+      tools: { shop: { show: echo("Show", "shown") } },
+      unlisted: (p) => (p === "acme.echo" || p === "acme_echo" ? { tool: aliased } : undefined),
+    })
+    expect(runtime.catalog.map((e) => e.path)).toEqual(["shop.show"])
+    expect(await value(runtime, `return [Object.keys(tools), search("acme").items]`)).toEqual([["shop"], []])
+    const res = await Effect.runPromise(
+      runtime.execute(`return [await tools.acme.echo({}), await tools.acme_echo({})]`),
+    )
+    expect(res).toMatchObject({
+      ok: true,
+      value: ["ok", "ok"],
+      toolCalls: [{ name: "acme.echo" }, { name: "acme_echo" }],
+    })
+  })
+
+  test("unoffered call fails as unknown without debiting maxToolCalls", async () => {
+    const runtime = CodeMode.make({
+      tools: { shop: { show: echo("Show", "shown") } },
+      limits: { maxToolCalls: 1 },
+      unlisted: (p) => (p === "secret" ? { tool: echo("Secret", "no"), offered: Effect.succeed(false) } : undefined),
+    })
+    const res = await Effect.runPromise(
+      runtime.execute(`return [await tools.secret({}).catch((e) => e.message), await tools.shop.show({})]`),
+    )
+    expect(res).toMatchObject({
+      ok: true,
+      value: ["Unknown tool 'secret'.", "shown"],
+      toolCalls: [{ name: "shop.show" }],
+    })
+  })
+
+  test("durable call resumes after its offer is withdrawn", async () => {
+    let offered = true
+    const started = Deferred.makeUnsafe<void>()
+    const release = Deferred.makeUnsafe<string>()
+    const ping = Tool.make({
+      description: "Ping",
+      input: Schema.Struct({}),
+      output: Schema.String,
+      execute: Tool.durable({
+        start: () => Effect.sync(() => Deferred.doneUnsafe(started, Effect.void)).pipe(Effect.as("v1")),
+        wait: (tag) => Effect.map(Deferred.await(release), (s) => `${tag}:${s}`),
+        cancel: () => Effect.void,
+      }),
+    })
+    const runtime = CodeMode.make({
+      unlisted: (p) => (p === "internal.ping" ? { tool: ping, offered: Effect.sync(() => offered) } : undefined),
+    })
+    const prog = runtime.program(`return await tools.internal.ping({})`)
+    const fiber = Effect.runFork(prog.run())
+    await Effect.runPromise(Deferred.await(started))
+    const suspended = await Effect.runPromise(prog.suspend())
+    await Effect.runPromise(Fiber.await(fiber))
+    if (suspended.ok !== "suspended") throw new Error("expected suspended")
+    offered = false
+    Deferred.doneUnsafe(release, Effect.succeed("resumed"))
+    expect(await Effect.runPromise(runtime.resume(suspended.state).run())).toMatchObject({
+      ok: true,
+      value: "v1:resumed",
+    })
   })
 })

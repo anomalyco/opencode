@@ -1,7 +1,7 @@
 //! Vertical session tab rail.
 
 use opencode_store::Location;
-use opencode_ui::theme::tint;
+use opencode_tui_ui::theme::tint;
 use opentui::app::{AnimationTick, Tick};
 use opentui::input::{MouseButton, MouseEvent, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
@@ -135,7 +135,7 @@ pub fn new(app: &App, tui: Weak<Tui>) -> Custom<Rail> {
                 let compact = rail.compact(rect.width as u32);
                 rail.row_at(compact, y).is_some() || (compact && y == 1)
             });
-            hover.mouse_pointer(opencode_ui::click_pointer(clickable));
+            hover.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
         }
     })
 }
@@ -291,7 +291,7 @@ impl Rail {
     fn hover_marquee(&self, app: &App, tui: &Tui, session: Option<&str>) {
         match session.and_then(|session| self.titles.borrow().get(session).cloned().map(|title| (session, title))) {
             Some((session, (title, width))) => {
-                let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+                let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
                 self.marquee.enter(app, session, &title, width, animations);
             }
             None => {
@@ -409,7 +409,7 @@ impl Component for Rail {
         let width = painter.width();
         let height = painter.height() as i32;
         let compact = self.compact(width);
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         let numbers = matches!(tui.config().tabs.indicators, opencode_local::cli_config::TabsIndicators::Numbers);
         let background = theme.background.raised.base;
         let selected_bg = theme.background.action.primary.selected;
@@ -834,6 +834,7 @@ impl Component for Rail {
         match event.kind {
             MouseEventKind::Moved => {
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -851,6 +852,7 @@ impl Component for Rail {
                     *top -= delta;
                 }
                 self.hover(cx.app(), &tui, compact, y, i32::from(event.y), on_close);
+                crate::frame::pointer::seen(&tui, event);
                 true
             }
             MouseEventKind::Down(MouseButton::Middle) => {

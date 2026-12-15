@@ -17,7 +17,7 @@
   {"path":"/api/session/ses_notices/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"open","until":"job_stopped","fixture":"E.7b/notices/open"}
+  {"checkpoint":"open","until":"job_stopped","deviation":[{"file":"X04-subagents-view","cells":29}],"fixture":"E.7b/notices/open"}
  ],
  "requests": {
   "writes": [],

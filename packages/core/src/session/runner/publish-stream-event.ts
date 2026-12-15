@@ -1,6 +1,7 @@
 import { type StreamEvent, type NativeMetadata, type ToolResultValue } from "@opencode/ai/effect"
 import { isRecord } from "@opencode/util/record"
 import type { Agent } from "@opencode/schema/agent"
+import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import type { RelativePath } from "@opencode/schema/schema"
 import type { Snapshot } from "@opencode/schema/snapshot"
@@ -17,12 +18,14 @@ import { contentFilterError } from "../to-session-error.js"
 import type { Tool } from "../../tool.js"
 import { LiveText } from "./live-text.js"
 import { LiveToolMetadata } from "./live-tool-metadata.js"
+import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { stringify } from "../../tool/runtime.js"
 
 type Input = {
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
+  readonly credentialID?: Credential.ID
   readonly metadataKey: string
   /** The start snapshot, awaited before `Step.Started` so its capture can overlap the provider request. */
   readonly pendingSnapshot?: Effect.Effect<Snapshot.ID | undefined>
@@ -88,6 +91,7 @@ type NonEmptyContent = readonly [Tool.Content, ...Tool.Content[]]
 
 const hostedContent = (result: ToolResultValue): NonEmptyContent => {
   if (result.type === "content" && isReadonlyArrayNonEmpty(result.value)) return result.value
+  if (result.type === "json") return [{ type: "text", text: JSON.stringify(result.value) ?? "null" }]
   return [{ type: "text", text: stringify(result.value) }]
 }
 
@@ -140,6 +144,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       sessionID: input.sessionID,
       agent: input.agent,
       model: input.model,
+      credentialID: input.credentialID,
       assistantMessageID,
       snapshot,
       started: input.started,
@@ -553,13 +558,17 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
           })
           return
         }
+        const providerNative = native(event.native)
         yield* bus.publish(SessionEvent.Tool.Success, {
           sessionID: input.sessionID,
           assistantMessageID,
           id: event.id,
           content: hostedContent(event.result),
           executed,
-          native: native(event.native),
+          native:
+            executed && event.result.type === "json"
+              ? { ...providerNative, [HOSTED_JSON_RESULT_KEY]: true }
+              : providerNative,
         })
         return
       }
