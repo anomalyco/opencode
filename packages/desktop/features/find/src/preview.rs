@@ -283,6 +283,7 @@ pub(crate) fn dispatch(s: &mut dyn FindHost, event: PreviewEvent, tx: Option<&mu
     let Some(mut next) = s.find().open().map(|o| o.preview) else {
         return false;
     };
+    let event = if s.find_previews_enabled() { event } else { PreviewEvent::Close };
     let before = next;
     let effects = step(&mut next, event);
     let changed = next != before;
@@ -344,6 +345,9 @@ pub(crate) fn on_select(s: &mut dyn FindHost, index: usize, tx: &mut Tx) {
 }
 
 pub(crate) fn on_wheel(s: &mut dyn FindHost, ev: WheelEvent, tx: &mut Tx) -> bool {
+    if !s.find_previews_enabled() {
+        return false;
+    }
     let total = s.find().preview_count();
     if total == 0 || !ev.dy.is_finite() || ev.dy == 0.0 {
         return false;
@@ -368,7 +372,7 @@ pub(crate) fn on_wheel(s: &mut dyn FindHost, ev: WheelEvent, tx: &mut Tx) -> boo
 }
 
 pub(crate) fn on_jump(s: &mut dyn FindHost, index: usize, tx: &mut Tx) {
-    if !s.timeline_visible() {
+    if !s.find_previews_enabled() || !s.timeline_visible() {
         return;
     }
     crate::sync_index(s);

@@ -76,6 +76,10 @@ impl FindHost for App {
         self.settings.wrap_code_blocks
     }
 
+    fn find_previews_enabled(&self) -> bool {
+        self.settings.find_previews()
+    }
+
     fn composer_focused_mut(&mut self) -> &mut bool {
         crate::panels::blur_side_focus(self);
         &mut self.composer.focused

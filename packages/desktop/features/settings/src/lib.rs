@@ -139,6 +139,8 @@ pub struct Settings {
     pub timeline_tiles: Option<bool>,
     /// Experimental › Sources (`sources`, default false): show the "N sources" chip under replies.
     pub sources: Option<bool>,
+    /// Experimental › Find previews (`findPreviews`, default false): hover match count to preview.
+    pub find_previews: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -249,6 +251,7 @@ impl Default for Settings {
             model_roles: None,
             timeline_tiles: None,
             sources: None,
+            find_previews: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -305,16 +308,10 @@ impl Settings {
             if let Some(on) = self.model_roles { m.insert("modelRoles".into(), json!(on)); }
             if let Some(on) = self.timeline_tiles { m.insert("timelineTiles".into(), json!(on)); }
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
+            if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
         }
         v
     }
-
-    /// Experimental › Sidebar sections: off unless turned on.
-    pub fn sidebar_sections(&self) -> bool { self.sidebar_sections.unwrap_or(false) }
-
-    /// Experimental › Tab groups (`general.tabGroups`, #64407): opt-in (`false` by default) in
-    /// every build while preserving any explicit `Some(true)` / `Some(false)` saved by the user.
-    pub fn tab_groups(&self) -> bool { self.tab_groups.unwrap_or(false) }
 
     /// Configured terminal leader chord, if set and valid (`terminal.leaderKey`).
     pub fn terminal_leader_key(&self) -> Option<rune::Chord> {
@@ -421,6 +418,7 @@ impl Settings {
             model_roles: v["modelRoles"].as_bool(),
             timeline_tiles: v["timelineTiles"].as_bool(),
             sources: v["sources"].as_bool(),
+            find_previews: v["findPreviews"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

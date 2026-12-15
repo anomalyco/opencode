@@ -28,11 +28,12 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
         return None;
     }
     let total = find.count();
+    let previews = s.find_previews_enabled();
     let count_el = (!find.input.text.is_empty()).then(|| {
         let shown = if total > 0 { find.active_index() + 1 } else { 0 };
         // Until the worker has matched the rows off screen, the total isn't known.
         let label = if find.counting() { format!("{shown}/\u{2026}") } else { format!("{shown}/{total}") };
-        if find.preview_count() == 0 {
+        if !previews || find.preview_count() == 0 {
             return text(label).key("find-count").font(COUNT_FONT).color(p.muted);
         }
         let open = find.preview_open();
@@ -97,6 +98,9 @@ pub fn bar<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
 
 /// Anchored match preview card + compact marker rail shown while hovering or pinning `find-count`.
 pub fn preview_overlay<H: FindHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    if !s.find_previews_enabled() {
+        return None;
+    }
     let find = s.find();
     let index = find.preview_index()?;
     let results = find.complete_results()?;

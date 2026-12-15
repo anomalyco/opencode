@@ -87,6 +87,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn wrap_code_blocks(&self) -> bool {
         false
     }
+    /// Whether Find match previews are enabled.
+    fn find_previews_enabled(&self) -> bool {
+        false
+    }
 
     /// Mutable access to the composer's focused flag (cleared when Find opens and focuses its input).
     fn composer_focused_mut(&mut self) -> &mut bool;
@@ -456,7 +460,8 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     };
     scan::sync_index_with(s, Some(tx));
     let reveal_ran = flush_pending_reveal(s, tx);
-    let close_stale = ((!s.timeline_visible() || s.settings_open()) && s.find().preview_open())
+    let close_stale = (s.find().preview_open()
+        && (!s.find_previews_enabled() || !s.timeline_visible() || s.settings_open()))
         || (s.find().preview_pinned() && !s.find().input.focused);
     let preview_ran = if close_stale {
         preview::dispatch(s, PreviewEvent::Close, Some(tx))
@@ -535,7 +540,7 @@ pub fn dismiss_key(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let take = ev.key == Key::Escape && s.find().is_open() && s.active_session_id().is_some() && s.timeline_visible();
     // Desktop leaves nothing focused once Escape closes the bar (`esc-find`).
     if take {
-        if s.find().preview_pinned() {
+        if s.find_previews_enabled() && s.find().preview_pinned() {
             if preview::dispatch(s, PreviewEvent::Close, Some(tx)) {
                 tx.instant();
             }
@@ -552,7 +557,7 @@ pub fn input_key(s: &mut dyn FindHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if ev.key == Key::Escape {
-        if s.find().preview_pinned() {
+        if s.find_previews_enabled() && s.find().preview_pinned() {
             if preview::dispatch(s, PreviewEvent::Close, Some(tx)) {
                 tx.instant();
             }
