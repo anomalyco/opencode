@@ -43,7 +43,7 @@ enum State {
 enum Event {
     Hover(bool),
     Drop { dir: String, server: ServerKey },
-    Validated { attempt: u64, ok: bool },
+    Validated { attempt: u64, directory: std::io::Result<bool> },
 }
 
 enum Effect {
@@ -75,14 +75,14 @@ fn step(state: &mut State, attempts: &mut u64, event: Event) -> Effects<Effect> 
             fx.push(Effect::Redraw);
             fx.push(Effect::Validate { attempt, dir });
         }
-        Event::Validated { attempt, ok } => {
+        Event::Validated { attempt, directory } => {
             let current = std::mem::take(state);
             match current {
                 State::Validating { attempt: cur, dir, server } if cur == attempt => {
-                    if ok {
-                        fx.push(Effect::Ask { server, dir });
-                    } else {
-                        fx.push(Effect::Invalid);
+                    match directory {
+                        Ok(true) => fx.push(Effect::Ask { server, dir }),
+                        Ok(false) => fx.push(Effect::Redraw),
+                        Err(_) => fx.push(Effect::Invalid),
                     }
                 }
                 other => *state = other,
@@ -100,11 +100,11 @@ fn run(s: &mut App, fx: Effects<Effect>, tx: &mut Tx) {
                 let deliver = s.deliverer();
                 crate::plugin_host::tasks::run_foreground(move || {
                     // Directory metadata off the UI thread: drops never block a frame.
-                    let ok = std::fs::metadata(&dir).map(|meta| meta.is_dir()).unwrap_or(false);
+                    let directory = std::fs::metadata(&dir).map(|meta| meta.is_dir());
                     deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                         let fx = {
                             let slot = s.kernel.slots.get_mut(&FOLDER_DROP);
-                            step(&mut slot.state, &mut slot.attempts, Event::Validated { attempt, ok })
+                            step(&mut slot.state, &mut slot.attempts, Event::Validated { attempt, directory })
                         };
                         run(s, fx, tx);
                     }) as crate::jobs::Apply);
