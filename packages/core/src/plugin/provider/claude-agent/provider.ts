@@ -190,6 +190,7 @@ function toModel(
   const id = (model.resolvedModel ?? model.id).replace(/\[1m\]$/, "")
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
   const listed = catalog?.get(id) ?? catalog?.get(id.replace(/^anthropic\./, "")) ?? catalog?.get(`${id}@default`)
+  const preferred = listed?.experimental?.defaultVariant
   // A saved alias or provider-qualified ID may not have an exact catalog entry.
   const family = FAMILY_ALIAS.exec(id.replace(/^.*\bclaude-(?:\d+-)*/, ""))?.[1] ?? FAMILY_ALIAS.exec(model.id)?.[1]
   return {
@@ -199,6 +200,7 @@ function toModel(
     limit: { context: model.contextWindow ?? 1_000_000, output: 0 },
     family: listed?.family ?? (family ? Model.Family.make(`claude-${family.toLowerCase()}`) : undefined),
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
+    ...(preferred && model.efforts.includes(preferred) && { experimental: { defaultVariant: preferred } }),
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
     cost: billable ? (listed?.cost ?? []) : [],
     // opencode keeps a deprecated model out of its pickers and still runs chats on it

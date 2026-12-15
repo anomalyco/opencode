@@ -11,7 +11,7 @@ use super::Pickers;
 /// What a selection says about its model's effort (`variant.ts` `VariantSelection`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Effort {
-    /// One was chosen, or the server names it: the model's `variant`, "" for Default.
+    /// The session or user names the variant. Empty legacy choices resolve against the model.
     #[default]
     Chosen,
     /// None was chosen: the model runs with the effort saved for it, else the one its agent
@@ -29,10 +29,8 @@ impl Pickers {
         [cat.agent_models.get(agent), cat.configured.as_ref()].into_iter().flatten().find(names).map(|m| m.variant.as_str())
     }
 
-    /// The effort the model `key` runs with under `agent` when none was chosen, "" for its
-    /// default (`variant.ts` `resolveModelVariant` + `models.tsx` `getVariant`): checks the
-    /// standard model's saved variant, then `key`, then configured effort, then sibling speeds when
-    /// no configured effort exists.
+    /// Preserve saved and configured choices (variant.ts, models.tsx) before trying the
+    /// provider's starting level. A sibling speed only contributes if there is no configured effort.
     pub(crate) fn inherited_effort(&self, agent: &str, key: &str) -> String {
         let Some(m) = self.catalog.models.find_key(key).filter(|m| !m.variants.is_empty()) else { return String::new() };
         let base_key = self.standard_key(key);
@@ -46,9 +44,9 @@ impl Pickers {
                     .find_map(|sib| self.prefs.variant(&sib.key))
             }).flatten()
         });
-        saved
-            .or(configured)
-            .filter(|v| *v != "default" && m.variants.iter().any(|x| x.as_str() == *v))
+        saved.into_iter().chain(configured)
+            .find(|v| m.variants.iter().any(|x| x == *v))
+            .or_else(|| m.starting_effort())
             .unwrap_or_default()
             .to_owned()
     }

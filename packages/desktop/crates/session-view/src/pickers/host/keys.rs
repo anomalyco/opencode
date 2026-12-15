@@ -107,7 +107,7 @@ fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(index) = s.pickers().hover.option() else { return false };
     let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
     let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
-    let count = model.variants.len() + 2;
+    let count = model.variants.len() + 1;
     let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
     let option = match &ev.key {
         Key::Down => Some((index + 1) % count),
@@ -115,8 +115,7 @@ fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         key if *key == backward || *key == Key::Escape => None,
         Key::Enter => {
             if index == count - 1 { s.toggle_favorite(&id, false); s.model_flyout_dismissed(tx); }
-            else {
-                let effort = index.checked_sub(1).and_then(|i| model.variants.get(i)).cloned().unwrap_or_default();
+            else if let Some(effort) = model.variants.get(index).cloned() {
                 s.choose_effort(&id, &effort, tx);
             }
             return true;

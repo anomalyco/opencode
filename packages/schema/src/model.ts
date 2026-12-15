@@ -181,7 +181,12 @@ export const Info = Schema.Struct({
   capabilities: Capabilities,
   variants: Schema.Array(Variant),
   /** Experimental: may change without compatibility guarantees. */
-  experimental: Schema.Struct({ speed: Speed.pipe(optional), promotion: Promotion.pipe(optional) }).pipe(optional),
+  experimental: Schema.Struct({
+    speed: Speed.pipe(optional),
+    promotion: Promotion.pipe(optional),
+    /** The provider's default effort, when it names one of this model's variants. */
+    defaultVariant: VariantID.pipe(optional),
+  }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,
   }),

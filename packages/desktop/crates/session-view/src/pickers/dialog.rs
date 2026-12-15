@@ -7,13 +7,13 @@
 //!   Manage models at its end, and a hairline under it.
 //! - **The list** (`select-dialog.css:98-187`): Favorites, Recent, then each provider, under
 //!   headers that stick for the whole list; 28 pt rows with the check before the name, and on
-//!   the lit row its effort, "Default ›", whose flyout ([`super::flyout`]) opens beside it.
+//!   the lit row its resolved effort, whose flyout ([`super::flyout`]) opens beside it.
 
 use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
-use opencode_kit::model::{effort_label, is_default_effort};
+use opencode_kit::model::effort_label;
 use rune::{El, Icon, Span, Spring, Transition, Tx, col, el, icon, rich, row, text};
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
@@ -210,10 +210,8 @@ fn memo_model_row<S: PickerHost>(
 ) -> El {
     let starred = item.group != FAVORITES && s.pickers().prefs.is_favorite(&item.key);
     let budget = s.model_budget(&item.key);
-    let effort = lit.then(|| {
-        let raw = s.model_effort(&item.key).unwrap_or_default();
-        if is_default_effort(&raw) { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&raw) }
-    });
+    let effort = lit.then(|| s.model_effort(&item.key)).flatten()
+        .filter(|v| !v.is_empty()).map(|v| effort_label(&v));
     let mark = search_match(&item.label, query);
     let mut h = FxHasher::default();
     (TypeId::of::<S>(), p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);

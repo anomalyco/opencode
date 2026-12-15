@@ -56,7 +56,7 @@ pub struct Preset {
     pub provider_id: String,
     /// The model at its standard speed.
     pub model_id: String,
-    /// `None` is the model's Default effort.
+    /// Unset if there is no known starting level or an older preset left it implicit.
     pub variant: Option<String>,
     /// `None` is the model's standard speed.
     pub speed: Option<String>,
@@ -130,19 +130,16 @@ pub fn effort_scale<'a>(variants: impl IntoIterator<Item = &'a str>) -> Vec<Stri
     out
 }
 
-/// The variant one step up or down the scale from `current`, staying put at either end.
-/// `None` (Default) sits below all named variants.
-pub fn step_effort(scale: &[String], variants: &[String], current: Option<&str>, delta: i32) -> Option<String> {
-    let mut options: Vec<Option<&str>> = Vec::with_capacity(scale.len() + 1);
-    options.push(None);
-    for name in scale {
-        if variants.iter().any(|v| v == name) {
-            options.push(Some(name.as_str()));
-        }
-    }
-    let idx = options.iter().position(|opt| *opt == current).unwrap_or(0) as i32;
-    let next = (idx + delta).clamp(0, (options.len().saturating_sub(1)) as i32) as usize;
-    options[next].map(str::to_owned)
+/// Step between advertised levels, stopping at either end. A model with no known
+/// starting level enters the scale from the end indicated by the first arrow.
+pub fn step_effort(scale: &[String], current: Option<&str>, delta: i32) -> Option<String> {
+    let last = scale.len().checked_sub(1)?;
+    let next = match scale.iter().position(|v| Some(v.as_str()) == current) {
+        Some(i) => i.saturating_add_signed(delta as isize).min(last),
+        None if delta < 0 => last,
+        None => 0,
+    };
+    Some(scale[next].clone())
 }
 
 /// A model's speeds in order: the slower ones, its standard speed (`None`), then the faster ones.
@@ -535,16 +532,12 @@ fn format_until_date(until: &str) -> Option<String> {
 }
 
 /// Effort label in the segmented bar, shortening crowded names (`SHORT_EFFORTS`).
-pub fn short_effort_label(level: Option<&str>, crowded: bool) -> String {
+pub fn short_effort_label(level: &str, crowded: bool) -> String {
     match level {
-        None => opencode_i18n::t!("common.default").to_owned(),
-        Some(name) if crowded => match name {
-            "minimal" => "Min".to_owned(),
-            "medium" => "Med".to_owned(),
-            "xhigh" => "Xhigh".to_owned(),
-            other => opencode_kit::model::effort_label(other),
-        },
-        Some(name) => opencode_kit::model::effort_label(name),
+        "minimal" if crowded => "Min".to_owned(),
+        "medium" if crowded => "Med".to_owned(),
+        "xhigh" if crowded => "Xhigh".to_owned(),
+        other => opencode_kit::model::effort_label(other),
     }
 }
 

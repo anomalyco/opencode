@@ -1,7 +1,7 @@
 //! When the lit model's flyout opens beside its row, as in Desktop's model dialog
 //! (`select-dialog.tsx:723-1068`): [`machine`] is Desktop's `select-dialog-machine.ts`, and this
 //! module feeds it the pointer, the wheel, the keys and its timers. Every model has a flyout: its
-//! efforts, or Default alone.
+//! available efforts, favorite action and model details.
 //!
 //! - The first flyout waits 100 ms of the pointer on a row; while one is open, and for 300 ms
 //!   after the pointer leaves it, the next opens at once.

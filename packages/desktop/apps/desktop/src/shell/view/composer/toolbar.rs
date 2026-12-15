@@ -133,7 +133,7 @@ impl ToolbarModelMeta {
             let default_effort = model.variant.is_empty() || model.variant == "default";
             let effort_w = self.has_effort.then(|| {
                 let effort: Cow<'static, str> = if model::is_default_effort(&model.variant) {
-                    Cow::Borrowed(t!("common.default"))
+                    Cow::Borrowed(t!("model.presets.effort"))
                 } else {
                     Cow::Owned(model::effort_label(&model.variant))
                 };

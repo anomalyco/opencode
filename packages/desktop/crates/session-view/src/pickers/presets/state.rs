@@ -295,13 +295,13 @@ fn valid_presets_inner<'a>(
     let entries: Vec<ValidPreset<'_>> = presets_list_inner(pk, agent)
         .into_iter()
         .enumerate()
-        .filter_map(|(index, saved)| {
-            let preset = resolve_preset(pk, &saved);
+        .filter_map(|(index, mut preset)| {
             let model = pk
                 .catalog
                 .models
                 .find_key(&preset.key())
                 .filter(|m| !m.is_speed() && pk.prefs.visibility(&m.key) != Some(false))?;
+            preset.variant = model.resolve_effort(preset.variant.as_deref()).map(str::to_owned);
             Some(ValidPreset {
                 preset,
                 model,
