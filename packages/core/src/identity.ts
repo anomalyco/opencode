@@ -280,8 +280,13 @@ const layer = Layer.effect(
         .pipe(Effect.mapError(() => fail("the command failed to start or did not finish within 60 seconds")))
       // Its output can hold secrets, so only the status is reported.
       if (result.exitCode !== 0) return yield* fail(`the command exited with status ${result.exitCode}`)
+      if (result.stdoutTruncated) return yield* fail("the command printed more than 1 MiB")
       const output = parseOutput(result.stdout.toString("utf8"))
       if (!output) return yield* fail("the command printed no token")
+      if (output.expires !== undefined && Number.isNaN(output.expires))
+        return yield* fail("the command printed an expires_at that is not ISO 8601 or Unix seconds")
+      if (output.expires !== undefined && output.expires <= now)
+        return yield* fail("the command printed a token that has already expired")
       const expires = output.expires ?? now + Duration.toMillis(COMMAND_TTL)
       cache.set(id, { command: key, token: output.token, expires })
       return output.token
@@ -332,7 +337,8 @@ function parseOutput(stdout: string) {
   if (!output?.token) return undefined
   const at = output.expires_at
   const expires = typeof at === "number" ? at * 1000 : at === undefined ? undefined : Date.parse(at)
-  return { token: output.token, expires: expires === undefined || Number.isNaN(expires) ? undefined : expires }
+  // An unreadable `expires_at` is NaN, so the command fails rather than its token living for COMMAND_TTL.
+  return { token: output.token, expires }
 }
 
 export const node = makeLocationNode({

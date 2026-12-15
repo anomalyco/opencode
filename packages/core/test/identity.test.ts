@@ -442,14 +442,20 @@ describe("Identity", () => {
     }),
   )
 
-  it.live("asks for no sign-in for a command identity, which needs none", () =>
+  it.live("asks for no sign-in for a command identity, and offers none of the provider's own", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
       yield* integrations.transform((editor) => {
         editor.update(gateway, (integration) => {
           integration.name = "Gateway"
         })
+        editor.method.update({
+          integrationID: gateway,
+          method: { id: Integration.MethodID.make("browser"), type: "oauth", label: "Sign in with Gateway" },
+          authorize: () => Effect.die("unused"),
+        })
         editor.method.update({ integrationID: gateway, method: { type: "key", label: "API key" } })
+        editor.method.update({ integrationID: gateway, method: { type: "env", names: ["GATEWAY_API_KEY"] } })
       })
       yield* configure({
         experimental: { identity_status: true },
@@ -457,8 +463,8 @@ describe("Identity", () => {
         providers: { gateway: { package: "@opencode/ai/providers/openai-compatible", identity: "acme" } },
       })
 
-      // It keeps its own methods, since the command's token needs no sign-in.
-      expect(yield* integrations.get(gateway)).toMatchObject({ methods: [{ type: "key" }] })
+      // Requests send the command's token, so a sign-in or key entered for the provider would be ignored.
+      expect((yield* integrations.get(gateway))?.methods).toEqual([{ type: "env", names: ["GATEWAY_API_KEY"] }])
       expect((yield* integrations.get(gateway))?.experimental).toBeUndefined()
     }),
   )
@@ -711,6 +717,34 @@ describe("Identity", () => {
       expect(broken).toContain("Could not get a token for Broken: the command exited with status 3")
       expect(broken).not.toContain("no session")
       expect(yield* failure(identities.token("missing"))).toContain('Identity "missing" isn\'t defined')
+    }),
+  )
+
+  it.live("refuses a command's token that has expired, has an unreadable expiry or is cut off", () =>
+    Effect.gen(function* () {
+      const print = (output: string) => [process.execPath, "-e", `process.stdout.write(${JSON.stringify(output)})`]
+      yield* configure({
+        identities: {
+          stale: { type: "command", name: "Stale", command: print(JSON.stringify({ token: "t", expires_at: 1 })) },
+          soon: { type: "command", name: "Soon", command: print(JSON.stringify({ token: "t", expires_at: "soon" })) },
+          huge: {
+            type: "command",
+            name: "Huge",
+            command: [process.execPath, "-e", "process.stdout.write('t'.repeat(2 * 1024 * 1024))"],
+          },
+        },
+      })
+      const identities = yield* Identity.Service
+
+      expect(yield* failure(identities.token("stale"))).toContain(
+        "Could not get a token for Stale: the command printed a token that has already expired",
+      )
+      expect(yield* failure(identities.token("soon"))).toContain(
+        "Could not get a token for Soon: the command printed an expires_at that is not ISO 8601 or Unix seconds",
+      )
+      expect(yield* failure(identities.token("huge"))).toContain(
+        "Could not get a token for Huge: the command printed more than 1 MiB",
+      )
     }),
   )
 
