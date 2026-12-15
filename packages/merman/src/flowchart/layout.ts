@@ -6,6 +6,7 @@ import {
   translateDiagramBounds,
 } from "../core/geometry.js"
 import { diagramTextWidth, measureDiagramTextBox, splitDiagramLines } from "../core/text.js"
+import { DiagramLayoutError } from "../diagnostics.js"
 import {
   flowchartEdgeLabelLayout,
   flowchartHorizontalLabelRankGap,
@@ -895,7 +896,7 @@ function layoutLocalSubgraphDirections(
             break search
           }
         }
-        if (!found) throw new Error(`Subgraph ${subgraph.id} has no collision-free responsive position`)
+        if (!found) throw new DiagramLayoutError(`Subgraph ${subgraph.id} has no collision-free responsive position`)
       }
     }
 
