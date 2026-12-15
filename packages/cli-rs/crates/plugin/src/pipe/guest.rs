@@ -141,6 +141,11 @@ impl Answers for Relay {
     fn cancels(&self) -> bool {
         true
     }
+
+    // The JS host's compatibility layer reads a declared error's status and body.
+    fn declared_errors(&self) -> bool {
+        true
+    }
 }
 
 /// The definition of the plugin `loaded` names, whose setup registers what it listed.
@@ -1063,6 +1068,11 @@ impl Answers for Guest {
 
     // The JS host settles the promise that waits.
     fn cancels(&self) -> bool {
+        true
+    }
+
+    // The JS host's compatibility layer reads a declared error's status and body.
+    fn declared_errors(&self) -> bool {
         true
     }
 }

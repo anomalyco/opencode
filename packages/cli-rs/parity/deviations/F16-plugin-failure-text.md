@@ -18,7 +18,9 @@ The toast names the plugin's ID once a build of it described one, and its target
 A plugin's `fetch` takes any status (`Client::reply`). An error status whose body is a JSON object with a tag or a
 message gives that message, else the tag, as TS's `errorMessage` does. Any other error status gives
 `UnexpectedStatus: <status>: <body text>`, the text trimmed and cut at 200 characters, or `UnexpectedStatus: <status>`
-with an empty body.
+with an empty body. A TypeScript plugin's client throws the declared error itself, by name, as in TS: over the pipe
+the host answers it as `DeclaredError: <status>: <body>` and the compatibility layer hands the client that status
+and body, where a plugin in process still reads the message alone.
 
 ## Reason
 

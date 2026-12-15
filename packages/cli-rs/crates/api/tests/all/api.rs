@@ -249,4 +249,15 @@ async fn a_reply_error_carries_the_status_and_the_body() {
     let call = opencode_api::client::Call::new("GET", "/x".to_owned(), 200, &[]);
     let error = client(&script).reply(call).await.unwrap_err().to_string();
     assert_eq!(error, format!("UnexpectedStatus: 500: {}…", "x".repeat(200)));
+
+    // A plugin's fetch keeps a declared error's status and body, so a TypeScript plugin's client throws it by
+    // name; any other error answers as its message does.
+    let script = Script::new(404, "application/json", r#"{"_tag":"NotFound","message":"gone"}"#);
+    let call = opencode_api::client::Call::new("GET", "/x".to_owned(), 200, &[]);
+    let error = client(&script).reply(call).await.unwrap_err();
+    assert_eq!(error.fetch_message(), r#"DeclaredError: 404: {"_tag":"NotFound","message":"gone"}"#);
+    let script = Script::new(404, "text/plain", "no such page\n");
+    let call = opencode_api::client::Call::new("GET", "/x".to_owned(), 200, &[]);
+    let error = client(&script).reply(call).await.unwrap_err();
+    assert_eq!(error.fetch_message(), "UnexpectedStatus: 404: no such page");
 }
