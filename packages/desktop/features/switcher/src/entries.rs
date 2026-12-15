@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_search::SearchFold;
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
@@ -190,13 +191,23 @@ fn subsequence(hay: &str, needle: &str) -> bool {
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
+/// `hay` and `needle_lower` folded as session search folds them (`SearchFold`), so an unaccented
+/// query matches accented text and a query with accents keeps them.
+fn folded(hay: &str, needle_lower: &str) -> (String, String) {
+    // Lowercasing `İ` leaves `i` + a combining dot, which would count as an accent; fold it as `İ` is.
+    let needle = needle_lower.replace("i\u{307}", "i");
+    let fold = SearchFold::for_query(&needle);
+    (fold.fold(hay), fold.fold(&needle))
+}
+
 /// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
 fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
     if hay.is_ascii() && needle_lower.is_ascii() {
         let mut bytes = hay.bytes();
         return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
     }
-    subsequence(&hay.to_lowercase(), needle_lower)
+    let (hay, needle) = folded(hay, needle_lower);
+    subsequence(&hay, &needle)
 }
 
 /// Case-insensitive substring check against an already-lowercased `needle_lower`:
@@ -209,7 +220,8 @@ pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
         let nb = needle_lower.as_bytes();
         return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
     }
-    hay.to_lowercase().contains(needle_lower)
+    let (hay, needle) = folded(hay, needle_lower);
+    hay.contains(&needle)
 }
 
 /// Case-insensitive prefix check against an already-lowercased `needle_lower`:
@@ -221,7 +233,8 @@ fn starts_with_fold(hay: &str, needle_lower: &str) -> bool {
     if hay.is_ascii() && needle_lower.is_ascii() {
         return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
     }
-    hay.to_lowercase().starts_with(needle_lower)
+    let (hay, needle) = folded(hay, needle_lower);
+    hay.starts_with(&needle)
 }
 
 fn matches_lower(e: &Entry, q: &str) -> bool {

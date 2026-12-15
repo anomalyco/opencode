@@ -19,7 +19,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::query::upsert_latest;
 use rune::{Latest, Tx};
 
-use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
+use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions, contains_fold};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
 
 static NEXT_REMOTE_REV: AtomicU64 = AtomicU64::new(1);
@@ -479,17 +479,4 @@ fn project_of(r: &Remote, ses: &SessionInfo) -> (String, String) {
     let dir = clean_dir(&ses.directory);
     let project = r.projects.iter().find(|p| clean_dir(&p.directory) == dir).or_else(|| r.project(&ses.project).filter(|_| ses.project != "global"));
     (project.map(|p| p.id.clone()).unwrap_or_default(), project_or_dir(project, &ses.directory))
-}
-
-fn contains_fold(hay: &str, needle_lower: &str) -> bool {
-    if needle_lower.is_empty() {
-        return true;
-    }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        hay.as_bytes()
-            .windows(needle_lower.len())
-            .any(|w| w.eq_ignore_ascii_case(needle_lower.as_bytes()))
-    } else {
-        hay.to_lowercase().contains(needle_lower)
-    }
 }
