@@ -391,7 +391,7 @@ fn compact_progress_row(p: &Pal, tab: usize, total: usize, show_counter: bool, p
     let counter = show_counter.then(|| {
         row().key("q-progress-count").min_w(compact_counter_w(total)).h(20.0).center()
             .help(opencode_i18n::t!("session.question.progress", current = tab + 1, total = total)).help_above()
-            .child(text(format!("{} / {}", tab + 1, total)).dir(rune::Direction::Ltr).font(COUNTER).color(p.muted))
+            .child(rune::el::text_fmt(format_args!("{} / {}", tab + 1, total)).dir(rune::Direction::Ltr).font(COUNTER).color(p.muted))
     });
     row().key("q-progress").gap(2.0).center_y().hit().child(prev).children(counter).child(next)
 }

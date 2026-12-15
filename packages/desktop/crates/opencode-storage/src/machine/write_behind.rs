@@ -183,9 +183,22 @@ fn flushing<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, state: &mut WriteBehi
             Effects::none()
         }
         WriteBehindEvent::WriteSucceeded { attempt } if attempt == f.attempt => match f.goal {
-            FlushGoal::Close => {
+            FlushGoal::Close if f.queued.is_empty() => {
                 *state = WriteBehindState::Closed;
                 Effects::none()
+            }
+            FlushGoal::Close => {
+                let Flushing { queued, .. } = *f;
+                let attempt = seq.next();
+                let batch = queued.clone();
+                *state = WriteBehindState::Flushing(Box::new(Flushing {
+                    in_flight: queued,
+                    queued: IndexMap::new(),
+                    attempt,
+                    failures: 0,
+                    goal: FlushGoal::Close,
+                }));
+                Effects::one(WriteBehindEffect::WriteBatch { attempt, batch })
             }
             FlushGoal::KeepOpen | FlushGoal::FlushAgain if f.queued.is_empty() => {
                 *state = WriteBehindState::Idle;

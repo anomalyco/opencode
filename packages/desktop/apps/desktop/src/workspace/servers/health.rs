@@ -635,7 +635,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
             w();
         }
         if ask_home && healthy {
-            crate::plugin_host::tasks::run(move || {
+            crate::plugin_host::tasks::run_health(move || {
                 let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes) else { return };
                 let home = dir
                     .as_deref()
@@ -678,7 +678,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
-    crate::plugin_host::tasks::run(move || {
+    crate::plugin_host::tasks::run_health(move || {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
         let current = if discover_sidecar {
