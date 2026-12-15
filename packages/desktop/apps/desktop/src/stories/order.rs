@@ -68,6 +68,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Timeline/Steer and Pending",
     "Timeline/Sends behind waiting steers",
     "Timeline/Pending to queue",
+    "Timeline/Cancel queued file",
     "Timeline/Move to background",
     "Timeline/Subagent",
     "Timeline/Subagent rows",

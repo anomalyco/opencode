@@ -340,6 +340,10 @@ pub fn queue_pending(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut
 /// Removes a queued prompt.
 pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) {
     let queued = host.inboxes().get(session).is_some_and(|i| i.queued().any(|i| i.id == id));
+    if queued && host.tray_flights(session) {
+        tx.animated();
+        host.queue_reveals().dismiss(session, id, &rows(host, session));
+    }
     let id = id.to_owned();
     queue_op(host, session, if queued { Operation::Remove { id } } else { Operation::Delete { id } });
     transfer::flush(host, tx);
@@ -429,6 +433,9 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
                 }
             }
             Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } => {
+                if matches!(active, Operation::Undo { .. }) && host.tray_flights(session) {
+                    host.queue_reveals().dismiss(session, id, &rows(host, session));
+                }
                 if let Some(inbox) = host.inboxes_mut().get_mut(session) {
                     let at = inbox.queued().position(|i| i.id == *id).unwrap_or(0);
                     let item = inbox.items.iter().find(|i| i.id == *id).cloned();
