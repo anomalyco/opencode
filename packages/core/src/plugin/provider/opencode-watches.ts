@@ -40,7 +40,7 @@ export const WINDOW_LIMIT = 5
 export const PROMPT_LIMIT = 20
 /** What the agent reads with the last update that wakes it before the limits, and with each one held. */
 const PAUSED =
-  "Further updates won't wake this session until the user's next prompt. If you're waiting on one, tell the user."
+  "Further updates beyond the wake limit are held without waking this session; they are delivered with the next wake or the user's next prompt, and the limit can clear without a prompt. If you're waiting on one, tell the user updates are paused, not stopped."
 // The stored wakes since the prompt and their times; a count stored before the window reads as none.
 const decodeWakes = Schema.decodeUnknownOption(
   Schema.Struct({ count: Schema.Number, at: Schema.Array(Schema.Number), last: Schema.optional(Schema.Number) }),
@@ -174,7 +174,7 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         text: paused ? `${wakeText(events)}\n\n${PAUSED}` : wakeText(events),
         description:
           (events.length === 1 ? title(events[0]) : `${title(events[0])} and ${events.length - 1} more`) +
-          (paused ? " (further updates wait for your next prompt)" : ""),
+          (paused ? " (further updates wait for a later wake or prompt)" : ""),
         metadata: { source: "console.watch", events: ids },
         delivery: "steer",
         resume,
