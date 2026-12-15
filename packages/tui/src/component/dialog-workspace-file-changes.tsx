@@ -6,6 +6,7 @@ import { createStore } from "solid-js/store"
 import { FilePath } from "../ui/file-path"
 import { useTheme } from "../context/theme"
 import { useConfig, useNewDesigns } from "../config"
+import { isEnter } from "../util/key"
 import {
   DIALOG_INSET,
   DialogBleed,
@@ -69,13 +70,14 @@ export function DialogWorkspaceFileChanges(props: {
   useKeyboard((evt) => {
     // Escape needs no handling here: the dialog closes on escape, which resolves as a cancel.
     if (newDesigns()) {
-      if (evt.name !== (confirmAction().key === "enter" ? "return" : confirmAction().key)) return
+      const key = confirmAction().key
+      if (key === "enter" ? !isEnter(evt) : evt.name !== key) return
       evt.preventDefault()
       evt.stopPropagation()
       choose("yes")
       return
     }
-    if (evt.name === "return") {
+    if (isEnter(evt)) {
       evt.preventDefault()
       evt.stopPropagation()
       choose(store.active)
