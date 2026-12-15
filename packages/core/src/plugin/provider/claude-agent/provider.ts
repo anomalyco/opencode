@@ -196,7 +196,7 @@ function toModel(
     ...defaults,
     name: modelName(model.name),
     // The SDK reports context windows before a prompt, but not output limits. 0 means unknown in OpenCode.
-    limit: { context: model.contextWindow ?? defaults.limit.context, output: 0 },
+    limit: { context: model.contextWindow ?? 1_000_000, output: 0 },
     family: listed?.family ?? (family ? Model.Family.make(`claude-${family.toLowerCase()}`) : undefined),
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),

@@ -20,7 +20,7 @@ export class ProbeError extends Schema.TaggedError<ProbeError>()("ClaudeProbe.Pr
 
 // Older binaries silently ignore verbatimPrompts and can interpret user text as Claude commands.
 const MINIMUM_VERSION = "2.1.248"
-// Older binaries do not support summary-only context usage. Their models keep the conservative fallback.
+// Older binaries do not support summary-only context usage.
 const CONTEXT_DISCOVERY_VERSION = "2.1.257"
 
 export function versionError(version: string | undefined) {
@@ -110,8 +110,7 @@ const discoverContext = Effect.fn("ClaudeProbe.discoverContext")(
   Effect.timeoutOrElse({
     duration: "30 seconds",
     // A stuck control must not become a login failure. Closing this query cancels the pending request.
-    orElse: () =>
-      Effect.logWarning("Claude Code context discovery timed out; undiscovered models use conservative limits"),
+    orElse: () => Effect.logWarning("Claude Code context discovery timed out"),
   }),
 )
 
