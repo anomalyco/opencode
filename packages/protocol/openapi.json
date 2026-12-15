@@ -21879,6 +21879,9 @@
               "mcp_apps": {
                 "type": "boolean"
               },
+              "vercel_signin": {
+                "type": "boolean"
+              },
               "sidebar_multi_select": {
                 "type": "boolean"
               },
