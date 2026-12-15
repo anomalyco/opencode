@@ -14,7 +14,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
-use opencode_kit::model::{Message, Part, TextPhase, ToolStatus, Transcript};
+use opencode_kit::model::{Message, ModelRef, Part, TextPhase, ToolStatus, Transcript};
 
 use super::lru::{OwnedSessionKey, SessionKey, SessionLru};
 use crate::TimelineHost;
@@ -562,6 +562,20 @@ fn has_indented_fence(body: &str) -> bool {
     })
 }
 
+/// Table widths affect wrapping, but changes smaller than a painted pixel
+/// near the end of a split animation need not rebuild the whole reply.
+pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
+    if rune::memo::layout_with("timeline-estimate-width", |_| ()).is_some() {
+        let scale = crate::scroller::device_scale();
+        let bits = rune::memo::layout_with("timeline-area", move |r| {
+            let w = (r[2] - crate::style::sides()).max(0.0);
+            ((w * scale).round() / scale).min(crate::style::content_w()).to_bits()
+        });
+        if let Some(bits) = bits { return f32::from_bits(bits); }
+    }
+    crate::genui::width(s)
+}
+
 /// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
 /// code/diff replies to 1 px `layout_with` drag updates. Returns `(style_width, bool_code_overflow)`:
 /// when the second flag is `true`, `code_card` evaluates narrow-pane Wrap button visibility via a
@@ -573,8 +587,10 @@ pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) 
         || body.contains("\\[")
         || (has_fence && rune_kit::math::may_have_math_fence(body))
         || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"));
-    if may_have_table(body) || may_display_math || (has_fence && has_indented_fence(body)) {
+    if may_display_math || (has_fence && has_indented_fence(body)) {
         (crate::genui::width(s), false)
+    } else if may_have_table(body) {
+        (block_width(s), false)
     } else if has_fence && has_mermaid_fence(body) {
         (crate::genui::diagram_width(s), false)
     } else {
@@ -724,12 +740,11 @@ pub(super) fn events_tile_stamp<S: TimelineHost>(
     Some(h.finish())
 }
 
-fn hash_opt_str(v: Option<&str>) -> u64 {
-    v.map_or(0, |s| {
-        let mut h = DefaultHasher::new();
-        s.hash(&mut h);
-        h.finish().max(1)
-    })
+fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>) -> u64 {
+    if error.is_none() && model.is_none() { return 0; }
+    let mut h = DefaultHasher::new();
+    (error, model.map(|m| (&m.provider, &m.id))).hash(&mut h);
+    h.finish()
 }
 
 pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &Step<'_>) -> SubagentRowStamp {
@@ -742,8 +757,9 @@ pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &S
             let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
             (e.failed || run.state == crate::subagent_card::State::Failed).then_some(run.error).flatten()
         });
-        return (can_open.then_some(resolved).flatten(), can_open, hash_opt_str(err.as_deref()), None);
+        return (can_open.then_some(resolved).flatten(), can_open, subagent_detail(err.as_deref(), None), None);
     }
+    let model = resolved.as_deref().and_then(|child| s.subagent_model_ref(child));
     if let Some(t) = step.tool_ref() {
         let run = s.subagent_run(session, t.id, resolved.as_deref(), t.status);
         let waiting = resolved.as_deref().is_some_and(|c| s.subagent_waiting(c));
@@ -758,14 +774,14 @@ pub(super) fn subagent_row_stamp<S: TimelineHost>(s: &S, session: &str, step: &S
             .as_ref()
             .is_some_and(|e| crate::activity::event_row::subagent_timer_live(e, run.state, waiting));
         let ms = crate::activity::tiles::stamp_ms(s.knobs(), run.ms, live);
-        (resolved, can_open, hash_opt_str(run.error.as_deref()), Some((tag, ms, waiting)))
+        (resolved, can_open, subagent_detail(run.error.as_deref(), model), Some((tag, ms, waiting)))
     } else {
         let ms = resolved
             .as_deref()
             .map(|c| s.subagent_run(session, "", Some(c), &ToolStatus::Completed))
             .filter(|run| run.state != crate::subagent_card::State::Running)
             .and_then(|run| run.ms);
-        (resolved, can_open, 0, Some((0, ms, false)))
+        (resolved, can_open, subagent_detail(None, model), Some((0, ms, false)))
     }
 }
 

@@ -311,6 +311,7 @@ const startJob = Effect.fnUntraced(function* (
 ) {
   const info = input.info
   const settled = yield* Deferred.make<Output>()
+  const metadata = { sessionID: input.sessionID, shellID: info.id }
   // Once the job is gone nothing waits on the result, so the shell need not stay retained.
   const releasing = shell.release(info.id).pipe(Effect.ignore)
   const job = yield* jobs.start({
@@ -318,7 +319,7 @@ const startJob = Effect.fnUntraced(function* (
     id: info.id,
     type: name,
     title: info.command,
-    metadata: { sessionID: input.sessionID, shellID: info.id },
+    metadata,
     recovery: {
       kind: "shell",
       sessionID: input.sessionID,
@@ -329,7 +330,11 @@ const startJob = Effect.fnUntraced(function* (
     background: input.background,
     run: finished(shell, info).pipe(
       Effect.tap((output) => Deferred.succeed(settled, output)),
-      Effect.map((output) => resultMessages(output, false, input.timeout?.()).join("\n\n")),
+      Effect.map((output) => {
+        // A wait can claim the job before notify sends the same outcome to the inbox.
+        Object.assign(metadata, ShellResult.backgroundMetadata(output))
+        return resultMessages(output, false, input.timeout?.()).join("\n\n")
+      }),
       // Interrupting the job (its registry closing) stops the command too, unless the server is handing this daemon
       // command over: then it keeps running for the next server, which still needs its result.
       Effect.onInterrupt(() =>

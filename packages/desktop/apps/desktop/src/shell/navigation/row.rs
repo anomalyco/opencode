@@ -10,7 +10,7 @@ use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
-use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentMore};
+use super::view_model::{DraftRow, NavServer, Row, Section, SectionHeading, SessionRow, Status, SubagentAction, SubagentMore, SubagentView};
 use crate::App;
 use crate::session_menu::{Spot, Target};
 use crate::view::{INSTANT, UI, UI_MED};
@@ -19,7 +19,9 @@ mod items;
 mod nesting;
 
 use items::{LayoutCtx, SUB_META, branch_run, is_slot_status, item_shows, session_project, status_mark};
-use nesting::{Nesting, guide_for, guide_line, nesting_of, row_start};
+use nesting::{Nesting, guides, nesting_of, row_start, stem};
+
+pub(super) const ROW_GAP: f32 = 2.0;
 
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
@@ -51,11 +53,11 @@ pub(super) fn render_row(
                 return row_el;
             }
             let nesting = nesting_of(layout, under_project);
-            let mut mores = sr.more.clone();
-            mores.sort_unstable_by(|a, b| b.depth.cmp(&a.depth));
-            let mut stack = col().w_full().gap(2.0).child(row_el);
-            for more in mores {
-                stack = stack.child(render_subagent_more(p, nesting, more));
+            let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
+            // push_node appends these as it returns from each subtree, deepest first.
+            for (i, more) in sr.more.iter().enumerate() {
+                let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
+                stack = stack.child(render_subagent_more(p, nesting, more, next));
             }
             stack
         }
@@ -73,7 +75,7 @@ pub(super) fn render_section_rows(
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(2.0);
+    let mut list = col().w_full().gap(ROW_GAP);
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),
@@ -132,24 +134,65 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
     })
 }
 
-fn render_subagent_more(p: &Pal, nesting: Nesting, more: SubagentMore) -> El {
-    let start = row_start(nesting, more.depth);
-    let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
-    let btn_key = more.element_key();
+const TOGGLE_SIZE: f32 = 20.0;
+
+fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
+    let key = sr.session.key.clone();
+    let name = t!("navigation.setting.subagents.title");
+    let label = if view.folded() { t!("navigation.section.expand", name = name) } else { t!("navigation.section.collapse", name = name) };
+    el().key(format!("nav-sub-toggle-{}", sr.uid()))
+        .role("button")
+        .label(label.clone())
+        .help(label)
+        .expanded(!view.folded())
+        .focusable(true)
+        .focus_inset(p)
+        .pin(None, None, Some(ROW_END_PAD), None)
+        .size(TOGGLE_SIZE, TOGGLE_SIZE)
+        .radius(4.0)
+        .center()
+        .hover(p.layer2)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            tx.instant();
+            super::subagents::set(s, &key, view.step(SubagentAction::ToggleBranch));
+        })
+        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted)
+            .icon_rotation(if view.folded() { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
+            .mirror_in_rtl())
+}
+
+fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
-    let parent_key = more.parent_key;
-    el().key(wrap_key).w_full()
-        .child(guide_line(p, "guide", guide_for(nesting, more.depth), 0.0, 6.0))
-        .child(
-            row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
-                .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    let expanded = &mut super::state_mut(s).expanded_subagents;
-                    if !expanded.remove(&parent_key) { expanded.insert(parent_key.clone()); }
-                })
-                .child(text(label).font(UI_MED).color(p.faint).truncate()),
+    let ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth),
         )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(wrap_key.as_str(), ver, || {
+        let start = row_start(nesting, more.depth);
+        let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
+        let btn_key = more.element_key();
+        let parent_key = more.parent_key.clone();
+        let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
+        el().key(wrap_key.clone()).w_full()
+            .child(
+                row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
+                    .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
+                    })
+                    .child(text(label).font(UI_MED).color(p.faint).truncate()),
+            )
+            .children(guides(p, nesting, more.depth, next_depth, 6.0))
+    })
 }
 
 /// Pure line-count and avatar-position summary for a detailed row so parent guide stems can be
@@ -225,6 +268,15 @@ fn render_session_row(
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = (detailed && !under_server && servers_multi)
         .then(|| items::server_name(s, servers, &info.server));
+    // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
+    // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
+    let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let (drag_offset, drag_lifted) = if draggable {
+        let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
+        (drag.offset(sr.uid()), drag.lifted(sr.uid()))
+    } else {
+        (0.0, false)
+    };
     let row_key = format!("nav-row-{}", sr.uid());
     let row_ver = {
         use std::hash::{Hash, Hasher};
@@ -241,7 +293,8 @@ fn render_session_row(
             (&*info.key, &*info.uid, info.server.as_str(), info.id.as_str(), info.parent_id.as_deref(), &*info.title),
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
-            (sr.status, sr.depth, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
+            (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
+            (drag_offset.to_bits(), drag_lifted),
             (pos, size, under_project, under_server, marked, muted, multi_selected),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
@@ -251,7 +304,9 @@ fn render_session_row(
 
     let row_el = rune::memo(row_key.as_str(), row_ver, || {
         let title = crate::tabs::tab_title(&info.title);
-        let start = row_start(nesting, sr.depth);
+        // Reserve the trailing slot beside the hover actions; the title stays at its
+        // usual depth when the last running subagent disappears.
+        let end_pad = ROW_END_PAD + if sr.subagents.is_some() { TOGGLE_SIZE + 4.0 } else { 0.0 };
         let (srv_open, id_open) = (info.server.clone(), info.id.clone());
         let (srv_hover, id_hover) = (info.server.clone(), info.id.clone());
         let (srv_menu, id_menu, archived, pinned, archive_action) = (
@@ -267,7 +322,7 @@ fn render_session_row(
         let end_clear = actions_clear(act_count);
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
-        let inline = inline_actions(p, sr, actions, always_show_actions);
+        let inline = inline_actions(p, sr, actions, always_show_actions, end_pad);
         let make_title = || {
             text(title.clone())
                 .font(if sr.selected { UI_MED } else { UI })
@@ -335,7 +390,8 @@ fn render_session_row(
             if under_project || sr.depth > 0 {
                 let show_muted = muted && sr.status != Status::Working;
                 let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(status_mark(p, sr.status)).child(slot)
+                let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
             } else {
                 // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
                 // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
@@ -358,6 +414,7 @@ fn render_session_row(
         let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
+        let uid_press = sr.uid().to_owned();
         let row_el = row()
             .key(row_key.clone())
             .role("button")
@@ -366,8 +423,8 @@ fn render_session_row(
             .position_in_set(pos, size)
             .w_full()
             .min_h(h)
-            .pl(start)
-            .pr(ROW_END_PAD + if always_show_actions { end_clear } else { 0.0 })
+            .pl(row_start(nesting, sr.depth))
+            .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
             .py(if detailed { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
@@ -378,6 +435,9 @@ fn render_session_row(
             .hover(if highlighted { p.pressed } else { p.hover })
             .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
+                if draggable && super::pin_drag::take_press(s, &uid_press) {
+                    return;
+                }
                 if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
                     return;
                 }
@@ -397,7 +457,9 @@ fn render_session_row(
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
             .child(body)
+            .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
+        let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
         if muted {
             let tab_status = match sr.status {
                 Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
@@ -413,7 +475,6 @@ fn render_session_row(
     });
 
     let has_child_next = next_depth.is_some_and(|d| d > sr.depth);
-    let guide_continues = next_depth.is_some_and(|d| d >= sr.depth) || sr.more.iter().any(|m| m.depth == sr.depth);
     // Start the parent stem 2 pt below the parent's leading icon/avatar and pin to the row's
     // bottom edge so it connects down to the first child without crossing text. In Detailed or
     // Custom layouts, only draw a stem when the project avatar sits on the last rendered line;
@@ -433,13 +494,30 @@ fn render_session_row(
     if sr.depth == 0 && stem_top.is_none() {
         return row_el;
     }
-    let mut wrap = el().w_full().child(row_el);
-    if sr.depth > 0 {
-        let guide_bottom = if guide_continues { 0.0 } else if detailed { 8.0 } else { 6.0 };
-        wrap = wrap.child(guide_line(p, "guide", guide_for(nesting, sr.depth), 0.0, guide_bottom));
-    }
-    if let Some(top) = stem_top {
-        wrap = wrap.child(guide_line(p, "stem", guide_for(nesting, sr.depth + 1), top, 0.0));
-    }
-    wrap
+    let next = sr.more.first().map(|m| m.depth).or(next_depth).unwrap_or(0);
+    el().w_full()
+        .child(row_el)
+        .children(guides(p, nesting, sr.depth, next, if detailed { 8.0 } else { 6.0 }))
+        .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
+
+/// A pinned row reorders by dragging (`pin_drag.rs`): it reports where it lays out, follows the
+/// pointer above its neighbours while lifted, and steps aside as another passes it.
+fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
+    let (rect_uid, drag_uid) = (uid.to_owned(), uid.to_owned());
+    let row_el = row_el
+        .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            super::pin_drag::note_rect(s, &rect_uid, rect);
+        })
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::pin_drag::on_drag(s, &drag_uid, d, tx))
+        .offset(0.0, offset);
+    if lifted {
+        row_el.raise().offset_motion(rune::Anim::INSTANT)
+    } else {
+        row_el.offset_motion(PIN_GLIDE)
+    }
+}
+
+/// The spring rows step aside on (`view/sidebar/sections` `GLIDE`).
+const PIN_GLIDE: rune::Spring = rune::Spring::new(0.26, 0.0);

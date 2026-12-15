@@ -13,8 +13,8 @@ use bytes::Bytes;
 use opencode_ai::providers::azure;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Client, FinishReason, HttpOptions, ModelDefinition, Request, Timeout,
-    TimeoutConfig, TimeoutScope, ToolDefinition,
+    AiErrorReason, CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions,
+    ModelDefinition, Request, Timeout, TimeoutConfig, TimeoutScope, ToolDefinition,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, json};
@@ -329,7 +329,9 @@ async fn replays_azure_messages_streams_text() {
         .messages("claude-haiku-4-5");
 
     let res = client
-        .generate(Request::prompt(model, "Reply with exactly one word: hola"))
+        .generate(
+            Request::prompt(model, "Reply with exactly one word: hola").cache(CachePolicy::None),
+        )
         .await
         .unwrap();
     assert_eq!(res.finish.reason, FinishReason::Stop);
@@ -367,6 +369,7 @@ async fn replays_azure_messages_calls_a_tool() {
                 model,
                 "What is the weather in Paris? Use the lookup_weather tool.",
             )
+            .cache(CachePolicy::None)
             .tools([lookup_weather]),
         )
         .await
@@ -385,7 +388,7 @@ async fn replays_azure_messages_calls_a_tool() {
 fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_key() {
     let client = compile_client();
 
-    // Foundry resource URL + x-api-key + anthropic-version + no cache_control
+    // Foundry resource URL + x-api-key + anthropic-version
     let provider = azure::Azure::resource("fixture")
         .api_key("k1")
         .header("authorization", "Bearer stale")
@@ -394,9 +397,8 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
     let msg_model = provider
         .model_with("claude-haiku-4-5", ModelDefinition::api("messages"))
         .unwrap();
-    let compiled = client
-        .compile_request(&Request::prompt(msg_model.clone(), "Hi"))
-        .unwrap();
+    let request = Request::prompt(msg_model.clone(), "Hi").system("Sys");
+    let compiled = client.compile_request(&request).unwrap();
     assert_eq!(
         compiled.http_request.url,
         "https://fixture.services.ai.azure.com/anthropic/v1/messages"
@@ -419,8 +421,28 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
             .map(String::as_str),
         Some("2023-06-01")
     );
+    let hour = client
+        .compile_request(
+            &request
+                .clone()
+                .cache(CachePolicy::Custom(CachePolicyObject {
+                    ttl: Some(Duration::from_secs(3600)),
+                    ..Default::default()
+                })),
+        )
+        .unwrap();
+    for (body, marker) in [
+        (&compiled.body, json!({"type":"ephemeral"})),
+        (&hour.body, json!({"type":"ephemeral","ttl":"1h"})),
+    ] {
+        assert_eq!(body["system"][0]["cache_control"], marker);
+        assert_eq!(body["messages"][0]["content"][0]["cache_control"], marker);
+    }
+    let disabled = client
+        .compile_request(&request.cache(CachePolicy::None))
+        .unwrap();
     assert!(
-        !serde_json::to_string(&compiled.body)
+        !serde_json::to_string(&disabled.body)
             .unwrap()
             .contains("cache_control")
     );
@@ -499,6 +521,52 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
     );
     assert!(!msg_req.http_request.headers.contains_key("authorization"));
 }
+// Mirrors `packages/ai/test/keyless-auth.test.ts`: core sends a company sign-in's token as `authorization`.
+#[test]
+fn azure_without_api_key_keeps_the_callers_authorization_header() {
+    let client = compile_client();
+    let provider = azure::Azure::resource("fixture")
+        .without_api_key()
+        .header("authorization", "Bearer identity-token")
+        .build()
+        .unwrap();
+    for api in ["responses", "chat-completions", "messages"] {
+        let model = provider
+            .model_with("gpt-local", ModelDefinition::api(api))
+            .unwrap();
+        let headers = client
+            .compile_request(&Request::prompt(model.clone(), "Hi"))
+            .unwrap()
+            .http_request
+            .headers;
+        assert_eq!(
+            headers.get("authorization").map(String::as_str),
+            Some("Bearer identity-token"),
+            "{api}"
+        );
+        assert!(!headers.contains_key("api-key"), "{api}");
+        assert!(!headers.contains_key("x-api-key"), "{api}");
+
+        // A per-request key still replaces it.
+        let keyed = client
+            .compile_request(&Request::prompt(model, "Hi").api_key("azure-key"))
+            .unwrap()
+            .http_request
+            .headers;
+        assert!(!keyed.contains_key("authorization"), "{api}");
+        let header = if api == "messages" {
+            "x-api-key"
+        } else {
+            "api-key"
+        };
+        assert_eq!(
+            keyed.get(header).map(String::as_str),
+            Some("azure-key"),
+            "{api}"
+        );
+    }
+}
+
 // =============================================================================
 // 4. AZURE OPENAI RESPONSES (3 / 3 recorded cassettes)
 // =============================================================================

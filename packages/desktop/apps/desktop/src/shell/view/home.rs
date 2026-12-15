@@ -1,5 +1,4 @@
 use super::*;
-use crate::session_menu::{Spot, Target};
 use opencode_i18n::t;
 use rune_kit::{ButtonVariant, ScrollBar, ScrollBarStyle};
 
@@ -7,6 +6,7 @@ pub(crate) mod fold;
 pub(crate) mod browse;
 pub(crate) mod list;
 pub(crate) mod projects;
+mod row;
 mod search;
 mod servers;
 pub(crate) mod tip;
@@ -218,8 +218,10 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
     let nav_ids = std::rc::Rc::new(groups.iter().flat_map(|g| g.shown_ids(open).map(str::to_owned)).collect::<Vec<_>>());
+    let nav_ids_ver = row::nav_ids_version(&nav_ids);
+    let snap = list::HomeStatusSnap::of(s);
     // Each row: `ps-3 pe-3`, the 16 pt avatar and `gap-1.5` before its labels.
-    let labels_w = (width - 12.0 - 12.0 - 16.0 - ROW_GAP).max(0.0);
+    let labels_w = (width - 12.0 - 12.0 - 16.0 - row::ROW_GAP).max(0.0);
 
     // `sticky top-0 bg-base pb-1 pt-6 md:pb-3 md:pt-12`.
     let mut header = col().key("home-sessions-header").w_full().pt(tier.pick(24.0, 48.0)).pb(tier.pick(4.0, 12.0)).fill(p.bg_base).sticky_top(0.0);
@@ -244,9 +246,11 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
     // one, drawn over it, takes its place; its title fades out as that one comes up
     // (`packages/app/src/home/scroll.ts`: `fadeEnd = stickyTop + 16` over 16, opencode#64665).
-    let row_of = |ses: &SessionInfo| {
-        let index = nav_ids.iter().position(|x| x == &ses.id).unwrap_or(0);
-        list_row(s, p, ses, &nav_ids, index, show_project, labels_w, tier)
+    let mut row_idx = 0usize;
+    let mut row_of = |ses: &SessionInfo, mb: f32| {
+        let index = row_idx;
+        row_idx += 1;
+        row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb)
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
@@ -266,10 +270,10 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         // that changes day glides to its new group rather than leaving one and entering another.
         list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
-            list = list.child(row_of(ses).mb(1.0));
+            list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            let folded = if open { f.sessions.iter().map(|ses| row_of(ses)).collect() } else { vec![] };
+            let folded = if open { f.sessions.iter().map(|ses| row_of(ses, 0.0)).collect() } else { vec![] };
             list = list.child(fold::view(p, title, f, open, folded, tier).mb(1.0));
         }
         if n + 1 < count {
@@ -364,7 +368,8 @@ fn empty(p: &Pal, can_create: bool) -> El {
     if can_create {
         e = e.child(
             new_session_row(p, "home-empty-new", 11.0, p.text, p.text, UI_MED.lh(20.0))
-                .fill(p.q.neutral).box_shadow(Pal::ring_out(p.q.neutral_ring)).shadow(1.0, 1.5, p.q.neutral_shadow),
+                .fill(p.q.neutral)
+                .elevate(opencode_ui::toast::neutral_lift(p)),
         );
     }
     e
@@ -406,64 +411,12 @@ fn placeholder_rows(p: &Pal, tier: Tier, show_project: bool) -> El {
     rows
 }
 
-/// One session in Home's list (`HomeSessionRow`): 40 tall, `ps-3 pe-3`, the overlay hover,
-/// its project avatar (the open-tab bar before it, the unread dot on it), the title, the
-/// project, and its worktree and branch while the pointer is on it; the activity ring at its
-/// end while it works. It opens on a click and has Desktop's right-click menu; while it's being
-/// renamed the title is the field.
-/// [`list_row`] as a wide Home draws it, for the storybook.
+/// [`row::list_row`] as a wide Home draws it, for the storybook.
 #[cfg(feature = "stories")]
 pub(crate) fn session_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<String>>, index: usize) -> El {
-    list_row(s, p, ses, nav_ids, index, true, SESSIONS_MAX - 46.0, Tier::Wide)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn list_row(s: &App, p: &Pal, ses: &SessionInfo, nav_ids: &std::rc::Rc<Vec<String>>, index: usize, show_project: bool, labels_w: f32, tier: Tier) -> El {
-    let id = ses.id.clone();
-    let hover_id = id.clone();
-    let nav = nav_ids.clone();
-    let target = Target::on(crate::servers::runtime::active(s), &ses.id, Spot::Row);
-    let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
-    let stacked = tier == Tier::Narrow && show_project;
-    let parts = Parts::of(s, p, ses, labels_w, show_project, stacked, ROW_GAP);
-    let mut r = row()
-        .key(format!("r-{}", ses.id)).role("button").label(title_of(ses)).focusable(true).focus_selected(index == 0)
-        .w_full().h(if stacked { 48.0 } else { 40.0 }).pl(tier.pick(6.0, 12.0)).pr(12.0).gap(ROW_GAP).center_y().radius(6.0)
-        .focus_inset(p).hover_group().hover(p.hover).press(p.pressed)
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            if hover_session(s, &hover_id, inside, tx) {
-                tx.instant();
-            } else {
-                tx.live_only();
-            }
-        })
-        .on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav, index, ev))
-        .child(parts.avatar);
-    if marked {
-        // Keep the single hover wash while the drawn menu covers its trigger. The pointer
-        // can still be over the row; do not composite the translucent ink a second time.
-        r = r.fill(p.hover).hover(rune::Color::TRANSPARENT);
-    }
-    // Home's rename field is 13 on 24 (home/sessions/view.tsx's InlineInput in its 24 pt row).
-    let labels = match crate::session_menu_view::field(s, p, &target, UI_MED.lh(24.0)) {
-        Some(field) => row().key("labels").grow(1.0).shrink().min_w(0.0).gap(ROW_GAP).center_y().child(field).children(parts.project),
-        None => {
-            r = r.pointer_buttons([rune::PointerButton::Middle]).on_press(move |s: &mut App, tx: &mut Tx| {
-                if s.session(&id).is_none()
-                    && let Some(ses) = s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.session(&id).cloned()
-                {
-                    s.sessions.push(ses);
-                }
-                if opens_in_background(tx) {
-                    return s.open_in_background(&id);
-                }
-                s.clear_home_search(false, tx);
-                s.open(&id, tx);
-            });
-            parts.labels
-        }
-    };
-    crate::session_menu::on_home(r.child(labels).children(parts.ring), target)
+    let snap = list::HomeStatusSnap::of(s);
+    let nav_ver = row::nav_ids_version(nav_ids);
+    row::list_row(s, p, ses, &snap, nav_ids, nav_ver, index, true, SESSIONS_MAX - 46.0, Tier::Wide, 0.0)
 }
 
 /// A middle click, or ⌘-click (Ctrl+click off macOS) without Shift or Alt, opens a session as a
@@ -514,82 +467,6 @@ pub(crate) fn home_modifiers(s: &mut App, mods: rune::Mods, tx: &mut Tx) {
     tx.instant();
 }
 
-/// The web app's rows are `gap-2` where Desktop's are `gap-1.5` (`view.tsx`'s `!props.desktop`), and
-/// their labels `contents`, so its title and project name are 8 apart too.
-const WEB: bool = cfg!(target_arch = "wasm32");
-const ROW_GAP: f32 = if WEB { 8.0 } else { 6.0 };
-
-/// What a session row and a search result share.
-pub(super) struct Parts {
-    pub avatar: El,
-    pub labels: El,
-    /// The project name alone, for the rename field to sit before.
-    pub project: Option<El>,
-    pub ring: Option<El>,
-}
-
-impl Parts {
-    /// `ses`'s pieces for labels `labels_w` wide. `stacked` on a narrow window: the project
-    /// under the title, the row 48 tall (`view.css`'s mobile rule).
-    pub fn of(s: &App, p: &Pal, ses: &SessionInfo, labels_w: f32, show_project: bool, stacked: bool, gap: f32) -> Parts {
-        let project = s.project_for_session(ses);
-        let name = project_or_dir(project, &ses.directory);
-        // `HomeSessionIndicators`: a busy session shows its activity ring instead of the dot.
-        let marks = s.marks(&ses.id);
-        let busy = marks.busy;
-        let open = s.tabs.iter().any(|t| t.id == ses.id);
-        let avatar = avatar(s, p, project, &name, open, marks.unread && !busy);
-        // `max-w-[min(70%,480px)] flex-[0_1_auto]` beside the project, else the whole room.
-        // Each in its own direction (`view.tsx:908`, `:959`), so a Latin project name runs to the
-        // row's far end right to left.
-        // Stacked on a narrow window, the two labels take 16 pt lines (`view.css`'s mobile rule).
-        let (title_font, project_font) = if stacked { (HOME_MED.lh(16.0), HOME.lh(16.0)) } else { (HOME_MED, HOME) };
-        let title = text(title_of(ses)).font(title_font).color(p.text).truncate().shrink().min_w(0.0).dir(rune::Direction::Auto);
-        // The room after the title grows; the name keeps to its start, beside the title, whichever way it
-        // reads (a left-to-right name in a right-to-left row would otherwise sit at the row's far end).
-        let project_el = show_project.then(|| row().key("project-room").grow(1.0).shrink().min_w(0.0).child(text(name.clone()).key("project-name").font(project_font).color(p.muted).truncate().shrink().min_w(0.0).dir(rune::Direction::Auto)));
-        let labels = if stacked && show_project {
-            // Official centres its 32 pt labels in the 48 pt row (`items-center`): 8 above them.
-            col().key("labels").grow(1.0).shrink().min_w(0.0).self_start().mt(8.0).child(title).children(project_el.clone())
-        } else {
-            let title = if show_project { title.max_w((labels_w * 0.7).min(480.0)) } else { title.grow(1.0) };
-            let mut labels = row().key("labels").grow(1.0).shrink().min_w(0.0).gap(gap).center_y().child(title).children(project_el.clone());
-            // The web app shows no worktree and branch on a row (`HomeSessionLocation`'s `!desktop`).
-            if !WEB {
-                // Shown at once while the row is hovered or Alt is held.
-                let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-                if hs.alt_held || hs.hovered.as_deref() == Some(ses.id.as_str()) {
-                    labels = labels.child(location(s, p, ses, labels_w));
-                }
-            }
-            labels
-        };
-        Parts { avatar, labels, project: project_el, ring: busy.then(|| activity_ring(p).key("ring")) }
-    }
-}
-
-/// `HomeSessionLocation`: the worktree's folder and its branch, each after its icon, `gap-1.5`,
-/// at most 60% of the labels (`view.tsx:921-938`), appearing and hiding at once on hover or Alt-hold.
-fn location(s: &App, p: &Pal, ses: &SessionInfo, labels_w: f32) -> El {
-    let folder = opencode_kit::path::basename(&ses.directory);
-    let worktree = if folder.is_empty() { ses.directory.clone() } else { folder.to_owned() };
-    let label = |v: String| text(v).font(HOME).color(p.muted).truncate().shrink().min_w(0.0);
-    let mut l = row().key("location").max_w(labels_w * 0.6).shrink().min_w(0.0).gap(6.0).center_y().clip_x()
-        .dir(rune::Direction::Ltr).transition(rune::Transition::none())
-        .child(icon(&ic::OUTLINE_WORKTREE, 16.0).color(p.icon_muted)).child(label(worktree));
-    if let Some(branch) = s.sidebar_inbox.branches.get(crate::servers::runtime::active(s), &ses.directory) {
-        l = l.child(icon(&ic::BRANCH, 16.0).color(p.icon_muted)).child(label(branch.to_owned()));
-    }
-    l
-}
-
-/// `HomeSessionLeading`: the 16 pt project avatar; the open-tab bar 4 before it (`h-3 w-0.5
-/// rounded-[2px] bg-layer-04`); and the unread dot on its corner (`project-avatar.css`: the
-/// avatar cut clear 4.5 around a 6 pt `bg-accent` dot), a real cutout, so it holds over the
-/// row's hover and selection.
-pub(super) fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, unread: bool) -> El {
-    crate::icons::session_avatar(s, p, project, name, open, unread).key("avatar")
-}
 /// `--service` writes the server's address and password to `service.json`, where the app finds them;
 /// a plain `opencode serve` (2.x) makes up a password the app can't know, and shows Signed out.
 const SERVE_CMD: &str = "opencode serve --service";
@@ -735,7 +612,7 @@ fn no_servers_connected_home(p: &Pal) -> El {
     session_view::scroller::scroller("home").build::<App>(p, col().grow(1.0).w_full().clip_soft(0.0), col().key("home-content").w_full().center().px(24.0).pt(96.0).child(card))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod no_server_story {
     use rune::{El, Play, col};
 

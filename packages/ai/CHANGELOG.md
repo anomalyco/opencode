@@ -10,6 +10,10 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
+- **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
+- **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.
+- **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
 - **Promise and Effect entry points:** `@opencode/ai` returns Promises and `AsyncIterable`s with no Effect types in its public surface. `@opencode/ai/effect` exposes the same `ai` namespaces, method names, provider functions, model records, and error types using `Effect`, `Stream`, and `Duration.Input` time options. Extraction and realtime voice live in `@opencode/ai/experimental` (Effect-only).
 - **Client lifecycle:** `AI.make({ fetch, middleware, webSocket })` creates an isolated Promise client that can be closed with `dispose()` or `await using`.
 - **Providers and modalities:** `@opencode/ai/providers` exports 38 provider functions covering 31 language, 16 image, 13 embedding, 11 decision, 9 speech, 8 transcription, and 7 video providers. `openai`, `anthropic`, and `opencode` bundle their models.dev chat catalogs so `model(id)` uses catalog APIs, limits, costs, and capabilities.
@@ -46,6 +50,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
+- Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
 - **Aborting queued media generations:** `generate` and `stream` now issue a best-effort upstream `cancel` (bounded at 5s and never masking the abort) when interrupted or aborted while a queued job is still running.
@@ -62,6 +68,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Media usage, uploads, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and native fields in Gemini media usage, ignored empty and negative speech usage headers, forwarded body and `http.query` parameters on media prepare uploads, and preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status.
 - **Venice, Cohere, and Mistral:** forwarded `promptCacheKey` and preserved `toolChoice.disableParallelToolUse` in Venice Chat, failed Cohere Chat streams with `AIError` (`Provider`) on `ERROR` and `TIMEOUT` finish reasons, and serialized `undefined` tool-call inputs as `{}` in Mistral Chat and Cohere Chat.
 - **Amazon Bedrock and Cloudflare AI Gateway:** treated `apiKey: null` like an omitted key in `amazonBedrock()`, and kept Workers AI compatibility settings when creating `workers-ai/*` models via `@opencode/ai/providers/cloudflare-ai-gateway`.
+- **`apiKey: false` on Azure and Google Vertex:** Azure keeps the caller's `authorization` header instead of removing it, and Google Vertex no longer throws, uses no Express Mode key or Application Default Credentials, and serves Chat, Responses, Messages and Mistral, so a bearer token in `headers` authenticates every API.
 
 ### Security
 

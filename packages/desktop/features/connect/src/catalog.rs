@@ -298,7 +298,12 @@ impl Catalogs {
             let mut n = std::mem::size_of::<Integration>()
                 .saturating_add(item.id.capacity())
                 .saturating_add(item.name.capacity())
-                .saturating_add(item.source.as_ref().map_or(0, String::capacity));
+                .saturating_add(item.source.as_ref().map_or(0, String::capacity))
+                .saturating_add(item.status.as_ref().map_or(0, |st| {
+                    std::mem::size_of::<opencode_kit::integration::ConnectionStatus>()
+                        .saturating_add(st.message.capacity())
+                        .saturating_add(st.url.as_ref().map_or(0, String::capacity))
+                }));
             for m in &item.methods {
                 n = n
                     .saturating_add(std::mem::size_of_val(m))

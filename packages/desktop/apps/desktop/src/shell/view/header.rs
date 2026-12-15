@@ -228,7 +228,7 @@ pub(super) fn header_with_context(
 /// details, and any third-party `session.header` plugin slots). In a narrow window the location's
 /// worktree name hides, then its project name, then the actions drop their details; only then does
 /// the title truncate.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn header_in(s: &App, p: &Pal, info: Option<&SessionInfo>, t: Option<&Transcript>, scope: &str) -> El {
     let context = HeaderContext { toggle_in_strip: crate::panels::view::toggle_in_strip(s), launch: false, plugins: None };
     header_in_with_toggle(s, p, info, t, scope, context)
@@ -251,17 +251,7 @@ fn header_in_with_toggle(
     let HeaderContext { toggle_in_strip, launch, plugins: precomputed_ctx } = context;
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
-    let active_srv = s.checkout.active_untracked();
-    let link = crate::reconnect::link_of(s, active_srv.as_str());
-    let has_link_status = matches!(
-        &link,
-        opencode_kit::servers::link::Link::SignedOut
-            | opencode_kit::servers::link::Link::Incompatible
-            | opencode_kit::servers::link::Link::Intercepted { .. }
-            | opencode_kit::servers::link::Link::Offline { .. }
-            | opencode_kit::servers::link::Link::Slow { .. }
-    ) || link.reconnecting();
-    let status_el = has_link_status.then(|| crate::session_state::status(s, p)).flatten();
+    let status_el = crate::session_state::status(s, p);
     let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
@@ -367,7 +357,7 @@ fn header_in_with_toggle(
 
 /// Every fit pass reads the same launch phase, even after the draft has left the layout.
 fn launching(s: &App, info: &SessionInfo) -> bool {
-    s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
+    !s.narrow() && s.queue.starts.header_launching(&info.id) && session_view::TimelineHost::smooth_timeline(s)
 }
 
 /// Move only the ink. Rune reserves the final width at mount and owns the entire
@@ -502,7 +492,8 @@ fn fit(
         // of candidate. Reconstruct location + title_box from the header's fixed
         // insets, toggle, action margin and actions, not two moving child widths.
         let hdr_key = header_key(scope);
-        let toggle = rune::memo::layout_in_with(&hdr_key, "toggle-space", |r| r[2]).unwrap_or(0.0);
+        // Fit against the destination, not every tick of the live spacer.
+        let toggle = sidebar::collapsed_width(s);
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;

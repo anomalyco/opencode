@@ -68,22 +68,144 @@ fn claim_key(key: &str) -> bool {
 /// window with the session's tab decides, and the sound plays once for the event.
 /// Matches `packages/app/src/shell/notifications/notification.tsx` (`handleSessionIdle`,
 /// `handleSessionError`, `handleRequest`) and `coordinator.ts` (`coordinator.sound`).
+fn completion_turn_key(server: &opencode_kit::servers::ServerKey, ty: &str, sid: &str, idle_ms: i64) -> String {
+    format!("{}\0turn:{ty}:{sid}:{idle_ms}", server.as_str())
+}
+
+fn form_kind_sound<'a>(sounds: &'a crate::settings::Sounds, kind: &str) -> Option<&'a str> {
+    match kind {
+        "question" | "mcp-elicitation" => sounds.questions.as_deref(),
+        "websearch.provider" => sounds.permissions.as_deref(),
+        _ => None,
+    }
+}
+
+fn request_sound_key(server: &opencode_kit::servers::ServerKey, kind: &str, req_id: &str) -> String {
+    format!("{}\0{kind}:{req_id}", server.as_str())
+}
+
 pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
     if !app.persists() {
         return;
     }
-    let Some((id, dedup_key)) = decide(app, e.ty.as_str(), &e.data, sid, e.done.running_child) else {
+    let ty = e.ty.as_ref();
+    let Some((id, dedup_key)) = decide(app, ty, &e.data, sid, e.done.running_child) else {
         return;
     };
     if !crate::events::StreamEvent::take(&e.sound, true) {
         return;
     }
-    if let Some(key) = dedup_key
-        && !claim_key(&key)
-    {
+    let turn_key = matches!(ty, "session.execution.succeeded" | "session.execution.failed")
+        .then(|| {
+            let idle = e.data["eventCreated"]
+                .as_i64()
+                .or_else(|| app.session(sid).and_then(|s| s.idle.get()))?;
+            Some(completion_turn_key(crate::servers::runtime::active(app), ty, sid, idle))
+        })
+        .flatten();
+    let fresh_exec = dedup_key.as_deref().is_none_or(claim_key);
+    let fresh_turn = turn_key.as_deref().is_none_or(claim_key);
+    if !fresh_exec || !fresh_turn {
         return;
     }
     play(id);
+}
+
+/// Priority ordering when settling multiple alerts after a sleep/unfocus resync
+/// (`Permission`/`Question` > `Error` > `Agent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResyncSoundPriority {
+    Agent = 1,
+    Error = 2,
+    Request = 3,
+}
+
+/// Candidate alert settled after a gap resync.
+#[derive(Clone, Copy)]
+pub enum ResyncSoundKind<'a> {
+    Session { sid: &'a str, failed: bool, stamp: i64 },
+    Pending(&'a opencode_kit::model::Pending),
+}
+
+/// Decides whether `kind` should sound using the same rules as [`decide`] and claims its dedup
+/// key via [`claim_key`] (sharing the live completion turn key so the same finished turn never
+/// triggers both a live sound and a reconciled sound).
+pub fn claim_and_decide_resync<'a>(
+    app: &'a App,
+    kind: ResyncSoundKind<'_>,
+) -> Option<(ResyncSoundPriority, &'a str)> {
+    if !app.persists() {
+        return None;
+    }
+    let server = crate::servers::runtime::active(app);
+    if crate::servers::registry::is_hidden(app, server) {
+        return None;
+    }
+    match kind {
+        ResyncSoundKind::Session { sid, failed, stamp } => {
+            let ty = if failed { "session.execution.failed" } else { "session.execution.succeeded" };
+            let (clip, _) = decide(app, ty, &serde_json::Value::Null, sid, false)?;
+            let key = completion_turn_key(server, ty, sid, stamp);
+            if !claim_key(&key) {
+                return None;
+            }
+            let prio = if failed { ResyncSoundPriority::Error } else { ResyncSoundPriority::Agent };
+            Some((prio, clip))
+        }
+        ResyncSoundKind::Pending(pending) => {
+            let sounds = &app.settings.sounds;
+            let (kind_tag, asker, req_id, clip) = match pending {
+                opencode_kit::model::Pending::Permission { id, session, required, .. } => {
+                    if !*required && app.auto_accepts(session) {
+                        return None;
+                    }
+                    ("permission", session.as_str(), id.as_str(), sounds.permissions.as_deref()?)
+                }
+                opencode_kit::model::Pending::Form { id, session, kind, .. } => {
+                    let kind = kind.as_deref()?;
+                    (kind, session.as_str(), id.as_str(), form_kind_sound(sounds, kind)?)
+                }
+            };
+            if req_id.is_empty()
+                || crate::session_menu::preferences::silenced(app, server, asker)
+                || !(app.session_alert_title(asker).is_some()
+                    || app.session_alert_title(app.root_of(asker)).is_some())
+                || !app.pending.iter().any(|p| p.id() == req_id)
+            {
+                return None;
+            }
+            let key = request_sound_key(server, kind_tag, req_id);
+            if !claim_key(&key) {
+                return None;
+            }
+            Some((ResyncSoundPriority::Request, clip))
+        }
+    }
+}
+
+/// Claims dedup keys for every settled candidate and returns the highest-priority clip
+/// (`Permission`/`Question` > `Error` > `Agent`) so callers can coalesce across servers per tick.
+pub fn pick_resync_alert<'a>(
+    app: &'a App,
+    candidates: &[ResyncSoundKind<'_>],
+) -> Option<(ResyncSoundPriority, &'a str)> {
+    let mut best: Option<(ResyncSoundPriority, &str)> = None;
+    for &cand in candidates {
+        if let Some((prio, clip)) = claim_and_decide_resync(app, cand)
+            && best.is_none_or(|(cur, _)| prio > cur)
+        {
+            best = Some((prio, clip));
+        }
+    }
+    best
+}
+
+/// Claims dedup keys for every settled candidate and plays at most one audio clip.
+#[allow(dead_code)]
+pub fn play_resync_alert(app: &App, candidates: &[ResyncSoundKind<'_>]) -> bool {
+    let Some((_, clip)) = pick_resync_alert(app, candidates) else { return false };
+    play(clip);
+    true
 }
 
 fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, running_child: bool) -> Option<(&'a str, Option<String>)> {
@@ -142,11 +264,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             } else {
                 let form = if data["form"].is_object() { &data["form"] } else { data };
                 let kind = form["metadata"]["kind"].as_str()?;
-                let sound = match kind {
-                    "question" | "mcp-elicitation" => sounds.questions.as_deref(),
-                    "websearch.provider" => sounds.permissions.as_deref(),
-                    _ => return None,
-                };
+                let sound = form_kind_sound(sounds, kind);
                 let asker = form["sessionID"].as_str().or(data["sessionID"].as_str()).unwrap_or(sid);
                 (kind, asker, form["id"].as_str().unwrap_or(""), sound)
             };
@@ -157,7 +275,7 @@ fn decide<'a>(app: &'a App, ty: &str, data: &serde_json::Value, sid: &str, runni
             {
                 return None;
             }
-            Some((sound?, Some(format!("{}\0{kind}:{request_id}", server.as_str()))))
+            Some((sound?, Some(request_sound_key(server, kind, request_id))))
         }
         _ => None,
     }

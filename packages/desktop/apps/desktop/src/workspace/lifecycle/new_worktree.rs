@@ -217,9 +217,11 @@ impl App {
         self.job(move |srv| {
             let body = serde_json::json!({ "projectID": pid });
             let listed = if srv.write("POST", "/api/worktree/refresh", Some(body)).is_ok() {
-                srv.get(&format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)))
-                    .ok()
-                    .map(|v| (opencode_kit::model::parse_worktrees(&v, &root), opencode_kit::model::parse_managed_worktrees(&v, &root)))
+                srv.get_json_with(
+                    &format!("/api/worktree?projectID={}", crate::switcher::encode(&pid)),
+                    |bytes| opencode_kit::project::parse_worktrees_pair_bytes(bytes, &root),
+                )
+                .ok()
             } else {
                 None
             };
@@ -309,8 +311,8 @@ impl App {
         self.new_worktree_mut().forget_refreshed(&server);
     }
 
-    pub(crate) fn branches_listed(&mut self, directory: &str, search: &str, branches: Option<Vec<String>>) -> bool {
-        opencode_feature_workspace_tools::new_worktree::branches_listed(self, directory, search, branches)
+    pub(crate) fn branches_listed(&mut self, directory: &str, search: &str, generation: u64, branches: Option<Vec<String>>) -> bool {
+        opencode_feature_workspace_tools::new_worktree::branches_listed(self, directory, search, generation, branches)
     }
 
     pub fn open_branch_picker(&mut self, tx: &mut Tx) {

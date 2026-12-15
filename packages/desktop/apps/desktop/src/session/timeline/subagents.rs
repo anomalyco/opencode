@@ -245,20 +245,10 @@ impl SubagentsHost for App {
     }
 
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
-        let info = self.session_untracked(id)?;
-        let m = if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
-            m.clone()
-        } else {
-            // Fall back to the last assistant message's model (`region.tsx:565-568`).
-            let t = rune::Tracked::untracked(&self.transcripts).get(id)?;
-            t.messages.iter().rev().find_map(|msg| match msg {
-                opencode_kit::model::Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()).cloned(),
-                _ => None,
-            })?
-        };
-        let provider = self.composer_ext.pickers.provider_label(&m);
+        let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
+        let provider = self.composer_ext.pickers.provider_label(m);
         let provider_icon = session_view::pickers::mark::icon_for(&m.provider, None, Some(&m.id));
-        let name = self.composer_ext.pickers.model_name(&m);
+        let name = self.composer_ext.pickers.model_name(m);
         let variant = (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone());
         Some(SubagentModel { provider, provider_icon, name, variant })
     }
@@ -322,8 +312,8 @@ impl SubagentsHost for App {
         self.open(id, tx);
     }
 
-    fn on_activity_toggled(&mut self, _open: bool) {
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+    fn on_activity_open_changed(&mut self, open: bool) {
+        crate::pill_menu::set(self, crate::pill_menu::PillMenu::Activity, open);
     }
 
     fn spawn_shell_request(&mut self, job: SubagentJob) {
@@ -530,7 +520,7 @@ impl Feature<App> for SubagentsFeature {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories {
     //! A finished subagent's page: its timeline, and the composer that answers it.
 

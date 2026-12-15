@@ -1,11 +1,10 @@
 //! Drive mention searches and apply the replies from the active server.
 
-use opencode_kit::model;
 use opencode_search::query::percent_encode;
 use rune::Tx;
 
 use crate::list::upsert_sessions;
-use crate::{Mentions, MentionsHost, found_paths, references, search, skills, subagents};
+use crate::{Mentions, MentionsHost, search, wire};
 
 /// The open list's searches follow its query (`context.changed`, `context.closed`), and the
 /// directory's catalog is read once it opens.
@@ -58,10 +57,16 @@ pub fn sync_search(host: &mut dyn MentionsHost, tx: &mut Tx) {
     // failed catalog load.
     m.catalog_fetch.request(directory, move |directory| {
         let at = format!("location%5Bdirectory%5D={}", percent_encode(&directory));
-        let agents = server.get(&format!("/api/agent?{at}")).ok().map(|v| subagents(&v));
-        let skills = server.get_ready(&format!("/api/skill?{at}")).ok().map(|v| skills(&v));
-        let references = match server.get(&format!("/api/reference?{at}")) {
-            Ok(v) => Some(references(&v)),
+        let agents = server
+            .get_json_with(&format!("/api/agent?{at}"), wire::parse_subagents_bytes)
+            .ok();
+        let skills = server
+            .get_ready_json_with(&format!("/api/skill?{at}"), wire::parse_skills_bytes)
+            .ok();
+        let references = match server
+            .get_json_with(&format!("/api/reference?{at}"), wire::parse_references_bytes)
+        {
+            Ok(list) => Some(list),
             Err(e) if e.status() == Some(404) => Some(Vec::new()),
             Err(_) => None,
         };
@@ -106,8 +111,7 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
             search::Effect::SearchFiles { attempt, query } => {
                 let (server, server_key, directory) = (server.clone(), server_key.clone(), directory.clone());
                 host.mentions_mut().files_fetch.request(query, move |query| {
-                    let path = format!("/api/fs/find?location%5Bdirectory%5D={}&query={}", percent_encode(&directory), percent_encode(&query));
-                    (server_key, attempt, server.get(&path).ok().map(|v| found_paths(&v)))
+                    (server_key, attempt, opencode_kit::servers::fs::find_paths(&server, &directory, &query, false, None).ok())
                 });
             }
             search::Effect::SearchSessions { attempt, word } => {
@@ -123,12 +127,11 @@ fn run_search(host: &mut dyn MentionsHost, effects: impl IntoIterator<Item = sea
                     .map(str::to_owned);
                 host.mentions_mut().sessions_fetch.request(word, move |word| {
                     let path = format!("/api/session?parentID=null&archived=false&limit=50&search={}", percent_encode(&word));
-                    let mut listed = server.get(&path).ok().map(|v| model::parse_sessions(&v));
+                    let mut listed = server.fetch_sessions(&path).ok();
                     // Match `createServerSessionEntries` exact-ID lookup (`packages/app/src/composer/model.ts:212-233`).
                     let exact = exact_id
                         .as_deref()
-                        .and_then(|id| server.get(&format!("/api/session/{}", percent_encode(id))).ok())
-                        .map(|v| model::parse_session(v.get("data").unwrap_or(&v)))
+                        .and_then(|id| server.fetch_session(id).ok())
                         .filter(|s| !s.id.is_empty() && !s.is_archived());
                     if let Some(session) = exact {
                         listed.get_or_insert_with(Vec::new).push(session);

@@ -36,7 +36,7 @@ enum Phase {
 impl Sealed {
     fn landed(&mut self, now: f64) {
         self.fades.footer.show(&self.key, true, now, false);
-        self.phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
+        self.phase = Phase::Showing { until: now + f64::from(self.fades.handoff_delay(now) + fade::FADE_IN) };
     }
 
     fn deadline(&self) -> f64 {
@@ -222,12 +222,11 @@ impl Working {
         if let Some(turn) = previous && seal && follows_session(s, &turn.session) {
             let key = format!("{}\0{}", turn.session, turn.run);
             let [working, interrupted, copy] = self.fades.visible_mask(&key);
-            if working || interrupted || copy {
-                // Move the Live sources, not just their targets. Leave the pending
-                // prompt's launch gate and match epoch on the new lane.
+            if working || interrupted || copy || s.turn_tail_extra_version(&turn.session).is_some_and(|(id, _)| id == &*turn.prompt) {
+                // Move the Live sources, leaving the opening gate on the new lane.
                 let fades = self.fades.take_tracks();
                 fades.working.show(&key, false, now, false);
-                let mut phase = Phase::Showing { until: now + f64::from(fade::HANDOFF_DELAY + fade::FADE_IN) };
+                let mut phase = Phase::Showing { until: now + f64::from(fades.handoff_delay(now) + fade::FADE_IN) };
                 if let Some(owner) = &turn.owner {
                     let marks = s.ends().recall.marks(&turn.session);
                     if !copy && (s.line_hold().is_draining(&turn.session, &owner.reply_id) || !marks.at_rest(&owner.row_key)) {
@@ -251,9 +250,16 @@ impl Working {
         changed
     }
 
+    fn sealed_turn(&self, session: &str, turn: &str) -> Option<&Sealed> {
+        self.landings.sealed.iter().find(|s| &*s.turn.session == session && &*s.turn.prompt == turn)
+    }
+
+    pub(crate) fn needs_hint_footer(&self, session: &str, turn: &str) -> bool {
+        self.sealed_turn(session, turn).is_some_and(|s| s.turn.owner.is_none())
+    }
+
     pub(crate) fn sealed_footer(&self, session: &str, row: &str) -> Option<(&Fades, &str, bool)> {
-        let turn = row.strip_prefix("tail-")?;
-        let item = self.landings.sealed.iter().find(|s| &*s.turn.session == session && &*s.turn.prompt == turn)?;
+        let item = self.sealed_turn(session, row.strip_prefix("tail-")?)?;
         Some((&item.fades, &item.key, matches!(item.phase, Phase::Showing { .. })))
     }
 

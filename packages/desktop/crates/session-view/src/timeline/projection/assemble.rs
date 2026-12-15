@@ -172,13 +172,25 @@ pub(in crate::timeline) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
     r
 }
 
-/// Compares row keys across two chunked lists, skipping `Rc::ptr_eq` aligned chunks in `O(1)`.
-fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
-    if old_len != next_len {
+/// Whether `next` starts with the exact same `old_len` row keys as `old` in order (`next_len >= old_len`),
+/// skipping `Rc::ptr_eq` aligned chunks in `O(1)`. Any prepend, mid-list insertion (including before a
+/// trailing `tail-{anchor}` row), shrink, or key replacement returns `false` so `GENERATION` bumps.
+fn prefix_same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next_len: usize) -> bool {
+    if next_len < old_len {
         return false;
     }
     let (mut ia, mut oa, mut ib, mut ob) = (0, 0, 0, 0);
-    while ia < old.len() && ib < next.len() {
+    while ia < old.len() {
+        if old[ia].is_empty() {
+            ia += 1;
+            continue;
+        }
+        while ib < next.len() && next[ib].is_empty() {
+            ib += 1;
+        }
+        if ib >= next.len() {
+            return false;
+        }
         let (a, b) = (&old[ia], &next[ib]);
         if oa == 0 && ob == 0 && a.len() == b.len() && Rc::ptr_eq(a, b) {
             ia += 1;
@@ -200,7 +212,7 @@ fn same_keys(old: &[Rc<[RowSpec]>], old_len: usize, next: &[Rc<[RowSpec]>], next
             ob = 0;
         }
     }
-    ia == old.len() && ib == next.len()
+    true
 }
 
 fn is_open_assistant(t: &Transcript, mi: usize) -> bool {
@@ -311,7 +323,7 @@ pub(super) fn assemble(t: &Transcript, inp: &Inputs, mut k: Session) -> Session 
     {
         return k;
     }
-    let same = same_keys(old, k.rows.len, &spans, new_len).then_some(k.rows.generation);
+    let same = (k.rows.generation != 0 && new_len >= k.rows.len && prefix_same_keys(old, k.rows.len, &spans, new_len)).then_some(k.rows.generation);
     let prev = Some(&*k.rows);
     let stable_rows = if k.tail.is_busy() {
         k.spans.iter().flat_map(|sp| &sp.out.chunks).map(|c| c.len()).sum::<usize>().saturating_sub(1)

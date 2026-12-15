@@ -69,8 +69,8 @@ pub struct Pal {
     pub search_bg: Color,
     pub inline_code_bg: Color,
     pub selection: Color,
-    /// A text field's selection: Chromium's default (`::selection` unstyled), white text on its
-    /// blue while the window is active and #323232 on grey while it isn't.
+    /// A text field's selection: pastel OS accent wash with un-inverted text (neutral wash when
+    /// unfocused); `bg_accent` + `text-text-contrast` in the contrast theme or raised contrast.
     pub field_selection: rune::SelectionStyle,
     /// The timeline's selection (`quote-highlight.css`): `blue-1100` at 10% in light, `blue-400`
     /// at 25% in dark, the text keeping its colour.
@@ -289,14 +289,14 @@ const MAX_PALETTE_CACHE: usize = 64;
 const MAX_THEME_CACHE: usize = 16;
 
 pub(crate) type ThemeKey = (usize, bool, bool);
-pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool);
+pub(crate) type PalKey = (usize, u64, bool, bool, bool, bool, crate::field_selection::SelectionKey);
 pub(crate) type KitKey = (usize, u64, bool, bool, bool);
 
 thread_local! {
     pub(crate) static THEMES: RefCell<(u64, HashMap<ThemeKey, Theme>)> = RefCell::new((0, HashMap::new()));
 }
 
-pub(crate) static PALS: [[[[OnceLock<Arc<Pal>>; 2]; 2]; 2]; 2] = [const { [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2] }; 2];
+pub(crate) static PALS: [[[[crate::field_selection::PalSlot; 2]; 2]; 2]; 2] = [const { [const { [const { [const { crate::field_selection::PalSlot::new() }; 2] }; 2] }; 2] }; 2];
 pub(crate) static DEFAULT_KITS: [[[OnceLock<Arc<Kit>>; 2]; 2]; 2] = [const { [const { [const { OnceLock::new() }; 2] }; 2] }; 2];
 pub(crate) static THEMED: OnceLock<Mutex<HashMap<PalKey, Arc<Pal>>>> = OnceLock::new();
 pub(crate) static KITS: OnceLock<Mutex<HashMap<KitKey, Arc<Kit>>>> = OnceLock::new();
@@ -345,7 +345,7 @@ pub(crate) fn prune_inactive_on_rest() {
     let current = crate::themes::generation();
     if let Some(lock) = THEMED.get() {
         let mut map = lock_map(lock);
-        map.retain(|k, _| k.0 == active && k.1 == current);
+        map.retain(|k, _| k.0 == active && k.1 == current && crate::field_selection::is_current_selection(k.6, k.2));
         shrink_map_slack(&mut map);
     }
     if let Some(lock) = KITS.get() {
@@ -454,7 +454,7 @@ fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name
     if dark { Color::WHITE } else { Color::BLACK }
 }
 
-fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool) -> Pal {
+fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool, active_sel: crate::field_selection::ActiveSelection) -> Pal {
     let (t, fell_back) = load_theme(theme, dark).unwrap_or_else(|| (fallback_theme(dark), true));
     let fallback = OnceCell::new();
     let c = |n: &str| resolve_color(&t, &fallback, dark, n);
@@ -536,7 +536,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         row_active: pick("alpha-light-10", "overlay-simple-overlay-hover"),
         info: c("state-fg-info"),
         // --v2-elevation-raised: a 0.5px ring over two drop shadows.
-        ring: pick("alpha-light-16", "alpha-dark-8"),
+        ring: pick("alpha-light-16", "alpha-dark-12"),
         shadow: pick("alpha-dark-30", "alpha-dark-8"),
         shadow_far: pick("alpha-dark-30", "alpha-dark-4"),
         raised: elevation(&c, dark, 2.0), floating: elevation(&c, dark, 8.0), overlay: elevation(&c, dark, 16.0),
@@ -546,7 +546,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         // color-mix(in oklch, text-base 8%, transparent)
         inline_code_bg: t.alpha(text, 0.08),
         selection: t.alpha(c("text-text-accent"), 0.3),
-        field_selection: rune::SelectionStyle::chromium(),
+        field_selection: crate::field_selection::field_selection(dark, active_sel, (is_contrast(theme) || (raised && !cfg!(target_os = "macos"))).then(|| (bg_accent, c("text-text-contrast"))), |c, a| t.alpha(c, a)),
         timeline_selection: if dark { t.alpha(c("blue-400"), 0.25) } else { t.alpha(c("blue-1100"), 0.1) },
         cancelled: pick("state-fg-warning", "yellow-900"),
         avatar_fg: c("avatar-fg"),
@@ -573,20 +573,20 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
 }
 
 pub trait Elevate {
-    /// Lifts a surface by one of Desktop's elevations (`p.raised`, `p.floating`, `p.overlay`),
-    /// its first CSS shadow on top as CSS paints it.
+    /// Lifts a surface by a back-to-front elevation (`[far, near, ring, top]`, e.g. `p.raised`,
+    /// `p.floating`, `p.overlay`), folding forward so ring and top edge paint over the drops.
     fn elevate(self, elevation: [Shadow; 4]) -> Self;
 }
 
 impl Elevate for El {
     fn elevate(self, elevation: [Shadow; 4]) -> El {
-        elevation.into_iter().rev().fold(self, El::box_shadow)
+        elevation.into_iter().fold(self, El::box_shadow)
     }
 }
 
-/// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), in each theme's
-/// alphas (`theme.css`, `mapping.ts`): a far and a near drop, the 0.5px ring outside the box,
-/// and dark's lit top edge, a copy of the box 0.5px up that shows above it.
+/// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), stored
+/// back-to-front (`[far, near, ring, top]`, matching CSS paint order when folded forward): a far
+/// and near drop, the 0.5px outer ring, and dark's 0.5px lit top edge (`theme.css`, `mapping.ts`).
 fn elevation(c: &impl Fn(&str) -> Color, dark: bool, far: f32) -> [Shadow; 4] {
     let drop = |y: f32, blur: f32, spread: f32, color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let near = far / 2.0;
@@ -729,16 +729,16 @@ pub fn pal(dark: bool) -> Arc<Pal> {
     let theme = crate::themes::active();
     let raised = crate::themes::raised_contrast();
     let readable = crate::readability::active();
+    let active_sel = crate::field_selection::capture(dark);
     if theme == 0 {
-        return Arc::clone(
-            PALS[dark as usize][srgb as usize][raised as usize][readable as usize]
-                .get_or_init(|| Arc::new(rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable)))),
-        );
+        return PALS[dark as usize][srgb as usize][raised as usize][readable as usize].get_or_build(dark, active_sel, |sel| {
+            rune::theme::with_blend(srgb, || build(0, crate::themes::generation(), dark, raised, readable, sel))
+        });
     }
     let generation = crate::themes::generation();
-    let key = (theme, generation, dark, srgb, raised, readable);
+    let key = (theme, generation, dark, srgb, raised, readable, active_sel.key());
     cached_by_generation(&THEMED, key, generation, |k| k.1, || {
-        rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable))
+        rune::theme::with_blend(srgb, || build(theme, generation, dark, raised, readable, active_sel))
     })
 }
 

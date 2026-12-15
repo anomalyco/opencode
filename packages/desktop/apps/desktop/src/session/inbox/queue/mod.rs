@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::queue::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story;
 
 use std::cell::{Cell, RefCell};
@@ -208,11 +208,19 @@ impl QueueHost for App {
         crate::knobs::time_scale(self)
     }
 
+    fn launch_delivery(&self, from: &str, target: &str, id: &str, opens_turn: bool, tx: &mut Tx) {
+        App::launch_visible_queue_row(from, target, id, opens_turn, tx);
+    }
+
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> {
         Some(&self.kernel.slots.untracked(&QUEUE_OPS).armed_wake)
     }
 
     fn queue_flights(&self, session: &str) -> bool {
+        self.tray_flights(session) && self.timeline_fx.ends.at_end(session)
+    }
+
+    fn tray_flights(&self, session: &str) -> bool {
         matches!(
             &*self.route,
             Route::Session { id, server }
@@ -225,10 +233,6 @@ impl QueueHost for App {
             && !self.dock_shown()
             && session_view::TimelineHost::smooth_timeline(self)
             && !session_view::TimelineHost::reduced_motion(self)
-            && self.timeline_fx.ends.at_end(session)
-    }
-    fn pending_launch_gate(&self, prompt: &str) -> Option<rune::Live<f32>> {
-        Some(session_view::TimelineHost::working_state(self).fades.launch(prompt))
     }
 
     fn can_write(&self) -> bool {

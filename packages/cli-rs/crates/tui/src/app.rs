@@ -525,7 +525,8 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         config: CliConfig::new(&roots.paths),
         storage: Storage::new(&roots.paths.state, &roots.storage_channel)
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
-            .ok(),
+            .ok()
+            .map(|storage| storage.with_server(args.storage_key.clone())),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });

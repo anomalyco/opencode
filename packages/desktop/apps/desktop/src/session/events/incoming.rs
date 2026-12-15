@@ -5,16 +5,18 @@
 use std::collections::HashMap;
 
 use opencode_kit::client::{Incoming, Ticket, TicketKind};
-use opencode_kit::model::{Pending, SessionInfo};
+use opencode_kit::model::SessionInfo;
 use rune::{Tracked, Tx};
 
 use crate::{App, Route, attachments, fork, permission, reconnect, status_toast, stop};
 
 mod batch;
+mod resync;
 
 #[cfg(feature = "perf-monitor")]
 pub(crate) use batch::backlog_bytes;
 pub(crate) use batch::{begin_frame_slice, has_backlog, poll, poll_background, stream_slice_exhausted};
+pub(crate) use resync::{alerts_held, flush_resync_sound, on_focus, on_hidden, on_minimized, on_power, on_visibility};
 
 fn has_session_tab(s: &App, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
     Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == *server && t.id == id)
@@ -86,7 +88,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
             // Snapshot pre-removal inbox order before `react_live` mutates `sessions`, then
             // let Inbox layout open the successor on server-pushed `session.deleted` / `session.archived`
             // (`packages/app/src/shell/tabs/tabs.tsx:739-810`, `opencode#66558`).
-            if matches!(e.ty.as_str(), "session.deleted" | "session.archived") {
+            if matches!(e.ty.as_ref(), "session.deleted" | "session.archived") {
                 s.record_inbox_shown();
             }
             let deleted = (e.ty == "session.deleted")
@@ -116,6 +118,11 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 s.forget_session_queues(&ids);
                 crate::tabs::snooze::forget(s, &server, &ids);
                 moved = s.on_server_inbox_removed(&server, id, &ids, false, tx);
+                let closed_before = s.gestures.closed.entries().count();
+                s.gestures.closed.remove_on(&server, |cid| ids.iter().any(|d| d == cid));
+                if s.gestures.closed.entries().count() != closed_before {
+                    s.save_tabs();
+                }
                 if !moved {
                     let open_here = match &*s.route {
                         Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
@@ -161,7 +168,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
             // A session deleted or archived elsewhere leaves the sidebar on its springs, as an
             // archive here does (`tabs::strip_motion`), unless its page was showing: that
             // page changes, and lands at once.
-            if matches!(e.ty.as_str(), "session.deleted" | "session.archived") && !gone && !moved {
+            if matches!(e.ty.as_ref(), "session.deleted" | "session.archived") && !gone && !moved {
                 tx.animated();
             }
             reacted | gone | moved | marked_missing
@@ -213,7 +220,10 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
-            crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+            {
+                crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+                if crate::servers::runtime::is_local_sidecar(&active_server) { crate::plugin_host::on_sidecar_plugins_updated(s, &active_server); }
+            }
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
             // change made meanwhile went unreported.
             crate::files::watch::connected(s);
@@ -284,8 +294,9 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
     let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
         && reconnect::heard(s);
     match m {
-        Incoming::Sessions(list) => {
+        Incoming::Sessions { sessions: list, epoch } => {
             s.stops.active_sync.sessions_landed();
+            let pre_list = resync::snapshot_resident_meta(s);
             let promoted: Vec<SessionInfo> = if s.queue.starts.is_empty() {
                 Vec::new()
             } else {
@@ -298,6 +309,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             for info in promoted {
                 s.started(info, tx);
             }
+            resync::on_sessions_landed(s, &pre_list, epoch, tx);
         }
         Incoming::Info(mut info) => {
             let sid = info.id.clone();
@@ -428,7 +440,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 || shown_here
                 || (cost_changed && s.shows_session_usage(&sid));
         }
-        Incoming::Children { sessions, .. } => return s.children_listed(sessions) || link_changed,
+        Incoming::Children { parent, sessions } => {
+            let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
+            return s.children_listed(sessions) || changed || link_changed;
+        }
         Incoming::Messages { session, messages } => {
             s.pages.sync.server_read(&session);
             if s.queue.starts.has(&session) {
@@ -443,6 +458,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if cold {
                 s.launch.cold_transcripts.remove(&session);
             }
+            let had_gap = s.transcript_edits.has_unhealed_gap(&session);
             let has_inbox = Tracked::untracked(&s.inboxes).contains_key(&session);
             let echoes = &mut s.composer_ext.attach.echoes;
             let (first, delivered) = s.transcript_edits.edit_or_insert_with_gap(&mut s.transcripts, &session, |t, first, gapped| {
@@ -468,10 +484,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if has_inbox {
                 s.settle_inbox(&session, &delivered);
             }
-            if (first || cold) && s.route == Route::here(session.clone()) {
-                // Guarantee 8: the first load of the open session lands, nothing grows in. One
-                // read up from its end (a place kept from the last run) stays where it is: landing
-                // the end's follow would carry it there.
+            if (first || cold || had_gap) && s.route == Route::here(session.clone()) {
+                // Guarantee 8: the first load or post-gap resync of the open session lands settled,
+                // nothing grows or drips in. One read up from its end stays where it is.
+                session_view::line_reveal::settle(s, tx);
                 session_view::jump::settle(s, tx);
             }
         }
@@ -504,7 +520,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             Err(e) => { s.settle_inbox_read(&session, since, None, tx); failed(s, e, tx); }
         },
         Incoming::Worktrees { project, directories, managed } => s.worktrees_listed(project, directories, managed),
-        Incoming::Branches { directory, search, result } => return s.branches_listed(&directory, &search, result.ok()),
+        Incoming::Branches { directory, search, generation, result } => return s.branches_listed(&directory, &search, generation, result.ok()),
         Incoming::InterruptAcknowledged { session, attempt, interrupted } => {
             stop::acknowledged(s, &session, attempt, interrupted);
         }
@@ -522,25 +538,16 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if crate::motion_log::wanted() { s.diag.motion_events.note(&ty); }
             return s.live_event(ty, data, tx);
         }
-        Incoming::ToolProgress { session_id, assistant_message_id, id, location, raw_metadata, prepared } => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note("session.tool.progress"); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::ToolProgress {
-                session_id,
-                assistant_message_id,
-                id,
-                location,
-                raw_metadata,
-                prepared,
-            }) else {
+        m @ (Incoming::Delta(_)
+        | Incoming::StepStreamed(_)
+        | Incoming::PartLifecycle(_)
+        | Incoming::UsageUpdated(_)
+        | Incoming::ToolProgress { .. }
+        | Incoming::ToolEvent(_)) => {
+            let crate::events::Heard::Event(e) = s.apply_shared(m) else {
                 return false;
             };
-            return s.react_live(&e, tx);
-        }
-        Incoming::ToolEvent(ev) => {
-            if crate::motion_log::wanted() { s.diag.motion_events.note(ev.event_type()); }
-            let crate::events::Heard::Event(e) = s.apply_shared(Incoming::ToolEvent(ev)) else {
-                return false;
-            };
+            if crate::motion_log::wanted() { s.diag.motion_events.note(&e.ty); }
             return s.react_live(&e, tx);
         }
         Incoming::Status(e) => status_toast::from_server(s, e),
@@ -582,11 +589,12 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             // never prunes cached items, and a delayed GET never deletes a request that arrived
             // over SSE after `epoch` was stamped (`data.ts:2132,2182`).
             if let Ok(items) = permissions {
-                changed |= apply_pending_kind(s, &session, directory.as_deref(), epoch, false, items);
+                changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, false, items);
             }
             if let Ok(items) = forms {
-                changed |= apply_pending_kind(s, &session, directory.as_deref(), epoch, true, items);
+                changed |= resync::apply_pending_kind(s, &session, directory.as_deref(), epoch, true, items);
             }
+            resync::on_pending_landed(s, epoch, tx);
             return changed;
         }
         // Only the stream sends this in the app (`windows::peer::heard`); a test's or the fuzz
@@ -600,7 +608,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             reconnect::request_active(s, false);
             return message(s, Incoming::Opened, tx);
         }
-        Incoming::Active(ids) => {
+        Incoming::Active { ids, epoch } => {
             tx.animated();
             // Overlay execution SSE events received while `Request::Active` was in flight so live
             // transitions supersede the snapshot (`packages/client/src/solid/data.ts:783-807`).
@@ -628,6 +636,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 let old = std::mem::replace(&mut *s.running, next);
                 if !old.is_empty() { opencode_ui::drop_off_ui(old); }
             }
+            resync::on_active_landed(s, epoch, tx);
         }
         Incoming::Projects(mut projects) => {
             s.stops.active_sync.projects_landed();
@@ -637,7 +646,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 m
             });
             projects.sort_by_key(|p| std::cmp::Reverse(latest.get(p.id.as_str()).copied().unwrap_or(0).max(p.active)));
-            if projects_eq(Tracked::untracked(&s.projects), &projects) {
+            if resync::projects_eq(Tracked::untracked(&s.projects), &projects) {
                 if !projects.is_empty() { opencode_ui::drop_off_ui(projects); }
                 return link_changed;
             }
@@ -671,7 +680,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();
             // A command sent from a draft started it: the draft's tab becomes its tab.
-            if let Some(draft) = s.promote_draft(&id, &info.directory) {
+            if let Some(draft) = s.promote_draft(&id, &info.directory, tx) {
                 s.composer_ext.pickers.promote_draft(&draft, &id);
                 crate::pickers::saved::save(s, &draft);
                 crate::pickers::saved::save(s, &id);
@@ -731,63 +740,4 @@ impl App {
         }
         (removed, gone, surviving_parent)
     }
-}
-
-/// Applies one successful `/permission` (`is_form = false`) or `/form` (`is_form = true`) snapshot
-/// for `session` at `epoch`: prunes only entries of that kind (and matching `directory` for
-/// `session == "global"`) absent from `items` and NOT received over SSE after `epoch` was stamped,
-/// then merges `items`.
-fn apply_pending_kind(s: &mut App, session: &str, directory: Option<&str>, epoch: u64, is_form: bool, items: Vec<Pending>) -> bool {
-    let matches_kind = |p: &Pending| matches!(p, Pending::Form { .. }) == is_form;
-    let matches_dir = |p: &Pending| {
-        session != "global"
-            || match (p.directory(), directory.filter(|d| !d.is_empty())) {
-                (Some(a), Some(b)) => opencode_kit::path::same(opencode_kit::path::trim(a), opencode_kit::path::trim(b)),
-                (None, None) => true,
-                _ => false,
-            }
-    };
-    let to_drop: Vec<String> = s.requests.iter().filter(|(sid, id)| {
-        sid == session
-            && !items.iter().any(|i| i.id() == id)
-            && !s.request_reads.arrived_after(id, epoch)
-            && match s.pending.iter().find(|p| p.id() == id) {
-                Some(p) => matches_kind(p) && matches_dir(p),
-                None => session != "global" && (!id.starts_with("per")) == is_form,
-            }
-    }).map(|(_, id)| id.clone()).collect();
-    let mut changed = false;
-    let mut dropped: Vec<String> = s.pending.iter().filter(|p| {
-        p.session() == session && matches_kind(p) && matches_dir(p)
-            && !items.iter().any(|i| i.id() == p.id())
-            && !s.request_reads.arrived_after(p.id(), epoch)
-    }).map(|p| p.id().to_owned()).collect();
-    if !dropped.is_empty() {
-        let reads = &s.request_reads;
-        s.pending.retain(|p| {
-            p.session() != session || !matches_kind(p) || !matches_dir(p)
-                || items.iter().any(|i| i.id() == p.id()) || reads.arrived_after(p.id(), epoch)
-        });
-        changed = true;
-    }
-    if !to_drop.is_empty() {
-        s.requests.retain(|(sid, id)| sid != session || !to_drop.iter().any(|d| d == id));
-        for id in to_drop { if !dropped.iter().any(|d| d == &id) { dropped.push(id); } }
-        changed = true;
-    }
-    for id in &dropped {
-        s.request_reads.forget_sse(id);
-        s.kernel.slots.get_mut(&crate::question::QUESTION).forget(id);
-        s.kernel.slots.get_mut(&crate::permission::PERMISSION_SENT).0.remove(id);
-        crate::notifications::answered(s, id);
-    }
-    for p in items { changed |= s.add_pending(p); }
-    changed
-}
-
-fn projects_eq(a: &[opencode_kit::model::Project], b: &[opencode_kit::model::Project]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b).all(|(x, y)| {
-            x.id == y.id && x.name == y.name && x.directory == y.directory && x.active == y.active && x.icon == y.icon
-        })
 }

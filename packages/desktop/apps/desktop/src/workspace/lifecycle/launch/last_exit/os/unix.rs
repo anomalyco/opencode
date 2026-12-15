@@ -627,6 +627,7 @@ pub(in super::super) fn try_lock_profile_lease() -> LeaseProbe {
             return LeaseProbe::Held(LeaseGuard(fd as isize));
         }
         let err = std::io::Error::last_os_error().raw_os_error();
+        #[allow(unreachable_patterns)]
         let busy = matches!(err, Some(libc::EWOULDBLOCK) | Some(libc::EAGAIN));
         let _ = libc::close(fd);
         if busy { LeaseProbe::Busy } else { LeaseProbe::Unchecked }

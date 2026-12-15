@@ -64,7 +64,12 @@ pub fn list(s: &App) -> Vec<Entry> {
         return vec![Entry { conn: ServerConn::Sidecar { http: own_http, display_name: None, label: None }, name: String::new() }];
     }
     let mut out = Vec::new();
-    if !crate::servers::local_server_disabled() {
+    let has_sidecar = if cfg!(target_arch = "wasm32") {
+        crate::servers::has_explicit_server()
+    } else {
+        !crate::servers::local_server_disabled()
+    };
+    if has_sidecar {
         let own_base = own.as_ref().map(|o| o.base.clone()).unwrap_or_else(|| s.server_base().to_owned());
         let mut own_http = HttpBase::new(&own_base);
         if let Some(auth) = own.as_ref().and_then(|o| o.auth_header()) {

@@ -33,6 +33,25 @@ impl Exports {
         self.0.keys().any(|(s, i)| s == server && i == id)
     }
 
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let cap = self.0.capacity();
+        let mut total = if cap == 0 {
+            0
+        } else {
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(ExportTarget, Phase)>().saturating_add(1))
+                .saturating_add(16)
+        };
+        for (srv, sid) in self.0.keys() {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
+                .saturating_add(sid.capacity());
+        }
+        total
+    }
+
     fn step(&mut self, target: &ExportTarget, event: Event) -> bool {
         match (self.0.get(target), event) {
             (None, Event::Request) => {

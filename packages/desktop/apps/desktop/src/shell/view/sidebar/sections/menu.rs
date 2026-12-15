@@ -127,7 +127,7 @@ fn confirm_delete(s: &mut App, uids: Vec<String>, at: PopupAnchor, tx: &mut Tx) 
     popup::open(s, menu, at, tx, move |s: &mut App, picked, tx| {
         tx.instant();
         if picked == Some("confirm") {
-            sec::delete(s, &uids);
+            sec::delete(s, &uids, tx);
         }
     });
 }

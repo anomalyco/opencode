@@ -284,6 +284,64 @@ fn pool() -> MutexGuard<'static, Option<Pool>> {
     POOL.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Approximate heap bytes retained by the host icon pool's interned strings, lookup maps, and
+/// thread-local `RESOLVED` cache. Excludes the three `DynamicIconCache` pools (which report
+/// their own `OwnedIcon` and slot-table bytes to Rune's `rune.text.dynamic_icons` gauge).
+pub fn estimated_bytes() -> usize {
+    let mut total = 0usize;
+    if let Ok(guard) = POOL.try_lock()
+        && let Some(p) = guard.as_ref()
+    {
+        total = total.saturating_add(
+            p.strings
+                .len()
+                .saturating_mul(std::mem::size_of::<&'static str>().saturating_mul(2)),
+        );
+        for s in &p.strings {
+            total = total.saturating_add(s.len());
+        }
+        total = total.saturating_add(
+            p.named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, HashMap<String, DynamicIconId>)>() + 1),
+        );
+        for (plugin, inner) in &p.named {
+            total = total
+                .saturating_add(plugin.capacity())
+                .saturating_add(
+                    inner
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+                );
+            for name in inner.keys() {
+                total = total.saturating_add(name.capacity());
+            }
+        }
+        total = total.saturating_add(
+            p.host_named
+                .capacity()
+                .saturating_mul(std::mem::size_of::<(String, DynamicIconId)>() + 1),
+        );
+        for name in p.host_named.keys() {
+            total = total.saturating_add(name.capacity());
+        }
+    }
+    RESOLVED.with(|cell| {
+        if let Ok(resolved) = cell.try_borrow() {
+            total = total.saturating_add(
+                resolved
+                    .1
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<(Box<str>, Box<str>, IconSource)>()),
+            );
+            for (plugin, name, _) in &resolved.1 {
+                total = total.saturating_add(plugin.len()).saturating_add(name.len());
+            }
+        }
+    });
+    total
+}
+
 fn clear_tls_resolved() {
     let named = NAMED.load(Ordering::Relaxed);
     RESOLVED.with_borrow_mut(|(at, seen)| {

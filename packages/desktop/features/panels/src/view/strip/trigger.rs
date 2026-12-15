@@ -1,8 +1,12 @@
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use opencode_ui::focus::FocusExt;
 use opencode_ui::one_line::one_line;
 use opencode_ui::palette::Pal;
 use opencode_ui::tab::TabExt;
-use rune::{Color, Drag, El, PointerPress, TextStyle, Tx, el, icon, row, text};
+use rune::{Color, Drag, El, PointerPress, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use crate::drag::{choose_side_new_tab, side_new_tab_gesture, side_tab_gesture};
@@ -11,14 +15,64 @@ use crate::state::{
     MouseClose, ResolvedEntry, WidthHoldEvent, close_side_tab, dismiss_side_new_tab,
     promote_preview_tab, select_side_tab,
 };
-use crate::{CloseButtonMode, SessionPane, TERMINAL_PLUGIN};
+use crate::{CloseButtonMode, SessionPane};
 
-use super::{CLOSE_END, INSTANT, TAB_SMALL, TAB_UI, on_open_tab_menu, safe_id};
+use super::super::pane::hash_icon_source;
+use super::widths::{FILE_TAB_UI, TAB_SMALL, TAB_UI};
+use super::{INSTANT, on_open_tab_menu, safe_id};
 
-/// File tab filename (`packages/gui-plugins/src/file/label.tsx:14`, `packages/ui/src/styles/theme.css:9,13,19`,
-/// `packages/ui/src/navigation/tabs/tabs.css:556,561`): `13px`, `font-medium` (`--font-weight-medium: 530`),
-/// `leading-[calc(var(--font-size-base)*1.5)]` (`14px * 1.5 = 21px`), `tracking-normal` (`0`), inheriting `tnum`.
-const FILE_TAB_UI: TextStyle = TextStyle::new(13.0, 530.0).lh(21.0).features("\"tnum\"");
+/// Copyable mouse-close width-hold parameters; `MouseClose` (and its owned `session_id`) is
+/// materialized only when a close button or middle-click actually fires.
+#[derive(Clone, Copy)]
+pub(super) struct CloseSpec {
+    pub pane_w: f32,
+    pub closed_w: f32,
+    pub is_last: bool,
+    pub overflowing: bool,
+    pub remaining: usize,
+}
+
+impl CloseSpec {
+    fn into_mouse_close(self, session_id: &str) -> MouseClose {
+        MouseClose {
+            session_id: session_id.to_owned(),
+            pane_w: self.pane_w,
+            closed_w: self.closed_w,
+            is_last: self.is_last,
+            overflowing: self.overflowing,
+            remaining: self.remaining,
+            gap: 8.0,
+        }
+    }
+}
+
+#[inline]
+fn stack_safe_key<'a>(
+    buf: &'a mut [u8; 160],
+    overflow: &'a mut String,
+    prefix: &str,
+    key: &str,
+) -> &'a str {
+    let len = prefix.len().saturating_add(key.len());
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        for (d, &b) in dst[prefix.len()..].iter_mut().zip(key.as_bytes()) {
+            *d = match b {
+                b':' => b'-',
+                b'/' => b'_',
+                _ => b,
+            };
+        }
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(prefix);
+    overflow.push_str(&safe_id(key));
+    overflow.as_str()
+}
 
 fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bool) -> El {
     row()
@@ -38,26 +92,32 @@ fn tab_pill_shell(p: &Pal, key: String, width: f32, pl: f32, pr: f32, active: bo
         .hover_motion(INSTANT, INSTANT)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
     p: &Pal,
     pane: SessionPane,
+    sid: &Rc<str>,
     nid: &str,
     width: f32,
     active: bool,
     focused: bool,
-    close_meta: MouseClose,
+    close: CloseSpec,
 ) -> El {
-    let middle_meta = close_meta.clone();
-    let drag_nid = nid.to_owned();
-    let press_nid = nid.to_owned();
-    let close_nid = nid.to_owned();
-    let middle_nid = nid.to_owned();
+    let nid_rc: Rc<str> = Rc::from(nid);
+    let drag_nid = nid_rc.clone();
+    let press_nid = nid_rc.clone();
+    let close_nid = nid_rc.clone();
+    let middle_nid = nid_rc;
+    let close_sid = sid.clone();
+    let middle_sid = sid.clone();
     let shown = active && focused;
     tab_pill_shell(p, format!("side-new-{nid}"), width, 10.0, 4.0, active)
         .label_static(opencode_i18n::t!("session.tab.new"))
         // Selected as the mouse button goes down, as the pane's other tabs are (Kobalte's
         // `Tabs.Trigger`); a key or a tap selects it on the press.
-        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx))
+        .on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
+            side_new_tab_gesture(s, pane, &drag_nid, shown, d, tx)
+        })
         .on_press(move |s: &mut H, tx: &mut Tx| on_new_tab_press(s, pane, &press_nid, tx))
         .child(
             text(opencode_i18n::t!("session.tab.new"))
@@ -68,38 +128,30 @@ pub(super) fn new_tab_trigger<H: PanelsHost + 'static>(
         )
         .child(close_button::<H>(
             p,
-            format!("side-new-close-{close_nid}"),
+            format!("side-new-close-{nid}"),
             active,
-            move |s: &mut H, tx: &mut Tx| on_mouse_dismiss_new_tab(s, pane, &close_nid, &close_meta, !tx.focus_visible(), tx),
+            move |s: &mut H, tx: &mut Tx| {
+                on_mouse_dismiss_new_tab(
+                    s,
+                    pane,
+                    &close_nid,
+                    close.into_mouse_close(&close_sid),
+                    !tx.focus_visible(),
+                    tx,
+                )
+            },
         ))
         // A middle click closes it, as its × does (`side-region.tsx`'s `onMiddleClick`).
-        .closable_tab(move |s: &mut H, tx: &mut Tx| on_mouse_dismiss_new_tab(s, pane, &middle_nid, &middle_meta, true, tx))
-}
-
-/// The width tab `entry`'s content takes unshrunk (CSS `max-content`), as `tab_trigger` lays
-/// it out: 10 in, the icon and 6, the title, the badge, then 8 to the close button and 4 from the
-/// end, or 10 without one. A panel's own label (`lead`) is taken as the icon and the title it shows; a
-/// terminal's or browser's title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx` `max-w-40`).
-pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
-    let style = if !lead && entry.tab.file.is_some() { FILE_TAB_UI } else { TAB_UI };
-    let title = rune::text::measure(&one_line(&entry.tab.title), &[], style, None).0.ceil();
-    let body = match (lead, entry.tab.icon.as_ref()) {
-        (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser") => 22.0 + title.min(160.0),
-        // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
-        (true, _) if entry.plugin == "context" => 24.0 + title,
-        (true, _) => 22.0 + title,
-        (false, Some(_)) if entry.tab.file.is_some() => 16.0 + 8.0 + title,
-        (false, Some(_)) => 16.0 + 6.0 + title,
-        (false, None) => title,
-    };
-    let badge = entry
-        .tab
-        .badge
-        .as_ref()
-        .map_or(0.0, |b| 6.0 + rune::text::measure(b, &[], TAB_SMALL, None).0);
-    let start = if !lead && entry.tab.file.is_some() { 8.0 } else { 10.0 };
-    let end = if entry.tab.can_close() { CLOSE_END } else { 10.0 };
-    start + body + badge + end
+        .closable_tab(move |s: &mut H, tx: &mut Tx| {
+            on_mouse_dismiss_new_tab(
+                s,
+                pane,
+                &middle_nid,
+                close.into_mouse_close(&middle_sid),
+                true,
+                tx,
+            )
+        })
 }
 
 /// One tab of a pane's strip (`PanelTrigger`): 28 tall, 10 in, 72 at the narrowest, the
@@ -110,23 +162,85 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
 pub(super) fn tab_trigger<H: PanelsHost + 'static>(
     p: &Pal,
     pane: SessionPane,
+    sid: &Rc<str>,
     entry: &ResolvedEntry,
     lead: Option<El>,
     width: f32,
     active: bool,
     focused: bool,
     dragging: bool,
-    close_meta: MouseClose,
+    close: CloseSpec,
 ) -> El {
-    let middle_meta = close_meta.clone();
-    let select_key = entry.key.clone();
-    let promote_key = entry.key.clone();
-    let menu_key = entry.key.clone();
-    let close_key = entry.key.clone();
-    let middle_key = entry.key.clone();
-    let drag_key = entry.key.clone();
+    let (mut key_buf, mut key_ov) = ([0u8; 160], String::new());
+    let pill_key = stack_safe_key(&mut key_buf, &mut key_ov, "side-tab-", &entry.key);
+    if dragging || lead.is_some() {
+        return build_tab_trigger::<H>(
+            p, pane, sid, entry, lead, pill_key, width, active, focused, dragging, close,
+        );
+    }
+
+    let session_id: &str = sid;
+    let mut h = DefaultHasher::new();
+    hash_icon_source(entry.tab.icon.as_ref(), &mut h);
+    (
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_ui::scroller::device_scale().to_bits(),
+            rune::text::font_epoch(),
+            opencode_i18n::locale().id(),
+        ),
+        (
+            pane as u8,
+            session_id,
+            width.to_bits(),
+            active,
+            focused,
+            (
+                close.pane_w.to_bits(),
+                close.closed_w.to_bits(),
+                close.is_last,
+                close.overflowing,
+                close.remaining,
+            ),
+        ),
+        (
+            entry.key.as_str(),
+            entry.plugin,
+            entry.tab.id.as_str(),
+            entry.tab.title.as_str(),
+            entry.tab.file.as_deref(),
+            entry.tab.badge.as_deref(),
+            (entry.tab.missing, entry.tab.pinned, entry.tab.draggable, entry.tab.closable as u8),
+        ),
+    )
+        .hash(&mut h);
+    rune::memo(pill_key, h.finish(), || {
+        build_tab_trigger::<H>(
+            p, pane, sid, entry, None, pill_key, width, active, focused, false, close,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tab_trigger<H: PanelsHost + 'static>(
+    p: &Pal,
+    pane: SessionPane,
+    sid: &Rc<str>,
+    entry: &ResolvedEntry,
+    lead: Option<El>,
+    pill_key: &str,
+    width: f32,
+    active: bool,
+    focused: bool,
+    dragging: bool,
+    close: CloseSpec,
+) -> El {
+    let key: Rc<str> = Rc::from(entry.key.as_str());
+    let select_key = key.clone();
+    let promote_key = key.clone();
+    let menu_key = key.clone();
+    let drag_key = key.clone();
     let drag_title = entry.tab.title.clone();
-    let id = safe_id(&entry.key);
 
     let label_color = if entry.tab.missing {
         p.faint
@@ -139,7 +253,7 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
     let is_file = lead.is_none() && entry.tab.file.is_some();
     let mut pill = tab_pill_shell(
         p,
-        format!("side-tab-{id}"),
+        pill_key.to_owned(),
         width,
         if is_file { 8.0 } else { 10.0 },
         if entry.tab.can_close() { 4.0 } else { 10.0 },
@@ -147,16 +261,22 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
     )
     .label(entry.tab.title.clone())
     .opacity(if dragging { 0.4 } else { 1.0 })
-        .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
-        .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
-        .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| on_open_tab_menu(s, &menu_key, ev, tx));
+    .on_press(move |s: &mut H, tx: &mut Tx| on_tab_press(s, &select_key, tx))
+    .on_double_press(move |s: &mut H| promote_preview_tab(s, &promote_key))
+    .on_secondary_press(move |s: &mut H, ev: PointerPress, tx: &mut Tx| {
+        on_open_tab_menu(s, &menu_key, ev, tx)
+    });
     if let Some(file) = &entry.tab.file {
         pill = pill.help(file.clone());
     }
     // A middle click closes a tab that can close, on its release over the tab
     // (`panel-trigger.tsx`'s `onMiddleClick`, Desktop's `auxclick`).
     if entry.tab.can_close() {
-        pill = pill.closable_tab(move |s: &mut H, tx: &mut Tx| on_mouse_close_tab(s, pane, &middle_key, &middle_meta, true, tx));
+        let middle_key = key.clone();
+        let middle_sid = sid.clone();
+        pill = pill.closable_tab(move |s: &mut H, tx: &mut Tx| {
+            on_mouse_close_tab(s, pane, &middle_key, close.into_mouse_close(&middle_sid), true, tx)
+        });
     }
     let (draggable, shown) = (!entry.tab.pinned && entry.tab.draggable, active && focused);
     pill = pill.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
@@ -226,11 +346,22 @@ pub(super) fn tab_trigger<H: PanelsHost + 'static>(
 
     if entry.tab.can_close() {
         let always_visible = entry.tab.closable == CloseButtonMode::Standard || active;
+        let close_sid = sid.clone();
+        let id = pill_key.strip_prefix("side-tab-").unwrap_or(&entry.key);
         pill = pill.child(close_button::<H>(
             p,
             format!("side-tab-close-{id}"),
             always_visible,
-            move |s: &mut H, tx: &mut Tx| on_mouse_close_tab(s, pane, &close_key, &close_meta, !tx.focus_visible(), tx),
+            move |s: &mut H, tx: &mut Tx| {
+                on_mouse_close_tab(
+                    s,
+                    pane,
+                    &key,
+                    close.into_mouse_close(&close_sid),
+                    !tx.focus_visible(),
+                    tx,
+                )
+            },
         ));
     }
 
@@ -270,8 +401,8 @@ fn on_new_tab_press(host: &mut dyn PanelsHost, pane: SessionPane, nid: &str, tx:
     choose_side_new_tab(host, pane, nid, tx);
 }
 
-fn step_close_width_hold(host: &mut dyn PanelsHost, pane: SessionPane, meta: &MouseClose, pointer: bool) {
-    let event = if pointer { WidthHoldEvent::MouseClose(meta.clone()) } else { WidthHoldEvent::Release };
+fn step_close_width_hold(host: &mut dyn PanelsHost, pane: SessionPane, meta: MouseClose, pointer: bool) {
+    let event = if pointer { WidthHoldEvent::MouseClose(meta) } else { WidthHoldEvent::Release };
     host.side_mut().width_holds[pane as usize].step(event);
 }
 
@@ -279,7 +410,7 @@ fn on_mouse_close_tab(
     host: &mut dyn PanelsHost,
     pane: SessionPane,
     key: &str,
-    meta: &MouseClose,
+    meta: MouseClose,
     pointer: bool,
     tx: &mut Tx,
 ) {
@@ -291,7 +422,7 @@ fn on_mouse_dismiss_new_tab(
     host: &mut dyn PanelsHost,
     pane: SessionPane,
     nid: &str,
-    meta: &MouseClose,
+    meta: MouseClose,
     pointer: bool,
     tx: &mut Tx,
 ) {

@@ -2,8 +2,8 @@
 //! (`packages/app/src/runtime/server/machine.ts`, `runtime.tsx:62-138`): the app's own server
 //! (`"sidecar"`), the servers added by address (`servers.json`) and plugins' ready servers, each
 //! listed with a controller ([`opencode_kit::servers::controllers`]) and its one shared copy of
-//! the session data and event stream ([`ServerPeer`]), held for as long as it's listed, whatever
-//! windows come and go.
+//! the session data and event stream ([`ServerPeer`]), shared while listed and torn down when
+//! its last member window leaves.
 //!
 //! A window holds a half of its own for each server ([`Half`]: its reads' and writes' channels,
 //! page loads, jobs, model catalog and used projects), and works against one server at a time,
@@ -35,7 +35,7 @@ pub use self::refit::{bind, leave_all, moved};
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
 use super::snap;
-pub(crate) use super::snap::{CellVer, CoreServerStamp, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
+pub(crate) use super::snap::{CellVer, CoreServerStamp, LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
 
@@ -58,7 +58,7 @@ pub struct Listed {
 struct Runtime {
     controllers: controllers::State,
     listed: Vec<Listed>,
-    /// Each listed server's copy and stream, held while it's listed.
+    /// Each listed server's copy and stream while at least one window remains a member.
     peers: HashMap<ServerKey, Rc<ServerPeer>>,
     /// Whether live server management has started (local sidecar or remote-only mode).
     live: bool,
@@ -266,7 +266,7 @@ pub(crate) fn visit_other_peer_user_message_ids(active: &ServerKey, visit: &mut 
     });
 }
 
-/// A window started `key`'s copy and stream: the runtime holds them while `key` is listed.
+/// A window started `key`'s copy and stream: shared while `key` is listed and has members.
 pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
     RUNTIME.with_borrow_mut(|r| {
         if !r.listed.iter().any(|l| l.key == *key) { return; }
@@ -276,6 +276,12 @@ pub(crate) fn keep_peer(key: &ServerKey, peer: &Rc<ServerPeer>) {
         let store_key = key.clone();
         r.peers.insert(store_key, peer.clone());
     });
+}
+
+/// Drops `peer` when its last member window leaves, matching by pointer identity so a stale peer
+/// never evicts a replacement peer and `wasm32` alias keys always match.
+pub(crate) fn drop_peer(peer: &Rc<ServerPeer>) {
+    RUNTIME.with_borrow_mut(|r| r.peers.retain(|_, p| !Rc::ptr_eq(p, peer)));
 }
 
 /// What panels and lists call server `key` (`servers.label`, `registry.tsx:325-331`): its name;
@@ -524,14 +530,15 @@ pub fn desired(s: &App) -> ServerKey {
 /// `App::turn_scope`: the turn starts checked out on the page's server.
 pub fn enter(s: &mut App) {
     let want = desired(s);
-    if want != s.checkout.slot.active && s.live() {
-        peer::enter(s);
-        snap::snap(s);
-        peer::leave(s);
+    let switched = want != s.checkout.slot.active && s.live();
+    if switched {
+        peer::enter(s); snap::snap(s); peer::leave(s);
         swap_to(s, &want, true);
     }
     set_current(&s.checkout.slot.active);
     peer::enter(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    if switched && is_local_sidecar(&want) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, &want); }
 }
 
 /// `App::turn_scope`: the turn ends; the copy goes back.
@@ -543,16 +550,12 @@ pub fn leave(s: &mut App) {
 /// The window works against `key` from now on, mid-turn (a tab or a session of another server
 /// opens).
 pub fn switch(s: &mut App, key: &ServerKey) {
-    if *key == s.checkout.slot.active || !s.live() {
-        return;
-    }
+    if *key == s.checkout.slot.active || !s.live() { return; }
     crate::plugin_host::dormant::bump_goal_epoch(s);
-    s.pages.set_active(None);
-    snap::snap(s);
-    peer::leave(s);
-    swap_to(s, key, true);
-    set_current(key);
-    peer::enter(s);
+    s.pages.set_active(None); snap::snap(s); peer::leave(s);
+    swap_to(s, key, true); set_current(key); peer::enter(s);
+    #[cfg(not(target_arch = "wasm32"))]
+    if is_local_sidecar(key) { crate::plugin_host::retry_sidecar_plugins_if_failed(s, key); }
 }
 
 /// Restores the window's prior server checkout when `with_server_inner` exits or unwinds.
@@ -770,6 +773,7 @@ pub fn poll_background(s: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             s.kernel.slots.get_or_default_untracked(&BG_SERVER_CURSOR).set(next_cursor);
+            if poll_bg { crate::tick::rearm_parked_stops(s, tx); }
         }
     }
     changed || s.sidebar_inbox.state_untracked().redraw

@@ -1,5 +1,7 @@
 //! What a session waits on a person for: permission requests and forms.
 
+mod wire;
+
 use super::*;
 
 /// Something a session is waiting on a person for.
@@ -29,6 +31,8 @@ pub enum Pending {
         title: String,
         fields: Vec<Field>,
         secret: Option<SecretRequestMeta>,
+        /// `metadata.kind` (`"question"`, `"mcp-elicitation"`, `"websearch.provider"`, `"env-secret"`, ...).
+        kind: Option<String>,
     },
 }
 
@@ -48,6 +52,18 @@ impl Pending {
             Pending::Permission { .. } => None,
             Pending::Form { directory, .. } => directory.as_deref(),
         }
+    }
+
+    /// Streams `GET /api/session/:id/permission` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_permissions_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_permissions_bytes(bytes)
+    }
+
+    /// Streams `GET /api/session/:id/form` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_forms_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_forms_bytes(bytes)
     }
 }
 
@@ -155,7 +171,8 @@ pub fn parse_form(v: &Value) -> Option<Pending> {
         })
         .collect();
     let secret = parse_secret_request_meta(&v["metadata"]);
-    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret })
+    let kind = v["metadata"]["kind"].as_str().filter(|k| !k.is_empty()).map(str::to_owned);
+    Some(Pending::Form { id, session: s(&v["sessionID"]), directory, title: s(&v["title"]), fields, secret, kind })
 }
 
 fn parse_secret_request_meta(meta: &Value) -> Option<SecretRequestMeta> {

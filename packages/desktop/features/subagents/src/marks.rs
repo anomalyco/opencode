@@ -77,6 +77,28 @@ impl SubagentFailures {
     fn clear_scope(&mut self, scope: &str) -> bool {
         self.by_server.remove(scope).is_some_and(|set| !set.is_empty())
     }
+
+    /// Approximate heap bytes owned by per-server failed/retrying subagent sets.
+    pub fn estimated_bytes(&self) -> usize {
+        let mut total = self
+            .by_server
+            .len()
+            .saturating_mul(size_of::<(String, HashSet<String>)>().saturating_mul(2));
+        for (scope, set) in &self.by_server {
+            total = total.saturating_add(scope.capacity());
+            if set.capacity() > 0 {
+                let raw = set.capacity().saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+                let buckets = raw.checked_next_power_of_two().unwrap_or(raw);
+                total = total.saturating_add(
+                    buckets.saturating_mul(size_of::<String>().saturating_add(1)).saturating_add(16),
+                );
+            }
+            for sid in set {
+                total = total.saturating_add(sid.capacity());
+            }
+        }
+        total
+    }
 }
 
 /// Explicit live SSE failure transition for a session.

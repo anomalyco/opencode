@@ -55,7 +55,112 @@ impl Seed {
     }
 }
 
+/// Pure-`Send` pre-Frame-0 boot-packet decode bundle staged ahead of `App::new_window`.
+///
+/// Decodes `Settings`, `WindowDoc`, and `SavedList` using only pure `Send` state (with zero
+/// global/shared mutations until `App::load_live` confirms eligibility) so `window_with_boot()`
+/// and `lib.rs` run prewarm through Rune's `App::init_send` without adding any fields to
+/// `struct App`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PrewarmedWindowBoot {
+    window_id: String,
+    window_doc: Option<opencode_servers::tabs::WindowDoc>,
+    settings: crate::settings::Settings,
+    saved_list: Option<crate::launch::saved_list::PrewarmedSavedList>,
+}
+
+/// Whether a window's pure-`Send` [`PrewarmedWindowBoot`] bundle has already been evaluated.
+#[cfg(not(target_arch = "wasm32"))]
+enum BootHandoff {
+    /// Not yet evaluated (`open_rest`, `new_window`, `open_settings_window`, or torn windows).
+    Unloaded,
+    /// Already evaluated during window-0 launch prewarm (`None` on fixture/demo/non-live runs).
+    Loaded(Option<PrewarmedWindowBoot>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<PrewarmedWindowBoot>();
+    assert_send::<BootHandoff>();
+    assert_send::<(Window, Option<PrewarmedWindowBoot>)>();
+};
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrewarmedWindowBoot {
+    /// Decodes the pure-`Send` pre-Frame-0 boot bundle for `window_id` from storage/boot-packet
+    /// rows. Returns `None` on fixture, demo, or non-live headless runs.
+    pub(crate) fn load(window_id: &str, is_settings: bool) -> Option<Self> {
+        let fixture_path = crate::arg("--fixture");
+        let deferred = fixture_path.is_none() && crate::launch::deferred();
+        let want_live = fixture_path.is_none()
+            && !crate::demo::requested()
+            && (deferred || crate::flag("--live") || !crate::headless());
+        if !want_live {
+            return None;
+        }
+        let settings = crate::appearance::load_cached_settings();
+        let window_doc = (!is_settings && !window_id.is_empty()).then(|| {
+            let rows = crate::storage::window_rows(window_id);
+            opencode_feature_restore::doc::read_window_from_rows(window_id, rows, crate::storage::doc)
+        });
+        let local_disabled =
+            settings.disable_local_server || crate::servers::local_server_disabled();
+        let want_saved_list = deferred
+            && !local_disabled
+            && crate::attended()
+            && crate::storage::boot_packet().is_some();
+        let saved_list = want_saved_list.then(|| {
+            let server_base = crate::launch::initial_server().base;
+            crate::launch::saved_list::prewarm(&server_base)
+        }).flatten();
+        Some(Self {
+            window_id: window_id.to_owned(),
+            window_doc,
+            settings,
+            saved_list,
+        })
+    }
+
+    /// Installs the pre-decoded bundle into one-shot staging slots consumed by `App::new_window`.
+    fn install(self) {
+        // `settings` already populated `SETTINGS_CACHE` during `load`.
+        let _ = self.settings;
+        if let Some(doc) = self.window_doc {
+            opencode_feature_restore::doc::stage_prewarmed_window_doc(self.window_id, doc);
+        }
+        if let Some(list) = self.saved_list {
+            crate::launch::saved_list::stage_prewarmed(list);
+        }
+    }
+
+    /// Drops any unconsumed staging entries once `App::new_window` finishes.
+    fn clear_staged() {
+        opencode_feature_restore::doc::clear_prewarmed_window_doc();
+        crate::launch::saved_list::clear_prewarmed();
+    }
+}
 impl App {
+    /// Builds a window `App` after staging an optional pure-`Send` [`PrewarmedWindowBoot`] bundle.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn new_in_prewarmed(w: Window, boot: Option<PrewarmedWindowBoot>) -> App {
+        if let Some(boot) = boot {
+            boot.install();
+        }
+        let app = Self::new_in(w);
+        PrewarmedWindowBoot::clear_staged();
+        app
+    }
+
+    /// Prewarms the default initial window identity and its pure-`Send` [`PrewarmedWindowBoot`]
+    /// bundle off the main thread for `App::init_send` in `lib.rs`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prewarm_initial() -> (Window, Option<PrewarmedWindowBoot>) {
+        let w = super::initial_window();
+        let boot = PrewarmedWindowBoot::load(&w.id, w.is_settings());
+        (w, boot)
+    }
+
     /// The window's first state: its saved tabs and page, then what its opener gave it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn new_in(mut w: Window) -> App {
@@ -188,13 +293,148 @@ pub fn open_rest(_s: &App) -> Option<std::time::Duration> {
     (!REST.lock().unwrap_or_else(|e| e.into_inner()).is_empty()).then_some(std::time::Duration::ZERO)
 }
 
+/// Pre-decoded window-0 launch bundle produced on `"desktop-boot-prewarm"` while the OS event
+/// loop initializes in parallel.
+#[cfg(not(target_arch = "wasm32"))]
+struct LaunchPrewarm {
+    ids: Vec<String>,
+    fresh: bool,
+    boot: Option<PrewarmedWindowBoot>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LaunchPrewarm {
+    fn run() -> Self {
+        let (ids, fresh) = store::launch_ids();
+        let boot = PrewarmedWindowBoot::load(&ids[0], false);
+        Self { ids, fresh, boot }
+    }
+}
+
+/// Explicit lifecycle state machine for window-0's background launch prewarm worker.
+#[cfg(not(target_arch = "wasm32"))]
+enum LaunchPrewarmState {
+    /// Worker has not been spawned yet (or thread spawn failed, so `Take` runs synchronously).
+    Cold,
+    /// `"desktop-boot-prewarm"` is decoding window-0 state in parallel with `EventLoop::build()`.
+    Running(std::thread::JoinHandle<LaunchPrewarm>),
+    /// Prewarm result has been consumed or reaped on drop.
+    Taken,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum LaunchPrewarmEvent {
+    Start,
+    Spawned(std::thread::JoinHandle<LaunchPrewarm>),
+    Take,
+    Drop,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum LaunchPrewarmEffect {
+    Spawn,
+    RunSync,
+    Join(std::thread::JoinHandle<LaunchPrewarm>),
+    Reap(std::thread::JoinHandle<LaunchPrewarm>),
+    Noop,
+}
+
+/// Pure transition function for [`LaunchPrewarmState`]: callers execute the returned effect so
+/// `Taken` never re-runs launch initialization and drop always reaps any in-flight worker.
+#[cfg(not(target_arch = "wasm32"))]
+fn step_launch_prewarm(
+    state: &mut LaunchPrewarmState,
+    event: LaunchPrewarmEvent,
+) -> LaunchPrewarmEffect {
+    match (std::mem::replace(state, LaunchPrewarmState::Taken), event) {
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Start) => {
+            *state = LaunchPrewarmState::Cold;
+            LaunchPrewarmEffect::Spawn
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Spawned(handle)) => {
+            *state = LaunchPrewarmState::Running(handle);
+            LaunchPrewarmEffect::Noop
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Take) => LaunchPrewarmEffect::RunSync,
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Take) => {
+            LaunchPrewarmEffect::Join(handle)
+        }
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Drop) => {
+            LaunchPrewarmEffect::Reap(handle)
+        }
+        (LaunchPrewarmState::Running(handle), LaunchPrewarmEvent::Start) => {
+            *state = LaunchPrewarmState::Running(handle);
+            LaunchPrewarmEffect::Noop
+        }
+        (LaunchPrewarmState::Running(prev), LaunchPrewarmEvent::Spawned(extra)) => {
+            *state = LaunchPrewarmState::Running(prev);
+            LaunchPrewarmEffect::Reap(extra)
+        }
+        (LaunchPrewarmState::Cold, LaunchPrewarmEvent::Drop)
+        | (
+            LaunchPrewarmState::Taken,
+            LaunchPrewarmEvent::Start | LaunchPrewarmEvent::Take | LaunchPrewarmEvent::Drop,
+        ) => LaunchPrewarmEffect::Noop,
+        (LaunchPrewarmState::Taken, LaunchPrewarmEvent::Spawned(extra)) => {
+            LaunchPrewarmEffect::Reap(extra)
+        }
+    }
+}
+
+/// RAII slot wrapping [`LaunchPrewarmState`] so an in-flight `"desktop-boot-prewarm"` worker is
+/// joined and reaped cleanly if launch aborts or unwinds before [`Self::take`].
+#[cfg(not(target_arch = "wasm32"))]
+struct LaunchPrewarmSlot(LaunchPrewarmState);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl LaunchPrewarmSlot {
+    fn start(&mut self) {
+        if let LaunchPrewarmEffect::Spawn =
+            step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Start)
+            && let Ok(handle) = std::thread::Builder::new()
+                .name("desktop-boot-prewarm".into())
+                .spawn(LaunchPrewarm::run)
+            && let LaunchPrewarmEffect::Reap(extra) =
+                step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Spawned(handle))
+        {
+            let _reaped = extra.join().is_ok();
+        }
+    }
+
+    fn take(mut self) -> Option<LaunchPrewarm> {
+        match step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Take) {
+            LaunchPrewarmEffect::RunSync => Some(LaunchPrewarm::run()),
+            LaunchPrewarmEffect::Join(handle) => match handle.join() {
+                Ok(prewarm) => Some(prewarm),
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
+            LaunchPrewarmEffect::Spawn
+            | LaunchPrewarmEffect::Reap(_)
+            | LaunchPrewarmEffect::Noop => None,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for LaunchPrewarmSlot {
+    fn drop(&mut self) {
+        if let LaunchPrewarmEffect::Reap(handle) =
+            step_launch_prewarm(&mut self.0, LaunchPrewarmEvent::Drop)
+        {
+            let _reaped = handle.join().is_ok();
+        }
+    }
+}
+
 /// Opens the first window saved at the last quit, or one for a new profile, where it was, and
-/// leaves the other saved windows to [`open_rest`]. The list and the frames come from the boot
-/// packet, taken once the event loop is up (so the storage's read runs under it); a list that
-/// didn't change isn't written again (`store::launch_ids`). Returns when the app quits, unless
-/// it ends at once (`rune::fast_exit`).
+/// leaves the other saved windows to [`open_rest`]. The list and window-0's boot bundle decode on
+/// `"desktop-boot-prewarm"` in parallel with native `EventLoop::build()`; a list that didn't
+/// change isn't written again (`store::launch_ids`). Returns when the app quits, unless it ends
+/// at once (`rune::fast_exit`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn launch() {
+    let mut prewarm = LaunchPrewarmSlot(LaunchPrewarmState::Cold);
+    prewarm.start();
     // Pass the launch `CpuFirst` mode up front so Rune skips its internal macOS Metal prewarm
     // when saved `Renderer::Cpu` (`CpuFirst::Only`) is active; each window also configures
     // `.cpu_first(launch_cpu_first())` through `crate::rune_app`.
@@ -203,12 +443,14 @@ pub fn launch() {
         crate::appearance::launch_cpu_first(),
         move |displays: &[Display]| {
             *DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()) = displays.to_vec();
-            let (ids, fresh) = store::launch_ids();
+            let Some(LaunchPrewarm { ids, fresh, boot }) = prewarm.take() else {
+                return Vec::new();
+            };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
             let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
-            vec![window(Window::new(ids[0].clone(), fresh), frame(&ids[0])).boxed()]
+            vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
         },
     );
 }
@@ -282,7 +524,13 @@ pub(super) fn open(s: &App, w: Window, frame: Option<Frame>, inactive: bool) -> 
 
 /// Window `w`'s spec: the app, at `frame` when it has one.
 #[cfg(not(target_arch = "wasm32"))]
-fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
+fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
+    window_with_boot(w, frame, BootHandoff::Unloaded)
+}
+
+/// Window `w`'s spec with a [`BootHandoff`] from [`launch`] (or `Unloaded` for later windows).
+#[cfg(not(target_arch = "wasm32"))]
+fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
@@ -300,12 +548,19 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     if is_settings {
         app_spec.size = (980.0, 720.0);
     }
-    let app = crate::rune_app(app_spec).init(move || {
-        let mut app = App::new_in(w);
-        crate::shell::perf::install(&mut app, perf_init);
-        crate::view::tab_preview::install(&mut app, preview_init);
-        app
-    });
+    let boot_id = id.clone();
+    let app = crate::rune_app(app_spec).init_send(
+        move || match boot {
+            BootHandoff::Loaded(prewarmed) => prewarmed,
+            BootHandoff::Unloaded => PrewarmedWindowBoot::load(&boot_id, is_settings),
+        },
+        move |boot| {
+            let mut app = App::new_in_prewarmed(w, boot);
+            crate::shell::perf::install(&mut app, perf_init);
+            crate::view::tab_preview::install(&mut app, preview_init);
+            app
+        },
+    );
     #[cfg(not(target_arch = "wasm32"))]
     let app = app
         .on_window(move |win| preview_win.on_window(win))
@@ -327,14 +582,16 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
     };
     let app = app
         .on_ready(move |_| {
-            // The first frame is up: the storage's second stage is taken off the UI thread.
-            crate::storage::presented();
             // Stream batches wake the window for a quiet poll, which draws only what they change.
             let wake = crate::launch::inbox_waker(ready.clone());
             // The web has no browser engine: nothing for its messages to wake.
             #[cfg(not(target_arch = "wasm32"))]
             let browser = crate::launch::browser_waker(ready.clone());
             ready.update_if(move |s, tx| {
+                // Hydrate deferred launch stores and stash background boot previews while the
+                // boot packet is still alive, then join storage stage B off the UI thread.
+                s.hydrate_deferred_launch(tx);
+                crate::storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 #[cfg(not(target_arch = "wasm32"))]
                 s.workspace_panes.browser.host.set_message_waker(browser);
@@ -351,8 +608,7 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             crate::files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            crate::launch::update_ready::signal_first_frame_ready();
+            rune::handoff::signal_ready();
             crate::appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
@@ -395,10 +651,12 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                         crate::plugin_host::bump();
                     }
                     crate::plugin_host::aux_windows::show_all(s);
+                    crate::incoming::on_hidden(s, false, Some(tx));
                 }
                 s.taskbar_focused();
                 crate::notifications::seen_routed(s);
             }
+            crate::incoming::on_focus(s, focused, tx);
         })
         // On non-macOS, closing the last window quits the app: hold the first quit once to tell
         // the user that the background service keeps running (`opencode#66499`).
@@ -424,13 +682,17 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
                 crate::plugin_host::on_app_before_quit(Some(s));
                 crate::background_notice::on_quit(s);
                 // Before the state is saved: stop any in-flight engine download and either detach
-                // cleanly on an update relaunch (keeping the sidecar alive through
-                // `RECONNECT_GRACE` so the replacement app reuses it) or shut down any live
-                // browser sidecar so CEF exits immediately on normal quit / install-on-quit.
+                // cleanly on an update relaunch (Windows/Linux keep the sidecar alive through
+                // `RECONNECT_GRACE` so the replacement app reuses it; macOS always shuts down so
+                // the updated bundle spawns a fresh sidecar in its own Mach bootstrap namespace)
+                // or shut down any live browser sidecar on normal quit / install-on-quit.
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     browser_pane::installer::quit();
-                    if crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                    if !cfg!(target_os = "macos")
+                        && crate::updater::handoff_quit()
+                        && !crate::updater::installs_on_quit()
+                    {
                         s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
                     } else {
                         s.workspace_panes.browser.host.shutdown_sidecar();
@@ -458,7 +720,11 @@ fn window(mut w: Window, frame: Option<Frame>) -> WindowSpec<App> {
             }
             #[cfg(not(target_arch = "wasm32"))]
             if !s.window.is_settings() && (is_quit || !s.other_windows()) {
-                if is_quit && crate::updater::handoff_quit() && !crate::updater::installs_on_quit() {
+                if !cfg!(target_os = "macos")
+                    && is_quit
+                    && crate::updater::handoff_quit()
+                    && !crate::updater::installs_on_quit()
+                {
                     s.workspace_panes.browser.host.preserve_sidecar_for_relaunch();
                 } else {
                     s.workspace_panes.browser.host.shutdown_sidecar();

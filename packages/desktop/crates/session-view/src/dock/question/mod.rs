@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use super::{DockHost, knobs, morph};
 
+mod bytes;
 mod classic;
 mod composer;
 mod composer_fold;
@@ -148,6 +149,19 @@ impl Dock {
         self.secret.forget(form);
     }
 
+    /// The live answer, borrowing the pending field's id. Avoid formatting a
+    /// form/field key (or copying the form) on every microphone poll.
+    pub fn focused_field<'a>(&self, form: &str, fields: &'a [Field]) -> Option<&'a str> {
+        let active = self.state.for_form(form)?;
+        if active.fold == FoldPhase::Minimized {
+            return None;
+        }
+        let field = fields.get(self.tab)?.key.as_str();
+        self.typed.iter().any(|(key, edit)| {
+            edit.focused && key.strip_prefix(form).and_then(|k| k.strip_prefix('/')) == Some(field)
+        }).then_some(field)
+    }
+
     pub fn typed_mut(&mut self, form: &str, key: &str) -> &mut TextEdit {
         self.typed.entry(format!("{form}/{key}")).or_insert_with(|| TextEdit::new(""))
     }
@@ -190,21 +204,24 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
     matches!(focused, None | Some("q-custom" | "q-custom-mark")) || focused.is_some_and(|k| k.starts_with("q-opt-") || k.starts_with("q-options-"))
 }
 
-/// Element key taking focus when the dock opens (`land()`, `session-question-dock-classic.tsx:299-305`).
-pub fn initial_focus<S: DockHost>(s: &S) -> String {
-    let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
-    if s.dock().is_minimized(&f.id) {
-        return "q-minimize".to_owned();
-    }
-    let (tab, _) = place(s, &f);
+#[inline(never)]
+fn initial_focus_in(d: &Dock, f: &Form, is_classic: bool) -> String {
+    let (tab, _) = place_in(d, f);
     let n = rows(&f.fields[tab]).len();
-    if classic(s) {
+    if is_classic {
         if n > 0 { "q-opt-0".to_owned() } else { "q-input".to_owned() }
-    } else if n == 0 || (s.dock().custom_on(&f.key(tab)) && has_typed_text(s, &f, tab, false)) {
+    } else if n == 0 || (d.custom_on(&f.key(tab)) && has_typed_text_in(d, f, tab, false)) {
         "q-input".to_owned()
     } else {
         format!("q-options-{tab}")
     }
+}
+
+/// Element key taking focus when the dock opens (`land()`, `session-question-dock-classic.tsx:299-305`).
+pub fn initial_focus<S: DockHost>(s: &S) -> String {
+    let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
+    if s.dock().is_minimized(&f.id) { return "q-minimize".to_owned(); }
+    initial_focus_in(s.dock(), &f, classic(s))
 }
 
 pub(super) fn focused_option(focused: Option<&str>, n: usize, has_custom: bool) -> Option<usize> {
@@ -283,28 +300,23 @@ pub(super) enum Problem {
     Max(usize),
 }
 
-pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Problem> {
+#[inline(never)]
+fn problem_in(d: &Dock, f: &Form, tab: usize) -> Option<Problem> {
     let field = &f.fields[tab];
     let k = f.key(tab);
-    let n = s.dock().picks.get(&k).map_or(0, Vec::len) + usize::from(s.dock().custom_on(&k) && has_typed_text(s, f, tab, true));
+    let n = d.picks.get(&k).map_or(0, Vec::len) + usize::from(d.custom_on(&k) && has_typed_text_in(d, f, tab, true));
     if n == 0 {
         return field.required.then(|| match field.min_items {
             Some(min) if min > 1 => Problem::Min(min),
             _ => Problem::Required,
         });
     }
-    if let Some(min) = field.min_items
-        && n < min
-    {
-        return Some(Problem::Min(min));
-    }
-    if let Some(max) = field.max_items
-        && n > max
-    {
-        return Some(Problem::Max(max));
-    }
+    if let Some(min) = field.min_items && n < min { return Some(Problem::Min(min)); }
+    if let Some(max) = field.max_items && n > max { return Some(Problem::Max(max)); }
     None
 }
+
+pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Problem> { problem_in(s.dock(), f, tab) }
 
 pub struct Form {
     pub id: String,
@@ -340,79 +352,109 @@ pub fn id<S: DockHost>(s: &S) -> Option<String> {
     asking(s).map(|f| f.id)
 }
 
-pub(super) fn place<S: DockHost>(s: &S, f: &Form) -> (usize, usize) {
-    match s.dock().state.for_form(&f.id) {
-        Some(_) => (s.dock().tab.min(f.fields.len() - 1), s.dock().focus),
-        None => (0, pick_focus(s, f, 0)),
+#[inline(never)]
+pub(super) fn place_in(d: &Dock, f: &Form) -> (usize, usize) {
+    match d.state.for_form(&f.id) {
+        Some(_) => (d.tab.min(f.fields.len() - 1), d.focus),
+        None => (0, pick_focus_in(d, f, 0)),
     }
 }
 
-pub(super) fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock {
-    if s.dock().state.for_form(&f.id).is_none() {
-        let focus = pick_focus(s, f, 0);
-        let d = s.dock_mut();
+pub(super) fn place<S: DockHost>(s: &S, f: &Form) -> (usize, usize) { place_in(s.dock(), f) }
+
+#[inline(never)]
+fn ensure_dock<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock {
+    if d.state.for_form(&f.id).is_none() {
+        let focus = pick_focus_in(d, f, 0);
         (d.tab, d.focus) = (0, focus);
         step(&mut d.state, Event::Ensure { form: &f.id, focus });
     }
-    s.dock_mut()
+    d
 }
 
-/// Resting highlight index when the list takes focus (`session-question-dock-classic.tsx:287-292`).
-pub(super) fn resting_option<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize {
-    let picks = s.dock().picks.get(&f.key(tab));
+pub(super) fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock { ensure_dock(s.dock_mut(), f) }
+
+#[inline(never)]
+fn resting_option_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    let picks = d.picks.get(&f.key(tab));
     rows(&f.fields[tab]).iter().position(|(v, ..)| picks.is_some_and(|p| p.contains(v))).unwrap_or(0)
 }
 
-pub(super) fn pick_focus<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize {
-    if s.dock().custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) {
-        rows(&f.fields[tab]).len()
-    } else {
-        resting_option(s, f, tab)
-    }
+/// Resting highlight index when the list takes focus (`session-question-dock-classic.tsx:287-292`).
+pub(super) fn resting_option<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { resting_option_in(s.dock(), f, tab) }
+
+#[inline(never)]
+fn pick_focus_in(d: &Dock, f: &Form, tab: usize) -> usize {
+    if d.custom_on(&f.key(tab)) && has_custom(&f.fields[tab]) { rows(&f.fields[tab]).len() } else { resting_option_in(d, f, tab) }
 }
 
-pub(super) fn busy<S: DockHost>(s: &S, f: &Form) -> bool {
-    s.dock_busy(&f.id)
+pub(super) fn pick_focus<S: DockHost>(s: &S, f: &Form, tab: usize) -> usize { pick_focus_in(s.dock(), f, tab) }
+
+pub(super) fn busy<S: DockHost>(s: &S, f: &Form) -> bool { s.dock_busy(&f.id) }
+
+pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { s.dock().typed.get(&f.key(tab)).is_some_and(|t| t.focused) }
+
+#[inline(never)]
+fn has_typed_text_in(d: &Dock, f: &Form, tab: usize, trimmed: bool) -> bool {
+    d.typed.get(&f.key(tab)).is_some_and(|t| if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() })
 }
 
-pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool {
-    s.dock().typed.get(&f.key(tab)).is_some_and(|t| t.focused)
-}
-
-pub(super) fn has_typed_text<S: DockHost>(s: &S, f: &Form, tab: usize, trimmed: bool) -> bool {
-    s.dock().typed.get(&f.key(tab)).is_some_and(|t| if trimmed { !t.text.trim().is_empty() } else { !t.text.is_empty() })
-}
+pub(super) fn has_typed_text<S: DockHost>(s: &S, f: &Form, tab: usize, trimmed: bool) -> bool { has_typed_text_in(s.dock(), f, tab, trimmed) }
 
 pub fn takes_text<S: DockHost>(s: &S) -> bool {
     asking(s).is_some_and(|f| editing(s, &f, place(s, &f).0))
 }
 
+fn active_input<S: DockHost>(s: &S) -> Option<(Form, usize)> {
+    let f = asking(s)?;
+    s.dock().focused_field(&f.id, &f.fields)?;
+    (!busy(s, &f)).then_some((f, s.dock().tab))
+}
+
 pub fn can_insert_text<S: DockHost>(s: &S) -> bool {
-    asking(s).is_some_and(|f| editing(s, &f, place(s, &f).0) && !busy(s, &f))
+    active_input(s).is_some()
 }
 
 /// Focused custom-answer field marked active for external insertion (`packages/app/src/session/requests/question-machine.ts:204-209`).
 pub fn active_input_mut<S: DockHost>(s: &mut S) -> Option<&mut TextEdit> {
+    let (f, tab) = active_input(s)?;
+    Some(prepare_input(s, &f, tab))
+}
+
+/// Finish a delayed insertion into the original answer, even after the user changed tabs.
+pub fn answer_input_mut<'a, S: DockHost>(s: &'a mut S, form: &str, field: &str) -> Option<&'a mut TextEdit> {
     let f = asking(s)?;
-    let (tab, _) = place(s, &f);
-    if !editing(s, &f, tab) || busy(s, &f) {
-        return None;
-    }
+    if f.id != form || busy(s, &f) { return None; }
+    let tab = f.fields.iter().position(|item| item.key == field && has_custom(item))?;
+    Some(prepare_input(s, &f, tab))
+}
+
+#[inline(never)]
+fn prepare_input_in<'a>(d: &'a mut Dock, f: &Form, tab: usize, is_classic: bool) -> &'a mut TextEdit {
     let k = f.key(tab);
-    let clear_kept = !classic(s) && !s.dock().custom_on(&k) && has_typed_text(s, &f, tab, false);
-    let d = dock(s, &f);
+    let clear_kept = !is_classic && !d.custom_on(&k) && has_typed_text_in(d, f, tab, false);
+    let focused = d.focused_field(&f.id, &f.fields) == Some(f.fields[tab].key.as_str());
     if clear_kept {
         let e = d.typed_mut(&f.id, &f.fields[tab].key);
         *e = TextEdit::new("");
-        e.focused = true;
+        e.focused = focused;
     }
-    mark_custom_active(d, &k, f.multi(tab));
-    Some(d.typed_mut(&f.id, &f.fields[tab].key))
+    if focused { mark_custom_active(d, &k, f.multi(tab)); } else { mark_custom(d, &k, f.multi(tab)); }
+    d.typed_mut(&f.id, &f.fields[tab].key)
+}
+
+fn prepare_input<'a, S: DockHost>(s: &'a mut S, f: &Form, tab: usize) -> &'a mut TextEdit {
+    let is_classic = classic(s);
+    prepare_input_in(s.dock_mut(), f, tab, is_classic)
 }
 
 pub(super) fn mark_custom_active(d: &mut Dock, k: &str, multi: bool) {
-    d.custom.insert(k.to_owned());
     step(&mut d.state, Event::ActiveOption(None));
+    mark_custom(d, k, multi);
+}
+
+fn mark_custom(d: &mut Dock, k: &str, multi: bool) {
+    d.custom.insert(k.to_owned());
     if !multi {
         d.picks.remove(k);
     }
@@ -556,56 +598,69 @@ pub fn leave_field<S: DockHost>(s: &mut S) {
     }
 }
 
-pub(super) fn answered<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool {
+#[inline(never)]
+fn answered_in(d: &Dock, f: &Form, tab: usize) -> bool {
     let k = f.key(tab);
-    s.dock().picks.get(&k).is_some_and(|p| !p.is_empty()) || (s.dock().custom_on(&k) && has_typed_text(s, f, tab, true))
+    d.picks.get(&k).is_some_and(|p| !p.is_empty()) || (d.custom_on(&k) && has_typed_text_in(d, f, tab, true))
 }
 
-fn commit_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
+pub(super) fn answered<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { answered_in(s.dock(), f, tab) }
+
+#[inline(never)]
+fn commit_typing_in(d: &mut Dock, f: &Form, tab: usize) {
     let k = f.key(tab);
-    if s.dock_mut().typed.get_mut(&k).is_some_and(|t| t.finish_composition() && !t.text.is_empty()) {
-        mark_custom_active(dock(s, f), &k, f.multi(tab));
+    if d.typed.get_mut(&k).is_some_and(|t| t.finish_composition() && !t.text.is_empty()) {
+        mark_custom_active(ensure_dock(d, f), &k, f.multi(tab));
     }
 }
 
-pub(super) fn blur_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
-    if let Some(t) = s.dock_mut().typed.get_mut(&f.key(tab)) {
+#[inline(never)]
+fn blur_typing_in(d: &mut Dock, f: &Form, tab: usize) {
+    if let Some(t) = d.typed.get_mut(&f.key(tab)) {
         t.cancel_composition();
         t.focused = false;
     }
 }
 
-pub(super) fn stop_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
-    commit_typing(s, f, tab);
-    if let Some(t) = s.dock_mut().typed.get_mut(&f.key(tab)) {
-        t.focused = false;
+pub(super) fn blur_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) { blur_typing_in(s.dock_mut(), f, tab); }
+
+#[inline(never)]
+fn stop_typing_in(d: &mut Dock, f: &Form, tab: usize) {
+    commit_typing_in(d, f, tab);
+    if let Some(t) = d.typed.get_mut(&f.key(tab)) { t.focused = false; }
+}
+
+pub(super) fn stop_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) { stop_typing_in(s.dock_mut(), f, tab); }
+
+#[inline(never)]
+fn option_value(f: &Form, tab: usize, i: usize) -> Option<String> {
+    rows(&f.fields[tab]).into_iter().nth(i).map(|(value, ..)| value)
+}
+
+#[inline(never)]
+fn select_in(d: &mut Dock, f: &Form, tab: usize, value: String, clear_typed: bool) {
+    let k = f.key(tab);
+    if f.multi(tab) {
+        stop_typing_in(d, f, tab);
+        let picks = ensure_dock(d, f).picks.entry(k).or_default();
+        match picks.iter().position(|v| *v == value) {
+            Some(at) => { picks.remove(at); }
+            None => picks.push(value),
+        }
+    } else {
+        blur_typing_in(d, f, tab);
+        let d = ensure_dock(d, f);
+        d.picks.insert(k.clone(), vec![value]);
+        d.custom.remove(&k);
+        if clear_typed { d.typed.remove(&k); }
     }
 }
 
 pub(super) fn select<S: DockHost>(s: &mut S, f: &Form, tab: usize, i: usize) {
-    if busy(s, f) {
-        return;
-    }
-    let Some((value, ..)) = rows(&f.fields[tab]).into_iter().nth(i) else { return };
-    let (k, clear_typed) = (f.key(tab), !classic(s) && !f.multi(tab));
-    if f.multi(tab) {
-        stop_typing(s, f, tab);
-        let picks = dock(s, f).picks.entry(k).or_default();
-        match picks.iter().position(|v| *v == value) {
-            Some(at) => {
-                picks.remove(at);
-            }
-            None => picks.push(value),
-        }
-    } else {
-        blur_typing(s, f, tab);
-        let d = dock(s, f);
-        d.picks.insert(k.clone(), vec![value]);
-        d.custom.remove(&k);
-        if clear_typed {
-            d.typed.remove(&k);
-        }
-    }
+    if busy(s, f) { return; }
+    let Some(value) = option_value(f, tab, i) else { return };
+    let clear_typed = !classic(s) && !f.multi(tab);
+    select_in(s.dock_mut(), f, tab, value, clear_typed);
 }
 
 pub(super) fn start_typing<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
@@ -651,43 +706,55 @@ pub(super) fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     }
 }
 
-/// Advances or validates/submits (`session-question-dock-classic.tsx:677-700`, `opencode#67999`).
-pub(super) fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
-    let (tab, _) = place(s, f);
-    commit_typing(s, f, tab);
-    if !classic(s) {
-        if problem(s, f, tab).is_some() {
-            step(&mut dock(s, f).state, Event::Checked(Some(tab)));
-            tx.instant();
-            return;
+enum NextStep {
+    Done { instant: bool },
+    Jump { target: usize, instant: bool },
+    Submit,
+}
+
+#[inline(never)]
+fn decide_next_in(d: &mut Dock, f: &Form, is_classic: bool) -> NextStep {
+    let (tab, _) = place_in(d, f);
+    commit_typing_in(d, f, tab);
+    if !is_classic {
+        if problem_in(d, f, tab).is_some() {
+            step(&mut ensure_dock(d, f).state, Event::Checked(Some(tab)));
+            return NextStep::Done { instant: true };
         }
         if !f.last(tab) {
-            step(&mut dock(s, f).state, Event::Checked(None));
-            return jump(s, f, tab + 1, tx);
+            step(&mut ensure_dock(d, f).state, Event::Checked(None));
+            return NextStep::Jump { target: tab + 1, instant: false };
         }
-        if let Some(bad) = (0..f.fields.len()).find(|&t| problem(s, f, t).is_some()) {
-            step(&mut dock(s, f).state, Event::Checked(Some(bad)));
-            if bad != tab {
-                jump(s, f, bad, tx);
-            }
-            tx.instant();
-            return;
+        if let Some(bad) = (0..f.fields.len()).find(|&t| problem_in(d, f, t).is_some()) {
+            step(&mut ensure_dock(d, f).state, Event::Checked(Some(bad)));
+            return if bad != tab { NextStep::Jump { target: bad, instant: true } } else { NextStep::Done { instant: true } };
         }
-        step(&mut dock(s, f).state, Event::Checked(None));
+        step(&mut ensure_dock(d, f).state, Event::Checked(None));
     } else if !f.last(tab) {
-        return jump(s, f, tab + 1, tx);
-    } else if s.dock().answer(&f.id, &f.fields).is_none() {
-        if let Some(t) = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1))
-            && t != tab
-        {
-            jump(s, f, t, tx);
+        return NextStep::Jump { target: tab + 1, instant: false };
+    } else if d.answer(&f.id, &f.fields).is_none() {
+        if let Some(t) = (0..f.fields.len()).find(|&t| !answered_in(d, f, t) && (f.fields[t].required || f.fields.len() == 1)) && t != tab {
+            return NextStep::Jump { target: t, instant: false };
         }
-        return;
+        return NextStep::Done { instant: false };
     }
-    stop_typing(s, f, tab);
-    s.dock_submit_form(&f.id);
-    if !s.dock_waiting(&f.id) {
-        morph(s, tx);
+    stop_typing_in(d, f, tab);
+    NextStep::Submit
+}
+
+/// Advances or validates/submits (`session-question-dock-classic.tsx:677-700`, `opencode#67999`).
+pub(super) fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
+    let is_classic = classic(s);
+    match decide_next_in(s.dock_mut(), f, is_classic) {
+        NextStep::Done { instant } => if instant { tx.instant(); },
+        NextStep::Jump { target, instant } => {
+            jump(s, f, target, tx);
+            if instant { tx.instant(); }
+        }
+        NextStep::Submit => {
+            s.dock_submit_form(&f.id);
+            if !s.dock_waiting(&f.id) { morph(s, tx); }
+        }
     }
 }
 
@@ -702,9 +769,12 @@ pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if classic(s) { classic::key(s, ev, tx) } else { composer::key(s, ev, tx) }
 }
 
-pub(super) fn insert_typed_newline<S: DockHost>(s: &mut S, f: &Form, tab: usize) {
+#[inline(never)]
+fn insert_typed_newline_in(d: &mut Dock, f: &Form, tab: usize) {
     let (k, multi) = (f.key(tab), f.multi(tab));
-    let d = dock(s, f);
+    let d = ensure_dock(d, f);
     d.typed.entry(k.clone()).or_insert_with(|| TextEdit::new("")).insert("\n");
     mark_custom_active(d, &k, multi);
 }
+
+pub(super) fn insert_typed_newline<S: DockHost>(s: &mut S, f: &Form, tab: usize) { insert_typed_newline_in(s.dock_mut(), f, tab); }

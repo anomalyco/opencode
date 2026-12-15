@@ -665,7 +665,7 @@ impl server_binding::Service for ServerHost {
         options: Option<spec::ServerRequestOptions>,
         done: TypedCompleter<Option<spec::PairingCode>>,
     ) -> JsResult<()> {
-        super::net::pair_spec(options, done, !self.window)
+        super::net::pair_spec(&self.vmx.half, options, done, !self.window)
     }
 
     fn rpc_async(
@@ -677,7 +677,7 @@ impl server_binding::Service for ServerHost {
         options: Option<spec::ServerRequestOptions>,
         done: TypedCompleter<spec::ServerResponse>,
     ) -> JsResult<()> {
-        super::net::rpc_spec(ctx, rpc_id, method, input, options, done, !self.window)
+        super::net::rpc_spec(ctx, &self.vmx.half, rpc_id, method, input, options, done, !self.window)
     }
 }
 

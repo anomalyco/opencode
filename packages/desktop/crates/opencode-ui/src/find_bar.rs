@@ -103,8 +103,8 @@ pub fn chrome(
             // Keep `p.floating`'s drop shadows while replacing its resting 0.5 pt outer ring and
             // top lit edge with the 1 pt focus ring so the two rings do not double up.
             let [far, near, _, _] = p.floating;
-            bar.box_shadow(near)
-                .box_shadow(far)
+            bar.box_shadow(far)
+                .box_shadow(near)
                 .box_shadow(Shadow { spread: 1.0, color: p.v2.border_focus, ..Shadow::default() })
         }
         (None, true, false) => bar.elevate(p.floating),

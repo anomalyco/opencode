@@ -549,7 +549,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     let store = s.kernel.slots.get_mut(&FLAGS);
@@ -708,6 +708,7 @@ impl LocationFlags {
     }
 
     /// Approximate heap bytes retained by `LocationFlags` tables, directory keys, and flag maps.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let btree_bytes = |map: &Flags| -> usize {
             let mut n = map.len().saturating_mul(size_of::<String>() + size_of::<bool>() + 16);

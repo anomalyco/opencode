@@ -193,7 +193,13 @@ impl Recovery {
     fn run(&self, s: &mut App, tx: &mut Tx) {
         match self {
             Self::EditSaved(url) => crate::servers::dialog::open(s, Some(url), tx),
-            Self::PageSignIn => crate::page_sign_in::sign_out(),
+            Self::PageSignIn => {
+                if crate::servers::registry::list(s).len() > 1 {
+                    crate::servers::dialog::open_page_server(s, tx);
+                } else {
+                    crate::page_sign_in::sign_out();
+                }
+            }
             Self::PageReload(key) => {
                 tx.instant();
                 if !reload_page() {

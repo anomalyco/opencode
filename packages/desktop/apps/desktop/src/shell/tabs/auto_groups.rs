@@ -193,32 +193,46 @@ pub fn visible_uids(groups: &[Group], tabs: &[Tab]) -> Vec<String> {
 }
 
 
+fn tab_status_to_mark(st: TabStatus) -> Mark {
+    match st {
+        TabStatus::Busy => Mark::Busy,
+        TabStatus::Attention => Mark::Attention,
+        TabStatus::Unread | TabStatus::Failed => Mark::Unread,
+    }
+}
+
 /// What a collapsed group's header shows of its tabs (`status`, `auto-tab-sections.tsx:121-129`):
 /// one working, else one waiting on a person, else one unread. A permission or a question that
 /// waits in the open tab counts too, as official reads every tab's own state there.
-pub fn mark(s: &App, g: &Group) -> Option<Mark> {
+/// Evaluates against a caller-owned `MarksSnapshot` so a strip with multiple collapsed groups
+/// shares one `O(M)` pass (`O(groups + M)`) with zero extra cache.
+pub(crate) fn mark_with(s: &App, g: &Group, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<Mark> {
     if !g.collapsed {
         return None;
     }
     let here = crate::servers::runtime::active(s);
-    let marks: Vec<Mark> = g
-        .all
-        .iter()
-        .filter_map(|&i| s.tabs.get(i))
-        .filter(|t| !t.is_draft())
-        .filter_map(|t| {
-            if t.server == *here && s.marks(&t.id).attention {
-                return Some(Mark::Attention);
+    let mut best: Option<Mark> = None;
+    for t in g.all.iter().filter_map(|&i| s.tabs.get(i)).filter(|t| !t.is_draft()) {
+        let m = if t.server == *here {
+            if snap.marks_for_root(&t.id).attention {
+                Some(Mark::Attention)
+            } else {
+                s.tab_status_of_with(t, snap).map(tab_status_to_mark)
             }
-            Some(match s.tab_status_of(t)? {
-                TabStatus::Busy => Mark::Busy,
-                TabStatus::Attention => Mark::Attention,
-                TabStatus::Unread | TabStatus::Failed => Mark::Unread,
-            })
-        })
-        .collect();
-    [Mark::Busy, Mark::Attention, Mark::Unread].into_iter().find(|m| marks.contains(m))
+        } else {
+            s.tab_status_of(t).map(tab_status_to_mark)
+        };
+        match m {
+            Some(Mark::Busy) => return Some(Mark::Busy),
+            Some(Mark::Attention) => best = Some(Mark::Attention),
+            Some(Mark::Unread) if best.is_none() => best = Some(Mark::Unread),
+            _ => {}
+        }
+    }
+    best
 }
+
+
 
 /// Reads the window's `tabs.autoGroups` row.
 pub fn restore(s: &mut App) {

@@ -12,13 +12,18 @@
 //! quietly with zero error toasts, while preserving typed [`WireError`]s for auth, captive
 //! portals, and genuine server failures.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Value, json};
 
-use super::Server;
-use crate::integration::location_query;
-use crate::model::{PluginInfo, SkillInfo, parse_plugins, parse_skills};
+use super::{Server, encode_component};
+use crate::integration::{location_query, with_location_query};
+use crate::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, lenient_arms, strict_drain_seq,
+};
+use crate::model::{PluginGuiDescriptor, PluginInfo, SkillInfo, parse_plugin_gui, parse_plugins};
 use crate::wire_error::{WireError, WireKind};
 
 /// Outcome of calling an extension endpoint that older servers may not implement.
@@ -57,12 +62,148 @@ pub fn is_plugin_endpoint_unsupported(err: &WireError) -> bool {
     }
 }
 
+struct FlagLocationDir(Option<String>);
+
+impl<'de> Deserialize<'de> for FlagLocationDir {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(FlagLocationDir, FlagLocationDir(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(FlagLocationDir(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut dir = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "directory" {
+                        dir = map.next_value::<StrictLenientString>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(FlagLocationDir(dir))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct FlagDataMap(Option<BTreeMap<String, bool>>);
+
+impl<'de> Deserialize<'de> for FlagDataMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(FlagDataMap, FlagDataMap(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(FlagDataMap(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut flags = BTreeMap::new();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match map.next_value::<StrictLenientBool>()?.0 {
+                        Some(b) => {
+                            flags.insert(k.0.into_owned(), b);
+                        }
+                        None => {
+                            flags.remove(&*k);
+                        }
+                    }
+                }
+                Ok(FlagDataMap(Some(flags)))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct RawFlags {
+    canonical: Option<String>,
+    flags: Option<BTreeMap<String, bool>>,
+}
+
+impl<'de> Deserialize<'de> for RawFlags {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(RawFlags, RawFlags::default());
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(RawFlags::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut canonical = None;
+                let mut flags = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "location" => {
+                            canonical = map
+                                .next_value::<FlagLocationDir>()?
+                                .0
+                                .filter(|s| !s.is_empty());
+                        }
+                        "data" => flags = map.next_value::<FlagDataMap>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                Ok(RawFlags { canonical, flags })
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_flags_bytes(bytes: &[u8]) -> Result<RawFlags, String> {
+    crate::json::from_slice::<RawFlags>(bytes).map_err(|e| e.to_string())
+}
+
 impl Server {
     /// `GET /api/plugin` (`plugin.list`).
     pub fn list_plugins(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<PluginInfo>>, WireError> {
         let path = format!("/api/plugin{}", location_query(dir));
+        match self.get_json_with(&path, PluginInfo::parse_plugins_bytes) {
+            Ok(plugins) => Ok(PluginEndpoint::Supported(plugins)),
+            Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `GET /api/plugin/gui?id=<id>` (`plugin.gui`, `packages/protocol/src/groups/plugin.ts`):
+    /// reads an active plugin's Psychoscript `./gui-experimental` manifest descriptor.
+    ///
+    /// Returns `Ok(PluginEndpoint::Supported(None))` on `404 PluginNotFoundError` (plugin removed
+    /// or exports no supported Psychoscript manifest) and `Ok(PluginEndpoint::Unsupported)` on
+    /// older servers without the route.
+    pub fn plugin_gui(
+        &self,
+        dir: Option<&str>,
+        id: &str,
+    ) -> Result<PluginEndpoint<Option<PluginGuiDescriptor>>, WireError> {
+        let base = format!("/api/plugin/gui?id={}", encode_component(id));
+        let path = with_location_query(&base, dir);
         match self.get(&path) {
-            Ok(v) => Ok(PluginEndpoint::Supported(parse_plugins(&v))),
+            Ok(v) => match parse_plugin_gui(&v) {
+                Some(desc) => Ok(PluginEndpoint::Supported(Some(desc))),
+                None => Err(WireError::new(
+                    "GET",
+                    &path,
+                    WireKind::Shape("invalid Plugin.GuiBundle payload".to_owned()),
+                )),
+            },
+            Err(e)
+                if matches!(
+                    &e.kind,
+                    WireKind::Status { status: 404, tag: Some(tag), .. }
+                        if tag == "PluginNotFoundError"
+                ) =>
+            {
+                Ok(PluginEndpoint::Supported(None))
+            }
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
         }
@@ -95,8 +236,8 @@ impl Server {
     /// `GET /api/skill` (`skill.list`), waiting out startup 503 while plugins load.
     pub fn list_skills(&self, dir: Option<&str>) -> Result<PluginEndpoint<Vec<SkillInfo>>, WireError> {
         let path = format!("/api/skill{}", location_query(dir));
-        match self.get_ready(&path) {
-            Ok(v) => Ok(PluginEndpoint::Supported(parse_skills(&v))),
+        match self.get_ready_json_with(&path, SkillInfo::parse_skills_bytes) {
+            Ok(skills) => Ok(PluginEndpoint::Supported(skills)),
             Err(e) if is_plugin_endpoint_unsupported(&e) => Ok(PluginEndpoint::Unsupported),
             Err(e) => Err(e),
         }
@@ -126,31 +267,19 @@ impl Server {
     /// (`Failed`), and preserves the canonical `location.directory` returned by the server.
     pub fn flags(&self, directory: Option<&str>) -> super::FlagsOutcome {
         let path = format!("/api/experimental/flag{}", location_query(directory));
-        match self.get(&path) {
-            Ok(v) => {
-                let canonical = v
-                    .get("location")
-                    .and_then(|l| l.get("directory"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let Some(obj) = v.get("data").and_then(Value::as_object) else {
-                    return super::FlagsOutcome::Failed;
-                };
-                let flags = obj
-                    .iter()
-                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
-                    .collect();
+        match self.get_json_with(&path, parse_flags_bytes) {
+            Ok(RawFlags { canonical, flags: Some(flags) }) => {
                 super::FlagsOutcome::Loaded { canonical, flags }
             }
+            Ok(RawFlags { flags: None, .. }) => super::FlagsOutcome::Failed,
             Err(err) => match err.kind {
-                crate::wire_error::WireKind::Status { status: 404, ref tag, .. }
+                WireKind::Status { status: 404, ref tag, .. }
                     if tag.as_deref() != Some("LocationNotFoundError") =>
                 {
                     super::FlagsOutcome::Unsupported
                 }
-                crate::wire_error::WireKind::Status { status: 405 | 501, .. }
-                | crate::wire_error::WireKind::NotOpenCode { status: 404 | 405 | 501, .. } => {
+                WireKind::Status { status: 405 | 501, .. }
+                | WireKind::NotOpenCode { status: 404 | 405 | 501, .. } => {
                     super::FlagsOutcome::Unsupported
                 }
                 _ => super::FlagsOutcome::Failed,

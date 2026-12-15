@@ -128,73 +128,104 @@ fn menu_key(server: &ServerKey, id: &str, dir: &str) -> String {
 pub(super) fn project_row(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project, active: bool, width: f32) -> El {
     let menu = menu_key(server, &proj.id, &proj.directory);
     let menu_open = s.popup.open_at(&menu);
-    let (menu_id, ctx_id, menu_dir, ctx_dir, new_dir, dir) = (proj.id.clone(), proj.id.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone());
-    let (menu_server, ctx_server, new_server, server) = (server.clone(), server.clone(), server.clone(), server.clone());
-    let surface = if active { p.layer3 } else { p.layer1 };
-    // `pl-2`, two 20 pt buttons `gap-1`: the fade runs over the first 8.
-    let actions_w = 8.0 + 20.0 + 4.0 + 20.0;
-    let actions = row()
-        .key("actions")
-        // 2 clear of the row's top and bottom, where the row's inset focus ring runs.
-        .pin(None, Some(2.0), Some(4.0), Some(2.0))
-        .w(actions_w)
-        .pl(8.0)
-        .gap(4.0)
-        .center_y()
-        .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
-        .child(
-            icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
-                .menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
+    let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());
+    let hover_none = session_view::style::hover_none();
+    let _ = &*s.appearance_state.icons;
+    let icons_ver = (
+        rune::Tracked::id(&s.appearance_state.icons),
+        rune::Tracked::version(&s.appearance_state.icons),
+    );
+    let row_key = format!("hp-{server}-{}-{}", proj.id, proj.directory);
+    let row_ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            hover_none,
+            icons_ver,
+            (
+                server.as_str(),
+                proj.id.as_str(),
+                proj.name.as_str(),
+                proj.directory.as_str(),
+                proj.icon.source(&proj.id),
+                proj.icon.color.as_str(),
+            ),
+            (active, menu_open, failed, width.to_bits()),
         )
-        .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
-            crate::servers::runtime::switch(s, &new_server);
-            s.new_session_in(&new_dir, tx);
-        }));
-    let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == server && v.failed());
-    // The nav button: hovered itself, its label goes to the text colour; the pointer on the
-    // actions leaves it muted while the row keeps its hover surface. Unreachable servers dim and
-    // disable selection (`home/projects/view.tsx`: `disabled={serverUnreachable()}` `disabled:opacity-60`).
-    let nav = row()
-        .key("nav")
-        .role("button")
-        .label(proj.name.clone())
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .h(28.0)
-        .px(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover_group()
-        .child(crate::icons::badge(s, p, Some(proj), &proj.name))
-        .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
-    let nav = if failed {
-        nav.opacity(0.6).disabled(true)
-    } else {
-        nav.on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            crate::projects::home::toggle(s, &server, &dir);
-            s.project_state.home_menu_open = false;
-            super::picked(s, tx);
-        })
+            .hash(&mut h);
+        h.finish()
     };
-    let mut r = row()
-        .key(format!("hp-{ctx_server}-{}-{}", proj.id, proj.directory))
-        .w(width)
-        .h(28.0)
-        .center_y()
-        .radius(6.0)
-        .hover_group()
-        .hover(surface)
-        .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_menu(s, &ctx_server, &ctx_id, &ctx_dir, tx))
-        .child(nav)
-        .child(if menu_open || session_view::style::hover_none() { actions } else { actions.group_opacity(0.0, 1.0) });
-    if active || menu_open {
-        r = r.fill(surface);
-    }
-    r
+    rune::memo(row_key.as_str(), row_ver, || {
+        let (menu_id, ctx_id, menu_dir, ctx_dir, new_dir, dir) = (proj.id.clone(), proj.id.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone(), proj.directory.clone());
+        let (menu_server, ctx_server, new_server, click_server) = (server.clone(), server.clone(), server.clone(), server.clone());
+        let surface = if active { p.layer3 } else { p.layer1 };
+        // `pl-2`, two 20 pt buttons `gap-1`: the fade runs over the first 8.
+        let actions_w = 8.0 + 20.0 + 4.0 + 20.0;
+        let actions = row()
+            .key("actions")
+            // 2 clear of the row's top and bottom, where the row's inset focus ring runs.
+            .pin(None, Some(2.0), Some(4.0), Some(2.0))
+            .w(actions_w)
+            .pl(8.0)
+            .gap(4.0)
+            .center_y()
+            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
+            .child(
+                icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
+                    .menu_button(menu.clone(), move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
+            )
+            .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
+                crate::servers::runtime::switch(s, &new_server);
+                s.new_session_in(&new_dir, tx);
+            }));
+        // The nav button: hovered itself, its label goes to the text colour; the pointer on the
+        // actions leaves it muted while the row keeps its hover surface. Unreachable servers dim and
+        // disable selection (`home/projects/view.tsx`: `disabled={serverUnreachable()}` `disabled:opacity-60`).
+        let nav = row()
+            .key("nav")
+            .role("button")
+            .label(proj.name.clone())
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .h(28.0)
+            .px(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
+            .hover_group()
+            .child(crate::icons::badge(s, p, Some(proj), &proj.name))
+            .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
+        let nav = if failed {
+            nav.opacity(0.6).disabled(true)
+        } else {
+            nav.on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                crate::projects::home::toggle(s, &click_server, &dir);
+                s.project_state.home_menu_open = false;
+                super::picked(s, tx);
+            })
+        };
+        let mut r = row()
+            .key(row_key.clone())
+            .w(width)
+            .h(28.0)
+            .center_y()
+            .radius(6.0)
+            .hover_group()
+            .hover(surface)
+            .on_secondary_press(move |s: &mut App, _: rune::PointerPress, tx: &mut Tx| open_menu(s, &ctx_server, &ctx_id, &ctx_dir, tx))
+            .child(nav)
+            .child(if menu_open || hover_none { actions } else { actions.group_opacity(0.0, 1.0) });
+        if active || menu_open {
+            r = r.fill(surface);
+        }
+        r
+    })
 }
 
 /// A small ghost-muted IconButton: 20 pt, `rounded-[4px]`, the 16 pt icon in icon-muted, the
@@ -300,9 +331,7 @@ impl App {
         self.close_settings();
         self.project_state.home_menu_open = false;
         *self.default_dir = dir.to_owned();
-        *self.opening = None;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
         tx.settle();
     }
 

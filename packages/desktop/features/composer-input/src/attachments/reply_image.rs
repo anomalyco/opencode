@@ -25,24 +25,28 @@ const PLACEHOLDER_PNG: &[u8] = &[
 /// A screenshot the size of Kit's (1560×1728 tall, 1600×1000 wide): a dark page of headings and rows.
 #[cfg(not(target_arch = "wasm32"))]
 fn screenshot(w: u32, h: u32) -> Vec<u8> {
-    let image = image::RgbImage::from_fn(w, h, |x, y| {
-        let margin = x > 120 && x < w - 120;
-        let heading = margin && y % 240 < 36 && x < 700;
-        let line = margin && y % 240 > 70 && y % 48 < 18 && x + (y / 48 % 5) * 160 < w - 120;
-        let button = margin && (180..240).contains(&y) && x < 420;
-        image::Rgb(if button {
-            [46, 160, 110]
-        } else if heading {
-            [225, 228, 232]
-        } else if line {
-            [120, 128, 138]
-        } else {
-            [24, 27, 31]
-        })
-    });
-    let mut out = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).ok();
-    out.into_inner()
+    let mut rgba = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+    for y in 0..h {
+        for x in 0..w {
+            let margin = x > 120 && x < w - 120;
+            let heading = margin && y % 240 < 36 && x < 700;
+            let line = margin && y % 240 > 70 && y % 48 < 18 && x + (y / 48 % 5) * 160 < w - 120;
+            let button = margin && (180..240).contains(&y) && x < 420;
+            let [r, g, b] = if button {
+                [46, 160, 110]
+            } else if heading {
+                [225, 228, 232]
+            } else if line {
+                [120, 128, 138]
+            } else {
+                [24, 27, 31]
+            };
+            rgba.extend_from_slice(&[r, g, b, 255]);
+        }
+    }
+    rune::ClipboardImage::from_rgba(w, h, &rgba)
+        .map(|img| img.png().to_vec())
+        .unwrap_or_default()
 }
 
 #[cfg(target_arch = "wasm32")]

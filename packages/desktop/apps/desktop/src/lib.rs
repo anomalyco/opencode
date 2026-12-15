@@ -229,6 +229,7 @@ pub use session_view::{
     subagent_card as agent_rows_view, themes, turns,
 };
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod compaction { pub use session_view::compaction::*; }
 mod copied { pub use session_view::copied::*; }
 mod turn_errors { pub use session_view::turn_errors::*; }
@@ -421,19 +422,24 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     // Office pages draw their Vello scenes into effect slots, and the new-session Easter egg its
     // pins and lodger; a window without one draws as Rune's default frame does.
     let app = app.compositor(compositor::AppCompositor::default());
+    let app = app
+        .gpu_backend(rune::GpuBackend::Metal)
+        .ambient_fps(AMBIENT_FPS)
+        .reveal_fps(REVEAL_FPS)
+        .unfocused_fps(UNFOCUSED_FPS)
+        // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
+        // keep text anchored instead of lurching and right/bottom expansion stays in step with
+        // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
+        // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
+        // and non-eligible Windows adapters).
+        .resize_sync(rune::ResizeSync::On);
+    let app = if stories::playground_enabled() {
+        app.playground(stories::playground())
+    } else {
+        app
+    };
     let app = menubar::install(
         app
-            .gpu_backend(rune::GpuBackend::Metal)
-            .ambient_fps(AMBIENT_FPS)
-            .reveal_fps(REVEAL_FPS)
-            .unfocused_fps(UNFOCUSED_FPS)
-            // Windows: opt into Rune's drag-only synchronized resize path so top/left-edge drags
-            // keep text anchored instead of lurching and right/bottom expansion stays in step with
-            // the border instead of exposing a black gap (`RUNE_RESIZE_SYNC=0` stays an
-            // unconditional runtime kill switch; ignored on macOS, Linux, web, headless, overlays,
-            // and non-eligible Windows adapters).
-            .resize_sync(rune::ResizeSync::On)
-            .playground(stories::playground())
             .on_ime(|s, ime, _| s.panels_ime(ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
@@ -444,10 +450,15 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 if !focused {
                     popup::dismiss_rune_fallback(s, tx);
                 }
+                incoming::on_focus(s, focused, tx);
             })
             .on_open_url(deep_links::open)
-            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake.
-            .on_power(tabs::snooze::on_power)
+            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake,
+            // and stream backlogs discard + resync instead of replaying as live.
+            .on_power(|s, event, tx| {
+                tabs::snooze::on_power(s, event, tx);
+                incoming::on_power(s, event, tx);
+            })
             // The page's server's copy of the session data moves into the window whose turn it is.
             .turn_scope(servers::runtime::enter, servers::runtime::leave)
             .on_modifiers(view::home_modifiers)
@@ -458,10 +469,11 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
             // 2.2.7 Tabs through Home, Search sessions, New session, a reply's buttons and the
             // prompt, where AppKit's rule left only the prompt and the tab strip.
             .tab_visits_controls(true)
-            // Prewarm `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for
-            // hardware windows, while skipping speculative effect prewarming on explicit CPU-only
-            // launches; on `Auto` Rune only compiles them once a window commits a GPU renderer, so
-            // `SoftwareDeferred` windows do zero speculative prewarming while hardware windows warm.
+            // On macOS, `launch_prewarm_effects()` returns `PrewarmEffects::NONE` so unused blur
+            // and isolation Metal PSOs compile lazily on first use. Elsewhere, prewarm
+            // `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` off the UI thread at rest for hardware
+            // windows while skipping speculative effect prewarming on explicit CPU-only launches
+            // (under `Auto`, `SoftwareDeferred` windows do zero speculative prewarming).
             // On Linux/glibc, C libraries (Mesa/Vulkan, GLib/GIO, fontconfig) still allocate via
             // glibc while Rust uses mimalloc; opt in to Rune's off-UI-thread malloc_trim, which
             // runs both on `App::on_rest` and every 30 s of sustained active drawing via
@@ -496,10 +508,18 @@ pub fn run_native() {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     updater::apply::run_if_asked();
     #[cfg(target_os = "linux")]
-    launch::exit_after_appimage_install_if_asked();
+    rune::handoff::exit_after_appimage_install_if_asked();
     // Configure mimalloc on Linux before any `run_native` helper allocates on the main thread so
     // initial small pages commit in 16 KiB steps on demand (no-op on Windows/macOS system heaps).
     commit_pages_on_demand();
+    // Tag the UI thread and register the allocator tagger for workspace worker crates before any
+    // long-lived background threads start so `diagnostics.allocator.tags` reports signed net bytes
+    // per thread tag (cross-thread frees can produce negative balances, not strict live ownership).
+    procwatch::alloc::tag_thread("desktop.ui");
+    opencode_storage::native::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_kit::configure_thread_tag(procwatch::alloc::tag_thread);
+    browser_pane::configure_thread_tag(procwatch::alloc::tag_thread);
+    opencode_plugin_runtime::tasks::configure_thread_tag(procwatch::alloc::tag_thread);
     // Release idle TLS libzstd contexts on all native platforms (and collect Linux mimalloc heaps)
     // before shared task-pool workers (`opencode-fetch`, `opencode-write`, `bg-drop`, plugin/restore
     // workers, retiring burst workers) and `rune::task::idle()` loops park idle.
@@ -507,10 +527,10 @@ pub fn run_native() {
     opencode_plugin_runtime::tasks::configure_on_idle(on_worker_idle);
     // Before anything is started: what this process starts doesn't inherit the installer's layer.
     #[cfg(windows)]
-    launch::compat_layer::shed();
+    rune::handoff::shed_pca_compat_layers();
     // And none of them holds the install folder as its working folder (an update renames it).
     #[cfg(windows)]
-    launch::leave_install_folder();
+    rune::handoff::leave_install_folder();
     // The setup's run of a new install: the GPU's cache is made and nothing else starts.
     #[cfg(windows)]
     launch::warm_gpu_if_asked();
@@ -538,9 +558,17 @@ pub fn run_native() {
     install::run_if_asked();
     launch::print_version_if_asked();
     #[cfg(target_os = "macos")]
-    launch::stage_warm_if_asked();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    launch::update_ready::signal_main_entered();
+    rune::handoff::stage_warm_macos_if_asked(Some(&format!(
+        "opencode-rune {} ({})",
+        updater::build_version(),
+        updater::build_channel(),
+    )));
+    // SAFETY: called once on the main thread at startup before any worker thread is spawned;
+    // scrubs `RUNE_READY_DIR`, `RUNE_UPDATE_*`, and `OPENCODE_UPDATE_*` so child PTYs never inherit them.
+    #[allow(unsafe_code)]
+    unsafe {
+        rune::handoff::enter_main(Some("OPENCODE_UPDATE"));
+    }
     #[cfg(target_os = "macos")]
     rune::promote_launch_qos();
     #[cfg(feature = "office")]
@@ -555,7 +583,7 @@ pub fn run_native() {
     // The exe's own pages for this launch, asked for at once on a thread instead of one disk
     // read per page fault (a new build's first start, or memory pressure since the last one).
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-    launch::image_pages::ask();
+    rune::handoff::ask_image_pages(dirs::cache().as_deref());
     // The app's state, read on its own thread beside the instance claim (`storage::start`). A
     // launch while the app runs hands its links (`deep_links`) to it and ends here.
     storage::start();
@@ -622,8 +650,7 @@ pub fn run_native() {
     // Drive's run has no window: none of a window launch's platform hooks (the Mac app's launch,
     // the notification identity, the GPU/font warm-ups, the app icon) apply.
     if drive {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        launch::update_ready::signal_first_frame_ready();
+        rune::handoff::signal_ready();
         return launch::drive::run();
     }
     telemetry::startup("launch.platform", rune_mac::launch);
@@ -643,7 +670,7 @@ pub fn run_native() {
     telemetry::startup("launch.fonts", rune::text::prewarm_system_fonts);
     telemetry::startup("launch.icon", launch::apply_app_icon);
     #[cfg(target_os = "macos")]
-    launch::update_ready::drain_prev_pid_asn();
+    rune::handoff::drain_prev_pid_asn();
     if !headless() {
         launch::defer();
         rune::marks::mark("windows.launch");
@@ -657,9 +684,8 @@ pub fn run_native() {
     }
     // Non-realtime headless runs intentionally skip live window presentation; signal ready now
     // so an update relaunch carrying headless CLI flags never triggers a false rollback.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !realtime() {
-        launch::update_ready::signal_first_frame_ready();
+        rune::handoff::signal_ready();
     }
     // The harness's `--realtime` probes launch as a window does: the server's first reads
     // wait for `on_ready`, which only a realtime run calls (after its first frame).
@@ -676,8 +702,8 @@ pub fn run_native() {
     let preview_popup = crate::view::tab_preview::PopupBridge::new();
     let (preview_init, preview_win, preview_rel) = (preview_popup.clone(), preview_popup.clone(), preview_popup);
     let app = rune_app(AppSpec { families: appearance::launch_families(), ..spec(App::new) })
-        .init(move || {
-            let mut s = App::new();
+        .init_send(App::prewarm_initial, move |(w, boot)| {
+            let mut s = App::new_in_prewarmed(w, boot);
             crate::shell::perf::install(&mut s, perf_init);
             crate::view::tab_preview::install(&mut s, preview_init);
             s
@@ -690,10 +716,11 @@ pub fn run_native() {
     let display_hz_enc = display_hz.clone();
     let app = app
         .on_ready(move |_| {
-            storage::presented();
             let wake = launch::inbox_waker(handle.clone());
             let browser = launch::browser_waker(handle.clone());
             handle.update_if(move |s, tx| {
+                s.hydrate_deferred_launch(tx);
+                storage::presented();
                 s.launch.inbox_wake = Some(wake);
                 s.workspace_panes.browser.host.set_message_waker(browser);
                 launch::ready(s, tx)
@@ -706,8 +733,7 @@ pub fn run_native() {
             files::trace::frame(f);
         })
         .on_frame_drawn(move |rt| {
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
-            launch::update_ready::signal_first_frame_ready();
+            rune::handoff::signal_ready();
             appearance::confirm_renderer_frame(rt.state.active_renderer(), rt.render_tier());
             if let Some(hz) = display_hz.get() {
                 rt.state.set_display_hz(hz);
@@ -724,6 +750,7 @@ pub fn run_native() {
                 popup::dismiss_rune_fallback(s, tx);
             }
             crate::view::tab_preview::on_window_focus(s, focused, tx);
+            incoming::on_focus(s, focused, tx);
         })
         .on_close(|s, _| {
             plugin_host::on_app_before_quit(Some(s));

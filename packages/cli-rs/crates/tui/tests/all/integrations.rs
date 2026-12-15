@@ -127,6 +127,7 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
         }
         ("POST", path) if path.ends_with("/connect/oauth") => {
             let mut attempt = attempt();
+            attempt["time"] = status.lock().unwrap()["time"].clone();
             attempt["mode"] = json!(if mode == "paste" { "auto" } else { mode });
             if mode == "paste" {
                 attempt["paste"] = json!(true);
@@ -147,9 +148,13 @@ fn fake(integrations: Arc<Mutex<Value>>, status: Arc<Mutex<Value>>, mode: &'stat
             (200, list(DIRECTORY, attempt))
         }
         ("POST", path) if path.ends_with("/connect/command") => {
-            (200, list(DIRECTORY, json!({ "attemptID": "att_cmd", "time": { "created": 1, "expires": 2 } })))
+            (200, list(DIRECTORY, json!({ "attemptID": "att_cmd", "time": status.lock().unwrap()["time"] })))
         }
-        ("GET", path) if path.contains("/connect/") => (200, list(DIRECTORY, status.lock().unwrap().clone())),
+        ("GET", path) if path.contains("/connect/") => {
+            let status = status.lock().unwrap().clone();
+            // A status with a tag is an error reply.
+            if status["_tag"].is_string() { (404, status) } else { (200, list(DIRECTORY, status)) }
+        }
         ("POST" | "PATCH" | "DELETE", _) => (204, Value::Null),
         _ => support::base(seen, DIRECTORY),
     })
@@ -460,8 +465,8 @@ fn a_rejected_key_shows_the_error_and_stays() {
     kit.wait_for("Connect Anthropic");
     kit.app.type_text("bad");
     kit.app.press("return");
-    kit.wait_for("Invalid API key");
-    assert!(kit.tui.dialogs.is_open());
+    let shown = kit.wait_for("Invalid API key");
+    assert!(!shown.contains("BadRequest") && kit.tui.dialogs.is_open(), "{shown}");
     assert_eq!(
         kit.writes(),
         [write("POST", &format!("/api/integration/anthropic/connect/key?{QUERY}"), json!({ "key": "bad" }))]
@@ -535,6 +540,30 @@ fn closing_a_pending_oauth_cancels_it() {
     kit.app.press("escape");
     assert!(!kit.tui.dialogs.is_open());
     assert_eq!(kit.writes().len(), 2);
+}
+
+#[test]
+fn a_failed_status_check_cancels_the_sign_in_unless_its_integration_is_not_loaded() {
+    let mut list = integrations();
+    list[7]["methods"] = json!([{ "type": "command", "id": "login", "label": "Log in", "command": ["zed"] }]);
+    let failed = |tag: &str, expires: f64| json!({ "_tag": tag, "message": "Not found", "time": { "created": 1, "expires": expires } });
+    for (id, attempt) in [("mcp_notion", "oauth/att_1"), ("zed", "command/att_cmd")] {
+        for expires in [2.0, f64::MAX] {
+            let path = format!("/api/integration/{id}/connect/{attempt}");
+            let kit = Kit::with(list.clone(), "auto");
+            *kit.status.lock().unwrap() = failed("IntegrationNotFoundError", expires);
+            opencode_tui::dialogs::integration::show_auto_connect(&kit.tui, &IntegrationID(id.into()), None);
+            if expires == f64::MAX {
+                // The third check follows a second reply that still had no integration.
+                assert!(kit.poll_until(|| kit.reads(&path) >= 3), "{id}: the status was not checked again");
+                *kit.status.lock().unwrap() = failed("IntegrationAttemptNotFoundError", expires);
+            }
+            assert!(kit.poll_until(|| kit.writes().len() == 2), "{id}: the attempt was not cancelled");
+            assert_eq!(kit.writes()[1], write("DELETE", &format!("{path}?{QUERY}"), Value::Null));
+            let shown = kit.wait_for("Not found");
+            assert!(!shown.contains("Error:") && !kit.tui.dialogs.is_open(), "{shown}");
+        }
+    }
 }
 
 #[test]
@@ -660,6 +689,19 @@ fn an_identity_sign_in_offers_no_other_account_and_signs_out_everywhere() {
     kit.app.press("ctrl+d");
     kit.wait_for("Signed out of Acme SSO everywhere");
     assert_eq!(kit.writes(), [write("DELETE", "/api/credential/cred_acme", Value::Null)]);
+}
+
+#[test]
+fn a_row_asks_for_the_sign_in_that_an_integration_listed_under_it_reports() {
+    let mut list = integrations();
+    list[2]["experimental"] = json!({});
+    list[3]["connections"] = json!([credential("cred_ant", "personal", None)]);
+    list[4]["experimental"] = json!({ "status": { "status": "needs_auth", "message": "Sign in with Acme SSO" } });
+    let kit = Kit::with(list, "auto");
+    kit.connect();
+    let shown = kit.wait_for("Sign in required →");
+    let rows: Vec<&str> = shown.lines().filter(|line| line.contains("Sign in required →")).collect();
+    assert!(matches!(rows[..], [row] if row.contains("Anthropic") && !row.contains('✓')), "{shown}");
 }
 
 #[test]

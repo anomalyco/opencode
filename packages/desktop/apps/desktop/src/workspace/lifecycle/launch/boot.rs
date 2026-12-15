@@ -65,56 +65,21 @@ pub fn warm_gpu_if_asked() {
     std::process::exit(code);
 }
 
-/// Linux: Electron's `AppImageUpdater` runs the new AppImage with `APPIMAGE_EXIT_AFTER_INSTALL`
-/// set after it installs an update, and expects it to integrate itself and exit at once. Nothing
-/// else of the app starts: no display, no instance claim, no server.
-#[cfg(target_os = "linux")]
-pub fn exit_after_appimage_install_if_asked() {
-    if std::env::var_os("APPIMAGE_EXIT_AFTER_INSTALL").is_some_and(|v| v == "true" || v == "1") {
-        std::process::exit(0);
-    }
-}
-
-/// Windows: the app does not keep its own install folder as its working folder.
-///
-/// A process holds its working folder open, and so does every child that inherits it (the
-/// server, the browser engine, a shell). Started with the install folder as the working folder
-/// (a double-click on the exe of an unpacked build; a script), the app and the children that
-/// outlive it kept that folder from being renamed, which is how an update swaps it: the update's
-/// helper was refused (`ERROR_SHARING_VIOLATION`) for as long as one of them lived, 0.30, 0.55
-/// and 4.55 s from the old app's exit to the swap for holds of 0.12, 0.3 and 4.3 s, and never
-/// when the child stayed (the update then fails after its last try). The Start menu shortcut
-/// starts the app in the home folder; here any start from inside the install folder goes there.
-#[cfg(windows)]
-pub fn leave_install_folder() {
-    let (Ok(cwd), Ok(exe)) = (std::env::current_dir(), std::env::current_exe()) else { return };
-    let Some(root) = exe.parent() else { return };
-    let inside = |path: &std::path::Path| path.to_string_lossy().to_lowercase().starts_with(&root.to_string_lossy().to_lowercase());
-    if !inside(&cwd) { return; }
-    if let Some(home) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).filter(|home| home.is_dir() && !inside(home)) {
-        std::env::set_current_dir(home).ok();
-    }
-}
-
 /// `opencode-desktop --version`: the version and the release channel it was built for.
-/// On Linux, when `OPENCODE_STAGE_WARM=1` is also set by background update staging, prints and
-/// flushes the exact version line first and then warms fontconfig and headless GPU caches under
-/// a hard 3 s `_exit(0)` watchdog before exiting (older binaries ignore the env var and still
-/// exit 0 cleanly on `--version`, avoiding rollback hazards).
+/// On Linux, when `RUNE_STAGE_WARM=1` or `OPENCODE_STAGE_WARM=1` is also set by background
+/// update staging, `rune::handoff::stage_warm_linux_on_version_if_asked` prints and flushes the
+/// banner and warms fontconfig and headless GPU caches under a hard 3 s `_exit(0)` watchdog.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn print_version_if_asked() {
     if std::env::args().nth(1).as_deref() == Some("--version") {
+        let banner = format!("opencode-rune {} ({})", crate::updater::build_version(), crate::updater::build_channel());
+        #[cfg(target_os = "linux")]
+        rune::handoff::stage_warm_linux_on_version_if_asked(&banner);
         // A reader that went away (a GUI-subsystem exe captured by a shell that stopped waiting) is
         // no reason to panic.
         let mut stdout = std::io::stdout();
-        std::io::Write::write_fmt(
-            &mut stdout,
-            format_args!("opencode-rune {} ({})\n", crate::updater::build_version(), crate::updater::build_channel()),
-        )
-        .ok();
+        std::io::Write::write_fmt(&mut stdout, format_args!("{banner}\n")).ok();
         std::io::Write::flush(&mut stdout).ok();
-        #[cfg(target_os = "linux")]
-        super::update_ready::stage_warm_on_version_if_asked();
         std::process::exit(0);
     }
 }
@@ -154,13 +119,12 @@ pub fn unwind_check_if_asked() {
     std::process::exit(if caught && alone && dropped == 34 { 0 } else { 1 });
 }
 
-/// Window title (`"OpenCode (Rune)"` on `main`, `"OpenCode"` on stable, `"OpenCode (Rune) · <branch>"` on PR builds).
+/// Window title (`"OpenCode"` on stable, `"OpenCode Dev"` on dev/local, or `OPENCODE_RUNE_WINDOW_TITLE`).
 pub fn window_title() -> &'static str {
-    // Stable and beta builds name themselves after their channel (`win_install::default_name`).
     #[cfg(not(target_arch = "wasm32"))]
     let fallback = win_install::default_name(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"));
     #[cfg(target_arch = "wasm32")]
-    let fallback = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) { "OpenCode" } else { "OpenCode (Rune)" };
+    let fallback = match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") { Some("stable") => "OpenCode", Some("beta") => "OpenCode (Rune) Beta", _ => "OpenCode Dev" };
     option_env!("OPENCODE_RUNE_WINDOW_TITLE").unwrap_or(fallback)
 }
 
@@ -215,15 +179,11 @@ pub fn apply_app_icon() { rune::set_app_icon_resource(1); }
 /// of the icon in its exe (1.4 MiB).
 ///
 /// Linux: the desktop finds the app's icon by the window's application id (Wayland `app_id`, X11
-/// `WM_CLASS`), matched to `opencode-rune.desktop`, as Desktop's `StartupWMClass: appId` does. A stable
-/// build takes Desktop's own id, which `package-linux.sh` writes as that file's `StartupWMClass`.
+/// `WM_CLASS`), matched to `<id>.desktop`, as Desktop's `StartupWMClass: appId` does.
 #[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
 pub fn apply_app_icon() {
     #[cfg(target_os = "linux")]
-    rune::set_app_id(match option_env!("OPENCODE_RUNE_BUILD_CHANNEL") {
-        Some("stable") => "ai.opencode.desktop",
-        _ => "opencode-rune",
-    });
+    rune::set_app_id(product().linux_id());
     #[cfg(all(target_os = "macos", not(bundle_assets)))]
     {
         let bundled = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/icon.icns"))).is_some_and(|icon| icon.is_file());
@@ -231,7 +191,7 @@ pub fn apply_app_icon() {
             let icon: &[u8] = if matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable")) {
                 include_bytes!("../../../../assets/icon-prod/icon.icns")
             } else {
-                include_bytes!("../../../../assets/icon.icns")
+                include_bytes!("../../../../assets/icon-dev/icon.icns")
             };
             rune::set_app_icon(icon).ok();
         }
@@ -432,6 +392,7 @@ pub fn head_start() {
     let (reached, reach) = std::sync::mpsc::channel();
     let (read, first) = std::sync::mpsc::channel();
     let work = move || {
+        procwatch::alloc::tag_thread("desktop.server_sse");
         let default = Server::new(&opencode_kit::client::default_server());
         let candidate = opencode_kit::local_service::registered(&default)
             .filter(|c| !crate::servers::sidecar::managed() || crate::servers::sidecar::head_start_matches(c))
@@ -712,6 +673,11 @@ impl App {
         // lacks: the copy is live, and newer than these reads.
         let joined = crate::windows::peer::joined(self);
         if !joined || self.projects.is_empty() { *self.projects = opencode_kit::model::parse_projects(&f.projects); }
+        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
+            let map = a.get("data").unwrap_or(a);
+            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
+            self.stops.active_sync.mark_boot_synced();
+        }
         if let Some(sessions) = f.sessions {
             // The saved list stood in for this one: a session the server no longer lists goes.
             if let Some(saved) = self.launch.saved_list.take() { saved.retire(&mut self.sessions); }
@@ -720,11 +686,6 @@ impl App {
         }
         if let Some(tier1) = f.tier1 {
             crate::connect::picker_reads::first(self, tier1);
-        }
-        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
-            let map = a.get("data").unwrap_or(a);
-            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
-            self.stops.active_sync.mark_boot_synced();
         }
         crate::windows::peer::touch(self);
         // A fresh profile has used no projects yet: Home lists none, as Desktop's

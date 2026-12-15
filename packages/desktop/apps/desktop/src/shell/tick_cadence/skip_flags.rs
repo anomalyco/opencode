@@ -91,9 +91,9 @@ pub(super) const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
 /// (`80 ms`) on `PollMode::Quiet` scroll/inertia frames.
 pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
     match name {
-        "windows.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
+        "windows.persist" | "restore.persist" | "tab_hibernate.poll" | "keep_awake.poll" | "annotations.poll_saved"
         | "updater.poll_owed" | "windows.peer.behind" | "reconnect.audit"
-        | "free_limit.poll" | "servers.health" | "projects.home" | "launch.trace"
+        | "servers.health" | "projects.home" | "launch.trace"
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
@@ -105,11 +105,10 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.secrets" | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
-        "restore.persist"
-        | "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
+        "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"
-        | "diagram.poll" | "background.poll" | "location_missing.poll"
+        | "diagram.poll" | "location_missing.poll"
         | "session_menu.poll_rename" | "session_menu.poll_delete" | "turn_diffs.poll"
         | "review.poll" | "plugin_host.inspector.poll" | "tab_hints.poll" | "tab_preview.poll"
         | "sidebar-sections.poll" | "new_navigation.poll" | "inbox_model.poll"

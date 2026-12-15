@@ -13,6 +13,7 @@ impl crate::App {
     /// keeping cross-target visibility hooks wired without desktop placement state.
     pub(crate) fn on_window_placement(&mut self, p: rune::WindowPlacement, tx: &mut rune::Tx) -> bool {
         let effective_minimized = p.minimized && !tx.window_visible();
+        crate::incoming::on_minimized(self, effective_minimized, tx);
         if effective_minimized {
             crate::view::tab_preview::on_visibility(self, false, tx);
         }
@@ -107,7 +108,7 @@ mod native {
             effect
         });
         if effect == QuitEffect::Flush {
-            let reason = if crate::updater::handoff_quit() {
+            let reason = if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
                 opencode_storage::FlushReason::UpdateRestart
             } else {
                 opencode_storage::FlushReason::Quit
@@ -155,6 +156,7 @@ mod native {
             // `on_visibility(true)` with no later event; keep raw `p` for `Placement::step` and
             // flush-on-minimize, and gate visibility sync on `!tx.window_visible()`.
             let effective_minimized = p.minimized && !tx.window_visible();
+            crate::incoming::on_minimized(self, effective_minimized, tx);
             if effective_minimized {
                 crate::view::tab_preview::on_visibility(self, false, tx);
             }

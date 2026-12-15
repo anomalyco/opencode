@@ -215,6 +215,7 @@ impl binding::Service for ComposerServiceHost {
                 variant: var,
             };
             selection.effort = effort;
+            crate::model_prefs::ensure_loaded(s);
             s.composer_ext.pickers.prefs.picked(&format!("{provider_id}:{model_id}"));
             commit_picker(s, scope, selection);
         })
@@ -325,6 +326,7 @@ impl binding::Service for ComposerServiceHost {
                 }
                 tx.instant();
                 let key = sel.model.key();
+                crate::model_prefs::ensure_loaded(s);
                 s.composer_ext.pickers.prefs.set_variant(&key, &normalized);
                 sel.model.variant = normalized;
                 sel.effort = Effort::Chosen;
@@ -388,6 +390,7 @@ impl binding::Service for ComposerServiceHost {
     }
 
     fn send_attachment(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
+        self.vmx.half.require(spec::Capability::ServerWrite, "Composer.SendAttachment")?;
         self.mutate_attachment("Composer.SendAttachment", id, true, crate::quote::QuoteHost::can_send_comment, |id| Request::ComposerSendAttachment { id })
     }
 }

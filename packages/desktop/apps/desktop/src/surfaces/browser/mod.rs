@@ -410,7 +410,7 @@ mod native {
         pub fn browser_plugin_ready(&self) -> bool {
             !self.browser_unsupported()
                 && !self.narrow()
-                && self.plugins.plugin_available(PLUGIN)
+                && rune::Tracked::untracked(&self.plugins).plugin_available(PLUGIN)
         }
 
         /// Whether `path`, inside the session's folder, opens as a preview page in the browser pane

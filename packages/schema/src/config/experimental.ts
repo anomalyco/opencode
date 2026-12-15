@@ -33,6 +33,10 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
         description:
           "Default model for the generate_video tool when the agent doesn't choose one, as providerID/modelID. Falls back to automatic selection when it isn't available.",
       }),
+      duration: Schema.Int.check(Schema.isGreaterThan(0)).pipe(optional).annotate({
+        description:
+          "Default video length in seconds when the generate_video tool uses the configured model and the agent doesn't set one. Other models keep their own default.",
+      }),
     }),
   ])
     .pipe(optional)

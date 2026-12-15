@@ -1,4 +1,4 @@
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -143,21 +143,43 @@ struct StderrFile(std::path::PathBuf, Option<std::fs::File>);
 
 impl StderrFile {
     fn create() -> Option<StderrFile> {
+        use std::collections::hash_map::RandomState;
+        use std::hash::BuildHasher as _;
+        const MAX_ATTEMPTS: usize = 16;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("opencode-stderr-{}-{n}.log", std::process::id()));
-        let file = std::fs::File::create(&path).ok()?;
-        Some(StderrFile(path, Some(file)))
+        let pid = std::process::id();
+        let dir = std::env::temp_dir();
+        for attempt in 0..MAX_ATTEMPTS {
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let salt = RandomState::new().hash_one((pid, n, attempt));
+            let path = dir.join(format!("opencode-stderr-{pid}-{n}-{salt:016x}.log"));
+            let mut opts = std::fs::OpenOptions::new();
+            opts.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                opts.mode(0o600);
+            }
+            match opts.open(&path) {
+                Ok(file) => return Some(StderrFile(path, Some(file))),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     fn handle(&self) -> Option<Stdio> {
         self.1.as_ref()?.try_clone().ok().map(Stdio::from)
     }
 
-    fn take(self, encoding: Option<Encoding>) -> String {
-        let Ok(file) = std::fs::File::open(&self.0) else {
+    fn take(mut self, encoding: Option<Encoding>) -> String {
+        let Some(mut file) = self.1.take() else {
             return String::new();
         };
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return String::new();
+        }
         let mut bytes = Vec::new();
         if file.take(MAX_OUTPUT_BYTES as u64).read_to_end(&mut bytes).is_err() && bytes.is_empty() {
             return String::new();

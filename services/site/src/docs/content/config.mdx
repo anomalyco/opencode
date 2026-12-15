@@ -671,6 +671,26 @@ picks another image model automatically.
 }
 ```
 
+### Video generation
+
+`video_generate` sets the default model for the `generate_video` tool, as
+`providerID/modelID`, optionally with `#variant`. When that model isn't available, OpenCode picks another video model
+automatically.
+
+`duration` sets a default length in seconds, sent only when the configured model is used and the agent doesn't set a
+length. Other models keep their own default, since many only accept short clips.
+
+```jsonc
+{
+  "experimental": {
+    "video_generate": {
+      "model": "google-vertex/veo-3.1-generate-001",
+      "duration": 8,
+    },
+  },
+}
+```
+
 ### Location idle timeout
 
 `location_idle_timeout` controls how long a project location can go without session activity before OpenCode unloads

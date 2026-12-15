@@ -3,13 +3,17 @@
 //! The bindings hold it as `Rc<Half>`; the host holds the same `Rc` beside the script.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use opencode_plugin_spec::Manifest;
-use rune_psychoscript::{JsFn, JsVal, Script};
+use opencode_plugin_runtime::capabilities::{
+    self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
+};
+use opencode_plugin_spec::{Capability, Manifest};
+use rune_psychoscript::{JsError, JsFn, JsVal, Script};
+use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
 pub use opencode_plugin_runtime::js::Resource;
@@ -17,10 +21,20 @@ pub use opencode_plugin_runtime::js::Resource;
 use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
+static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
+
 pub struct Half {
+    /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
+    pub instance_id: u64,
     pub id: Rc<str>,
     pub kind: Kind,
     pub tier: crate::plugin_host::Tier,
+    /// Effective capability bitmask (refreshed when an updated `plugin.toml` reloads).
+    pub capabilities: Cell<CapabilitySet>,
+    /// Package / host-supplied options merged with `opencode.json` for `ctx.options`.
+    pub options: RefCell<Arc<serde_json::Value>>,
+    /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
+    pub provenance: RefCell<Option<String>>,
     /// Ownership token tracked by process-wide services (`askpass`) to prune entries when dropped.
     pub token: Rc<()>,
     /// A migrated bundled half explicitly invalidates its surfaces; other 1.0 plugins keep the implicit redraw.
@@ -32,7 +46,7 @@ pub struct Half {
     /// What the running VM contributed.
     pub contribs: RefCell<Contribs>,
     /// Host signals by VM and name (`Sessions.Changed`), made as a field is first read.
-    pub signals: RefCell<BTreeMap<(u64, String), JsVal>>,
+    pub signals: RefCell<FxHashMap<u64, FxHashMap<String, JsVal>>>,
     /// Bitmask of hot watched signal categories present in `signals` (avoids per-frame lookups).
     pub signal_mask: Cell<u8>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
@@ -114,11 +128,59 @@ impl Half {
         }
     }
 
+    /// Looks up a pinned host signal for `vm` and `name` without allocating.
+    #[inline]
+    pub fn signal(&self, vm: u64, name: &str) -> Option<JsVal> {
+        self.signals.borrow().get(&vm).and_then(|m| m.get(name)).cloned()
+    }
+
+    /// True when `vm` has created host signal `name` without allocating.
+    #[inline]
+    pub fn has_signal(&self, vm: u64, name: &str) -> bool {
+        self.signals.borrow().get(&vm).is_some_and(|m| m.contains_key(name))
+    }
+
+    /// Removes `name` from `vm`'s signal map, pruning empty VM entries.
+    pub fn remove_signal(&self, vm: u64, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let (removed, empty) = match signals.get_mut(&vm) {
+            Some(map) => (map.remove(name).is_some(), map.is_empty()),
+            None => return false,
+        };
+        if empty {
+            signals.remove(&vm);
+        }
+        removed
+    }
+
+    /// Removes `name` across all VMs, pruning empty VM entries.
+    pub fn remove_signal_all_vms(&self, name: &str) -> bool {
+        let mut signals = self.signals.borrow_mut();
+        let mut removed = false;
+        signals.retain(|_, map| {
+            removed |= map.remove(name).is_some();
+            !map.is_empty()
+        });
+        removed
+    }
+
     pub fn recompute_signal_mask(&self, vm: Option<u64>) {
         let mut mask = 0u8;
-        for (v, n) in self.signals.borrow().keys() {
-            if vm.is_none_or(|want| *v == want) {
-                mask |= Self::signal_bit(n);
+        let signals = self.signals.borrow();
+        match vm {
+            Some(want) => {
+                if let Some(map) = signals.get(&want) {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
+            }
+            None => {
+                for map in signals.values() {
+                    for n in map.keys() {
+                        mask |= Self::signal_bit(n);
+                    }
+                }
             }
         }
         self.signal_mask.set(mask);
@@ -143,11 +205,22 @@ impl Half {
         self.watches_raw_transcript() || self.watches_session_transcript()
     }
 
-    pub fn new(id: &str, kind: Kind, tier: crate::plugin_host::Tier) -> Rc<Half> {
+    pub fn new(
+        id: &str,
+        kind: Kind,
+        tier: crate::plugin_host::Tier,
+        capabilities: CapabilitySet,
+        options: Arc<serde_json::Value>,
+        provenance: Option<String>,
+    ) -> Rc<Half> {
         Rc::new(Half {
+            instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
             id: id.into(),
             kind,
             tier,
+            capabilities: Cell::new(capabilities),
+            options: RefCell::new(options),
+            provenance: RefCell::new(provenance),
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),
@@ -194,6 +267,50 @@ impl Half {
         self.tier == crate::plugin_host::Tier::Bundled && &*self.id == id
     }
 
+    /// Whether this half is permitted to use `cap` (fail-closed default-deny on `User`/`Package`).
+    #[inline]
+    pub fn allows(&self, cap: Capability) -> bool {
+        capabilities::allows(self.tier, self.capabilities.get(), cap)
+    }
+
+    /// Fails closed with a descriptive JS runtime error unless this half is allowed `cap`.
+    pub fn require(&self, cap: Capability, api: &str) -> Result<(), JsError> {
+        if self.allows(cap) {
+            Ok(())
+        } else {
+            Err(JsError::runtime(denied_error(&self.id, api, cap)))
+        }
+    }
+
+    /// Fails closed unless this half belongs to a built-in/dev/override tier.
+    pub fn require_builtin_tier(&self, api: &str) -> Result<(), JsError> {
+        if is_privileged_tier(self.tier) {
+            Ok(())
+        } else {
+            Err(JsError::runtime(builtin_only_error(&self.id, api)))
+        }
+    }
+
+    /// Refreshes effective capabilities from an updated `manifest`.
+    pub fn set_capabilities(&self, manifest: &Manifest) {
+        self.capabilities.set(CapabilitySet::from_manifest(manifest, self.tier));
+    }
+
+    /// Effective options JSON object for `ctx.options` and `App.PluginOptions()`: merges cached
+    /// `opencode.json` / `/api/config` options with any package-supplied options on this half.
+    pub fn resolved_options(&self) -> serde_json::Value {
+        let mut merged = match crate::plugin_host::services::app_meta::plugin_options(&self.id) {
+            serde_json::Value::Object(m) => m,
+            _ => serde_json::Map::new(),
+        };
+        if let serde_json::Value::Object(extra) = self.options.borrow().as_ref() {
+            for (k, v) in extra {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+        serde_json::Value::Object(merged)
+    }
+
     /// Takes what VM `vm` contributed, if its setup is the one that ran last. Forgets the
     /// signals, events and cached values of the VM it replaces.
     pub fn adopt(&self, vm: Option<u64>) -> bool {
@@ -202,7 +319,7 @@ impl Half {
             (Some((made_by, contribs)), Some(vm)) if made_by == vm => {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
-                self.signals.borrow_mut().retain(|(v, _), _| *v == vm);
+                self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -221,6 +338,68 @@ impl Half {
             }
             _ => false,
         }
+    }
+
+    /// Releases all VM-bound GC roots, cached reads, and signal/event tables when this half's VM
+    /// stops, sleeps, or disposes. Preserves dormant/static identity metadata (`id`, `kind`,
+    /// `tier`, `capabilities`, `options`, `provenance`, `token`, `owns_redraw`, `catalogs`,
+    /// monotonic resource counters, and broadcast sequence watermarks) so sleeping plugins wake
+    /// cleanly without retaining dead VM roots.
+    pub fn clear_stopped_vm(&self) {
+        self.adopted_vm.set(None);
+        self.made.borrow_mut().take();
+        *self.contribs.borrow_mut() = Contribs::default();
+        {
+            let mut signals = self.signals.borrow_mut();
+            signals.clear();
+            signals.shrink_to_fit();
+        }
+        self.signal_mask.set(0);
+        {
+            let mut events = self.events.borrow_mut();
+            events.clear();
+            events.shrink_to_fit();
+        }
+        {
+            let mut fire = self.fire.borrow_mut();
+            fire.clear();
+            fire.shrink_to_fit();
+        }
+        {
+            let mut in_flight = self.in_flight_async.borrow_mut();
+            in_flight.clear();
+            in_flight.shrink_to_fit();
+        }
+        self.hot_save.borrow_mut().take();
+        self.hot_load.borrow_mut().take();
+        {
+            let mut resources = self.resources.borrow_mut();
+            resources.clear();
+            resources.shrink_to_fit();
+        }
+        {
+            let mut reads = self.reads.borrow_mut();
+            reads.clear();
+            reads.shrink_to_fit();
+        }
+        {
+            let mut seen = self.seen.borrow_mut();
+            seen.clear();
+            seen.shrink_to_fit();
+        }
+        self.sessions_read.set(None);
+        {
+            let mut failed = self.failed.borrow_mut();
+            failed.clear();
+            failed.shrink_to_fit();
+        }
+        {
+            let mut empty = self.empty.borrow_mut();
+            empty.clear();
+            empty.shrink_to_fit();
+        }
+        crate::plugin_host::services::timeline::invalidate_reader_cache();
+        crate::plugin_host::bump_signal_epoch();
     }
 }
 
@@ -271,5 +450,41 @@ impl Plugin {
     pub fn adopted_script(&self) -> Option<&Script> {
         let script = self.script()?;
         (self.half.adopted_vm.get() == script.vm_id()).then_some(script)
+    }
+
+    /// Validates the candidate `plugin.toml` and ID for a folder snapshot, then atomically
+    /// adopts `files`, `manifest`, and `half.capabilities` together (leaving the current
+    /// snapshot untouched on error).
+    pub fn adopt_dir_snapshot(
+        &mut self,
+        files: Arc<[(String, String)]>,
+        manifest: Option<Manifest>,
+    ) -> Result<(), String> {
+        let dir = match &self.origin {
+            Origin::Dir { dir, .. } => dir.clone(),
+            Origin::Embedded { .. } => return Ok(()),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let next_manifest = match manifest {
+            Some(m) => {
+                if m.id != self.manifest.id {
+                    return Err(format!(
+                        "plugin.toml: id changed from {:?} to {:?} (restart to load under a new id)",
+                        self.manifest.id, m.id
+                    ));
+                }
+                m
+            }
+            None => opencode_plugin_runtime::hot::parse_manifest_from_files(
+                &files,
+                Some(&self.manifest.id),
+            )?,
+        };
+        #[cfg(target_arch = "wasm32")]
+        let next_manifest = manifest.unwrap_or_else(|| self.manifest.clone());
+        self.origin = Origin::Dir { dir, files };
+        self.half.set_capabilities(&next_manifest);
+        self.manifest = next_manifest;
+        Ok(())
     }
 }

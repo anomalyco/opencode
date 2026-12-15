@@ -20,9 +20,39 @@ jobs:
     if: ${{ !github.event.pull_request.draft }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
+    outputs:
+      build_desktop: ${{ steps.scope.outputs.build_desktop }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 2
+
+      - name: Detect desktop Nix pin changes
+        id: scope
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "build_desktop=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+          else
+            changed=""
+          fi
+
+          # Cargo.lock and terminal/build_support.rs bumps are updated asynchronously on dev by bot-nix-hashes.yml
+          # (just like bun.lock), so only Nix / hashes.json / Nix workflow edits run the full sandboxed desktop build.
+          if printf '%s\n' "$changed" | grep -Eq '^(flake\.(nix|lock)|nix/.*|\.github/nix-hashes/.*|\.github/workflows/(check-nix|bot-nix-hashes)\.yml)$'; then
+            echo "build_desktop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_desktop=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Validate nix/hashes.json schema
+        run: bash .github/nix-hashes/validate.sh nix/hashes.json
 
       - name: Setup Nix
         uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
@@ -40,7 +70,7 @@ jobs:
           nix flake show --all-systems
 
           SYSTEMS="x86_64-linux aarch64-linux aarch64-darwin"
-          PACKAGES="opencode"
+          PACKAGES="opencode desktop"
 
           echo ""
           echo "=== Evaluating packages for all systems ==="
@@ -75,4 +105,50 @@ jobs:
           done
 
           echo ""
+          echo "=== Evaluating FOD updaters (x86_64-linux) ==="
+          nix eval ".#packages.x86_64-linux.node_modules_updater.drvPath" --raw >/dev/null
+          UPDATERS=".#packages.x86_64-linux.desktop.passthru.updaters"
+          PINNED_HEX="$(nix eval "${UPDATERS}.pinnedArchiveSha256" --json | jq -r '.ghosttyVtTarball')"
+          nix hash convert --hash-algo sha256 --from base16 --to sri "$PINNED_HEX" >/dev/null
+          nix eval "${UPDATERS}.ghosttyVtTarball.drvPath" --raw >/dev/null
+          nix eval "${UPDATERS}.ghosttyVtZigCache.drvPath" --raw >/dev/null
+          for sys in $SYSTEMS; do
+            nix eval "${UPDATERS}.zig.${sys}.drvPath" --raw >/dev/null
+          done
+          CARGO_KEYS="$(nix eval "${UPDATERS}.cargoGitMeta" --json | jq -r '.[].key')"
+          for key in $CARGO_KEYS; do
+            nix eval "${UPDATERS}.cargoGit.${key}.drvPath" --raw >/dev/null
+          done
+          echo "updaters: ✓"
+
+          echo ""
           echo "=== All evaluations passed ==="
+
+  nix-build-desktop:
+    needs: nix-eval
+    if: ${{ !github.event.pull_request.draft && (needs.nix-eval.outputs.build_desktop == 'true' || github.event_name == 'workflow_dispatch') }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Setup Nix
+        uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
+
+      - name: Build desktop package (x86_64-linux sandboxed)
+        run: |
+          set -euo pipefail
+          nix config show | grep -E '^sandbox ' || true
+          nix build .#desktop -L
+
+      - name: Smoke-test desktop binary and bundled CLI
+        run: |
+          set -euo pipefail
+          ./result/bin/opencode-desktop --version
+          ./result/share/opencode/opencode-cli --version
+          cat ./result/share/opencode/opencode-cli.version
+          test -s ./result/share/opencode/opencode-cli.version
+          test -f ./result/share/applications/ai.opencode.desktop.desktop
+          test -f ./result/share/icons/hicolor/512x512/apps/ai.opencode.desktop.png
+          readelf -d ./result/bin/opencode-desktop | grep -E 'NEEDED|RUNPATH'

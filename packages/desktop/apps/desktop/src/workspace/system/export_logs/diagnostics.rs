@@ -367,6 +367,7 @@ fn build_plugins_json(app: &App, iso: &str) -> Value {
                 Tier::Override => "override",
                 Tier::Bundled => "bundled",
                 Tier::User => "installed",
+                Tier::Package => "package",
             };
             let (status, enabled, has_error) = match &p.life {
                 Life::Discovered => ("discovered", true, false),

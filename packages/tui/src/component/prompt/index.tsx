@@ -1049,10 +1049,13 @@ export function Prompt(props: PromptProps) {
         enabled: !!store.prompt.text,
         run: () => {
           if (!store.prompt.text) return
-          stash.push({ prompt: { ...store.prompt, mode: store.mode } })
-          resetComposer()
-          setStore("mode", "normal")
-          dialog.clear()
+          return enqueuePaste(async (changed) => {
+            await stash.push({ prompt: { ...store.prompt, mode: store.mode } })
+            if (changed()) return
+            resetComposer()
+            setStore("mode", "normal")
+            dialog.clear()
+          })
         },
       },
       {
@@ -1060,11 +1063,13 @@ export function Prompt(props: PromptProps) {
         name: "prompt.stash.pop",
         category: "Prompt",
         enabled: stash.list().length > 0,
-        run: () => {
-          const entry = stash.pop()
-          if (entry) restoreStash(entry.prompt)
-          dialog.clear()
-        },
+        run: () =>
+          enqueuePaste(async (changed) => {
+            const entry = await stash.pop()
+            if (entry && changed()) return stash.push(entry)
+            if (entry) restoreStash(entry.prompt)
+            dialog.clear()
+          }),
       },
       {
         title: "Stash list",
@@ -1127,6 +1132,9 @@ export function Prompt(props: PromptProps) {
           bind: "!",
           title: "Shell mode",
           group: "Prompt",
+          // The layer's enabled state can lag behind a burst of typed keys, so check the live input at dispatch:
+          // only a `!` typed into an empty prompt enters shell mode.
+          enabled: () => input?.plainText === "" && input.visualCursor.offset === 0,
           run: () => {
             setStore("placeholder", randomIndex(shell().length))
             setStore("mode", "shell")

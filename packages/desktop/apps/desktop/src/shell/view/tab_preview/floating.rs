@@ -28,6 +28,7 @@ mod imp {
         0
     }
 
+    #[cfg(feature = "perf-monitor")]
     #[inline]
     pub(crate) fn estimated_bytes(_: &App) -> usize {
         0
@@ -174,6 +175,7 @@ mod imp {
             .map_or(0, |slot| slot.bridge.wake_epoch.get())
     }
 
+    #[cfg(feature = "perf-monitor")]
     #[inline]
     pub(crate) fn estimated_bytes(app: &App) -> usize {
         app.kernel
@@ -538,7 +540,9 @@ mod imp {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use imp::{PopupBridge, install, on_frame_drawn, on_window_focus};
-pub(crate) use imp::{estimated_bytes, on_visibility, trim_idle, wake_epoch};
+#[cfg(feature = "perf-monitor")]
+pub(crate) use imp::estimated_bytes;
+pub(crate) use imp::{on_visibility, trim_idle, wake_epoch};
 pub(super) use imp::{
     TAB_PREVIEW_POPUP, bridge_of, dismiss_from_scroll, on_close, poll, setup_waker, stage_none,
     sync_previewed, try_stage_native,

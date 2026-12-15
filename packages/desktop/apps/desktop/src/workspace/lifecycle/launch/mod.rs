@@ -8,10 +8,6 @@ mod boot;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod drive;
 #[cfg(target_os = "windows")]
-pub mod compat_layer;
-#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-pub mod image_pages;
-#[cfg(target_os = "windows")]
 pub mod io_trace;
 pub mod last_exit;
 mod network;
@@ -20,18 +16,24 @@ pub mod saved;
 #[cfg(not(target_arch = "wasm32"))]
 mod shifts;
 pub mod trace;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) mod update_ready;
 
 #[cfg(target_arch = "wasm32")]
 pub use boot::start_first_reads;
 pub use saved::{catalog as saved_catalog, gutters as saved_gutters, list as saved_list};
 #[cfg(windows)]
-pub use boot::{leave_install_folder, warm_gpu_if_asked};
-#[cfg(target_os = "linux")]
-pub use boot::exit_after_appimage_install_if_asked;
-#[cfg(target_os = "macos")]
-pub use update_ready::stage_warm_if_asked;
+pub use boot::warm_gpu_if_asked;
+
+/// Base address of the PE image this code is linked into (the exe, or `opencode-desktop.dll` in
+/// packaged thin-launcher builds).
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+pub(crate) fn pe_module_base() -> *const u8 {
+    unsafe extern "C" {
+        static __ImageBase: u8;
+    }
+    // SAFETY: `__ImageBase` is the linker-defined start symbol of the current PE module.
+    &raw const __ImageBase
+}
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
 pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
@@ -288,7 +290,7 @@ pub(crate) fn save_first_screen(s: &mut App) {
 
 /// A story's window whose server didn't answer; `checking` while a Retry the person pressed is
 /// on its way (its answer never comes).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn story_offline(s: &mut App, checking: bool) {
     let Some(server) = window_server(s) else { return };
     let phase = if checking {
@@ -412,7 +414,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))] image_pages::first_frame();
+    s.hydrate_deferred_launch(tx);
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);
@@ -423,6 +425,7 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     crate::plugin_host::doze_owed(s);
     // The menu bar was built before the saved shortcuts loaded.
     crate::menubar::refresh();
+    #[cfg(not(target_arch = "wasm32"))]
     crate::updater::start_if_packaged(s);
     // The browser engine, when this build's isn't installed, downloads in the background, and
     // the working copies an import's read left behind are swept: not from here, but once the

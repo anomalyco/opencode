@@ -28,10 +28,13 @@ pub(crate) mod location_card;
 pub(crate) mod move_recovery;
 pub(crate) mod inbox;
 mod narrow;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
 mod palette_sync;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod peek_story;
 mod regions;
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod rhythm_stories;
 mod safe_area;
 mod session;
@@ -52,7 +55,6 @@ use regions::{
 };
 pub(crate) use settings_window::window_title as settings_window_title;
 pub(crate) use tab_strip::tab_strip;
-pub(crate) use window_slots::has_right_edge as has_right_window_slot;
 pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
@@ -60,7 +62,7 @@ pub(crate) use header::*;
 pub(crate) use home::{home, home_modifiers};
 #[cfg(feature = "stories")]
 pub(crate) use home::session_row;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use home::list::Hold as HomeHold;
 pub(crate) use home::list::is_automation;
 pub(crate) use session::*;
@@ -238,6 +240,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::stories::page(s, p, st)
         }
         None if s.window.is_settings() => settings_window::shell(s, cx),
+        None if crate::servers::connect_screen::should_show(s) => crate::servers::connect_screen::view(s, p, cx),
         None => shell(s, cx, zoom),
     };
     inner = inner
@@ -284,6 +287,8 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let was_blurred = rune::Tracked::untracked(&s.plugins).window_blurred.replace(!focused);
             let mut changed = false;
             if !focused {
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_leader(s, tx) | crate::panels::disarm_close_guard(s);
                 crate::tabs::navigation::cancel(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
@@ -324,6 +329,10 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             changed |= crate::plugin_host::ui::titlebar_pill::on_window_focus(s, focused, tx);
             if !changed && rune::tracked::current_mutation_epoch() == epoch_before && crate::plugin_host::epoch() == plugin_before {
                 tx.live_only();
+                // A live-only focus change skips the usual poll. Ready has no timer of its own.
+                if focused && was_blurred && crate::dictation::is_active(s) {
+                    tx.request_poll();
+                }
             }
         })
         // A resize across the breakpoint reaches the drawers in the frame it lands.
@@ -333,8 +342,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             #[cfg(target_arch = "wasm32")]
             let closed_popup = false;
             let flipped = s.observe_app_link_window_rect(rect, tx);
-            let released_hold = s.observe_window_width_for_sidebar_hold(rect[2]);
-            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup && !released_hold { tx.live_only(); }
+            if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
         });
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
@@ -423,10 +431,12 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // last as the far end of a close's travel); shut, nothing reads it, so a resize runs no view.
     // Opening reads it fresh, in the frame it opens.
     let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
+    let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
+    let covered = cover.is_some();
     // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
     // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
     // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || sidebar_dragging || window_slots::has_right_edge(s) {
+    let measured_w = if s.side_mounted() || bottom_candidate || covered || sidebar_dragging || window_slots::has_right_edge(s) {
         cx.layout_size("window-main")
             .or_else(|| cx.layout_size("zoom"))
             .map_or(0.0, |[w, _]| w)
@@ -520,7 +530,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     } else {
         panel_body.clip_corners([top_r, top_r, bot_r, bot_r])
     };
-    let panel_body = panel_body
+    let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
             Route::Home => home_region(
                 s,
@@ -547,13 +557,10 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
             side.focus.blur();
             side.menu.close();
         })
-        // Files dropped anywhere on the page attach, as in Desktop; a timeline image
-        // dragged out of the page attaches only on the composer.
-        .on_drop_files(crate::dropzone::drop)
-        .accepts_files(|path| !session_view::images::drag::is_own(path))
-        .on_drop_hover(crate::dropzone::hover)
         .child(panel_body)
         .child(drop_overlay);
+    #[cfg(not(target_arch = "wasm32"))]
+    let page = crate::dropzone::page(page);
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {
         surface(col().key("panel-frame").pl(area.inset_l).pr(area.inset_r).pb(sb.panel_pb)).child(page.grow(1.0).w_full().min_h(0.0))
     } else {
@@ -564,10 +571,6 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // `window-main` and `plugin-window-right` (keeping native caption buttons on the true top-right
     // edge without reserving dead space mid-window).
     let root = row().key("window").role("window").w_full().h_full();
-    // Catch a single external `.runecap` dropped over sibling chrome or the composer dock (which
-    // rejects external files in favor of `page`/`window`), keeping mixed/multiple drops untouched.
-    #[cfg(not(target_arch = "wasm32"))]
-    let root = root.on_drop_files(crate::dropzone::drop).accepts_drag(crate::diag_viewer::is_single_external_runecap_for);
     let mut root = root
         // The hover peek's zones only listen for the pointer, which reaches them under anything:
         // under the sidebar and the page, a right-click lands on the row under the pointer
@@ -611,7 +614,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // A plugin's cover over a tab whose server isn't ready (`PluginServerCover`): the whole main
     // area from under the titlebar row (`<main>`, not the panels' inset in it), the page and its
     // panels mounted under it.
-    if let Some(cover) = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten() {
+    if let Some(cover) = cover {
         let cover = pin_to_main(s, cover, live_main_w, measured_w, w, Some(chrome().main_top()), chrome().foot());
         root = root.child(cover.paint_contained(main));
     }
@@ -658,6 +661,9 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     // One unconditional shape whether `window.right` / `window.bottom` hold anything or not: a
     // plugin filling its slot mustn't move `window-main` under a new path and reset scroll views.
     let window = col().key("window-column").w_full().h_full().child(body).children(bottom.elements).children(touch_bar).pb(foot_clear);
+    // The subagent activity list and its full-window dismiss layer mount on this column,
+    // outside the page. It also owns the side and bottom panes, so drops there reach the prompt.
+    let window = crate::dropzone::screen(window, covered);
     let window = if p.bg_deep.a < 1.0 { window.fill(p.bg_deep) } else { window };
     // The web app's `#root` is `p-px` (`packages/app/index.html`; Desktop's renderer isn't): the
     // whole shell sits 1 pt in from the page's edges, and the panels' shadows end there, as `<main>`'s

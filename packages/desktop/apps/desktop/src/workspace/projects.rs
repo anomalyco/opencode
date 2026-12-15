@@ -219,8 +219,7 @@ impl ProjectsHost for App {
         self.close_switcher(false);
         self.close_project_switcher(false);
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::pill_menu::dismiss(self);
         self.composer.focused = false;
         restore_composer
     }
@@ -264,7 +263,7 @@ impl ProjectsHost for App {
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
         {
             let draft_id = tab.id.clone();
-            tab.server = server.clone();
+            tab.set_server(server.clone());
             crate::servers::runtime::switch(self, server);
             self.set_draft_dir(dir);
             self.save_tabs();
@@ -273,8 +272,7 @@ impl ProjectsHost for App {
         }
         crate::servers::runtime::switch(self, server);
         *self.default_dir = dir;
-        let draft_id = self.open_draft_tab();
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
     }
 
     fn session_location_picked(&mut self, attempt: rune::machine::Attempt, directory: Option<String>, tx: &mut Tx) {

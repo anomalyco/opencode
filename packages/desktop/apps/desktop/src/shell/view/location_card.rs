@@ -3,10 +3,15 @@
 //! folder as submenus (Copy branch name, Open in terminal; Copy path, Reveal, Open in), the
 //! session's changes, the server when it isn't this computer's only one, and Edit project.
 
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientU64, lenient_arms, strict_drain_map, strict_drain_seq,
+};
+use opencode_kit::project::{VCS_TIMEOUT, parse_vcs_bytes};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHashMap;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::location::TRIGGER;
 use crate::App;
@@ -14,23 +19,272 @@ use crate::jobs::Apply;
 use crate::popup::{self, Item, Menu};
 use opencode_i18n::t;
 
+/// Hard LRU cap on cached location-card folder branches across servers.
+const MAX_LOCATION_BRANCHES: usize = 128;
+
 fn branch_key(server: &ServerKey, dir: &str) -> (ServerKey, String) {
     (server.clone(), opencode_servers::home::same_directory_key(dir))
+}
+
+struct BranchEntry {
+    branch: Option<String>,
+    last_used: u64,
 }
 
 /// Each folder's branch, once read (`None` for a folder that isn't on one), and the recovery
 /// dialog for a new worktree the session didn't move into.
 #[derive(Default)]
 pub struct Location {
-    branches: FxHashMap<(ServerKey, String), Option<String>>,
+    branches: FxHashMap<(ServerKey, String), BranchEntry>,
+    clock: u64,
     changes: Changes,
     pub(super) recovery: Option<super::move_recovery::Recovery>,
 }
 
+impl Location {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn insert_branch(
+        &mut self,
+        key: (ServerKey, String),
+        branch: Option<String>,
+        protected: &[Option<(ServerKey, String)>],
+    ) {
+        let tick = self.next_tick();
+        self.branches.insert(key.clone(), BranchEntry { branch, last_used: tick });
+        while self.branches.len() > MAX_LOCATION_BRANCHES {
+            let Some(victim) = self.branches.iter()
+                .filter(|(k, _)| **k != key && !protected.iter().any(|p| p.as_ref() == Some(*k)))
+                .min_by_key(|(_, e)| e.last_used)
+                .map(|(k, _)| k.clone())
+            else { break };
+            self.branches.remove(&victim);
+        }
+    }
+
+    fn touch_branch(&mut self, key: &(ServerKey, String)) {
+        let tick = self.next_tick();
+        if let Some(entry) = self.branches.get_mut(key) {
+            entry.last_used = tick;
+        }
+    }
+
+    fn shrink_branches(&mut self) -> bool {
+        if self.branches.is_empty() {
+            if self.branches.capacity() > 0 { self.branches.shrink_to_fit(); return true; }
+            return false;
+        }
+        if self.branches.capacity() > self.branches.len().max(16).saturating_mul(2) {
+            let len = self.branches.len();
+            self.branches.shrink_to(len);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn active_reading_dir(&self) -> Option<&str> {
+        match &self.changes {
+            Changes::Reading(dir) => Some(dir.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        self.branches.keys().any(|(srv, _)| srv == server)
+    }
+
+    /// Drops all cached location-card branches belonging to removed server `server`.
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        self.branches.retain(|(srv, _), _| srv != server);
+        let _ = self.shrink_branches();
+    }
+
+    /// Untracked pre-check whether maintenance pruning would drop dead server/directory entries or slack.
+    pub(crate) fn has_prunable(
+        &self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
+    ) -> bool {
+        let slack = (self.branches.is_empty() && self.branches.capacity() > 0)
+            || self.branches.capacity() > self.branches.len().max(16).saturating_mul(2);
+        let reading = self.active_reading_dir().map(opencode_servers::home::same_directory_key);
+        slack
+            || self.branches.keys().any(|(srv, norm)| {
+                !keep_server(srv) || (!keep_dir(srv, norm) && reading.as_deref() != Some(norm.as_str()))
+            })
+    }
+
+    /// Prunes cached location-card branches for removed servers and inactive directories, then shrinks slack.
+    pub(crate) fn prune_maintenance(
+        &mut self,
+        keep_server: &dyn Fn(&ServerKey) -> bool,
+        keep_dir: &dyn Fn(&ServerKey, &str) -> bool,
+    ) -> bool {
+        let before = self.branches.len();
+        let reading = self.active_reading_dir().map(opencode_servers::home::same_directory_key);
+        self.branches.retain(|(srv, norm), _| {
+            keep_server(srv) && (keep_dir(srv, norm) || reading.as_deref() == Some(norm.as_str()))
+        });
+        let removed = self.branches.len() != before;
+        let shrunk = self.shrink_branches();
+        removed || shrunk
+    }
+}
+
+#[cfg(feature = "perf-monitor")]
+impl Location {
+    /// Approximate heap bytes retained by cached folder branches, active working-tree diff
+    /// reads, and move-recovery state, deduplicating shared `ServerKey` `Arc<str>`s.
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let cap = self.branches.capacity();
+        let table = if cap == 0 {
+            0
+        } else {
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<((ServerKey, String), BranchEntry)>().saturating_add(1))
+                .saturating_add(16)
+        };
+        let mut total = table;
+        for ((srv, dir), entry) in &self.branches {
+            if !srv.0.is_empty() && seen_bytes.insert(std::sync::Arc::as_ptr(&srv.0).cast::<()>().addr()) {
+                total = total.saturating_add(srv.0.len());
+            }
+            total = total
+                .saturating_add(dir.capacity())
+                .saturating_add(entry.branch.as_ref().map_or(0, String::capacity));
+        }
+        if let Changes::Reading(dir) = &self.changes {
+            total = total.saturating_add(dir.capacity());
+        }
+        if let Some(rec) = &self.recovery {
+            total = total.saturating_add(rec.estimated_bytes());
+        }
+        total
+    }
+}
+
+/// Returns the currently open location card's `(server, session_dir)` and `(server, project_root)`
+/// branch keys so LRU eviction never drops the card on screen.
+fn open_card_keys(s: &App) -> [Option<(ServerKey, String)>; 2] {
+    if !s.popup.open_at(TRIGGER) {
+        return [None, None];
+    }
+    let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else {
+        return [None, None];
+    };
+    let Some(info) = s.session_untracked(id) else {
+        return [None, None];
+    };
+    let server = crate::servers::runtime::active(s);
+    let dir = rune::Tracked::untracked(&s.queue.starts).directory(&info.id).unwrap_or(&info.directory);
+    let dir_key = branch_key(server, dir);
+    let root_key = s.project_for_session_in(info, dir).map(|p| branch_key(server, &p.directory));
+    [Some(dir_key), root_key]
+}
+
 /// Keeps cached location-card branches current when `vcs.branch.updated` arrives.
 pub(crate) fn branch_updated(s: &mut App, server: &ServerKey, dir: &str, branch: Option<String>) {
-    if let Some(slot) = s.location.branches.get_mut(&branch_key(server, dir)) {
-        *slot = branch;
+    let key = branch_key(server, dir);
+    if rune::Tracked::untracked(&s.location).branches.contains_key(&key) {
+        let tick = s.location.next_tick();
+        if let Some(slot) = s.location.branches.get_mut(&key) {
+            slot.branch = branch;
+            slot.last_used = tick;
+        }
+    }
+}
+
+/// Streams `(file_count, additions, deletions)` from `/api/vcs/diff?mode=working&context=0&…`
+/// while draining `"patch"` / `"before"` / `"after"` via `StrictIgnored` (zero DOM / patch strings).
+fn parse_diff_summary_bytes(bytes: &[u8]) -> Result<Option<(usize, u32, u32)>, String> {
+    opencode_kit::json::from_slice::<WireDiffSummaryEnvelope>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
+}
+
+struct WireDiffRow(u32, u32);
+
+impl<'de> Deserialize<'de> for WireDiffRow {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireDiffRow, WireDiffRow(0, 0));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<WireDiffRow, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireDiffRow(0, 0))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireDiffRow, A::Error> {
+                let (mut additions, mut deletions) = (None, None);
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "additions" => additions = map.next_value::<StrictLenientU64>()?.0,
+                        "deletions" => deletions = map.next_value::<StrictLenientU64>()?.0,
+                        _ => { map.next_value::<StrictIgnored>()?; }
+                    }
+                }
+                Ok(WireDiffRow(additions.unwrap_or(0) as u32, deletions.unwrap_or(0) as u32))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct StrictDiffSummarySeq(Option<(usize, u32, u32)>);
+
+impl<'de> Deserialize<'de> for StrictDiffSummarySeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictDiffSummarySeq, StrictDiffSummarySeq(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<StrictDiffSummarySeq, A::Error> {
+                strict_drain_map(map)?;
+                Ok(StrictDiffSummarySeq(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<StrictDiffSummarySeq, A::Error> {
+                let (mut count, mut additions, mut deletions) = (0usize, 0u32, 0u32);
+                while let Some(WireDiffRow(a, d)) = seq.next_element::<WireDiffRow>()? {
+                    count = count.saturating_add(1);
+                    additions = additions.saturating_add(a);
+                    deletions = deletions.saturating_add(d);
+                }
+                Ok(StrictDiffSummarySeq(Some((count, additions, deletions))))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireDiffSummaryEnvelope(Option<(usize, u32, u32)>);
+
+impl<'de> Deserialize<'de> for WireDiffSummaryEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireDiffSummaryEnvelope, WireDiffSummaryEnvelope(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireDiffSummaryEnvelope, A::Error> {
+                let (mut count, mut additions, mut deletions) = (0usize, 0u32, 0u32);
+                while let Some(WireDiffRow(a, d)) = seq.next_element::<WireDiffRow>()? {
+                    count = count.saturating_add(1);
+                    additions = additions.saturating_add(a);
+                    deletions = deletions.saturating_add(d);
+                }
+                Ok(WireDiffSummaryEnvelope(Some((count, additions, deletions))))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<WireDiffSummaryEnvelope, A::Error> {
+                let mut data = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" { data = map.next_value::<StrictDiffSummarySeq>()?.0; }
+                    else { map.next_value::<StrictIgnored>()?; }
+                }
+                Ok(WireDiffSummaryEnvelope(data))
+            }
+        }
+        d.deserialize_any(V)
     }
 }
 
@@ -60,12 +314,12 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
         let dir = session_dir.clone();
         s.location.changes = Changes::Reading(dir.clone());
         s.job(move |srv| {
-            let path = format!("/api/vcs/diff?mode=working&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
-            let answer = srv.get(&path).ok().and_then(|v| {
-                let rows = v["data"].as_array().or_else(|| v.as_array())?;
-                let (a, d) = rows.iter().fold((0, 0), |(a, d), f| (a + f["additions"].as_u64().unwrap_or_default() as u32, d + f["deletions"].as_u64().unwrap_or_default() as u32));
-                Some(Changes::Ready(rows.len(), a, d))
-            }).unwrap_or(Changes::Failed);
+            let path = format!("/api/vcs/diff?mode=working&context=0&location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
+            let answer = srv
+                .get_json_within_with(&path, VCS_TIMEOUT, parse_diff_summary_bytes)
+                .ok()
+                .flatten()
+                .map_or(Changes::Failed, |(count, a, d)| Changes::Ready(count, a, d));
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 if matches!(&s.location.changes, Changes::Reading(p) if p == &dir) {
                     s.location.changes = answer;
@@ -86,21 +340,20 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
     for dir in std::iter::once(session_dir).chain(root) {
         let key = branch_key(&server, &dir);
         if s.location.branches.contains_key(&key) {
+            s.location.touch_branch(&key);
             continue;
         }
         let srv_key = server.clone();
         s.job(move |srv| {
             let path = format!("/api/vcs?location%5Bdirectory%5D={}", crate::switcher::encode(&dir));
-            let vcs = srv.get(&path).ok().map(|v| {
-                let data = v.get("data").unwrap_or(&v);
-                let branch = data["branch"]["current"].as_str().filter(|b| !b.is_empty()).map(str::to_owned);
-                let detached = branch.is_none() && data["provider"].as_str() == Some("git");
-                (branch, detached)
-            });
+            let vcs = srv
+                .get_json_within_with(&path, VCS_TIMEOUT, parse_vcs_bytes)
+                .ok();
             Box::new(move |s: &mut App, tx: &mut Tx| {
                 let Some((branch, detached)) = vcs else { return };
                 s.sidebar_inbox.branches.updated_vcs(&srv_key, &dir, branch.clone(), detached);
-                s.location.branches.insert(branch_key(&srv_key, &dir), branch);
+                let protected = open_card_keys(s);
+                s.location.insert_branch(branch_key(&srv_key, &dir), branch, &protected);
                 reshow(s, tx);
             }) as Apply
         });
@@ -125,7 +378,8 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     let project = s.project_for_session_in(info, &dir).cloned();
     let name = project.as_ref().map_or_else(|| crate::view::project_or_dir(None, &dir), |p| p.name.clone());
     let sid = info.id.clone();
-    let git = project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id)) || s.location.branches.get(&dir_key).is_some_and(Option::is_some);
+    let git = project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id))
+        || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some());
     let worktree = super::location::worktree_name(s, project.as_ref(), &dir);
     let child = info.parent.is_some();
 
@@ -148,7 +402,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
         };
     }
 
-    let branch = s.location.branches.get(&dir_key).cloned().flatten();
+    let branch = s.location.branches.get(&dir_key).and_then(|e| e.branch.clone());
     if git {
         menu = match &branch {
             Some(b) => {
@@ -163,7 +417,7 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
                 let base = project
                     .as_ref()
                     .filter(|p| opencode_servers::home::same_directory_key(&p.directory) != dir_key.1)
-                    .and_then(|p| s.location.branches.get(&branch_key(server, &p.directory)).cloned().flatten());
+                    .and_then(|p| s.location.branches.get(&branch_key(server, &p.directory)).and_then(|e| e.branch.clone()));
                 let line = match base {
                     Some(base) => format!("{} \u{b7} {}", t!("plugin.details.noBranch"), t!("plugin.details.basedOn", branch = base)),
                     None => t!("plugin.details.noBranch").to_owned(),

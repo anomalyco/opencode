@@ -8,13 +8,131 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{El, TextStyle, Tx, el, icon, row, text};
-use rune_kit::shell::{TabDensity, TabItem, TabItemStatus};
+use rune_kit::shell::{TabBreak, TabDensity, TabItem, TabItemStatus};
 
 use super::{DRAFT_PENCIL, StripCtx, TabMeta, active_flight};
 use crate::App;
 use crate::palette::Pal;
 use crate::session_menu::Target;
 use super::super::{GLIDE, UI_MED, sidebar};
+
+/// Break elements standing between tabs (`TabStrip::breaks`), paired with their
+/// `(before, length_bits)` metadata when pushed via [`super::Sections::push_break`] so per-tab
+/// slot memoization knows each tab's drag-lane partition and break-adjacent separator/reach flags.
+pub(crate) struct TabBreaks {
+    items: Vec<TabBreak>,
+    meta: Option<Vec<(usize, u32)>>,
+}
+
+impl Default for TabBreaks {
+    fn default() -> Self {
+        Self { items: Vec::new(), meta: Some(Vec::new()) }
+    }
+}
+
+impl TabBreaks {
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    pub(super) fn push(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
+        let length = length.max(0.0);
+        self.items.push(TabBreak::new(key, before, el, length));
+        if let Some(meta) = &mut self.meta {
+            meta.push((before, length.to_bits()));
+        }
+    }
+
+    pub(super) fn take_meta(&mut self) -> Option<Vec<(usize, u32)>> {
+        self.meta.take()
+    }
+}
+
+impl FromIterator<TabBreak> for TabBreaks {
+    fn from_iter<I: IntoIterator<Item = TabBreak>>(iter: I) -> Self {
+        let items: Vec<TabBreak> = iter.into_iter().collect();
+        let meta = items.is_empty().then(Vec::new);
+        Self { items, meta }
+    }
+}
+
+impl IntoIterator for TabBreaks {
+    type Item = TabBreak;
+    type IntoIter = std::vec::IntoIter<TabBreak>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.into_iter()
+    }
+}
+
+/// Break-derived geometry and drag-lane bounds for one tab slot, matching
+/// `rune_kit::shell::tab_strip::layout` (`partition_bounds`, `separator`, `reach`, and
+/// horizontal `taken` width budget).
+#[derive(Clone, Copy, Hash)]
+pub(super) struct SlotBreaks {
+    pub lane_start: usize,
+    pub lane_end: usize,
+    pub break_before: bool,
+    pub reach_before: bool,
+    pub reach_after: bool,
+    pub horiz_breaks: Option<(usize, u32)>,
+}
+
+/// Precomputed break barrier table for one strip build so each tab slot resolves its exact
+/// break-bounded drag lane and separator/reach flags in `slot::item`.
+pub(super) struct BreakPlan {
+    count: usize,
+    broken: Vec<bool>,
+    horiz_breaks: Option<(usize, u32)>,
+}
+
+impl BreakPlan {
+    pub(super) fn new(count: usize, vertical: bool, mut meta: Vec<(usize, u32)>) -> Self {
+        if meta.is_empty() {
+            return Self { count, broken: Vec::new(), horiz_breaks: None };
+        }
+        for (before, _) in &mut meta {
+            *before = (*before).min(count);
+        }
+        meta.sort_by_key(|&(before, _)| before);
+        let mut broken = vec![false; count + 1];
+        let mut total_len = 0.0f32;
+        for &(before, len_bits) in &meta {
+            broken[before] = true;
+            total_len += f32::from_bits(len_bits);
+        }
+        let horiz_breaks = (!vertical).then_some((meta.len(), total_len.to_bits()));
+        Self { count, broken, horiz_breaks }
+    }
+
+    pub(super) fn for_tab(&self, index: usize) -> SlotBreaks {
+        if self.broken.is_empty() {
+            return SlotBreaks {
+                lane_start: 0,
+                lane_end: self.count,
+                break_before: false,
+                reach_before: index > 0,
+                reach_after: index + 1 < self.count,
+                horiz_breaks: self.horiz_breaks,
+            };
+        }
+        let i = index.min(self.count.saturating_sub(1));
+        let lane_start = (0..=i).rfind(|&j| self.broken[j]).unwrap_or(0);
+        let lane_end = ((i + 1)..self.count).find(|&j| self.broken[j]).unwrap_or(self.count);
+        SlotBreaks {
+            lane_start,
+            lane_end,
+            break_before: self.broken[i],
+            reach_before: i > 0 || self.broken[0],
+            reach_after: i + 1 < self.count || self.broken[self.count],
+            horiz_breaks: self.horiz_breaks,
+        }
+    }
+}
 
 /// Faint trailing label font on a vertical tab (`tab-nav.tsx:589`, `text-[11px]`).
 const TAB_LABEL_FONT: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
@@ -208,6 +326,7 @@ pub(super) fn item<'a>(
     hide_avatar: bool,
     label: Option<String>,
     shortcut: Option<usize>,
+    slot_breaks: Option<SlotBreaks>,
     ctx: StripCtx<'a>,
 ) -> TabItem<'a, App> {
     let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
@@ -249,17 +368,18 @@ pub(super) fn item<'a>(
     let active = meta.routed;
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
     let bell = muted.then(|| sidebar::pins::muted_mark(p));
-    // Bypass per-tab slot caching while inline-editing, actively dragging, or when group-break
-    // partitions are present (whose private `TabBreak` boundaries alter per-tab drag `Lane` bounds).
-    // Include both the full `order_ver` and this tab's underlying `App::tabs` `tab_index` so
-    // removing a hidden tab always refreshes handlers capturing `order`.
-    let can_memo_slot = !editing && !drag_active && ctx.breaks_len == 0;
+    // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty
+    // breaks were supplied without `Sections::push_break` boundary metadata. Include both the full
+    // `order_ver`, this tab's underlying `App::tabs` `tab_index`, and its break-bounded
+    // `SlotBreaks` partition/separator/reach geometry so removing a hidden tab or moving a group
+    // break always refreshes cached slots and drag-lane bounds.
+    let can_memo_slot = !editing && !drag_active && slot_breaks.is_some();
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
         (
-            (uid.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
-            (face.title.as_ref(), drag_active, marked, active, flight.as_deref()),
-            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id),
+            (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, unread),
+            (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref()),
+            (strip_key, ctx.vertical, index, tab_index, ctx.count, ctx.viewport_bits, ctx.width_lock_bits, ctx.nav_ids_ver, ctx.order_ver, prev_id, slot_breaks),
             (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.locale_id),
             (draft, hide_avatar, shortcut, show_hints, project_key, fallback_name),
             (switching, spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),

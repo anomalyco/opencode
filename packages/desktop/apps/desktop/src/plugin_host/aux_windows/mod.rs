@@ -667,7 +667,7 @@ mod native {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    AUX_MANAGER, AuxEntry, AuxWindowManager, WindowAction, apply_action, build, changes, close_all,
+    AUX_MANAGER, WindowAction, apply_action, build, changes, close_all,
     has_open, hide_all, is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -677,7 +677,7 @@ use native::{force_rerender, handle_event, on_os_created};
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    AUX_HOST, AUX_MANAGER, AuxEntries, AuxEntry, AuxHostSlot, AuxWindowManager, AuxWindowPhase,
-    WindowAction, apply_action, aux_render_context, forward_requests, has_open, hide_all, is_aux,
-    is_open_in, list_version, reap_plugin, show_all, sync_renders, version,
+    AUX_HOST, AUX_MANAGER, WindowAction, apply_action, aux_render_context, forward_requests,
+    has_open, hide_all, is_aux, is_open_in, list_version, reap_plugin, show_all, sync_renders,
+    version,
 };

@@ -249,6 +249,7 @@ pub struct Kept {
 impl Kept {
     /// Approximate heap bytes retained by cached inbox row ordering and route-independent entries,
     /// deduplicating shared `Rc<[Shown]>` slices and `ServerKey` arcs via `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut shown_slice_bytes = |rows: &Rc<[Shown]>| -> usize {
             if rows.is_empty() || !seen_bytes.insert(Rc::as_ptr(rows).cast::<()>().addr()) {

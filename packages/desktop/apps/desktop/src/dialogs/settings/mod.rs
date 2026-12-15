@@ -4,7 +4,7 @@ pub use opencode_feature_settings::*;
 
 mod feature;
 mod updater_fallback;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
 pub use feature::SettingsFeature;
@@ -245,8 +245,7 @@ impl SettingsHost for App {
             }
             crate::storage::flush(opencode_storage::FlushReason::Close, true);
             crate::appearance::sync_renderer_boot_marker_on_save(self.settings.renderer, self.persists());
-            crate::background_notice::mark_relaunch();
-            tx.relaunch();
+            crate::background_notice::relaunch(tx);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = tx;
@@ -288,6 +287,7 @@ impl SettingsHost for App {
     }
 
     fn set_model_visibility(&mut self, key: &str, visible: bool) {
+        crate::model_prefs::ensure_loaded(self);
         self.composer_ext.pickers.prefs.set_visibility([key], visible);
     }
 

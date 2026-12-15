@@ -12,10 +12,6 @@ use rune_psychoscript::psychoscript::CompiledModule;
 use rune_psychoscript::psychoscript::Runtime;
 use rune_psychoscript::{JsError, JsResult, JsVal};
 
-mod precompiled {
-    include!(concat!(env!("OUT_DIR"), "/host_chunks.rs"));
-}
-
 /// One build-time precompiled host JS chunk: `(name, psbc_bytes)`.
 pub type PrecompiledChunk = (&'static str, &'static [u8]);
 
@@ -35,7 +31,7 @@ fn chunk_key(name: &'static str, source: &'static str) -> ChunkKey {
 /// allocations on lookup.
 static COMPILED: Mutex<BTreeMap<ChunkKey, Arc<CompiledModule>>> = Mutex::new(BTreeMap::new());
 
-/// Extra host-crate precompiled chunk tables registered at startup via [`register_precompiled`].
+/// Build-time precompiled host JS chunk tables registered at startup via [`register_precompiled`].
 static REGISTERED: Mutex<Vec<&'static [PrecompiledChunk]>> = Mutex::new(Vec::new());
 
 /// Per-VM cache of evaluated static snippet exports so repeated `eval` / `eval_call` calls (e.g.
@@ -43,9 +39,44 @@ static REGISTERED: Mutex<Vec<&'static [PrecompiledChunk]>> = Mutex::new(Vec::new
 #[derive(Default)]
 struct EvalCache(HashMap<ChunkKey, JsVal>);
 
+/// Approximate heap bytes retained by the process-wide `COMPILED` host-chunk cache and
+/// `REGISTERED` table registry, deduplicating shared `CompiledModule` / `Arc<ModuleSource>` /
+/// `Arc<ProtoMeta>` allocations against `seen_shared`.
+pub fn estimated_bytes_dedup(seen_shared: &mut std::collections::HashSet<usize>) -> usize {
+    let mut total = 0usize;
+    if let Ok(cache) = COMPILED.try_lock() {
+        total = total.saturating_add(
+            cache
+                .len()
+                .saturating_mul(std::mem::size_of::<(ChunkKey, Arc<CompiledModule>)>().saturating_mul(2)),
+        );
+        for module in cache.values() {
+            if seen_shared.insert(Arc::as_ptr(module).addr()) {
+                total = total
+                    .saturating_add(std::mem::size_of::<CompiledModule>())
+                    .saturating_add(module.retained_bytes_dedup(seen_shared));
+            }
+        }
+    }
+    if let Ok(list) = REGISTERED.try_lock() {
+        total = total.saturating_add(
+            list.capacity().saturating_mul(std::mem::size_of::<&'static [PrecompiledChunk]>()),
+        );
+    }
+    total
+}
+
+/// Approximate heap bytes retained by the process-wide `COMPILED` host-chunk cache.
+pub fn estimated_bytes() -> usize {
+    estimated_bytes_dedup(&mut std::collections::HashSet::new())
+}
+
 /// Registers a static table of build-time precompiled host JS chunks (produced by a host crate's
-/// `build.rs` via `CompiledModule::to_bytes_stripped`) so [`compile`] decodes them directly via
-/// [`CompiledModule::from_bytes`] without runtime JS compilation.
+/// `build.rs` via `CompiledModule::to_bytes_stripped`) so [`compile`] and `compile_precompiled`
+/// decode them directly via [`CompiledModule::from_bytes`] without runtime JS compilation.
+///
+/// On `wasm32`, the host crate must register both its own host chunks and
+/// `opencode-plugin-runtime`'s static host chunks before creating any plugin VM.
 pub fn register_precompiled(chunks: &'static [PrecompiledChunk]) {
     if chunks.is_empty() {
         return;
@@ -60,9 +91,6 @@ pub fn register_precompiled(chunks: &'static [PrecompiledChunk]) {
 }
 
 fn find_precompiled(name: &str) -> Option<&'static [u8]> {
-    if let Some(&(_, bytes)) = precompiled::CHUNKS.iter().find(|&&(n, _)| n == name) {
-        return Some(bytes);
-    }
     let list = REGISTERED.lock().unwrap_or_else(PoisonError::into_inner);
     for table in list.iter() {
         if let Some(&(_, bytes)) = table.iter().find(|&&(n, _)| n == name) {

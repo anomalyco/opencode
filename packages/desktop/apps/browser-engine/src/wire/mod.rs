@@ -222,6 +222,10 @@ pub enum HostMsg {
     /// Reads the focused frame's selected text (and deletes it when `cut` and editable) without
     /// touching CEF's OS clipboard; emits `EngineMsg::CopiedText` (#1308).
     CopySelection { tab_id: u64, cut: bool },
+    /// Confirms the host wrote a cut selection to the OS clipboard so the engine may delete it.
+    ConfirmCut { tab_id: u64, token: u64 },
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload (#70903).
+    ConfirmClipboardWrite { tab_id: u64, token: u64, ok: bool },
     /// Inserts plain text from the host clipboard into the focused frame without reading CEF's
     /// OS clipboard (#1308).
     PasteText { tab_id: u64, text: String },
@@ -525,7 +529,14 @@ pub enum EngineMsg {
     /// Copy image failed after its fallbacks; `reason` is a short machine token (e.g. `"too_large"`).
     CopyImageFailed { tab_id: u64, reason: String },
     /// Selected text copied or cut by the user for the host app's clipboard (#1308).
-    CopiedText { tab_id: u64, text: String },
+    CopiedText {
+        tab_id: u64,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cut_token: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_token: Option<u64>,
+    },
     /// A tab whose first navigation became the person's download, now placed (or cancelled):
     /// nothing to show (official `chromium.ts:1076-1083`).
     DownloadOnlyTab { tab_id: u64 },

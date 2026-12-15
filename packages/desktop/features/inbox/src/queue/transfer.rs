@@ -6,7 +6,10 @@
 //! while the empty bubble shell collapses and the tray opens around the row.
 
 use opencode_kit::model::Delivery;
-use rune::Tx;
+use opencode_ui::palette::Pal;
+use rune::{El, Transition, Tween, Tx, row};
+use std::rc::Rc;
+use std::time::Duration;
 
 use super::QueueHost;
 use super::machine::{Operation, Queue};
@@ -72,14 +75,79 @@ impl ClockWindow {
 #[derive(Default)]
 pub struct CardHandoff {
     generation: u64,
-    flight: CardFlight,
+    flights: Vec<CardFlight>,
 }
 
-#[derive(Default)]
-enum CardFlight {
-    #[default]
-    Settled,
-    Flying { prompt: String, key: String, window: ClockWindow },
+struct CardFlight {
+    session: String,
+    row: String,
+    face: Face,
+    window: ClockWindow,
+}
+
+enum Face {
+    Ink(rune::Live<f32>),
+    Card(Rc<CardFace>),
+}
+
+impl Face {
+    fn card(&self) -> Option<&Rc<CardFace>> {
+        match self {
+            Self::Card(face) => Some(face),
+            Self::Ink(_) => None,
+        }
+    }
+
+    fn landed(&self) -> bool {
+        matches!(self, Self::Ink(gate) if gate.get() > 0.0)
+    }
+}
+
+/// The line owns the only flying surface. Its two faces share the handoff's lifetime:
+/// the composer's two lines soften away as the localized queue label comes into focus.
+pub(super) struct CardFace {
+    key: String,
+    caption: Box<dyn Fn(&Pal) -> El>,
+    out: Tween<f32>,
+    soften: Tween<f32>,
+    shrink: Tween<f32>,
+    incoming: Tween<f32>,
+    focus: Tween<f32>,
+}
+
+impl CardFace {
+    fn new(key: String, scale: f32, caption: impl Fn(&Pal) -> El + 'static) -> Self {
+        // Keep the outgoing corners clear of the narrowing clip. The same small
+        // Gaussian as Transition::blur_replace stays on Rune's two-pass path at 2×.
+        // Live tweens use wall time; the enclosing matched flight uses animation time.
+        // Hold the caption for 25 ms; the count starts its fade at 60 ms.
+        // Only the last 15 ms of the outgoing ink overlap the incoming ink.
+        let exit = Duration::from_secs_f64(0.075 / wake_scale(scale));
+        let enter = Duration::from_secs_f64(0.120 / wake_scale(scale));
+        Self {
+            key,
+            caption: Box::new(caption),
+            out: Tween::linear(1.5, 0.0, exit),
+            soften: Tween::linear(0.0, 1.5, exit),
+            shrink: Tween::linear(1.0, 0.84, exit),
+            incoming: Tween::linear(-1.0, 1.0, enter),
+            focus: Tween::linear(1.5, 0.0, enter),
+        }
+    }
+
+    pub(super) fn count(&self, ink: El) -> El {
+        ink.live_opacity(&self.incoming).live_blur(&self.focus)
+    }
+
+    pub(super) fn carry(&self, p: &Pal, line: El) -> El {
+        // A pinned overlay keeps the original title and subtitle out of the count's
+        // measurement, hit testing and accessible name. Its surface is already carried by the match.
+        let caption = (self.caption)(p).key("file-caption").shrink_by(0.0)
+            .live_opacity(&self.out).live_blur(&self.soften).live_scale(&self.shrink);
+        let overlay = row().key("file-face").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .center().inert().a11y_hidden().transition(Transition::none()).child(caption);
+        line.child(overlay).matched(self.key.as_str()).matched_crop_centered().matched_motion(opencode_ui::roll::SLIDE)
+    }
 }
 
 impl CardHandoff {
@@ -89,44 +157,77 @@ impl CardHandoff {
         format!("queue-card:{}:{file}", self.generation)
     }
 
-    pub(super) fn is_flying(&self) -> bool { matches!(self.flight, CardFlight::Flying { .. }) }
+    pub(super) fn is_flying(&self) -> bool { !self.flights.is_empty() }
 
-    pub(super) fn key_for(&self, prompt: &str) -> Option<String> {
-        match &self.flight {
-            CardFlight::Flying { prompt: id, key, .. } if id == prompt => Some(key.clone()),
-            _ => None,
-        }
+    pub(super) fn face_for(&self, session: &str, row: &str) -> Option<Rc<CardFace>> {
+        self.flights.iter().find(|f| f.session == session && f.row == row).and_then(|f| f.face.card()).cloned()
+    }
+
+    pub(super) fn ink_flying(&self, session: &str, row: &str) -> bool {
+        self.flights.iter().any(|f| f.session == session && f.row == row && matches!(f.face, Face::Ink(_)))
     }
 
     pub(super) fn wake_due(&self, now: f64, scale: f32) -> Option<f64> {
-        let CardFlight::Flying { window, .. } = &self.flight else { return None };
-        (scale > 0.0 && window.until > now + 1e-6).then_some(window.until)
+        self.flights.iter().map(|f| f.window.until)
+            .filter(|&until| scale > 0.0 && until > now + 1e-6).reduce(f64::min)
     }
 }
 
-/// Hand the current source key to the count and arm the shared queue wake immediately.
-pub fn enqueue_card(host: &mut dyn QueueHost, prompt: String, file: &str, tx: &mut Tx) {
+/// Keep one face in charge until the ink lands. The normal queue wake also
+/// retires interrupted launches that never get a paint.
+fn carry(host: &mut dyn QueueHost, session: &str, row: String, face: Face, tx: &mut Tx) {
     let now = host.clock();
     let scale = animation_scale(host);
     let window = ClockWindow::new(now, tx.t(), FLIGHT_SETTLE_SECS, scale);
-    let card = host.queue_card_mut();
-    card.flight = CardFlight::Flying { prompt, key: card.next_key(file), window };
-    card.generation = card.generation.wrapping_add(1);
+    let flights = &mut host.queue_card_mut().flights;
+    flights.retain(|f| f.session != session || f.row != row);
+    flights.push(CardFlight { session: session.to_owned(), row, face, window });
     super::arm_timers_wake(host, now, scale, tx);
 }
 
-pub(super) fn settle_card(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32) -> bool {
-    // Avoid touching the tracked queue slot on every frame of travel.
-    let CardFlight::Flying { window, .. } = &host.queue_card().flight else { return false };
-    if !window.needs_settle(now, now_t, scale, true) { return false; }
+pub(super) fn enqueue_ink(host: &mut dyn QueueHost, session: &str, row: String, tx: &mut Tx) -> rune::Live<f32> {
+    let landed = rune::Live::new(0.0);
+    carry(host, session, row, Face::Ink(landed.clone()), tx);
+    landed
+}
+
+/// Hand the current source key to the count and arm the shared queue wake immediately.
+pub fn enqueue_card(host: &mut dyn QueueHost, session: &str, prompt: &str, file: &str, caption: impl Fn(&Pal) -> El + 'static, tx: &mut Tx) {
+    // Waiting outbox items can already have a visible row. Only the tray projection decides.
+    let row = super::row_key_id(host.queue_ops().get(session), prompt);
+    if !super::view::flight_targets(host, session).iter().any(|(key, card)| *card && *key == row) { return; }
+    let scale = animation_scale(host);
     let card = host.queue_card_mut();
-    if let CardFlight::Flying { window, .. } = &mut card.flight
-        && window.step(now, now_t, scale, true)
-    {
-        card.flight = CardFlight::Settled;
-        return true;
-    }
-    false
+    let face = Rc::new(CardFace::new(card.next_key(file), scale, caption));
+    card.generation = card.generation.wrapping_add(1);
+    tx.unclipped_flights();
+    carry(host, session, row, Face::Card(face), tx);
+}
+
+/// Rewrites replace inbox ids. Compare the same origin keys as the tray, even
+/// when it keeps the old rows mounted until a reorder is acknowledged.
+fn reconcile_cards(host: &mut dyn QueueHost) -> bool {
+    let flights = &host.queue_card().flights;
+    if flights.is_empty() { return false; }
+    let active = host.active_session_id().filter(|id| host.tray_flights(id));
+    let targets = active.map(|id| super::view::flight_targets(host, id)).unwrap_or_default();
+    let active = active.map(str::to_owned);
+    let keep = |f: &CardFlight| Some(&f.session) == active.as_ref() && !f.face.landed()
+        && targets.iter().any(|(key, card)| key == &f.row && *card == f.face.card().is_some());
+    if flights.iter().all(keep) { return false; }
+    host.queue_card_mut().flights.retain(keep);
+    true
+}
+
+pub(super) fn settle_card(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32) -> bool {
+    // Editing, a covered tray or an optimistic action can retire a match without an inbox event.
+    let changed = reconcile_cards(host);
+    // Avoid touching the tracked queue slot on every frame of travel.
+    if !host.queue_card().flights.iter().any(|f| f.window.needs_settle(now, now_t, scale, true)) { return changed; }
+    let flights = &mut host.queue_card_mut().flights;
+    let before = flights.len();
+    flights.retain_mut(|f| !f.window.step(now, now_t, scale, true));
+    changed || before != flights.len()
 }
 
 pub(super) fn animation_scale(host: &dyn QueueHost) -> f32 {
@@ -188,7 +289,7 @@ pub(super) fn admit(host: &mut dyn QueueHost, session: &str, id: &str, serial: u
     });
     let has_text = {
         let rows = super::edit::rows(host, session);
-        rows.iter().find(|r| r.id == id).is_some_and(|row| !row.text.is_empty() || row.preview.is_some())
+        super::view::fits(rows.len()) && rows.iter().any(|r| r.id == id && (!r.text.is_empty() || r.preview.is_some()))
     };
     if !has_text {
         return rev;
@@ -292,6 +393,8 @@ pub fn settle(host: &mut dyn QueueHost, now: f64, now_t: f64, scale: f32, active
 /// Drops a descent whose row or bubble no longer stands as the move left it (a server delivery,
 /// a shipped echo, a refused write).
 pub fn reconcile(host: &mut dyn QueueHost, session: &str) {
+    // Parked servers also reconcile inbox events, but never own the visible tray.
+    if host.queue_card().is_flying() && host.tray_flights(session) { reconcile_cards(host); }
     let Some(queue) = host.queue_ops().get(session) else { return };
     if queue.descents.is_empty() {
         return;

@@ -100,7 +100,8 @@ tłumaczy. Pełny zestaw opisują [bazowe URL-e](/console/harnesses#base-urls).
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash Fast    | deepseek-v4.1-flash-fast    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M2.7                | minimax-m2.7                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -135,7 +136,7 @@ tłumaczy. Pełny zestaw opisują [bazowe URL-e](/console/harnesses#base-urls).
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -303,7 +304,7 @@ zaznaczono inaczej.
 | Big Pickle                          | Darmowe            | Darmowe              | Darmowe               | -            |
 | Tidepool Alpha Free                 | Darmowe            | Darmowe              | Darmowe               | -            |
 | Iceman Free                         | Darmowe            | Darmowe              | Darmowe               | -            |
-| DeepSeek V4.1 Flash Free            | Darmowe            | Darmowe              | Darmowe               | -            |
+| DeepSeek V4.1 Flash 1214 Free            | Darmowe            | Darmowe              | Darmowe               | -            |
 | Beam Free                           | Darmowe            | Darmowe              | Darmowe               | -            |
 | Flint 1.1 Free                      | Darmowe            | Darmowe              | Darmowe               | -            |
 | Hy4 flash Free                      | Darmowe            | Darmowe              | Darmowe               | -            |
@@ -331,7 +332,8 @@ zaznaczono inaczej.
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
 | DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
-| DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
+| DeepSeek V4.1 Flash Fast            | $0.60           | $2.40             | $0.012             | -            |
+| DeepSeek V4.1 Flash 1214 (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
 | Claude Fable 5.1                    | $10.00          | $50.00            | $0.25              | $12.50       |
@@ -413,6 +415,8 @@ zaznaczono inaczej.
 
 **DeepSeek V4.1 Flash Ultra Fast:** Ta ultraszybka wersja jest tymczasowa i dostępna tylko przez ograniczony czas.
 
+**DeepSeek V4.1 Flash Fast:** Ta szybka wersja jest tymczasowa i dostępna tylko przez ograniczony czas.
+
 W historii użycia możesz zauważyć [tanie modele](/models), takie jak Haiku, Nano czy Flash. OpenCode używa ich do
 generowania tytułów sesji.
 
@@ -450,7 +454,7 @@ Modele osadzeń pobierają opłatę tylko za tokeny wejściowe. Ceny są **za 1 
 
 ### Darmowe modele
 
-- DeepSeek V4.1 Flash Free jest darmowy w OpenCode przez ograniczony czas. Jego dostawca stosuje politykę zerowej
+- DeepSeek V4.1 Flash 1214 Free jest darmowy w OpenCode przez ograniczony czas. Jego dostawca stosuje politykę zerowej
   retencji i nie wykorzystuje Twoich danych do trenowania modeli.
 - MiMo-V2.6-Flash Free jest dostępny w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na zbieranie opinii.
 - Nemotron 3.5 Lightning Free jest dostępny w OpenCode przez ograniczony czas. Zespół wykorzystuje ten czas na

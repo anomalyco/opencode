@@ -30,6 +30,9 @@ pub struct Args {
     pub no_plugins: bool,
     /// `OPENCODE_FLAGS` when the client started, which decides feature flags above any setting.
     pub flags: Option<String>,
+    /// An explicit `--server` other than the registered service: tabs and terminal selections are stored apart
+    /// (`server.storageKey`).
+    pub storage_key: Option<String>,
 }
 
 impl Default for Args {
@@ -51,6 +54,7 @@ impl Default for Args {
             environment: None,
             no_plugins: false,
             flags: None,
+            storage_key: None,
         }
     }
 }

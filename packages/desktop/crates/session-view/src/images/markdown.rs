@@ -201,6 +201,25 @@ fn notify_landed(version: &AtomicU64, landed: &AtomicBool, waker: Option<&Waker>
 }
 
 impl MdStore {
+    /// Approximate map-table, key, and failure-message overhead owned by `MdStore`, strictly
+    /// excluding encoded image payloads (reported under `app.media.md_bytes`) and decoded pixels.
+    pub(super) fn table_overhead_bytes(&self) -> usize {
+        let Ok(slots) = self.slots.try_borrow() else { return 0 };
+        let mut total = slots
+            .capacity()
+            .saturating_mul(size_of::<Source>() + size_of::<Slot>() + 1);
+        for (src, slot) in slots.iter() {
+            total = total.saturating_add(match src {
+                Source::File { directory, path } => directory.capacity().saturating_add(path.capacity()),
+                Source::Web(url) => url.capacity(),
+            });
+            if let Slot::Failed(msg) = slot {
+                total = total.saturating_add(msg.capacity());
+            }
+        }
+        total
+    }
+
     pub fn set_waker(&self, waker: Waker) {
         self.send(FetcherEvent::Waker(waker));
         self.changed();

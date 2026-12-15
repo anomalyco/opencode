@@ -5,6 +5,7 @@
 //! keys them, one list every window shares: a server is added to the app, not switched to by a
 //! window. Add server and Edit server are [`dialog`], over [`machine`]; Remove… asks in [`remove`].
 
+pub mod connect_screen;
 pub mod dialog;
 mod half;
 pub mod health;
@@ -268,14 +269,11 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
 
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
-    let Some(v) = crate::storage::json("opencode.global.dat", "server") else { return Vec::new() };
-    v["list"]
-        .as_array()
+    let Some(raw) = crate::storage::text("opencode.global.dat", "server") else { return Vec::new() };
+    opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } =
-                opencode_servers::registry::http_from_json(s)? else { return None };
+        .filter_map(|conn| {
+            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } = conn else { return None };
             Some(Server { url: http.url, username: http.username, password: http.password, name: display_name.filter(|s| !s.is_empty()), label, auth_token })
         })
         .collect()

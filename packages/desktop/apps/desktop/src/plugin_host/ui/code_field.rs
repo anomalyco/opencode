@@ -18,6 +18,7 @@ thread_local! {
 }
 
 /// Approximate UI-thread heap bytes retained in `GUTTER_CACHE`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes() -> usize {
     GUTTER_CACHE.with(|cell| {
         cell.try_borrow().map_or(0, |map| {

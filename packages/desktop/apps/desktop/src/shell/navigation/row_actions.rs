@@ -82,7 +82,7 @@ fn live_activity(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &st
     .unwrap_or(fallback)
 }
 
-pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool) -> Option<El> {
+pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool, end_pad: f32) -> Option<El> {
     let mut bar = row().key("nav-actions").gap(ACTION_GAP).center_y();
     let mut count = 0usize;
     let archive_act = ArchiveAction::for_row(sr);
@@ -163,7 +163,7 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
     }
     // Always pin out of flow so 22 pt action buttons never expand a 28 pt single-line row
     // (`py(6.0)` -> 34 pt) when the context menu opens or on touch/no-hover devices.
-    let pinned = bar.pin(None, Some(0.0), Some(ROW_END_PAD), Some(0.0));
+    let pinned = bar.pin(None, Some(0.0), Some(end_pad), Some(0.0));
     Some(if always_show { pinned } else { pinned.group_opacity(0.0, 1.0) })
 }
 
@@ -198,6 +198,12 @@ pub(super) fn open_session_menu(
         .item(Item::new("rename", t!("common.rename")).enabled(!regenerating))
         .item(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(!subagent && !regenerating))
         .item(Item::new("pin", if pinned { t!("sidebar.recent.unpin") } else { t!("sidebar.recent.pin") }));
+    // Rune-only (`pin_drag.rs`): official Recent's pinned rows offer these (`sidebar.recent.moveUp`).
+    if let Some((at, count)) = super::pin_drag::position(s, server, id).filter(|&(_, count)| count > 1) {
+        menu = menu
+            .item(Item::new("pin-up", t!("sidebar.recent.moveUp")).enabled(at > 0))
+            .item(Item::new("pin-down", t!("sidebar.recent.moveDown")).enabled(at + 1 < count));
+    }
     for line in groups::group_menu_lines(s, &key) {
         if let crate::session_menu::Line::Sub { id: sid, title, menu: sub } = line {
             menu = menu.submenu(sid, title, sub);
@@ -237,6 +243,8 @@ pub(super) fn open_session_menu(
                 let r = PinRef::new(srv.clone(), sid.clone());
                 pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
             }
+            "pin-up" => super::pin_drag::move_by(s, &srv, &sid, -1),
+            "pin-down" => super::pin_drag::move_by(s, &srv, &sid, 1),
             "mute" => crate::session_menu::preferences::update(
                 s,
                 crate::session_menu::preferences::Kind::Muted,

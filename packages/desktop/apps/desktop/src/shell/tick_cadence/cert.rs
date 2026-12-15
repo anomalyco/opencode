@@ -521,6 +521,7 @@ pub(super) fn try_certify(
         let delta_ms = ((window_end - now).max(0.0) * 1000.0).ceil() as i64;
         let window_end_ms = (*s.now_ms).saturating_add(delta_ms);
         let any_window_timer = crate::working::has_due_timer(s, window_end)
+            || crate::background::has_due_timer(s, window_end_ms)
             || Tracked::untracked(&s.timeline_fx.expanded).has_due_timer(window_end)
             || sl.try_untracked(&crate::agent_rows::AGENT_ROWS).is_some_and(|ar| ar.has_due_timer(window_end))
             || sl.try_untracked(&crate::todos::TODO_TICKS).is_some_and(|t| t.has_active_fills(now) || t.has_active_fills(window_end))
@@ -532,17 +533,6 @@ pub(super) fn try_certify(
             step_cadence_cert(cert_state, CadenceCertEvent::Invalidate);
             return;
         }
-    }
-    if let Some(side) = sl.try_untracked(&crate::panels::SIDE)
-        && let crate::panels::EdgeFlight::Flying { until } = side.edge_flight
-    {
-        next_due = next_due.min(until);
-    }
-    if let Some(due) = sl.try_untracked(&crate::layout_state::SIDEBAR_A11Y_DEFER).and_then(|d| d.due()) {
-        next_due = next_due.min(due);
-    }
-    if let Some(due) = sl.try_untracked(&crate::layout_state::SIDEBAR_WIDTH_HOLD).and_then(|h| h.due()) {
-        next_due = next_due.min(due);
     }
     if !*Tracked::untracked(&s.sidebar_open)
         && let Some(due) = sl.try_untracked(&crate::layout_state::PEEK).and_then(|p| p.due())

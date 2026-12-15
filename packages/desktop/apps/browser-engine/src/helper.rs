@@ -79,11 +79,11 @@ fn is_extension_url(url: &str) -> bool {
         || (url.len() >= 24 && url.as_bytes()[..24].eq_ignore_ascii_case(b"blob:chrome-extension://"))
 }
 
-fn is_preview_url(url: &str) -> bool {
+pub(crate) fn is_preview_url(url: &str) -> bool {
     url.len() >= 13 && url.as_bytes()[..13].eq_ignore_ascii_case(b"oc-preview://")
 }
 
-fn is_extension_tree(browser: Option<&Browser>, frame: &Frame) -> bool {
+pub(crate) fn is_extension_tree(browser: Option<&Browser>, frame: &Frame) -> bool {
     let mut cur = Some(frame.clone());
     for _ in 0..64 {
         let Some(f) = cur else { break };
@@ -97,7 +97,7 @@ fn is_extension_tree(browser: Option<&Browser>, frame: &Frame) -> bool {
         .is_some_and(|mf| is_extension_url(&CefString::from(&mf.url()).to_string()))
 }
 
-fn is_main_world(frame: &Frame, ctx: &V8Context) -> bool {
+pub(crate) fn is_main_world(frame: &Frame, ctx: &V8Context) -> bool {
     let Some(main_ctx) = frame.v8_context() else { return true };
     let mut copy = ctx.clone();
     main_ctx.is_same(Some(&mut copy)) != 0
@@ -700,10 +700,11 @@ wrap_render_process_handler! {
 
     impl RenderProcessHandler {
         fn on_browser_created(&self, browser: Option<&mut Browser>, extra_info: Option<&mut DictionaryValue>) {
-            let gated = extra_info.is_some_and(|d| d.bool(Some(&CefString::from("opencode.print_gated"))) != 0);
+            let gated = extra_info.as_deref().is_some_and(|d| d.bool(Some(&CefString::from("opencode.print_gated"))) != 0);
             if let Some(b) = browser.as_deref().filter(|_| gated) {
                 PRINT_GATED.lock().unwrap().push(b.identifier());
             }
+            crate::host_clipboard::on_browser_created(browser.as_deref(), extra_info.as_deref());
             send_renderer_pid(browser.and_then(|b| b.main_frame()));
         }
 
@@ -714,6 +715,7 @@ wrap_render_process_handler! {
                 NOTIF_DISPATCHERS.with(|cell| {
                     cell.borrow_mut().retain(|e| e.browser_id != id);
                 });
+                crate::host_clipboard::on_browser_destroyed(id);
             }
         }
 
@@ -727,6 +729,7 @@ wrap_render_process_handler! {
             lock_print(browser.as_deref(), context.as_deref());
             lockdown_extension_child_frame(browser.as_deref(), frame.as_deref(), context.as_deref());
             install_notification_bridge(browser.as_deref(), frame.as_deref(), context.as_deref());
+            crate::host_clipboard::install(browser.as_deref(), frame.as_deref(), context.as_deref());
             #[cfg(not(windows))]
             install_passkey_refusal(browser.as_deref(), frame.as_deref(), context.as_deref());
         }
@@ -744,6 +747,7 @@ wrap_render_process_handler! {
                         e.ctx.is_same(Some(&mut copy)) == 0
                     });
                 });
+                crate::host_clipboard::on_context_released(ctx);
             }
         }
 
@@ -769,7 +773,8 @@ wrap_render_process_handler! {
                 }
                 return 1;
             }
-            0
+            i32::from(crate::host_clipboard::handle_renderer_msg(frame.as_deref(), &msg_name, msg)
+                || crate::selection::handle_renderer_msg(frame.as_deref(), &msg_name, Some(msg)))
         }
     }
 }

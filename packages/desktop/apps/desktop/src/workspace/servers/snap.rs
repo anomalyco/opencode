@@ -5,6 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
 
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
@@ -21,7 +22,7 @@ pub(crate) type CellVer = (u64, u64);
 pub(super) struct Snap {
     pub(super) read_menu: Option<bool>,
     pub(super) status: Option<TabStatus>,
-    pub(super) project: Option<Project>,
+    pub(super) project: Option<Arc<Project>>,
     /// Its server has its session.
     pub(super) known: bool,
     /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
@@ -42,7 +43,7 @@ impl PartialEq for Snap {
             && self.known == other.known
             && self.busy == other.busy
             && match (&self.project, &other.project) {
-                (Some(a), Some(b)) => same_project(a, b),
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_project(a, b),
                 (None, None) => true,
                 _ => false,
             }
@@ -163,9 +164,10 @@ fn inbox_stamp(s: &App, tab: TabSnapStamp) -> InboxSnapStamp {
 }
 
 fn clear_inbox_stamp(s: &App, key: &ServerKey) {
-    let mut map = s.checkout.state_untracked().snap_stamps.inbox.borrow_mut();
-    if !map.is_empty() {
-        map.remove(key);
+    let inbox = &s.checkout.state_untracked().snap_stamps.inbox;
+    let empty = inbox.borrow().is_empty();
+    if !empty {
+        inbox.borrow_mut().remove(key);
     }
 }
 
@@ -229,12 +231,17 @@ pub(super) fn is_parked_stale(
 }
 
 /// Notes the marks of the checked-out server's tabs, and their titles, for while it isn't.
-/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`].
+/// Skips rebuilding tab snapshots when every tracked input matches the last [`TabSnapStamp`],
+/// and skips `inbox_model::snap` while the window is not in `TabLayout::Inbox`.
 pub(super) fn snap(s: &mut App) {
     let key = s.checkout.slot.active.clone();
     let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
-    crate::inbox_model::snap(s);
-    record_inbox_snap(s, &key, cur_tab);
+    if s.tab_layout() == TabLayout::Inbox {
+        crate::inbox_model::snap(s);
+        record_inbox_snap(s, &key, cur_tab);
+    } else {
+        clear_inbox_stamp(s, &key);
+    }
 }
 
 /// Refreshes tab snapshots when stale and invokes `inbox_model::snap` only when a tracked input
@@ -279,38 +286,83 @@ fn refresh_tabs(s: &mut App, key: &ServerKey, stamp: TabSnapStamp) -> (bool, boo
     (true, diff, updated)
 }
 
+/// Shares one `Arc<Project>` per distinct project across tabs in `snaps`, reusing any
+/// unchanged `Arc<Project>` already stored in `s.checkout.state_untracked().snaps`.
+fn share_snap_project(
+    s: &App,
+    proj: Option<&Project>,
+    cache: &mut FxHashMap<usize, Arc<Project>>,
+) -> Option<Arc<Project>> {
+    let p = proj?;
+    let addr = std::ptr::from_ref(p).addr();
+    if let Some(arc) = cache.get(&addr) {
+        return Some(Arc::clone(arc));
+    }
+    let arc = s
+        .checkout
+        .state_untracked()
+        .snaps
+        .values()
+        .filter_map(|sn| sn.project.as_ref())
+        .find(|existing| same_project(existing, p))
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut owned = p.clone();
+            owned.shrink_to_fit();
+            Arc::new(owned)
+        });
+    cache.insert(addr, Arc::clone(&arc));
+    Some(arc)
+}
+
 fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
     let mut changed = false;
+    let mut shared_projects: FxHashMap<usize, Arc<Project>> = FxHashMap::default();
     let synced = Tracked::untracked(&s.stops).active_sync.synced();
     let ids: Vec<String> = Tracked::untracked(&s.tabs)
         .iter()
         .filter(|t| !t.is_draft() && t.server == *key)
         .map(|t| t.id.clone())
         .collect();
-    for id in ids {
-        let status = s.tab_status(&id);
-        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.to_string(), i.directory.clone()))
+    for id in &ids {
+        if let Some((title, dir)) = s.session(id).map(|i| (i.title.to_string(), i.directory.clone()))
             && Tracked::untracked(&s.tabs)
                 .iter()
-                .any(|t| t.id == id && t.server == *key && (t.title != title || t.directory != dir))
-            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == *key)
+                .any(|t| t.id == *id && t.server == *key && (t.title != title || t.directory != dir))
+            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == *id && t.server == *key)
         {
             t.title = title;
             t.directory = dir;
             changed = true;
         }
-        let dir = Tracked::untracked(&s.tabs)
-            .iter()
-            .find(|t| t.id == id && t.server == *key)
-            .map(|t| t.directory.clone())
-            .unwrap_or_default();
-        let info = s.session(&id);
-        let project = info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)).cloned();
-        let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
-        let marks = s.marks(s.root_of(&id));
-        let busy = synced && s.family_busy(&id);
-        let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
-        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu, busy });
+    }
+    let snaps: Vec<(String, Snap)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let marks_snap = s.marks_snapshot();
+        ids.into_iter()
+            .map(|id| {
+                let status = s.tab_status_with(&id, &marks_snap);
+                let dir = Tracked::untracked(&s.tabs)
+                    .iter()
+                    .find(|t| t.id == id && t.server == *key)
+                    .map_or("", |t| t.directory.as_str());
+                let info = s.session(&id);
+                let project = share_snap_project(
+                    s,
+                    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir)),
+                    &mut shared_projects,
+                );
+                let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
+                let marks = marks_snap.marks_for_root(s.root_of(&id));
+                let busy = synced && marks_snap.family_busy(&id);
+                let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
+                (id, Snap { status, project, known, read_menu, busy })
+            })
+            .collect()
+    };
+    for (id, snap) in snaps {
+        changed |= upsert_snap(s, key, id, snap);
     }
     // A draft's project is its folder's on its own server (official
     // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays
@@ -321,7 +373,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         .map(|t| (t.id.clone(), t.directory.clone()))
         .collect();
     for (id, dir) in drafts {
-        let project = s.project_at(&dir).cloned();
+        let project = share_snap_project(s, s.project_at(&dir), &mut shared_projects);
         changed |= upsert_snap(s, key, id, Snap { project, ..Snap::default() });
     }
     changed
@@ -331,7 +383,7 @@ fn hash_snap_entry(server: &ServerKey, id: &str, snap: &Snap) -> u64 {
     let mut h = DefaultHasher::new();
     (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy).hash(&mut h);
     if let Some(p) = &snap.project {
-        let Project { id, name, directory, active, icon } = p;
+        let Project { id, name, directory, active, icon } = p.as_ref();
         (
             true,
             id.as_str(),
@@ -411,6 +463,40 @@ pub(crate) fn servers_semantic_digest() -> u64 {
     digest
 }
 
+/// Header connection-status classification for the active server's `Link` state.
+/// Shared by [`active_server_semantic_stamp`], `session_state::status`, and the session header so
+/// adding a new `Link` variant cannot drift across call sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LinkStatusKind {
+    SignedOut,
+    Incompatible,
+    Intercepted,
+    Offline,
+    Slow,
+    Reconnecting,
+}
+
+/// Classifies the active server's `Link` state without subscribing to monotonic `s.checkout.state`,
+/// returning `None` when no header connection status should show.
+pub(crate) fn active_link_status_kind(s: &App) -> Option<LinkStatusKind> {
+    use opencode_kit::servers::link::Link;
+    let key = s.checkout.active_untracked();
+    match crate::reconnect::link_of(s, key.as_str()) {
+        Link::SignedOut => Some(LinkStatusKind::SignedOut),
+        Link::Incompatible => Some(LinkStatusKind::Incompatible),
+        Link::Intercepted { .. } => Some(LinkStatusKind::Intercepted),
+        Link::Offline { .. } => Some(LinkStatusKind::Offline),
+        Link::Slow { .. } => Some(LinkStatusKind::Slow),
+        Link::Reopening { shown: true, .. } | Link::Suspect { shown: true, .. } => {
+            Some(LinkStatusKind::Reconnecting)
+        }
+        Link::Connecting
+        | Link::Online
+        | Link::Reopening { shown: false, .. }
+        | Link::Suspect { shown: false, .. } => None,
+    }
+}
+
 /// Semantic stamp of the window's active server properties (`ServerKey`, live/write/local flags,
 /// endpoint base, connection link status, signed-out state, listed name, and health) without
 /// subscribing to monotonic `s.checkout.state` so multi-server tab switches keep per-session
@@ -424,15 +510,7 @@ pub(crate) fn active_server_semantic_stamp(s: &App) -> u64 {
         }
         Source::Fixture => (false, false, false, ""),
     };
-    let link_kind = match crate::reconnect::link_of(s, key.as_str()) {
-        opencode_kit::servers::link::Link::SignedOut => 1u8,
-        opencode_kit::servers::link::Link::Incompatible => 2,
-        opencode_kit::servers::link::Link::Intercepted { .. } => 3,
-        opencode_kit::servers::link::Link::Offline { .. } => 4,
-        opencode_kit::servers::link::Link::Slow { .. } => 5,
-        link if link.reconnecting() => 6,
-        _ => 0,
-    };
+    let link_kind = active_link_status_kind(s);
     let local_disabled = key.is_sidecar() && super::local_server_disabled();
     (
         key.as_str(),

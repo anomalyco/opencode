@@ -242,6 +242,7 @@ pub fn header(p: &Pal, title: &str, description: &str) -> El {
 }
 
 /// [`header`] with the page's actions at its end, on the title's line.
+#[inline(never)]
 pub fn header_with(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El {
     row()
         .key("settings-tab-header")
@@ -283,6 +284,7 @@ pub fn catalog(p: &Pal, key: &str, rows: Vec<El>) -> El {
 }
 
 /// [`catalog`], its rules drawn by the card (`rules`) or by rows that hold their own.
+#[inline(never)]
 pub fn catalog_with(p: &Pal, key: &str, rows: Vec<El>, rules: bool) -> El {
     let n = rows.len();
     let mut list = col().key(key.to_owned()).w_full().px(16.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted));
@@ -301,6 +303,7 @@ pub fn page(p: &Pal, key: &str, header: El, body: El) -> El {
 }
 
 /// [`page`]; `sectioned` gives the body Desktop's `settings-tab-body--sectioned` 32 pt top.
+#[inline(never)]
 pub fn page_with(p: &Pal, key: &str, header: El, body: El, sectioned: bool) -> El {
     let fade = el()
         .key("settings-tab-header-fade")
@@ -324,6 +327,28 @@ pub fn page_with(p: &Pal, key: &str, header: El, body: El, sectioned: bool) -> E
         .child(col().key(format!("{key}-body")).w_full().gap(32.0).pt(if sectioned { 32.0 } else { 24.0 }).pb(80.0).child(body))
 }
 
+type SelectPick = std::rc::Rc<dyn Fn(&mut dyn SettingsHost, &str, &mut Tx)>;
+
+struct SelectSpec<'a> {
+    key: &'a str,
+    label: &'a str,
+    options: Vec<(String, String, bool)>,
+    current: &'a str,
+    pick: SelectPick,
+    highlight: Option<fn(&mut dyn SettingsHost, &str)>,
+}
+
+#[inline(never)]
+fn enable_all_options(options: Vec<(String, String)>) -> Vec<(String, String, bool)> {
+    options.into_iter().map(|(id, title)| (id, title, true)).collect()
+}
+
+#[inline(never)]
+fn select_trigger_face(p: &Pal, key: &str, label: &str, options: &[(String, String, bool)], current: &str, open: bool) -> El {
+    let shown = options.iter().find(|(id, _, _)| id == current).map_or_else(String::new, |(_, l, _)| l.clone());
+    Select::new(key.to_owned(), &[shown.as_str()]).current(Some(&shown)).label(label.to_owned()).open(open).trigger(&kit(p))
+}
+
 /// Desktop's `Select` in a settings row.
 pub fn select<H: SettingsHost + PopupHost + 'static>(
     s: &H,
@@ -334,7 +359,7 @@ pub fn select<H: SettingsHost + PopupHost + 'static>(
     current: &str,
     pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
 ) -> El {
-    select_some(s, p, key, label, options.into_iter().map(|(id, title)| (id, title, true)).collect(), current, pick)
+    select_some(s, p, key, label, enable_all_options(options), current, pick)
 }
 
 /// [`select`] whose choices can be disabled (`(id, title, enabled)`).
@@ -347,7 +372,7 @@ pub fn select_some<H: SettingsHost + PopupHost + 'static>(
     current: &str,
     pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
 ) -> El {
-    select_with_highlight(s, p, key, label, options, current, pick, None)
+    select_with_highlight(s, p, SelectSpec { key, label, options, current, pick: std::rc::Rc::new(pick), highlight: None })
 }
 
 /// [`select`] with a capturing callback (e.g. bound to a specific server key).
@@ -360,7 +385,7 @@ pub(crate) fn select_cb<H: SettingsHost + PopupHost + 'static>(
     current: &str,
     pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Clone + 'static,
 ) -> El {
-    select_with_highlight(s, p, key, label, options.into_iter().map(|(id, title)| (id, title, true)).collect(), current, pick, None)
+    select_with_highlight(s, p, SelectSpec { key, label, options: enable_all_options(options), current, pick: std::rc::Rc::new(pick), highlight: None })
 }
 
 pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
@@ -370,46 +395,47 @@ pub(crate) fn select_choice<H: SettingsHost + PopupHost + 'static>(
     label: &str,
     ch: &crate::preferences::ChoiceControl,
 ) -> El {
-    let options = (ch.options)(s).into_iter().map(|(id, title)| (id, title, true)).collect();
+    let options = enable_all_options((ch.options)(s));
     let write = ch.set;
-    select_with_highlight(s, p, key, label, options, ch.current(s), move |host, id, tx| write.apply(host, id, tx), ch.preview)
+    select_with_highlight(
+        s,
+        p,
+        SelectSpec {
+            key,
+            label,
+            options,
+            current: ch.current(s),
+            pick: std::rc::Rc::new(move |host, id, tx| write.apply(host, id, tx)),
+            highlight: ch.preview,
+        },
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(
-    s: &H,
-    p: &Pal,
-    key: &str,
-    label: &str,
-    options: Vec<(String, String, bool)>,
-    current: &str,
-    pick: impl Fn(&mut dyn SettingsHost, &str, &mut Tx) + Clone + 'static,
-    highlight: Option<fn(&mut dyn SettingsHost, &str)>,
-) -> El {
-    let shown = options.iter().find(|(id, _, _)| id == current).map_or_else(String::new, |(_, l, _)| l.clone());
-    let anchor = format!("{key}-trigger");
-    let label = label.to_owned();
-    let current = current.to_owned();
+#[inline(never)]
+fn build_select_menu(label: &str, options: &[(String, String, bool)], current: &str) -> Menu {
+    Menu::picker_some(label.to_owned(), options.to_vec(), current).gap(6.0)
+}
+
+#[inline(never)]
+fn select_with_highlight<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, spec: SelectSpec<'_>) -> El {
+    let anchor = format!("{}-trigger", spec.key);
     let open = s.popup().open_at(&anchor);
-    let anchor_key = anchor.clone();
-    Select::new(key.to_owned(), &[shown.as_str()])
-        .current(Some(&shown))
-        .label(label.clone())
-        .open(open)
-        .trigger(&kit(p))
-        .menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
-            let menu = Menu::picker_some(label.clone(), options.clone(), &current).gap(6.0);
-            let pick = pick.clone();
-            popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
-                if let Some(id) = picked {
-                    tx.instant();
-                    pick(s, id, tx);
-                }
-            });
-            if let Some(cb) = highlight {
-                popup::set_highlight(s, move |s: &mut H, id: &str| cb(s, id));
+    let trigger = select_trigger_face(p, spec.key, spec.label, &spec.options, spec.current, open);
+    let (label, options, current, pick, highlight, anchor_key) =
+        (spec.label.to_owned(), spec.options, spec.current.to_owned(), spec.pick, spec.highlight, anchor.clone());
+    trigger.menu_button(anchor_key, move |s: &mut H, tx: &mut Tx| {
+        let menu = build_select_menu(&label, &options, &current);
+        let pick = pick.clone();
+        popup::open(s, menu, anchor.clone(), tx, move |s: &mut H, picked, tx| {
+            if let Some(id) = picked {
+                tx.instant();
+                pick(s, id, tx);
             }
-        })
+        });
+        if let Some(cb) = highlight {
+            popup::set_highlight(s, move |s: &mut H, id: &str| cb(s, id));
+        }
+    })
 }
 
 fn clear_filter_field(s: &mut dyn SettingsHost, field: fn(&mut State) -> &mut TextEdit, tx: &mut Tx) {
@@ -459,9 +485,35 @@ pub(crate) fn filter_page_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut 
     true
 }
 
+#[inline(never)]
+fn filter_clear_face(p: &Pal) -> El {
+    row().key("clear").role("button").label_static(t!("common.clear")).size(20.0, 20.0).mr(-4.0).center().radius(4.0)
+        .hover(p.hover).press(p.pressed).focus_inset(p).child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
+}
+
+#[inline(never)]
+fn filter_input_face(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit) -> El {
+    opencode_ui::style::field(edit, NAME_REGULAR).key(format!("{key}-input")).single_line().grow(1.0).shrink().min_w(0.0)
+        .color(p.text).placeholder(placeholder.to_owned(), p.faint).caret(p.text, p.selection)
+        .selection_style(p.field_selection).label(placeholder.to_owned())
+}
+
+#[inline(never)]
+fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: Option<El>) -> El {
+    let mut box_el = row().key(key.to_owned()).w_full().h(36.0).pr(8.0).gap(8.0).center_y().radius(6.0)
+        .fill(if focused || typed { p.layer2 } else { p.search_bg }).hover(p.layer2)
+        .child(el().pl(16.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
+        .child(input).children(clear);
+    if focused {
+        box_el = box_el.box_shadow(rune::Shadow { spread: 1.0, color: p.v2.border_focus, inset: true, ..rune::Shadow::default() });
+    }
+    el().w_full().px(1.0).child(box_el)
+}
+
 /// `.settings-tab-search.settings-filter-search` (`SettingsSearchField`, `settings.css:2092-2120`,
 /// `text-input.css:101-175`): 1 pt side inset, 36 pt tall, `layer-02` at 60%, glass 16 pt in,
 /// 1 pt focus border, clear button once typed, Escape clears then blurs (`search-field.tsx:66-86`).
+#[inline(never)]
 pub fn filter_field<H: SettingsHost + 'static>(
     p: &Pal,
     key: &str,
@@ -470,53 +522,12 @@ pub fn filter_field<H: SettingsHost + 'static>(
     field: fn(&mut State) -> &mut TextEdit,
 ) -> El {
     let typed = !edit.text.is_empty();
-    let clear = typed.then(|| {
-        row()
-            .key("clear")
-            .role("button")
-            .label_static(t!("common.clear"))
-            .size(20.0, 20.0)
-            .mr(-4.0)
-            .center()
-            .radius(4.0)
-            .hover(p.hover)
-            .press(p.pressed)
-            .focus_inset(p)
-            .on_press(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx))
-            .child(icon(&ic::XMARK_SMALL, 16.0).color(p.icon_muted))
-    });
-    let mut box_el = row()
-        .key(key.to_owned())
-        .w_full()
-        .h(36.0)
-        .pr(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if edit.focused || typed { p.layer2 } else { p.search_bg })
-        .hover(p.layer2)
-        .child(el().pl(16.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
-        .child(
-            opencode_ui::style::field(edit, NAME_REGULAR)
-                .key(format!("{key}-input"))
-                .single_line()
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0)
-                .color(p.text)
-                .placeholder(placeholder.to_owned(), p.faint)
-                .caret(p.text, p.selection)
-                .selection_style(p.field_selection)
-                .label(placeholder.to_owned())
-                .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
-                .on_input_change(|_: &mut H, tx: &mut Tx| tx.instant())
-                .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx)),
-        )
-        .children(clear);
-    if edit.focused {
-        box_el = box_el.box_shadow(rune::Shadow { spread: 1.0, color: p.v2.border_focus, inset: true, ..rune::Shadow::default() });
-    }
-    el().w_full().px(1.0).child(box_el)
+    let clear = typed.then(|| filter_clear_face(p).on_press(move |s: &mut H, tx: &mut Tx| clear_filter_field(s, field, tx)));
+    let input = filter_input_face(p, key, placeholder, edit)
+        .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
+        .on_input_change(|_: &mut H, tx: &mut Tx| tx.instant())
+        .on_input_key(move |s: &mut H, ev, tx| filter_field_escape(s, field, ev, tx));
+    filter_box(p, key, edit.focused, typed, input, clear)
 }
 
 /// `TextInput appearance="base"` at 220 pt, in its own font, as Appearance's font rows have it.
@@ -549,6 +560,7 @@ pub fn text_field_with_commit<H: SettingsHost + 'static>(
     text_field_inner::<H>(p, key, label, placeholder, edit, style, field, change, Some(commit))
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn text_field_inner<H: SettingsHost + 'static>(
     p: &Pal,
@@ -567,6 +579,7 @@ fn text_field_inner<H: SettingsHost + 'static>(
         .width(if crate::rows_wrap() { None } else { Some(220.0) })
         .text_style(style)
         .height(28.0)
+        .selection_style(p.field_selection)
         .on_edit(move |s: &mut H| field(s.settings_pages_mut()))
         .on_change(move |s: &mut H, tx: &mut Tx| change(s, tx));
     let built = match commit {
@@ -577,6 +590,25 @@ fn text_field_inner<H: SettingsHost + 'static>(
         None => input.build(&kit(p)),
     };
     built.key(key.to_owned())
+}
+
+type GhostPress = Box<dyn Fn(&mut dyn SettingsHost, &mut Tx)>;
+type GhostMenuPress<H> = Box<dyn Fn(&mut H, &mut Tx)>;
+
+#[inline(never)]
+fn attach_ghost_press<H: SettingsHost + 'static>(b: El, press: GhostPress) -> El {
+    b.on_press(move |s: &mut H, tx: &mut Tx| {
+        tx.instant();
+        press(s, tx);
+    })
+}
+
+#[inline(never)]
+fn attach_ghost_menu<H: SettingsHost + PopupHost + 'static>(b: El, key: String, press: GhostMenuPress<H>) -> El {
+    b.menu_button(key, move |s: &mut H, tx: &mut Tx| {
+        tx.instant();
+        press(s, tx);
+    })
 }
 
 /// `button-v2` ghost or ghost-muted with an optional leading icon.
@@ -590,13 +622,8 @@ pub fn ghost_button<H: SettingsHost + 'static>(
     press: impl Fn(&mut dyn SettingsHost, &mut Tx) + 'static,
 ) -> El {
     let b = ghost_face(p, key, label, glyph, muted, enabled, false);
-    if !enabled {
-        return b;
-    }
-    b.on_press(move |s: &mut H, tx: &mut Tx| {
-        tx.instant();
-        press(s, tx);
-    })
+    if !enabled { return b; }
+    attach_ghost_press::<H>(b, Box::new(press))
 }
 
 /// [`ghost_button`] as a menu's trigger: while its menu is open it keeps the pressed fill.
@@ -612,15 +639,11 @@ pub fn ghost_menu_button<H: SettingsHost + PopupHost + 'static>(
     press: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
     let b = ghost_face(p, key, label, glyph, muted, enabled, open);
-    if !enabled {
-        return b;
-    }
-    b.menu_button(key.to_owned(), move |s: &mut H, tx: &mut Tx| {
-        tx.instant();
-        press(s, tx);
-    })
+    if !enabled { return b; }
+    attach_ghost_menu::<H>(b, key.to_owned(), Box::new(press))
 }
 
+#[inline(never)]
 fn ghost_face(p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, muted: bool, enabled: bool, open: bool) -> El {
     let ink = if muted && !open { p.muted } else { p.text };
     let glyph_ink = if open { p.icon } else { p.icon_muted };
@@ -691,20 +714,27 @@ pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
     matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
 }
 
+#[inline(never)]
+fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static str, &'static str, &'static str)> {
+    if !page.per_server() || servers::inventory::selected(s).availability.pages_connection().is_some() {
+        return None;
+    }
+    Some(match page {
+        Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
+        Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
+        Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
+        Page::Secrets => ("settings-secrets-page", t!("settings.secrets.title"), t!("settings.secrets.description")),
+        Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
+        Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
+        _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
+    })
+}
+
 /// The content of the open page: a per-server page of a server that can't be reached shows
 /// `SettingsServerUnavailable` under its own header.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let page = resolved_page(s);
-    if page.per_server() && servers::inventory::selected(s).availability.pages_connection().is_none() {
-        let (key, title, description) = match &page {
-            Page::Providers => ("settings-providers-page", t!("settings.providers.title"), t!("settings.providers.description")),
-            Page::Models => ("settings-models-page", t!("settings.models.title"), t!("settings.models.description")),
-            Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
-            Page::Secrets => ("settings-secrets-page", t!("settings.secrets.title"), t!("settings.secrets.description")),
-            Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
-            Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
-            _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
-        };
+    if let Some((key, title, description)) = unavailable_page_meta(s, &page) {
         return servers::unavailable::view(s, p, key, title, description);
     }
     match &page {

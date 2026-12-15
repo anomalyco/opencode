@@ -73,6 +73,9 @@ const decodeListed = Schema.decodeUnknownOption(
   }),
 )
 const List = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+const decodeRejection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+)
 
 // LiteLLM's browser sign-in (`lite login --pkce`), published at `/.well-known/litellm-cli-auth` since v1.99.0.
 const Contract = Schema.Struct({
@@ -131,6 +134,16 @@ class Refusal extends Schema.TaggedError<Refusal>()("LiteLLM.Refusal", {
   }
 }
 
+/** LiteLLM refused the key or sign-in when listing models. */
+class Rejected extends Schema.TaggedError<Rejected>()("LiteLLM.Rejected", {
+  status: Schema.Number,
+  reason: Schema.optional(Schema.String),
+}) {
+  override get message() {
+    return `LiteLLM rejected the credential (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
+  }
+}
+
 /** LiteLLM refused a renewal, so the sign-in is over until the user signs in again. */
 class RenewalRefused extends Schema.TaggedError<RenewalRefused>()("LiteLLM.RenewalRefused", {
   reason: Schema.String,
@@ -172,7 +185,6 @@ export const LiteLLMPlugin = define({
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
-    const http = HttpClient.filterStatusOk(client)
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
       return {
@@ -277,11 +289,12 @@ export const LiteLLMPlugin = define({
           resolved.failure.cause instanceof RenewalRefused
             ? resolved.failure.cause
             : undefined
-        if (connection && !named)
+        // Cleared once the connection's models load again.
+        if (connection && !named && refused)
           yield* ctx.integration.connection.status({
             integrationID,
             connection,
-            status: refused ? { status: "needs_auth", message: refused.message } : undefined,
+            status: { status: "needs_auth", message: refused.message },
           })
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
         if (
@@ -312,12 +325,38 @@ export const LiteLLMPlugin = define({
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        // Like a chat request: the provider's headers, then the key's Authorization over them.
+        const sent =
+          named && credential?.type === "key"
+            ? Identity.requestHeaders({
+                identity: named,
+                token: credential.key,
+                headers: request.headers,
+                filled: headers.success,
+              })
+            : apiKey
+              ? Identity.bearer(headers.success, apiKey)
+              : headers.success
         const previous = current?.key === key ? current : undefined
-        const models = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, { apiKey, headers: headers.success ?? {} }, ctx.app) })
-          .pipe(Effect.orElseSucceed(() => previous?.models))
-        if (!models) return { connection, value: previous, poll: true }
-        return { connection, value: { key, baseURL: `${root}/v1`, models }, poll: true }
+        const loaded = yield* cache
+          .get({
+            key,
+            ...options,
+            load: fetchModels(client, root, sent ?? {}, ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
+          .pipe(Effect.result)
+        // A rejected key asks for a new one in /connect; an unreachable proxy leaves the connection as it was.
+        const rejected = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
+        if (connection && !named && (Result.isSuccess(loaded) || rejected))
+          yield* ctx.integration.connection.status({
+            integrationID,
+            connection,
+            status: rejected ? { status: "needs_auth", message: rejected.message } : undefined,
+          })
+        // A rejected key's models go until a new one works.
+        if (Result.isFailure(loaded)) return { connection, value: rejected ? undefined : previous, poll: true }
+        return { connection, value: { key, baseURL: `${root}/v1`, models: loaded.success }, poll: true }
       }),
     })
 
@@ -405,7 +444,7 @@ export const LiteLLMPlugin = define({
 function fetchModels(
   http: HttpClient.HttpClient,
   root: string,
-  auth: { readonly apiKey: string | undefined; readonly headers: Readonly<Record<string, string>> },
+  headers: Readonly<Record<string, string>>,
   app: App.Info,
 ) {
   const get = (path: string) =>
@@ -414,12 +453,24 @@ function fetchModels(
         HttpClientRequest.get(`${root}${path}`).pipe(
           HttpClientRequest.acceptJson,
           HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
-          // Like a chat request: the provider's headers, then the key's Authorization over them.
-          HttpClientRequest.setHeaders(auth.headers),
-          (request) => (auth.apiKey ? HttpClientRequest.bearerToken(request, auth.apiKey) : request),
+          HttpClientRequest.setHeaders(headers),
         ),
       )
-      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(List)), Effect.timeout("15 seconds"))
+      .pipe(
+        Effect.flatMap(
+          Effect.fnUntraced(function* (response) {
+            if (response.status !== 401 && response.status !== 403)
+              return yield* HttpClientResponse.filterStatusOk(response)
+            const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+            return yield* new Rejected({
+              status: response.status,
+              reason: Option.getOrUndefined(decodeRejection(text))?.error.message,
+            })
+          }),
+        ),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(List)),
+        Effect.timeout("15 seconds"),
+      )
   const listed = get("/v1/models").pipe(
     Effect.map((response) =>
       response.data.flatMap((raw) =>

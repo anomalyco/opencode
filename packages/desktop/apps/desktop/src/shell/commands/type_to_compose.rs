@@ -111,7 +111,6 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
     s.has_composer()
         && !s.settings_open()
-        && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && crate::restore::draft_key(&s.route) == *draft
@@ -270,28 +269,35 @@ fn edited(s: &mut App, tx: &mut Tx) {
 impl App {
     /// A page whose composer shows, with no field, panel, menu or dialog that keys belong to.
     pub(crate) fn takes_stray_keys(&self) -> bool {
+        self.composer_uncovered() && !self.other_editor_active()
+    }
+
+    pub(crate) fn other_editor_active(&self) -> bool {
+        self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
+            || self.kernel.slots.get(&crate::find::FIND).input.focused
+            || self.search.focused
+            || crate::plugin_host::field_focused(self)
+            || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+    }
+
+    /// An explicit mic click and the original editor's pending words only need
+    /// the composer to be visible. Focus flags may still describe the previous frame.
+    pub(crate) fn composer_uncovered(&self) -> bool {
         let menus = self.kernel.slots.get(&crate::session_menu::MENUS);
         self.has_composer()
-            && !crate::free_limit::replaces_composer(self)
             && !crate::location_missing::replaces_composer(self)
             && !self.settings_open()
-            && !self.kernel.slots.get(&crate::panels::SIDE).focus.is_focused()
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::fork::FORK).is_open()
             && !self.kernel.slots.get(&crate::message_nav::JUMP).open()
-            && !self.kernel.slots.get(&crate::find::FIND).input.focused
-            && !self.search.focused
-            && !crate::plugin_host::field_focused(self)
             && menus.on.is_none()
-            && menus.renaming().is_none()
             && menus.confirming().is_none()
             && self.composer_ext.pickers.open().is_none()
             && self.kernel.slots.get(&crate::rewind::REWIND).menu.is_none()
             && !self.popup.is_open()
             && !self.project_state.home_menu_open
-            && !self.kernel.slots.get(&crate::subagents::SHELLS).activity.is_open()
-            && !*self.kernel.slots.get(&crate::todos::TODO_OPEN)
+            && crate::pill_menu::current(self) == crate::pill_menu::PillMenu::Closed
             && !self.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
             && self.kernel.slots.get(&crate::mcp::MCP).open.is_none()
             && !self.plugins.dialog_open()
@@ -304,7 +310,7 @@ impl App {
 
     /// Whether the active route renders the composer instead of a server/session cover panel or
     /// subagent status bar.
-    fn composer_mounted(&self) -> bool {
+    pub(crate) fn composer_mounted(&self) -> bool {
         if !self.has_composer() {
             return false;
         }

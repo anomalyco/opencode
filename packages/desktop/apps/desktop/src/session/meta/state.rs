@@ -118,6 +118,33 @@ impl States {
         })
     }
 
+    /// Approximate heap bytes retained by per-server session resolution and parent-lineage maps.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        fn map_bytes<K, V>(cap: usize) -> usize {
+            if cap == 0 {
+                return 0;
+            }
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+                .saturating_add(16)
+        }
+        let mut total = map_bytes::<ServerId, FxHashMap<String, Entry>>(self.0.capacity());
+        for (srv, inner) in &self.0 {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(map_bytes::<String, Entry>(inner.capacity()));
+            for (sid, entry) in inner {
+                total = total
+                    .saturating_add(sid.capacity())
+                    .saturating_add(entry.parent.as_deref().map_or(0, str::len));
+            }
+        }
+        total
+    }
+
     pub(crate) fn extend_descendants(&self, server: &str, ids: &mut Vec<String>) {
         let Some(entries) = self.0.get(server) else { return };
         loop {
@@ -478,7 +505,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// out or incompatible panel, and an unreachable one whose info it hadn't listed.
 pub fn view(s: &App, id: &str) -> View {
     let key = crate::servers::runtime::active(s);
-    let resolution = s.services.session_states.get(&server(s), id);
+    let resolution = s.services.session_states.get(key.as_str(), id);
     if resolution == Some(Resolution::NotFound) {
         return View::NotFound;
     }
@@ -512,22 +539,22 @@ fn offline(s: &App) -> bool {
 /// live: signed out (with Sign in again), an unsupported version, offline, or the stream
 /// reconnecting. Nothing while it's live.
 pub fn status(s: &App, p: &Pal) -> Option<El> {
-    use opencode_kit::servers::link::Link;
-    let key = crate::servers::runtime::active(s);
+    use crate::servers::runtime::LinkStatusKind;
+    let kind = crate::servers::runtime::active_link_status_kind(s)?;
+    let key = s.checkout.active_untracked();
     let small = |words: &str| rune::text(words.to_owned()).key("connection-status").font(crate::view::UI_SMALL).color(p.faint);
     // One machine says it (`opencode_kit::servers::link`), stepped by the stream, the other
     // calls, the launch, the health probe and the OS (`reconnect`).
-    match crate::reconnect::link_of(s, key.as_str()) {
-        Link::SignedOut => Some(server_unavailable::signed_out_status(p, key)),
-        Link::Incompatible => Some(small(opencode_i18n::t!("session.error.incompatible"))),
+    Some(match kind {
+        LinkStatusKind::SignedOut => server_unavailable::signed_out_status(p, key),
+        LinkStatusKind::Incompatible => small(opencode_i18n::t!("session.error.incompatible")),
         // Something on the network answers in the server's place (a sign-in page).
-        Link::Intercepted { .. } => Some(small(opencode_i18n::t!("rune.session.interceptedCopy"))),
-        Link::Offline { .. } => Some(small(opencode_i18n::t!("rune.session.offlineCopy"))),
+        LinkStatusKind::Intercepted => small(opencode_i18n::t!("rune.session.interceptedCopy")),
+        LinkStatusKind::Offline => small(opencode_i18n::t!("rune.session.offlineCopy")),
         // It took the launch's connection and hasn't answered since (`launch::FIRST_PATIENCE`).
-        Link::Slow { .. } => Some(small(opencode_i18n::t!("rune.session.slowCopy"))),
-        link if link.reconnecting() => Some(small(opencode_i18n::t!("rune.session.reconnecting"))),
-        _ => None,
-    }
+        LinkStatusKind::Slow => small(opencode_i18n::t!("rune.session.slowCopy")),
+        LinkStatusKind::Reconnecting => small(opencode_i18n::t!("rune.session.reconnecting")),
+    })
 }
 
 /// When `id` on `srv` is a child session inside a parent session or parent tab (rather than a

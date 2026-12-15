@@ -24,7 +24,7 @@ use rune::time::Instant;
 use crate::{App, Route, Source};
 
 /// A short drop says nothing; the stream thread retries after 1 s (official `reconnectDelay`).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub const QUIET: f64 = opencode_kit::servers::link::QUIET;
 /// The event stream is reopened after this long with nothing on it, matching official
 /// `defaultIdleTimeout = 45_000` (`packages/client/src/solid/connection.ts:35`). The server
@@ -124,11 +124,23 @@ pub struct ActiveSync {
     active: FetchSync<HashMap<String, bool>>,
     sessions: FetchSync,
     projects: FetchSync,
+    /// Monotonic dispatch generation stamped onto `Request::Sessions` and `Request::Active`
+    /// so post-gap resyncs ignore pre-gap in-flight replies even when a pre-gap read fails.
+    epoch: u64,
 }
 
 impl ActiveSync {
     pub fn synced(&self) -> bool {
         self.active.synced()
+    }
+
+    pub(crate) fn current_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn next_epoch(&mut self) -> u64 {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.epoch
     }
 
     pub fn mark_boot_synced(&mut self) {
@@ -176,10 +188,11 @@ impl ActiveSync {
 pub fn request_active(s: &mut App, reset_synced: bool) {
     let live = matches!(&*s.source, Source::Live { requests: Some(_), .. });
     let owner = crate::windows::peer::token(s);
-    if s.stops.active_sync.active.start(reset_synced, live, owner, Instant::now())
-        && let Source::Live { requests: Some(r), .. } = &*s.source
-    {
-        r.send(Request::Active).ok();
+    if s.stops.active_sync.active.start(reset_synced, live, owner, Instant::now()) {
+        let epoch = s.stops.active_sync.next_epoch();
+        if let Source::Live { requests: Some(r), .. } = &*s.source {
+            r.send(Request::Active { epoch }).ok();
+        }
     }
 }
 
@@ -191,9 +204,10 @@ pub fn request_shared(s: &mut App) {
     let (owner, now) = (crate::windows::peer::token(s), Instant::now());
     let ask_sessions = s.stops.active_sync.sessions.start(true, true, owner, now);
     let ask_projects = s.stops.active_sync.projects.start(true, true, owner, now);
+    let sessions_epoch = ask_sessions.then(|| s.stops.active_sync.next_epoch());
     if let Source::Live { requests: Some(r), .. } = &*s.source {
-        if ask_sessions {
-            r.send(Request::Sessions).ok();
+        if let Some(epoch) = sessions_epoch {
+            r.send(Request::Sessions { epoch }).ok();
         }
         if ask_projects {
             r.send(Request::Projects).ok();
@@ -539,9 +553,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         let ask_active = sync.active.is_due(now_inst) && sync.active.start(false, true, owner, now_inst);
         let ask_sessions = sync.sessions.is_due(now_inst) && sync.sessions.start(false, true, owner, now_inst);
         let ask_projects = sync.projects.is_due(now_inst) && sync.projects.start(false, true, owner, now_inst);
+        let active_epoch = ask_active.then(|| sync.next_epoch());
+        let sessions_epoch = ask_sessions.then(|| sync.next_epoch());
         if let Source::Live { requests: Some(r), .. } = &*s.source {
-            if ask_active { r.send(Request::Active).ok(); }
-            if ask_sessions { r.send(Request::Sessions).ok(); }
+            if let Some(epoch) = active_epoch { r.send(Request::Active { epoch }).ok(); }
+            if let Some(epoch) = sessions_epoch { r.send(Request::Sessions { epoch }).ok(); }
             if ask_projects { r.send(Request::Projects).ok(); }
         }
         if ask_active || ask_sessions || ask_projects {
@@ -719,7 +735,7 @@ pub fn page_in(s: &mut App, id: &str) {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use crate::App;
     use crate::stories::{Story, Trigger, replay};

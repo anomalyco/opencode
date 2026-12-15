@@ -48,8 +48,7 @@ impl ProjectSwitcherHost for App {
     }
 
     fn open_draft_tab(&mut self, tx: &mut Tx) {
-        let draft_id = App::open_draft_tab(self);
-        crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
+        self.new_draft_tab(tx);
     }
 
     fn set_composer_focused(&mut self, focused: bool) {
@@ -211,7 +210,7 @@ impl ProjectSwitcherHost for App {
             && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
         {
             let draft_id = tab.id.clone();
-            tab.server = server.clone();
+            tab.set_server(server.clone());
             crate::servers::runtime::switch(self, server);
             App::set_draft_dir(self, directory);
             self.save_tabs();

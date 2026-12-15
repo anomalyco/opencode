@@ -51,18 +51,13 @@ const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool
 pub type AssistantTransform<'a> =
     &'a dyn Fn(&AssistantMessage, Map<String, Value>) -> Map<String, Value>;
 
-/// Optional protocol-level overrides when composing OpenAI Chat from dialect protocols.
-#[cfg(feature = "alibaba")]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct EncodeOptions {
-    pub(crate) explicit_cache: Option<ExplicitCacheCapability>,
-}
-
 /// Optional per-dialect lowering hooks used by providers built on OpenAI Chat
 /// (OpenRouter, DigitalOcean, Venice, Groq).
 #[derive(Default)]
 pub struct LoweringHooks<'a> {
+    pub audio_data_url: bool,
     pub enable_cache_control: bool,
+    pub replay_reasoning_details: bool,
     pub explicit_cache: Option<ExplicitCacheCapability>,
     pub assistant_transform: Option<AssistantTransform<'a>>,
 }
@@ -79,21 +74,6 @@ pub fn api() -> Api {
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
 pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
-}
-
-/// Encode a canonical [`Request`] with dialect-specific [`EncodeOptions`].
-#[cfg(feature = "alibaba")]
-pub(crate) fn encode_request_with(
-    request: &Request,
-    options: EncodeOptions,
-) -> Result<Map<String, Value>> {
-    encode_request_with_hooks(
-        request,
-        &LoweringHooks {
-            explicit_cache: options.explicit_cache,
-            ..LoweringHooks::default()
-        },
-    )
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
@@ -178,7 +158,7 @@ pub fn encode_request_with_hooks(
         metadata_key,
         &custom_tools,
         cache_budget.as_mut(),
-        hooks.assistant_transform,
+        hooks,
     )?;
 
     let mut body = Map::new();
@@ -574,7 +554,7 @@ fn lower_messages(
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
-    assistant_transform: Option<AssistantTransform<'_>>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     if !request.system.is_empty() {
@@ -776,7 +756,7 @@ fn lower_messages(
                         }
                         UserContentPart::Media(m) => {
                             all_plain_text = false;
-                            parts.push(lower_media_part(m)?);
+                            parts.push(lower_media_part(m, hooks)?);
                         }
                     }
                 }
@@ -916,13 +896,13 @@ fn lower_messages(
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
-                if replays_structured {
-                    if let Some(details_vec) = details {
-                        obj.insert("reasoning_details".into(), Value::Array(details_vec));
-                    }
-                    if let Some(op) = opaque {
-                        obj.insert("reasoning_opaque".into(), Value::String(op));
-                    }
+                if (replays_structured || hooks.replay_reasoning_details)
+                    && let Some(details_vec) = details
+                {
+                    obj.insert("reasoning_details".into(), Value::Array(details_vec));
+                }
+                if replays_structured && let Some(op) = opaque {
+                    obj.insert("reasoning_opaque".into(), Value::String(op));
                 }
                 if let (Some(f), Some(txt)) = (field, scalar_reasoning)
                     && f != "reasoning_details"
@@ -930,7 +910,7 @@ fn lower_messages(
                     obj.insert(f.to_owned(), Value::String(txt));
                 }
 
-                let final_obj = match assistant_transform {
+                let final_obj = match hooks.assistant_transform {
                     Some(transform) => transform(assistant, obj),
                     None => obj,
                 };
@@ -944,6 +924,7 @@ fn lower_messages(
                         cache_budget.as_deref_mut(),
                         &mut out,
                         &mut pending_attachments,
+                        hooks,
                     )?;
                 }
             }
@@ -1017,6 +998,7 @@ fn lower_tool_result(
     cache_budget: Option<&mut CacheControlBudget>,
     out: &mut Vec<Value>,
     attachments: &mut Vec<Value>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<()> {
     let id = normalize_id(&part.id);
     let cache_ctrl = cache_budget.and_then(|b| b.take(part.cache.as_ref()));
@@ -1042,7 +1024,7 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp)?);
+                            attachments.push(lower_media_part(&mp, hooks)?);
                         }
                     }
                 }
@@ -1053,8 +1035,29 @@ fn lower_tool_result(
     Ok(())
 }
 
-fn lower_media_part(part: &MediaPart) -> Result<Value> {
+fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
+    if let Some(subtype) = mime.strip_prefix("audio/") {
+        let media = part.media.inline().ok_or_else(|| {
+            AiError::invalid_request(
+                "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
+            )
+        })?;
+        let subtype = subtype.split(';').next().unwrap_or_default().trim();
+        let format = match subtype.strip_prefix("x-").unwrap_or(subtype) {
+            "mpeg" => "mp3",
+            "wave" | "vnd.wave" => "wav",
+            other => other,
+        };
+        let data = if hooks.audio_data_url {
+            media.data_url
+        } else {
+            media.base64
+        };
+        return Ok(
+            json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }),
+        );
+    }
     if mime == "application/pdf" {
         let data_url = part.media.inline_base64().map(|b64| format!("data:{mime};base64,{b64}")).ok_or_else(|| {
             AiError::invalid_request(

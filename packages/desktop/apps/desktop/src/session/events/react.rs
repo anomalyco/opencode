@@ -13,19 +13,52 @@ use super::{
 use crate::{App, Route, Source, servers};
 
 impl App {
+    pub(crate) fn launch_visible_queue_row(from: &str, target: &str, id: &str, opens_turn: bool, tx: &mut Tx) {
+        // Both reads see the same paint, before the inbox commit shrinks the tray.
+        // Mounted rows include the half-row peek and rows beyond the viewport.
+        let clip = std::rc::Rc::new(std::cell::Cell::new(None));
+        let bounds = clip.clone();
+        tx.read_presented("queue-scroll", move |_: &mut App, drawn, tx| {
+            tx.live_only();
+            bounds.set(drawn.map(|([_, y, _, h], _)| (y, y + h)));
+        });
+        let (source, target, prompt) = (from.to_owned(), target.to_owned(), id.to_owned());
+        tx.read_presented(from, move |s: &mut App, drawn, tx| {
+            tx.local_only();
+            let Some(([_, y, w, h], opacity)) = drawn else { return };
+            if w <= 0.0 || h <= 0.0 || opacity <= 0.0
+                || clip.get().is_some_and(|(top, bottom)| y < top - 0.5 || y + h > bottom + 0.5)
+            {
+                return;
+            }
+            let fades = &session_view::TimelineHost::working_state(s).fades;
+            let gate = opens_turn.then(|| fades.launch(&prompt));
+            if target.ends_with("/attachments") {
+                // The merged frame Tx can have a zero clock; use the attachment row's clock.
+                let now = session_view::TimelineHost::clock(s);
+                fades.deliver_files(prompt, crate::queue::QueueHost::time_scale(s), now);
+            }
+            if let Some(gate) = gate {
+                tx.launch_gated(source, target, gate);
+            } else {
+                tx.launch(source, target);
+            }
+        });
+    }
+
     pub(crate) fn react_live(&mut self, e: &StreamEvent, tx: &mut Tx) -> bool {
-        let ty = e.ty.as_str();
+        let ty = e.ty.as_ref();
+        let id = e.session_id.as_ref();
         // Promote a pending start as soon as the server emits any event for its session ID
         // (or roll it back quietly if the server deleted it).
         let mut promoted = false;
-        if ty.starts_with("session.")
-            && let Some(id) = e.data["sessionID"].as_str()
-            && !id.is_empty()
-        {
+        if ty.starts_with("session.") && !id.is_empty() {
             promoted = self.note_start_event(ty, id, tx);
         }
-        if !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
-            && let Some(id) = e.data["sessionID"].as_str()
+        if tx.window_visible()
+            && !crate::incoming::alerts_held(self)
+            && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Page)
+            && !id.is_empty()
             && self.showing_here(id)
         {
             // Opt Smooth timeline commits into motion when they open the queued-prompt tray, start
@@ -44,6 +77,15 @@ impl App {
                         || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == kind))
             };
             let (queue_open, steer_open) = (delivery_open("queue"), delivery_open("steer"));
+            // Undo can reach the stream before the HTTP receipt. Only this
+            // window knows if the row was on screen. When delivery shares
+            // the commit, leave all departing ink to the flight.
+            if let Some(rev) = e.done.queue_cancel_rev
+                && self.inboxes.get(id).is_some_and(|i| i.revision() == rev)
+                && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Live { from: Some(_), .. })
+            {
+                crate::queue::dismiss_row(self, id, Some(tx));
+            }
             // A delivered steer's Pending fades as its prompt lands.
             let animate = smooth
                 && (queue_open
@@ -70,16 +112,14 @@ impl App {
                 && crate::queue::QueueHost::queue_flights(self, id)
                 && self.timeline_fx.ends.can_launch_prompt(id)
                 && let Some(face) = &e.done.queued_face
+                && !crate::queue::QueueHost::queue_ops(self).get(id).is_some_and(|q| q.removing(&face.id))
             {
                 let key = crate::queue::row_key_id(
                     crate::queue::QueueHost::queue_ops(self).get(id),
                     &face.id,
                 );
                 tx.motion(opencode_ui::roll::SLIDE);
-                let gate = session_view::TimelineHost::working_state(self)
-                    .fades
-                    .launch(&face.id);
-                tx.launch_gated(key, face.face.clone(), gate);
+                Self::launch_visible_queue_row(&key, &face.face, &face.id, true, tx);
                 Some(face.row.clone())
             } else {
                 None
@@ -142,7 +182,8 @@ impl App {
         };
         // Only a step the drop left open is a gap: `UNSEEN` alone marks none yet.
         let has_gap = self.transcript_edits.has_visible_gap(id);
-        if *self.route != route
+        if !tx.window_visible()
+            || *self.route != route
             || !self.timeline_fx.ends.at_end(id)
             || self.timeline_fx.ends.due(id)
             || has_gap
@@ -165,13 +206,18 @@ impl App {
 
     /// An event the server's copy took, in this window: what it shows and does. True when its
     /// view changed.
+    #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
     pub(crate) fn react(&mut self, e: &StreamEvent) -> bool {
         self.react_with(e, None)
     }
 
-    fn react_with(&mut self, e: &StreamEvent, mut tx: Option<&mut Tx>) -> bool {
-        let (ty, data, done) = (e.ty.as_str(), e.data.as_ref(), &e.done);
-        let sid = data["sessionID"].as_str().unwrap_or("");
+    fn react_with(
+        &mut self,
+        e: &StreamEvent,
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))] mut tx: Option<&mut Tx>,
+    ) -> bool {
+        let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
+        let sid = e.session_id.as_ref();
         if let Some(raw) = e.raw_progress.as_deref() {
             if self.wants_tool_progress_meta()
                 && let Some(full) = raw.materialize_data(sid)
@@ -185,7 +231,9 @@ impl App {
             }
         } else if let Some(prepared) = e.prepared_tool.as_deref() {
             let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
-            if (is_fixture || crate::plugin_host::wants_event_for_active_server(self, ty))
+            if (is_fixture
+                || (self.wants_tool_event_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty)))
                 && let Some(full) = prepared.materialize_full_data()
             {
                 let full_arc = Arc::new(full);
@@ -195,21 +243,73 @@ impl App {
                 crate::plugin_host::server_event(self, ty, &full_arc);
                 crate::plugin_host::drop_arc_value_off_ui(full_arc);
             }
-        } else {
+        } else if let Some(raw) = e.raw_delta.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture
+                || (self.wants_delta_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty))
+            {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if let Some(raw) = e.raw_step.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture || self.wants_step_data() {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if let Some(raw) = e.raw_part_lifecycle.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture
+                || (self.wants_part_lifecycle_data()
+                    && crate::plugin_host::wants_event_for_active_server(self, ty))
+            {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if let Some(raw) = e.raw_usage.as_deref() {
+            let is_fixture = matches!(rune::Tracked::untracked(&self.source), Source::Fixture);
+            if is_fixture || self.wants_usage_data() {
+                let full_arc = Arc::new(raw.to_value());
+                if is_fixture {
+                    self.fixture_run.served.record(ty, &full_arc);
+                }
+                crate::plugin_host::server_event(self, ty, &full_arc);
+                crate::plugin_host::drop_arc_value_off_ui(full_arc);
+            }
+        } else if !super::tool_progress::is_null_event_data(&e.data) {
             if matches!(*self.source, Source::Fixture) {
                 self.fixture_run.served.record(ty, data);
             }
             crate::plugin_host::server_event(self, ty, &e.data);
         }
+        if ty == "session.usage.updated" {
+            return done.usage_only && self.shows_session_usage(sid);
+        }
         if matches!(
             ty,
-            "session.text.delta" | "session.reasoning.delta" | "session.tool.progress"
+            "session.text.delta"
+                | "session.reasoning.delta"
+                | "session.step.streamed"
+                | "session.tool.progress"
         ) {
             crate::speech::event(self, ty, data, sid);
             let shows_family = (ty == "session.text.delta").then(|| {
                 let shows = self.shows_transcript(sid);
                 if shows {
-                    crate::telemetry::streamed(&self.window.id, sid, data);
+                    crate::telemetry::streamed_at(&self.window.id, sid, e.hub_at);
                 }
                 shows
             });
@@ -230,13 +330,15 @@ impl App {
         if ty.starts_with("pty.") || ty.starts_with("persistent-pty.") {
             changed |= self.apply_pty_event(ty, data);
         }
-        if matches!(
-            ty,
-            "session.execution.succeeded"
-                | "session.execution.failed"
-                | "permission.asked"
-                | "form.created"
-        ) {
+        if !crate::incoming::alerts_held(self)
+            && matches!(
+                ty,
+                "session.execution.succeeded"
+                    | "session.execution.failed"
+                    | "permission.asked"
+                    | "form.created"
+            )
+        {
             crate::notifications::event(self, e, sid);
             crate::sounds::event(self, e, sid);
         }
@@ -375,8 +477,10 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         match ty {
             "plugin.updated" => {
+                // `active(self)` also resolves to the parked server during `servers::runtime::poll_background`.
                 let srv = servers::runtime::active(self).clone();
                 crate::surfaces::browser::rpc::on_plugin_updated(self, &srv);
+                crate::plugin_host::on_sidecar_plugins_updated(self, &srv);
             }
             t if t == opencode_kit::browser_rpc::CONTROL_EVENT => {
                 let srv = servers::runtime::active(self).clone();

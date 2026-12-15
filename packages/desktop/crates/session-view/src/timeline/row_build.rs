@@ -88,6 +88,120 @@ impl RowSpec {
         })
     }
 
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn memo_user_mentions_row<S: TimelineHost>(
+        &self,
+        s: &S,
+        p: &Pal,
+        t: &Transcript,
+        proj: &Projection,
+        ctx: &TimelineRowCtx,
+        cx: &RowMemoContext<'_>,
+        shell: Option<RowShell<'_>>,
+        cache: Option<CacheWrite>,
+        (message, layout): (usize, pending::PromptLayout),
+    ) -> Option<El> {
+        let pending::PromptLayout { above, below, top } = layout;
+        let Message::User { id, text, .. } = &t.messages[message] else {
+            return None;
+        };
+        if s.user_glow_at(id).is_some()
+            || s.user_menu_open_on(id)
+            || !model::user_comments(id).is_empty()
+        {
+            return None;
+        }
+        let scan = crate::user_markdown::scan_prose(text);
+        if ctx.fold_user && !scan.is_active() && text.may_have_session_id() {
+            // Badge expansion of `@session:ses_…` in plain bubbles defers viewport sizing into
+            // `user_bubble`; fall back to unmemoized so window-height changes stay exact.
+            return None;
+        }
+        let mentions_h = stamp_cache::user_mentions_hash(s, id, text);
+        let expanded = s.expanded();
+        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
+        let prompt_present = prompt_state.is_some();
+        let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
+        let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+        let fold_user = ctx.fold_user;
+        let past = fold_user && open && crate::fold::is_past(&t.session, id);
+        let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
+        let viewport = if needs_vp {
+            crate::fold::viewport_for_prose(s, &t.session, text, scan)
+        } else {
+            crate::fold::default_viewport()
+        };
+        let fold = crate::fold::Fold { viewport, past };
+        let quotes = expanded.stamp_parts("quote-open:", id, ":");
+        let fold_spring = (fold_user || prompt_present || quotes != 0)
+            .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
+        let md_aux = crate::user_markdown::memo_aux_prose(s, &t.session, &self.key, text, scan);
+        let has_math = md_aux != 0 && scan.has_math();
+        hold_math_if(s, has_math);
+        let (turn, more) = if ctx.assistive {
+            (super::turn_of(t, message), ctx.has_more_above)
+        } else {
+            ((0, 0), false)
+        };
+        let ver = (
+            cx.base,
+            id.as_str(),
+            text,
+            mentions_h,
+            (
+                [above, below, ctx.smooth_timeline, ctx.assistive],
+                [past, fold_user, prompt_present, open, shutting, ctx.springing],
+            ),
+            (quotes, fold_spring),
+            [fold.viewport.to_bits(), top.to_bits()],
+            (s.user_status_version(id), md_aux),
+            (turn, more),
+        );
+        let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
+        if let Some(w) = cache
+            && !ctx.assistive
+            && !open
+            && !shutting
+            && !needs_vp
+        {
+            stamp_cache::store(
+                s,
+                t,
+                self,
+                proj,
+                ctx,
+                w,
+                ver_hash,
+                message + 1,
+                has_math,
+                false,
+                None,
+                Box::new([]),
+            );
+        }
+        Some(self.memo_row_hashed(p, shell, ver_hash, || {
+            let text_cow = text.as_cow();
+            let run = super::Place { above, below, top, fold };
+            self.wrap_turn(
+                s,
+                turn,
+                more,
+                &text_cow,
+                super::user_bubble(
+                    s,
+                    p,
+                    &t.session,
+                    id,
+                    &text_cow,
+                    run,
+                    0.0,
+                    super::PromptPosition::Delivered,
+                    None,
+                ),
+            )
+        }))
+    }
+
     pub fn build<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
         let ctx = TimelineRowCtx::new(s, p, &t.session, Some(t), crate::style::sticky_top(), 0, fade, latest_copy);
         self.build_with(s, p, t, proj, &ctx, None, None)
@@ -125,18 +239,20 @@ impl RowSpec {
                 }
                 RowContent::User { message, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_user_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout)) {
+                    if let Some(el) = self.memo_user_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout))
+                        .or_else(|| self.memo_user_mentions_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout)))
+                    {
                         return el;
                     }
                 }
                 RowContent::Pending { id, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_pending_row(s, p, t, ctx, &cx, shell, (id, layout)) {
+                    if let Some(el) = self.memo_pending_row(s, p, t, ctx, &cx, shell, (id, layout, pending::position(proj, id))) {
                         return el;
                     }
                 }
                 RowContent::PendingFooter => {
-                    return self.memo_pending_footer_row(s, p, ctx, &cx, shell);
+                    return self.memo_pending_footer_row(s, p, ctx, &cx, shell, parts::pending_tail(proj));
                 }
                 RowContent::TurnFooter { reply, anchor, interrupted, sources, extra } => {
                     let (reply, anchor) = (reply.map(|i| i as usize), *anchor as usize);
@@ -152,7 +268,8 @@ impl RowSpec {
                     let ids = (t.messages[anchor].id(), reply.map(|i| t.messages[i].id()));
                     let turn_media_ver = (!*interrupted && reply.is_some() && s.transcript_media())
                         .then(|| crate::media::turn::turn_media_stamp(s, t, reply.unwrap_or(anchor), ctx.media_cfg, ctx.detail));
-                    let sealing = s.working_state().sealed_footer_id(&t.session, &self.key);
+                    let sealing = s.working_state().sealed_footer_id(&t.session, &self.key)
+                        .map(|id| (id, super::tail::extra_stamp(s, &t.session, &self.key)));
                     let draining = ids.1.is_some_and(|id| s.line_hold().is_draining(&t.session, id));
                     let ver = (
                         cx.base,
@@ -195,7 +312,11 @@ impl RowSpec {
                 }
                 RowContent::TurnDivider(run) => {
                     let ver = (cx.base, *run);
-                    return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIVIDER, ver, || {
+                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_DIVIDER, ver);
+                    if let Some(w) = cache {
+                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, 0, false, false, None, Box::new([]));
+                    }
+                    return self.memo_row_hashed(p, shell, ver_hash, || {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });
                 }
@@ -212,6 +333,13 @@ impl RowSpec {
                     if let Message::Notice(n) = &t.messages[*message as usize]
                         && let Some(ver_hash) = notice_memo_ver(s, t, ctx, cx.base, n, meta)
                     {
+                        if let Some(w) = cache {
+                            let dep_end = (*message as usize)
+                                .max(alongside.map_or(0, |j| j as usize))
+                                .max(from.map_or(0, |j| j as usize))
+                                + 1;
+                            stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, false, false, None, Box::new([]));
+                        }
                         return self.memo_row_hashed(p, shell, ver_hash, || self.wrap(s, self.notice_el(s, p, t, n, meta)));
                     }
                 }
@@ -231,14 +359,16 @@ impl RowSpec {
                 return self.build_user_unmemoized(s, p, t, *message, pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Pending { id, above, below, top } => {
-                return self.build_pending_unmemoized(s, p, t, id, pending::PromptLayout { above: *above, below: *below, top: *top });
+                return self.build_pending_unmemoized(s, p, t, id, pending::position(proj, id), pending::PromptLayout { above: *above, below: *below, top: *top });
             }
             RowContent::Notice { message, alongside, from, run, pt } => match &t.messages[*message as usize] {
                 Message::Notice(n) => self.notice_el(s, p, t, n, (*alongside, *from, *run, *pt)),
                 _ => unreachable!(),
             },
-            RowContent::PendingNotice(id, _, pt) => {
+            RowContent::PendingNotice(id, subagent, pt) => {
                 match s.inbox_for(&t.session).and_then(|i| i.waiting_notices().find(|n| n.id == **id)) {
+                    // Keep the delivered row's path so its title doesn't exit over a second copy.
+                    Some(n) if *subagent => crate::turns::subagent_row(s, p, &t.session, &crate::turns::Step::Notice(n), 0).pt(*pt),
                     Some(n) => col().w_full().pt(*pt).child(crate::turn_errors::notice_in_row(s, p, &self.key, n, None, None, crate::compaction::Run::default())),
                     None => col(),
                 }
@@ -251,7 +381,7 @@ impl RowSpec {
                 Message::Compaction(c) => crate::compaction::view(s, p, c, *piece, *run),
                 _ => unreachable!(),
             },
-            RowContent::PendingFooter => parts::pending_footer_row(s, p),
+            RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
             RowContent::TurnDiff { from, detail: diff } => {
@@ -265,13 +395,30 @@ impl RowSpec {
                 let reply = reply.map(|i| i as usize);
                 sealed_row(s, p, t, &self.key, reply, *anchor as usize, *interrupted, *sources, reply.is_some() && latest_copy == reply, *extra)
             }
-            RowContent::UserImages { id, pt } => attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt),
+            RowContent::UserImages { id, pt } => {
+                let images = attachments::view(s, p, id).map_or_else(col, |a| col().w_full().child(a)).pt(*pt);
+                // A file-only prompt has no bubble for its actions, including after
+                // rejection moves it from the inbox into the transcript.
+                let has_words = || match t.hot_index_of(id).and_then(|i| t.messages.get(i)) {
+                    Some(Message::User { text, .. }) => !text.is_blank(),
+                    _ => s.inbox_for(&t.session).is_some_and(|inbox| {
+                        inbox.steering().any(|item| item.id == *id && !item.text.trim().is_empty())
+                    }),
+                };
+                if let Some(status) = s.user_status(p, id)
+                    && parts::pending_tail(proj) != Some(id)
+                    && model::user_comments(id).is_empty()
+                    && !has_words()
+                {
+                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
+                } else { images }
+            }
             RowContent::ToolImages { start, end, tools } => {
                 let (start, end) = (*start as usize, proj.turn_bounds(*start as usize, *end as usize, false).0);
                 attachments::tool_images(s, p, &t.messages[start..end], tools)
             }
             RowContent::TurnText { message, part, live, pt } => {
-                return self.build_turn_text_unmemoized(s, p, t, fade, (*message, *part, *live, *pt));
+                return self.build_turn_text_unmemoized(s, p, t, proj, fade, (*message, *part, *live, *pt));
             }
             RowContent::Turn { start, end, pt, detail: row } => {
                 let span = turn::TurnSpan { start: *start, end: *end, pt: *pt };

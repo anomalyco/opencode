@@ -78,6 +78,21 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
         })
         .into_iter()
         .collect();
+    if let Some(web) = crate::updater::web_update_pill(app) {
+        let icon = (&titlebar_pill::DOWNLOAD).into();
+        let pill = titlebar_pill::Pill {
+            key: "updater.web",
+            label: web.label,
+            title: Some(web.title),
+            icon,
+            busy: web.busy,
+            working: false,
+            pressed: false,
+            popover_backed: false,
+            popover_open: false,
+        };
+        out.push(titlebar_pill::view(app, p, vertical, pill, Some(crate::updater::web_update_pill_pressed)));
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     if !sync_answer_vms!(plugins, titlebar_items, titlebar_vms, titlebar_answers, k, k) {
         return out;
@@ -229,7 +244,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     if !sync_answer_vms!(plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
         return Vec::new();
     }
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
     let mut out = Vec::new();
     for (i, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();

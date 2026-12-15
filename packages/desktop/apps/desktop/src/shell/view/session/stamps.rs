@@ -1,5 +1,18 @@
 //! Narrow untracked session/transcript/subagent stamps for the session page regions.
 
+mod children;
+mod tls;
+
+use children::child_activity;
+pub(super) use children::subagent_children_stamp;
+#[cfg(feature = "perf-monitor")]
+pub(crate) use tls::estimated_bytes;
+pub(crate) use tls::rest_trim;
+use tls::{
+    ChromeEntry, ChromeKey, RefCacheEntry, SessionScanEntry, TailCursor, with_chrome_cache,
+    with_chrome_cache_mut, with_inbox_stamp_cache_mut, with_ref_cache_mut,
+    with_session_scan_cache_mut,
+};
 use crate::App;
 
 /// Per-session stamp of running shells owned by `shown` (or its descendants) plus all
@@ -60,17 +73,6 @@ pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
     (on, sum)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ChromeKey {
-    sessions_structural: (u64, u64), running: (u64, u64), stops: (u64, u64), inboxes: (u64, u64),
-    starts: (u64, u64), menus: (u64, u64), checkout: (u64, u64), projects: (u64, u64),
-    new_worktree: (u64, u64), sandboxes: u64, source: (u64, u64), unsent: (u64, u64),
-}
-
-struct ChromeEntry {
-    id: String, key: ChromeKey, transcript_ver: Option<(u64, u64)>, reads: rune::Reads, stamp: u64,
-}
-
 /// Narrow structural session stamp covering `timeline-area`, `timeline-fade`, `composer-dock`, and
 /// non-cost `session-header` chrome for `id` (excluding `SessionInfo.cost`/usage). Memoized per
 /// `(id, ChromeKey)` so streaming ticks return in O(1) while replaying exact `Tracked` reads.
@@ -78,10 +80,6 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     use rune::Tracked;
     use std::hash::{Hash, Hasher};
     const CAP: usize = 32;
-    thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<ChromeEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
     let key = ChromeKey {
         sessions_structural: crate::session_cost::sessions_structural_version(s),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
@@ -96,7 +94,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
         source: (Tracked::id(&s.source), Tracked::version(&s.source)),
         unsent: (Tracked::id(&s.unsent), Tracked::version(&s.unsent)),
     };
-    let hit = CACHE.with_borrow(|entries| {
+    let hit = with_chrome_cache(|entries| {
         entries.iter().find(|e| e.id == id && e.key == key).and_then(|e| {
             e.transcript_ver
                 .is_none_or(|t| t == (Tracked::id(&s.transcripts), s.own_transcript_version(id)))
@@ -129,7 +127,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     let stops = Tracked::untracked(&s.stops);
     let idle_t = !stops.pending(id) && !stops.has(id) && !Tracked::untracked(&s.running).contains(id);
     let transcript_ver = (idle_t || subagent_needs_t).then(|| (Tracked::id(&s.transcripts), s.own_transcript_version(id)));
-    CACHE.with_borrow_mut(|entries| {
+    with_chrome_cache_mut(|entries| {
         if let Some(pos) = entries.iter().position(|e| e.id == id) {
             let e = &mut entries[pos];
             e.key = key; e.transcript_ver = transcript_ver; e.reads = reads; e.stamp = stamp;
@@ -141,71 +139,6 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
     stamp
 }
 
-fn child_activity(s: &App, id: &str) -> (u64, bool, Option<i64>) {
-    use crate::agent_rows::AgentRowsHost;
-    let rows = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-    let job = s.child_job_running(id);
-    let clock = if job || rows.is_child_running(id) { rows.polled_ms() } else { None };
-    (rows.child_stamp(id), job, clock)
-}
-
-/// Narrow stamp of descendant subagent `SessionInfo` fields read by `AgentRowsHost::session_info`
-/// and subagent rows (`title`, `agent`, `revert`, `outcome_str`, `busy`, `idle`, `created`,
-/// `updated`) for `shown`. Caches descendant indices per `(sessions_cell_id, lineage, shown)` so
-/// sessions without subagents return `0` in O(1) and unrelated background session metadata ticks
-/// never rebuild `timeline-area` or `timeline-fade`.
-pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64)) -> u64 {
-    use std::hash::{Hash, Hasher};
-    struct CacheEntry { lineage: (u64, u64), shown: String, indices: Vec<usize> }
-    const CAP: usize = 32;
-    thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<CacheEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
-    let sessions = rune::Tracked::untracked(&s.sessions);
-    CACHE.with_borrow_mut(|entries| {
-        let pos = entries.iter().position(|e| e.shown == shown && e.lineage.0 == lineage.0);
-        let idx = match pos {
-            Some(i) if entries[i].lineage == lineage => i,
-            existing => {
-                let mut indices = Vec::new();
-                for (i, info) in sessions.iter().enumerate() {
-                    if info.parent.is_some()
-                        && info.id.as_str() != shown
-                        && (info.parent.as_deref() == Some(shown) || s.descends(&info.id, shown))
-                    {
-                        indices.push(i);
-                    }
-                }
-                indices.shrink_to_fit();
-                if let Some(i) = existing {
-                    entries[i].lineage = lineage;
-                    entries[i].indices = indices;
-                    i
-                } else {
-                    if entries.len() >= CAP {
-                        entries.pop_front();
-                    }
-                    entries.push_back(CacheEntry { lineage, shown: shown.to_owned(), indices });
-                    entries.len() - 1
-                }
-            }
-        };
-        let kids = &entries[idx].indices;
-        if kids.is_empty() {
-            return 0;
-        }
-        let mut h = std::hash::DefaultHasher::new();
-        kids.len().hash(&mut h);
-        for &i in kids {
-            if let Some(info) = sessions.get(i) {
-                (info.id.as_str(), &*info.title, info.agent.as_str(), info.revert(), info.outcome_str(), info.busy, info.idle, info.created, info.updated, child_activity(s, &info.id)).hash(&mut h);
-            }
-        }
-        h.finish()
-    })
-}
-
 /// Narrow stamp of non-descendant sessions referenced directly by `shown`'s transcript or pending
 /// inbox items (`@session:ses_…` mentions, inline `ses_…` chips, fork-copied subagent tool call
 /// `subagent_session()` IDs, and finished-notice child IDs). Incrementally scans changed messages
@@ -215,20 +148,10 @@ pub(super) fn subagent_children_stamp(s: &App, shown: &str, lineage: (u64, u64))
 pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     use opencode_kit::model::{Message, NoticeKind, Part};
-    #[derive(Clone, Copy)]
-    struct TailCursor { part_idx: u32, part_gen: u64, append_epoch: u64, scanned_bytes: usize }
-    struct RefCacheEntry {
-        t_cell_id: u64, shown: String, own_ver: u64, msg_len: usize, overflow: bool,
-        ids: Vec<String>, tail_msg_id: String, tail_cursors: Vec<TailCursor>,
-    }
     const CAP: usize = 32;
     const MAX_IDS: usize = 64;
     // Covers `@session:ses_` (13 B) + max 32 B id body + preceding UTF-8 boundary char.
     const OVERLAP_BYTES: usize = 48;
-    thread_local! {
-        static REF_CACHE: std::cell::RefCell<std::collections::VecDeque<RefCacheEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
     fn scan_window_start(text: &str, prev_len: usize) -> usize {
         let mut win = text.floor_char_boundary(prev_len.saturating_sub(OVERLAP_BYTES));
         // Walk back past any ASCII alphanumeric run and `@session:` / `ses_` prefix so an
@@ -270,10 +193,16 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             scan_text(ids, overflow, shown, err);
         }
     }
-    fn hash_ref(s: &App, sid: &str, h: &mut std::hash::DefaultHasher) {
-        (sid, crate::session_state::is_missing(s, sid), child_activity(s, sid)).hash(h);
+    fn hash_ref(s: &App, sid: &str, clock_visible: bool, h: &mut std::hash::DefaultHasher) {
+        let act = child_activity(s, sid, clock_visible);
+        (sid, crate::session_state::is_missing(s, sid), act).hash(h);
         if let Some(i) = s.session_untracked(sid) {
-            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, i.updated, i.directory.as_str(), i.project.as_str())).hash(h);
+            let live = act.running || {
+                let _paused = rune::tracked::Paused::new();
+                session_view::TimelineHost::is_session_live(s, sid)
+            };
+            let settled_updated = (!live).then_some(i.updated);
+            (true, &*i.title, i.agent.as_str(), i.revert(), i.archived(), i.outcome_str(), (i.busy, i.idle, i.created, settled_updated, i.directory.as_str(), i.project.as_str())).hash(h);
         } else { false.hash(h); }
     }
     let t_cell_id = rune::Tracked::id(&s.transcripts);
@@ -306,7 +235,7 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
             }
         }
     }
-    REF_CACHE.with_borrow_mut(|entries| {
+    with_ref_cache_mut(|entries| {
         let (overflow, ids_ref): (bool, &[String]) = if let Some(t) = transcript {
             let pos = entries.iter().position(|e| e.shown == shown && e.t_cell_id == t_cell_id);
             let idx = match pos {
@@ -463,14 +392,18 @@ pub(super) fn transcript_refs_stamp(s: &App, shown: &str) -> u64 {
         if ids_ref.is_empty() && inbox_ids.is_empty() {
             return 0;
         }
+        let clock_visible = {
+            let _paused = rune::tracked::Paused::new();
+            crate::agent_rows::has_shown_running_subagent_row(s, shown)
+        };
         let mut h = std::hash::DefaultHasher::new();
         false.hash(&mut h);
         for sid in ids_ref {
-            hash_ref(s, sid, &mut h);
+            hash_ref(s, sid, clock_visible, &mut h);
         }
         for sid in inbox_ids {
             if !ids_ref.iter().any(|x| x == sid) {
-                hash_ref(s, sid, &mut h);
+                hash_ref(s, sid, clock_visible, &mut h);
             }
         }
         h.finish()
@@ -587,7 +520,11 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     };
     let agent_rows_live = live.then(|| {
         let ar = s.kernel.slots.untracked(&crate::agent_rows::AGENT_ROWS);
-        (ar.polled_ms(), ar.called.len())
+        let polled = ar.polled_ms().filter(|_| {
+            let _paused = rune::tracked::Paused::new();
+            crate::agent_rows::has_shown_running_subagent_row(s, shown)
+        });
+        (polled, ar.called.len())
     });
 
     (
@@ -611,11 +548,7 @@ fn session_inbox_stamp(s: &App, shown: &str) -> u64 {
     if inboxes.is_empty() { return 0; }
     let (cell_id, ver) = (rune::Tracked::id(&s.inboxes), rune::Tracked::version(&s.inboxes));
     const CAP: usize = 32;
-    thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<(u64, u64, String, u64)>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
-    CACHE.with_borrow_mut(|entries| {
+    with_inbox_stamp_cache_mut(|entries| {
         if let Some(e) = entries.iter().find(|(cid, v, sid, _)| *cid == cell_id && *v == ver && sid == shown) {
             return e.3;
         }
@@ -647,13 +580,6 @@ const MEDIA_VIDEO: u8 = 1 << 2;
 const MEDIA_GALLERY: u8 = 1 << 3;
 const FOLLOW_SHELL_CAP: usize = 64;
 
-#[derive(Default)]
-struct SessionScanEntry {
-    t_cell_id: u64, shown: String, own_ver: u64, msg_len: usize, extras_gen: u64,
-    media_flags: u8, tail_msg_id: String, tail_settled_parts: usize,
-    follow_shells: Vec<String>, follow_overflow: bool, last_follow_ver: u64, last_follow_hash: u64,
-}
-
 fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry) {
     if e.media_flags & MEDIA_FILES == 0 && !tool.files().is_empty() { e.media_flags |= MEDIA_FILES; }
     if e.media_flags & MEDIA_MD == 0 && (tool.name == "websearch" || tool.name == "webfetch") { e.media_flags |= MEDIA_MD; }
@@ -671,14 +597,10 @@ fn scan_tool_part(tool: &opencode_kit::model::ToolPart, e: &mut SessionScanEntry
 fn with_session_scan<R>(s: &App, shown: &str, f: impl FnOnce(&mut SessionScanEntry) -> R) -> R {
     use opencode_kit::model::{Message, Part, prompt_extras_generation, user_files};
     const CAP: usize = 32;
-    thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<SessionScanEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
-    }
     let (t_cell_id, own_ver, extras_gen) = (rune::Tracked::id(&s.transcripts), s.own_transcript_version(shown), prompt_extras_generation());
     let transcript = rune::Tracked::untracked(&s.transcripts).get(shown);
     let msg_len = transcript.map_or(0, |t| t.messages.len());
-    CACHE.with_borrow_mut(|entries| {
+    with_session_scan_cache_mut(|entries| {
         let pos = entries.iter().position(|e| e.t_cell_id == t_cell_id && e.shown == shown);
         let idx = match pos {
             Some(i) if entries[i].own_ver == own_ver && entries[i].msg_len == msg_len && entries[i].extras_gen == extras_gen => {

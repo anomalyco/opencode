@@ -7,8 +7,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_updater::{
-    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost, finish_quit, handoff_quit,
-    installs_on_quit, poll, poll_owed, shared_enabled, supports_install_on_quit,
+    BuildInfo, Polled, StateView, Updater, UpdaterConfig, UpdaterHost, arm_relaunch_on_quit,
+    finish_quit, handoff_quit, installs_on_quit, poll, poll_owed, shared_enabled,
+    supports_install_on_quit,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -37,7 +38,22 @@ use crate::App;
 #[path = "updater_progress.rs"]
 mod progress;
 
+#[cfg(target_arch = "wasm32")]
+#[path = "web_updater.rs"]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use self::web::UpdaterFeature;
+
+/// Titlebar / sidebar pill payload for a waiting browser / PWA service-worker update.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub(crate) struct WebUpdatePill {
+    pub label: String,
+    pub title: String,
+    pub busy: bool,
+}
+
 /// A button of the toast a check someone asked for ends in (`updater_progress.rs`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateButton {
     /// Update Ready's Restart Now.
@@ -50,6 +66,7 @@ pub enum UpdateButton {
 }
 
 /// What the app menu's Check for Updates… item says and does, by the updater's discrete phase.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub enum MenuItem {
     /// Check for Updates…
@@ -307,14 +324,11 @@ pub(crate) fn sync_install_on_quit_pref() {
 }
 
 /// Starts the update service after the first frame when this build updates itself.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start_if_packaged(s: &mut App) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        sync_auto_check_pref();
-        opencode_feature_updater::start_if_packaged(s);
-    }
-    #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    sync_auto_check_pref();
+    sync_install_on_quit_pref();
+    opencode_feature_updater::start_if_packaged(s);
 }
 
 /// Reactive revision of the updater's view and answers (`0` on `wasm32`, where no updater
@@ -372,6 +386,27 @@ pub(crate) fn progress_pill(app: &App) -> Option<String> {
     }
 }
 
+/// The browser / PWA titlebar pill while a newer service-worker build is ready or reloading.
+pub(crate) fn web_update_pill(app: &App) -> Option<WebUpdatePill> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::pill(app)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+/// The browser / PWA update titlebar pill was pressed: apply the waiting service worker.
+pub(crate) fn web_update_pill_pressed(s: &mut App, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    web::pill_pressed(s, tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (s, tx);
+}
+
 /// Settings › Updates' description line while a download or staging step runs.
 pub(crate) fn progress_summary(app: &App) -> Option<String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -398,7 +433,7 @@ pub(crate) fn toast_closed(s: &mut App, id: u64) {
     #[cfg(not(target_arch = "wasm32"))]
     progress::toast_closed(s, id);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id);
+    web::toast_closed(s, id);
 }
 
 /// A button of a check's result toast was pressed.
@@ -406,7 +441,7 @@ pub(crate) fn toast_pressed(s: &mut App, id: u64, button: UpdateButton, tx: &mut
     #[cfg(not(target_arch = "wasm32"))]
     progress::pressed(s, id, button, tx);
     #[cfg(target_arch = "wasm32")]
-    let _ = (s, id, button, tx);
+    web::toast_pressed(s, id, button, tx);
 }
 
 /// The app menu's Check for Updates… item now.
@@ -504,18 +539,21 @@ pub(crate) fn display_version(s: &App) -> String {
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod apply {
     pub fn run_if_asked() {
+        // Populate build provenance and updates_dir before early `--apply-update` / Linux CLI
+        // handlers build host `LinuxUpdateConfig` or `SupervisorOptions`.
+        super::init();
         #[cfg(windows)]
         {
             // The helper is the new version's own executable (a hard link to it): what it reads of
             // itself while it waits for the old version to exit is in memory when it starts the new one.
             if std::env::args().nth(1).as_deref() == Some("--apply-update") {
-                crate::launch::image_pages::warm();
+                rune::handoff::warm_image_pages();
             }
-            opencode_feature_updater::apply::run_if_asked(crate::launch::product);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data, crate::launch::product);
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
-            opencode_feature_updater::apply::run_if_asked(crate::dirs::data);
+            opencode_feature_updater::apply::run_if_asked_with(crate::dirs::data);
         }
     }
 }
@@ -542,6 +580,15 @@ pub fn build_commit() -> Option<&'static str> {
     option_env!("OPENCODE_RUNE_COMMIT").filter(|c| !c.is_empty())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn request_update_quit(on_decision: Box<dyn FnOnce(bool) + Send>) -> bool {
+    let Some(handle) = crate::windows::any_app_handle() else {
+        return false;
+    };
+    handle.request_quit_then(rune::QuitReason::Update, on_decision);
+    true
+}
+
 /// Configures the extracted updater crate with desktop's provenance and updates path.
 pub fn init() {
     #[cfg(not(target_arch = "wasm32"))]
@@ -556,6 +603,9 @@ pub fn init() {
         plain_error: crate::status_toast::plain,
         rooted: crate::dirs::rooted,
         harness_writes: crate::harness_writes,
+        request_quit: request_update_quit,
+        #[cfg(windows)]
+        product: crate::launch::product,
     });
 }
 

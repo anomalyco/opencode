@@ -16,6 +16,7 @@ mod dmabuf_frames;
 mod engine;
 mod extensions;
 pub mod helper;
+mod host_clipboard;
 mod output;
 mod permissions;
 mod handlers;
@@ -55,6 +56,7 @@ mod popup_paint;
 mod preview;
 mod profile;
 mod prompts;
+mod selection;
 mod startup;
 mod tab_client;
 mod wire;
@@ -564,6 +566,12 @@ pub fn run_browser(
                                 | HostMsg::MouseMove { .. }
                                 | HostMsg::MouseButton { .. }
                                 | HostMsg::Key { .. }
+                                | HostMsg::CopySelection { .. }
+                                | HostMsg::ConfirmCut { .. }
+                                | HostMsg::ConfirmClipboardWrite { .. }
+                                | HostMsg::EditCmd { .. }
+                                | HostMsg::PasteText { .. }
+                                | HostMsg::Ime { .. }
                         ) {
                             pump_at = Some(now);
                         }

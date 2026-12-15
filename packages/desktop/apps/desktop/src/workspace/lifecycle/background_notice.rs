@@ -40,6 +40,7 @@ pub enum Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A quit the user started; keep_running is the setting as it stands.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     QuitRequested { keep_running: bool },
     /// The notice closed with the user choice.
     DialogClosed { choice: Choice },
@@ -47,6 +48,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Show,
     PersistShown,
     Quit,
@@ -109,6 +111,22 @@ pub fn mark_relaunch() {
     EXIT_KIND.store(ExitKind::Relaunch as u8, Ordering::Release);
 }
 
+/// Marks the upcoming exit as a relaunch and restarts the app.
+///
+/// When a verified update is staged to install passively on quit, quits cleanly so the updater
+/// installs and relaunches (or falls back to `rune::spawn_relaunch` in `finish_quit`).
+pub fn relaunch(tx: &mut Tx) {
+    mark_relaunch();
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::updater::arm_relaunch_on_quit() {
+        #[cfg(target_os = "macos")]
+        rune::fast_exit_hide_after_last(true);
+        tx.quit();
+        return;
+    }
+    tx.relaunch();
+}
+
 /// Records the latest persisted value of "Keep running in the background" for quit_last.
 pub fn sync_keep_running(enabled: bool) {
     KEEP_SERVICE_RUNNING.store(enabled, Ordering::Release);
@@ -121,7 +139,10 @@ pub fn ends_app() -> bool {
         return false;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    if crate::updater::installs_on_quit() || crate::updater::handoff_quit() {
+    if matches!(rune::quit_reason(), Some(rune::QuitReason::Update | rune::QuitReason::SessionEnd))
+        || crate::updater::installs_on_quit()
+        || crate::updater::handoff_quit()
+    {
         return false;
     }
     true

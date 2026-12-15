@@ -8,13 +8,13 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use opencode_kit::model::{self, Attachment, Message, Part};
-use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row};
+use rune::{El, FileDialogOptions, SurfaceFit, Tx, col, el, icon, row, text};
 
 use crate::TimelineHost;
-use crate::composer::attachments::{card, path_card, secret_card, type_label};
+use crate::composer::attachments::{card_ink, card_slot, file_subtitle, path_subtitle, secret_card};
 use crate::images::{Fetched, OUTLINE_PHOTO, Strip, opens};
 use crate::palette::Pal;
-use crate::style::BUBBLE_MAX;
+use crate::style::{UI, bubble_max};
 
 /// All image states share one footprint (OpenCode 26f2522e60, `message-part.css`, `message-content.tsx`).
 const THUMB: (f32, f32) = (132.0, 88.0);
@@ -33,17 +33,53 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, id: &str) -> Option<El> {
     if files.is_empty() && refs.is_empty() && secrets.is_empty() {
         return None;
     }
-    let mut items = row().key("attachments").w_frac(0.82).max_w(BUBBLE_MAX).gap(8.0).flex_wrap().justify_end().items_start();
+    let mut items = row().key("attachments").w_frac(0.82).max_w(bubble_max()).gap(8.0).flex_wrap().justify_end().items_start();
+    // One tray count and one text-bearing card share an origin. A mixed
+    // strip or a thumbnail has no such one-to-one handoff.
+    let single = refs.len() + files.len() == 1 && secrets.is_empty() && !files.iter().any(|f| f.is_image());
+    let delivery = if single && !s.reduced_motion() {
+        s.working_state().fades.file_delivery(id, s.clock())
+    } else { None };
+    let delivered_card = |name: &str, mime: &str| {
+        let sub = if mime == "application/pdf" {
+            file_subtitle(p, "PDF".to_owned())
+        } else {
+            path_subtitle(p, name, mime == opencode_kit::prompt::DIRECTORY_MIME)
+        };
+        let card = card_ink(p, name, sub, delivery.as_ref().map(|d| &d.caption))
+            .fill(p.hover).box_shadow(Pal::ring_in(p.border));
+        match &delivery {
+            Some(d) => card.origin(0.0, 0.0).live_scale(&d.grow).live_opacity(&d.surface),
+            None => card,
+        }
+    };
     // Attached write-only environment secrets show first (`message-content.tsx:539-548`).
     for (i, sec) in secrets.iter().enumerate() {
         items = items.child(secret_card(p, &sec.name, sec.scope, false).key(format!("secret-{i}")));
     }
     // A file or folder named by path shows as its card, its path on hover; the server reads it.
     for (i, r) in refs.iter().enumerate() {
-        items = items.child(path_card(p, r).key(format!("ref-{i}")).help(r.path.clone()));
+        items = items.child(delivered_card(&r.name, &r.mime).key(format!("ref-{i}")).help(r.path.clone()));
     }
     for (i, f) in files.iter().enumerate() {
-        items = items.child(if f.is_image() { thumb(s, p, id, &files, i) } else { file_card::<S>(p, i, f) });
+        items = items.child(if f.is_image() {
+            thumb(s, p, id, &files, i)
+        } else {
+            let card = delivered_card(opencode_kit::path::basename(&f.name), &f.mime);
+            file_card::<S>(card, i, f)
+        });
+    }
+    if let Some(d) = delivery {
+        // The real title stays first for launch_gated and never changes parent.
+        // Bound long translations to the moving plate without shrinking the
+        // departing glyphs on the first frame.
+        let label = text(opencode_i18n::plural!("session.queue.attachments", 1))
+            .key("delivery-count").font(UI).color(p.text).w_full().truncate_fade()
+            .live_opacity(&d.count).live_blur(&d.soften);
+        let overlay = row().pin(Some(0.0), Some(0.0), Some(0.0), None).justify_end()
+            .inert().a11y_hidden().transition(rune::Transition::none())
+            .child(card_slot().origin(0.0, 0.0).live_w_frac(&d.grow).clip_fade_x_edges(0.0, 8.0).child(label));
+        items = items.child(overlay);
     }
     Some(row().w_full().justify_end().child(items))
 }
@@ -91,11 +127,9 @@ fn thumb<S: TimelineHost>(s: &S, p: &Pal, message: &str, files: &std::sync::Arc<
 
 /// Anything else: its card, titled by its file name with its type under it, that shows the
 /// file where it is, or saves it when it has no path here (`region.tsx` `openAttachment`).
-fn file_card<S: TimelineHost>(p: &Pal, i: usize, f: &Attachment) -> El {
-    let name = opencode_kit::path::basename(&f.name).to_owned();
-    let label = if f.mime == "application/pdf" { "PDF".to_owned() } else { type_label(&f.name) };
+fn file_card<S: TimelineHost>(card: El, i: usize, f: &Attachment) -> El {
     let file = f.clone();
-    card(p, &name, label)
+    card
         .key(format!("file-{i}"))
         .role("button")
         .focusable(true)

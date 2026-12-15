@@ -134,7 +134,9 @@ for (const fixture of [
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
       expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))
-        expect(result.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep }))
+        expect(result.value).toEqual(
+          SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep, cache: { started: 0, ttl: undefined } }),
+        )
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
       const [message] = yield* SessionHistory.withParts(

@@ -245,16 +245,13 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
     let lang = opencode_i18n::locale().id();
     let title = plugin_message(s, "details", lang, "title", "Session details");
     let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
-    let tip = match details_keybind(s) {
-        Some(keys) => format!("{tooltip}  {keys}"),
-        None => tooltip.into_owned(),
-    };
+    let keys = details_keycaps(s);
 
     let mut btn = row()
         .key(scoped(scope, "details-trigger"))
         .role("button")
         .label(title.as_ref())
-        .help(tip)
+        .help(tooltip.into_owned())
         .size(28.0, 28.0)
         .center()
         .radius(6.0)
@@ -268,21 +265,24 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
             icon(plugin_icons::resolve("details", "window-analytics"), 16.0)
                 .color(if open { p.icon } else { p.icon_muted }),
         );
+    if !keys.is_empty() {
+        btn = btn.help_keys(keys);
+    }
     if open {
         btn = btn.fill(p.pressed);
     }
     Some(btn)
 }
 
-/// Active display shortcut for `details.toggle` (matching `Commands.Keybind("details.toggle")`),
-/// working even while `details` is dormant or still queued in deferred boot.
-fn details_keybind(s: &App) -> Option<String> {
+/// Active shortcut keycaps for `details.toggle` (matching `Commands.Keybind("details.toggle")`),
+/// working even while `details` is dormant or still queued in deferred boot; empty when unbound.
+fn details_keycaps(s: &App) -> Vec<String> {
     const ID: &str = "details.toggle";
     if let Some(strokes) = crate::keymap::sequence::first(ID) {
-        return Some(crate::keymap::sequence::label(&strokes));
+        return crate::keymap::sequence::caps(&strokes);
     }
     if let Some(override_kb) = crate::keymap::overrides::command(ID) {
-        return override_kb.chords().first().copied().map(crate::keymap::label);
+        return override_kb.chords().first().copied().map(crate::keymap::caps).unwrap_or_default();
     }
     let recorded = with_header_plugins(s, |e| {
         e.details_bind
@@ -296,5 +296,5 @@ fn details_keybind(s: &App) -> Option<String> {
             .ok()
             .and_then(|k| k.chords().first().copied())
     });
-    chord.map(crate::keymap::label)
+    chord.map(crate::keymap::caps).unwrap_or_default()
 }

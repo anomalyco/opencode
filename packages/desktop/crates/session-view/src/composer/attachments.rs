@@ -1,18 +1,18 @@
 //! Composer attachment encoding, clipboard media, file helpers, and thumbnail/file chip row (`p254`).
 
 pub mod audio;
+mod chips;
+
+pub use chips::*;
+pub(crate) use chips::{card_ink, card_slot, file_subtitle, path_subtitle};
 
 use std::path::Path;
 
 use opencode_kit::model::{Attachment, Message, Transcript};
-use rune::{ClipboardContent, El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{ClipboardContent, Tx};
 
 use super::ComposerHost;
-use crate::focus::FocusExt;
-use crate::images::{Fetched, Strip, identity, opens};
-use crate::palette::Pal;
-use crate::user_parts::{CARD_SUBTITLE, CARD_TITLE};
+use crate::images::identity;
 
 /// The server's cap on one inline attachment (20 MB).
 pub const MAX_BYTES: usize = 20 << 20;
@@ -325,9 +325,38 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
     true
 }
 
-/// Launches prompt `local`'s text bubble (when present) and text-bearing attachment cards from the
-/// composer into the timeline, while pairing image thumbnails across the bumped `Fades::launch`
-/// epoch for `El::matched` morphing.
+/// A direct send has already appended its user message. A busy send or edited
+/// steer only exists in the inbox, even though it flies to the same bubble key.
+fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<(bool, bool)> {
+    s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
+        Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
+        _ => None,
+    }).flatten()
+}
+
+/// The first prompt starts in the middle of the window. Start Working's wipe
+/// once the bubble has cleared the lane, not at the end of its spring tail.
+/// The launch still releases the gate if either element disappears.
+fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
+    let bottom = std::rc::Rc::new(std::cell::Cell::new(None));
+    let drawn_bottom = bottom.clone();
+    tx.read_presented(format!("u-{prompt}/bubble"), move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        drawn_bottom.set(drawn.map(|([_, y, _, h], _)| y + h));
+    });
+    tx.read_presented(format!("tail-{prompt}/lane/status"), move |s: &mut S, drawn, tx| {
+        tx.live_only();
+        let fades = &s.working_state().fades;
+        if !fades.launched(&prompt) || fades.pending_gate.get() != 0.0 { return; }
+        let (Some(edge), Some(([_, top, _, _], _))) = (bottom.get(), drawn) else { return };
+        if edge + 4.0 <= top {
+            fades.pending_gate.set(1.0);
+        } else {
+            reveal_when_clear::<S>(tx, prompt);
+        }
+    });
+}
+
 pub(super) fn launch_prompt<S: crate::TimelineHost>(
     s: &mut S,
     session: &str,
@@ -335,39 +364,43 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     from: &str,
     tx: &mut Tx,
 ) {
-    let gate = s.working_state().fades.launch(local);
+    let prompt = transcript_prompt(s, session, local);
+    let has_text = prompt.map(|(text, _)| text).unwrap_or_else(|| s.inbox_for(session)
+        .and_then(|i| i.items.iter().find(|i| i.id == local))
+        .is_some_and(|i| !i.text.trim().is_empty()));
     let refs = opencode_kit::mention::user_path_attachments(local);
-    for (i, r) in refs.iter().enumerate() {
-        tx.launch_gated(
-            format!("attachments-strip/path-{}", r.path),
-            format!("ui-{local}/attachments/ref-{i}"),
-            gate.clone(),
-        );
-    }
     let files = opencode_kit::model::user_files(local);
-    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
-        tx.launch_gated(
-            format!("attachments-strip/chip-{}", identity(f)),
-            format!("ui-{local}/attachments/file-{i}"),
-            gate.clone(),
-        );
-    }
-    let has_text = s
-        .with_transcript(session, |t| {
-            t.messages.iter().rev().find(|m| m.id() == local).is_some_and(|m| match m {
-                Message::User { text, .. } => !text.is_blank(),
-                _ => false,
-            })
-        })
-        .unwrap_or(false)
-        || s.inbox_for(session)
-            .and_then(|i| i.items.iter().find(|i| i.id == local))
-            .is_some_and(|i| !i.text.trim().is_empty());
     let has_bubble = has_text
         || !opencode_kit::model::user_comments(local).is_empty()
         || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
+    let fades = &s.working_state().fades;
+    if files.iter().any(|f| f.is_image()) { fades.launch_attachments(local); }
+    // Pending owns its own presence fade. Only a real opening flight can hold Working.
+    let gate = (prompt.is_some() && (has_bubble || !refs.is_empty() || files.iter().any(|f| !f.is_image())))
+        .then(|| fades.launch(local));
+    if prompt == Some((true, true)) && refs.is_empty() && files.is_empty() && from == "prompt" {
+        // Read the first flight frame after the send has committed.
+        let prompt = local.to_owned();
+        tx.read_presented(from, move |_: &mut S, _, tx| {
+            tx.live_only();
+            reveal_when_clear::<S>(tx, prompt);
+        });
+    }
+    let mut launch = |source: String, target: String| {
+        if let Some(gate) = &gate {
+            tx.launch_gated(source, target, gate.clone());
+        } else {
+            tx.launch(source, target);
+        }
+    };
+    for (i, r) in refs.iter().enumerate() {
+        launch(format!("attachments-strip/path-{}", r.path), format!("ui-{local}/attachments/ref-{i}"));
+    }
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
+        launch(format!("attachments-strip/chip-{}", identity(f)), format!("ui-{local}/attachments/file-{i}"));
+    }
     if has_bubble {
-        tx.launch_gated(from, format!("u-{local}/bubble"), gate);
+        launch(from.to_owned(), format!("u-{local}/bubble"));
     }
 }
 
@@ -390,389 +423,3 @@ pub fn reconcile(echoes: &mut Vec<(String, String, String)>, t: &mut Transcript,
         !twin
     });
 }
-
-/// Image and loading footprint (OpenCode 26f2522e60, `packages/app/src/composer/editor/editor.tsx`).
-const THUMB: (f32, f32) = (78.0, 52.0);
-
-/// Renders the composer's attachment chips: quote cards, image thumbnails, `160px` file
-/// cards, and in-progress uploads, each with a round hover remove button.
-pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    let quotes = s.composer_quote_chips(p);
-    let secrets = s.composer_secret_chips(p);
-    let files = s.composer_attachments();
-    let paths = s.composer_path_attachments();
-    let uploading = s.composer_uploading();
-    if quotes.is_empty() && secrets.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
-        FADE_LEFT.with(|o| o.set(0.0));
-        FADE_RIGHT.with(|o| o.set(0.0));
-        return None;
-    }
-    let active_att = s.composer_active_attachment();
-    let alt_held = s.composer_alt_held();
-    let att_epoch = s.working_state().fades.launches();
-    let queue_card = |card: El, file: &str| match s.composer_queue_card_key(file) {
-        Some(key) => card.matched(key),
-        None => card,
-    };
-    let chip_fade = opencode_ui::popover::motion::slide(s.knobs());
-    let focus_ring = rune::Shadow { spread: 2.0, color: p.v2.border_focus, ..rune::Shadow::default() };
-    // Chips come and go as the composer's height is already animating; their own exit must not
-    // fade in place for 180 ms under Reduce Motion and overlap the row that takes their place.
-    let mut r = row()
-        .key("attachments-strip")
-        .px(8.0)
-        .pt(8.0)
-        .pb(4.0)
-        .gap(8.0)
-        .child_exit(Transition::none())
-        .children(quotes);
-    for f in files {
-        let id = identity(f);
-        let att_key = opencode_kit::prompt::inline_attachment_key(f);
-        let active = active_att.as_deref() == Some(att_key.as_str());
-        let store = s.media_store();
-        let (w, body) = match store.image_sized(f, 160.0).filter(|img| img.error().is_none()) {
-            Some(img) => {
-                let mut thumb = el().key("attachment-thumb").size(THUMB.0, THUMB.1).radius(6.0).fill(p.layer2).pixels_fit(img.pixels(), SurfaceFit::Fill);
-                if !active {
-                    thumb = thumb.child(el().key("thumb-ring").absolute(0.0, 0.0).size(THUMB.0, THUMB.1).radius(6.0).box_shadow(Pal::ring_in(p.border)));
-                }
-                let inner = if alt_held {
-                    with_alt_mention::<S>(thumb, true, &att_key)
-                } else {
-                    let held = el().key("held").size(THUMB.0, THUMB.1);
-                    opens(s, thumb, held, Strip::new(format!("composer:{id}"), std::sync::Arc::from([f.clone()]), 0), img, None)
-                };
-                (THUMB.0, thumb_flight(att_epoch, &id).child(inner))
-            }
-            None if f.is_image() && store.fetched(f) == Some(Fetched::Loading) => (THUMB.0, thumb_flight(att_epoch, &id)),
-            None => {
-                let face = card(p, &f.name, type_label(&f.name)).help(f.name.clone()).help_above();
-                let face = if f.is_image() { face } else { queue_card(face, &att_key) };
-                (160.0, with_alt_mention::<S>(face, alt_held, &att_key))
-            }
-        };
-        let gone = id.clone();
-        let remove = remove_button(p, &f.name, w, move |s: &mut S| s.composer_remove_attachment(&gone));
-        r = r.child(attachment_chip(format!("chip-{id}"), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
-    }
-    for f in paths {
-        let gone = f.path.clone();
-        let att_key = opencode_kit::prompt::path_attachment_key(&f.path);
-        let active = active_att.as_deref() == Some(att_key.as_str());
-        let remove = remove_button(p, &f.name, 160.0, move |s: &mut S| s.composer_remove_path_attachment(&gone));
-        // Official wraps composer file cards in `<Tooltip value={file.path} placement="top">` (`editor.tsx:848`).
-        let body = with_alt_mention::<S>(queue_card(path_card(p, f), &att_key).help(f.path.clone()).help_above(), alt_held, &att_key);
-        r = r.child(attachment_chip(format!("path-{}", f.path), active, active_att.is_some() && !active, chip_fade, focus_ring, body, remove));
-    }
-    // An upload's card and its cancel (`editor.tsx:880-899`).
-    for (id, name, percent) in uploading {
-        let gone = id.clone();
-        let cancel = remove_button(p, &name, 160.0, move |s: &mut S| s.composer_cancel_upload(&gone)).label_static(opencode_i18n::t!("ui.promptInput.cancelUpload"));
-        r = r.child(el().key(format!("uploading-{id}")).hover_group_focus().hover_motion(crate::style::INSTANT, crate::style::INSTANT).child(upload_card(p, &name, percent)).child(cancel));
-    }
-    r = r.children(secrets);
-    // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
-    // fade on each side that shows while chips hide under it (`attachments.css`).
-    let fade = |key: &str, side: &'static std::thread::LocalKey<Live<f32>>, angle: f32| {
-        let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
-        side.with(|o| {
-            el().key(key.to_owned())
-                .pin(left, Some(0.0), right, Some(0.0))
-                .w(24.0)
-                .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
-                .live_opacity(o)
-                .inert()
-        })
-    };
-    let strip = el()
-        .key("attachments-scroll")
-        .w_full()
-        .scroll_x()
-        .on_scroll_offset(|at: ScrollPos| {
-            FADE_LEFT.with(|o| o.set(if at.offset[0] > 0.1 { 1.0 } else { 0.0 }));
-            FADE_RIGHT.with(|o| o.set(if at.max[0] > 0.0 && at.offset[0] < at.max[0] - 1.0 { 1.0 } else { 0.0 }));
-        })
-        .child(r);
-    Some(
-        el().key("attachments")
-            .transition(Transition::none())
-            // The first chip mounts whole on frame 0, with no 180 ms fade under Reduce Motion.
-            .instant_entrances()
-            .w_full()
-            // The fades keep to the composer's rounded top corners.
-            .clip_corners([10.0, 10.0, 0.0, 0.0])
-            .child(strip)
-            .child(fade("attachments-fade-left", &FADE_LEFT, std::f32::consts::FRAC_PI_2))
-            .child(fade("attachments-fade-right", &FADE_RIGHT, -std::f32::consts::FRAC_PI_2)),
-    )
-}
-
-thread_local! {
-    /// Whether chips hide under the strip's left and right edges: one composer shows at a time.
-    static FADE_LEFT: Live<f32> = Live::new(0.0);
-    static FADE_RIGHT: Live<f32> = Live::new(0.0);
-}
-
-/// The round button on a chip's corner that shows on hover, for a chip `w` wide.
-pub fn remove_button<S: 'static>(
-    p: &Pal,
-    _name: &str,
-    w: f32,
-    on: impl Fn(&mut S) + 'static,
-) -> El {
-    el()
-        .key("remove")
-        .role("button")
-        .label_static(opencode_i18n::t!("ui.promptInput.removeAttachment"))
-        .absolute(w - 12.0, -4.0)
-        .size(16.0, 16.0)
-        .radius(8.0)
-        .center()
-        .focus_default(p)
-        .fill(p.icon_muted)
-        .outline(1.0, 0.0, p.icon_contrast)
-        .group_opacity(if crate::style::hover_none() { 1.0 } else { 0.0 }, 1.0)
-        .on_press(move |s: &mut S, tx: &mut Tx| {
-            tx.follow_edge();
-            on(s);
-        })
-        .child(icon(&ic::XMARK_SMALL, 12.0).color(p.icon_contrast))
-}
-
-fn thumb_flight(att_epoch: u64, id: &str) -> El {
-    el().key("thumb-flight")
-        .size(THUMB.0, THUMB.1)
-        .radius(6.0)
-        .matched(format!("composer-att-{att_epoch}-{id}"))
-        .matched_motion(opencode_ui::roll::SLIDE)
-}
-
-fn with_alt_mention<S: super::ComposerHost>(el: El, alt_held: bool, att_key: &str) -> El {
-    if !alt_held {
-        return el;
-    }
-    let mk = att_key.to_owned();
-    el.preserve_focus_on_press(true).on_press(move |s: &mut S, tx: &mut Tx| {
-        s.composer_mention_attachment(&mk, tx);
-    })
-}
-
-fn attachment_chip(
-    key: String,
-    active: bool,
-    dimmed: bool,
-    chip_fade: rune::Spring,
-    focus_ring: rune::Shadow,
-    body: El,
-    remove: El,
-) -> El {
-    let mut chip = el()
-        .key(key)
-        .self_start()
-        .radius(6.0)
-        .opacity(if dimmed { 0.55 } else { 1.0 })
-        .opacity_motion(chip_fade)
-        .hover_group_focus()
-        .hover_motion(crate::style::INSTANT, crate::style::INSTANT);
-    if active {
-        chip = chip.box_shadow(focus_ring);
-    }
-    chip.child(body).child(remove)
-}
-
-fn card_frame(p: &Pal, fill: rune::Color, title: &str, subtitle: El) -> El {
-    col()
-        .key("card")
-        .w(160.0)
-        .padding(8.0)
-        .gap(6.0)
-        .radius(6.0)
-        .fill(fill)
-        .box_shadow(Pal::ring_in(p.border))
-        .child(text(title.to_owned()).font(CARD_TITLE).color(p.text).truncate_fade().w_full())
-        .child(subtitle)
-}
-
-fn card_icon_subtitle(p: &Pal, glyph: &'static rune::Icon, label: String) -> El {
-    row().key("subtitle").w_full().min_h(16.0).gap(4.0).center_y()
-        .child(icon(glyph, 12.0).color(p.muted))
-        .child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0))
-}
-
-/// Card for a path-referenced attachment: directories (`application/x-directory`) render a
-/// folder glyph beside the localized `Folder` subtitle; files use [`card`] with [`type_label`].
-pub fn path_card(p: &Pal, r: &opencode_kit::prompt::PathAttachment) -> El {
-    if r.mime != opencode_kit::prompt::DIRECTORY_MIME {
-        return card(p, &r.name, type_label(&r.name));
-    }
-    card_frame(p, p.hover, &r.name, card_icon_subtitle(p, &ic::FOLDER, opencode_i18n::t!("deepLink.open.folder").to_owned()))
-}
-
-/// Card for an attached write-only environment secret (`editor.tsx:957-983`, `message-content.tsx:539-548`).
-/// `base_surface` uses the composer's `surface="base"` fill; timeline cards use `p.hover`.
-pub fn secret_card(p: &Pal, name: &str, scope: opencode_kit::model::EnvSecretScope, base_surface: bool) -> El {
-    let label = match scope {
-        opencode_kit::model::EnvSecretScope::Project => opencode_i18n::t!("ui.secret.card.project"),
-        opencode_kit::model::EnvSecretScope::Global => opencode_i18n::t!("ui.secret.card.global"),
-    };
-    let fill = if base_surface && !p.dark { p.bg_base } else { p.hover };
-    card_frame(p, fill, name, card_icon_subtitle(p, &ic::LOCK, label.to_owned()))
-}
-
-/// `AttachmentCard` (`attachment-card.css`): 160 wide, 8 in, its title over its subtitle 6
-/// apart (the subtitle's line at least 16 tall), on the hover overlay with a 0.5 hairline in
-/// `border-base`.
-pub fn card(p: &Pal, title: &str, subtitle: String) -> El {
-    let sub = row().key("subtitle").w_full().min_h(16.0).center_y().child(text(subtitle).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
-    card_frame(p, p.hover, title, sub)
-}
-
-/// An upload's card (`editor.tsx:880-890`): its file's name over the progress ring and the
-/// percent 4 apart.
-pub fn upload_card(p: &Pal, title: &str, percent: u32) -> El {
-    let subtitle = row()
-        .key("subtitle")
-        .w_full()
-        .min_h(16.0)
-        .gap(4.0)
-        .center_y()
-        .child(progress_circle(p, percent))
-        .child(text(opencode_i18n::t!("ui.promptInput.uploading", percent = percent)).font(CARD_SUBTITLE).color(p.muted).truncate_fade());
-    card_frame(p, p.hover, title, subtitle)
-}
-
-/// `ProgressCircle`'s compact look (`progress-circle.css`): a 14 pt ring, 1.5 wide, its track
-/// `bg-layer-04` and the part done `icon-base` from twelve o'clock clockwise, which moves on
-/// `stroke-dashoffset 0.35s cubic-bezier(0.65, 0, 0.35, 1)`. Each half of the ring is a
-/// half-circle turning into a clip of its own, so the arc grows as the halves turn.
-pub fn progress_circle(p: &Pal, percent: u32) -> El {
-    const SIZE: f32 = 14.0;
-    const STROKE: f32 = 1.5;
-    let r = SIZE / 2.0 - STROKE / 2.0;
-    // Clockwise from twelve o'clock, `from` to `to` turns.
-    let arc = |from: f32, to: f32| -> Vec<[f32; 2]> {
-        (0..=24).map(|i| {
-            let t = std::f32::consts::TAU * (from + (to - from) * i as f32 / 24.0);
-            [SIZE / 2.0 + r * t.sin(), SIZE / 2.0 - r * t.cos()]
-        }).collect()
-    };
-    let ring = |from: f32, to: f32, color: rune::Color| rune::Shape::new().view_box(SIZE, SIZE).stroke_with(arc(from, to), false, STROKE, rune::LineCap::Butt, color);
-    let done = (percent.min(100) as f32) / 100.0;
-    // Settled software renderers paint the exact arc directly without rotated layers (`NeedsGpu::TurnedLayer`).
-    if crate::style::settled_software() {
-        let mut out = el().key("progress-circle").size(SIZE, SIZE).shape(ring(0.0, 1.0, p.q.layer4));
-        if done > 0.0 {
-            out = out.child(el().key("progress-arc").absolute(0.0, 0.0).size(SIZE, SIZE).shape(ring(0.0, done, p.icon)));
-        }
-        return out;
-    }
-    let curve = || rune::Curve::tween(0.35, rune::Easing::cubic(0.65, 0.0, 0.35, 1.0));
-    // A half turned `turn` of half a circle about the ring's centre, seen through the half at `x`.
-    let half = |key: &'static str, x: f32, from: f32, turn: f32| {
-        el().key(key).absolute(x, 0.0).size(SIZE / 2.0, SIZE).clip_soft(0.0).child(
-            el().absolute(-x, 0.0).size(SIZE, SIZE).shape(ring(from, from + 0.5, p.icon)).rotate(turn * std::f32::consts::PI).rotate_motion(curve()),
-        )
-    };
-    el()
-        .key("progress-circle")
-        .size(SIZE, SIZE)
-        .shape(ring(0.0, 1.0, p.q.layer4))
-        .child(half("progress-right", SIZE / 2.0, 0.5, (done * 2.0).min(1.0)))
-        .child(half("progress-left", 0.0, 0.0, (done * 2.0 - 1.0).max(0.0)))
-}
-
-/// A file sent as context without a mention (`editor.tsx:802-830`): the card on the base
-/// surface (the hover overlay in dark, `attachment-card.css`), its subtitle the file's 12 pt
-/// icon, then its type and lines (`TypeScript:12-20`).
-pub fn context_card(p: &Pal, title: &str, icon: El, label: String) -> El {
-    let sub = row().h(16.0).gap(4.0).center_y().child(icon).child(text(label).font(CARD_SUBTITLE).color(p.muted).truncate_fade().shrink().min_w(0.0));
-    card_frame(p, if p.dark { p.hover } else { p.bg_base }, title, sub)
-}
-
-/// Desktop's `typeLabel` (`message-file.ts`): a source file's language by its extension, any
-/// other extension in capitals, and File without one (a dotfile has none).
-pub fn type_label(name: &str) -> String {
-    let base = opencode_kit::path::basename(name);
-    let ext = match base.rfind('.') {
-        Some(i) if i > 0 => base[i + 1..].to_ascii_lowercase(),
-        _ => return opencode_i18n::t!("ui.common.file").into(),
-    };
-    if ext == "pdf" {
-        return "PDF".into();
-    }
-    LANGUAGES.iter().find(|(_, exts)| exts.contains(&ext.as_str())).map_or_else(|| ext.to_uppercase(), |(lang, _)| (*lang).to_owned())
-}
-
-const LANGUAGES: &[(&str, &[&str])] = &[
-    ("Assembly", &["asm", "s"]),
-    ("Astro", &["astro"]),
-    ("Batch File", &["bat", "cmd"]),
-    ("C", &["c", "h"]),
-    ("C#", &["cs"]),
-    ("C++", &["cpp", "cc", "cxx", "hpp", "hh", "hxx"]),
-    ("Clojure", &["clj", "cljs", "cljc", "edn"]),
-    ("CSS", &["css"]),
-    ("CUDA", &["cu", "cuh"]),
-    ("Dart", &["dart"]),
-    ("Diff", &["diff", "patch"]),
-    ("Elixir", &["ex", "exs"]),
-    ("Elm", &["elm"]),
-    ("Erlang", &["erl", "hrl"]),
-    ("F#", &["fs", "fsi", "fsx"]),
-    ("Fortran", &["f", "f77", "f90", "f95", "f03", "f08", "for"]),
-    ("GDScript", &["gd"]),
-    ("Gleam", &["gleam"]),
-    ("GLSL", &["glsl", "vert", "frag", "geom", "comp"]),
-    ("Go", &["go"]),
-    ("GraphQL", &["graphql", "gql"]),
-    ("Groovy", &["groovy", "gradle"]),
-    ("Haskell", &["hs"]),
-    ("HCL", &["hcl"]),
-    ("HLSL", &["hlsl"]),
-    ("HTML", &["html", "htm"]),
-    ("Java", &["java"]),
-    ("JavaScript", &["js", "cjs", "mjs"]),
-    ("JSON", &["json"]),
-    ("JSON Lines", &["jsonl"]),
-    ("JSON with Comments", &["jsonc"]),
-    ("JSON5", &["json5"]),
-    ("JSX", &["jsx"]),
-    ("Julia", &["jl"]),
-    ("Kotlin", &["kt", "kts"]),
-    ("LaTeX", &["tex", "latex"]),
-    ("Less", &["less"]),
-    ("Lua", &["lua"]),
-    ("Markdown", &["md", "markdown"]),
-    ("MDX", &["mdx"]),
-    ("Nim", &["nim"]),
-    ("Nix", &["nix"]),
-    ("OCaml", &["ml", "mli"]),
-    ("Perl", &["pl", "pm"]),
-    ("PHP", &["php"]),
-    ("PowerShell", &["ps1", "psm1"]),
-    ("Protocol Buffer", &["proto"]),
-    ("Python", &["py", "pyi"]),
-    ("R", &["r"]),
-    ("Ruby", &["rb"]),
-    ("Rust", &["rs"]),
-    ("Sass", &["sass"]),
-    ("Scala", &["scala", "sbt"]),
-    ("SCSS", &["scss"]),
-    ("Shell", &["sh", "bash", "zsh"]),
-    ("Solidity", &["sol"]),
-    ("SQL", &["sql"]),
-    ("Svelte", &["svelte"]),
-    ("SVG", &["svg"]),
-    ("Swift", &["swift"]),
-    ("Terraform", &["tf", "tfvars"]),
-    ("TOML", &["toml"]),
-    ("TSX", &["tsx"]),
-    ("TypeScript", &["ts", "cts", "mts"]),
-    ("Vue", &["vue"]),
-    ("WebAssembly", &["wat", "wasm"]),
-    ("WGSL", &["wgsl"]),
-    ("XML", &["xml"]),
-    ("YAML", &["yaml", "yml"]),
-    ("Zig", &["zig"]),
-];

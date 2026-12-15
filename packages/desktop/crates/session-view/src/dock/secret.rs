@@ -84,7 +84,7 @@ impl Draft {
 /// reuse one state per form id without adding fields to `App`.
 #[derive(Default)]
 pub struct State {
-    drafts: HashMap<String, Draft>,
+    pub(super) drafts: HashMap<String, Draft>,
 }
 
 impl State {
@@ -271,6 +271,7 @@ pub(crate) fn render_secret_form_parts<S: 'static>(p: &Pal, spec: SecretFormSpec
         .height(30.0)
         .plain()
         .text_style(INPUT)
+        .selection_style(p.field_selection)
         .disabled(spec.busy)
         .invalid(has_err)
         .on_edit_opt(move |s: &mut S| mut_draft(s, &fid_edit, def_scope).map(|d| &mut d.edit))

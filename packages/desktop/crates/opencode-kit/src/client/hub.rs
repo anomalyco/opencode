@@ -4,6 +4,7 @@
 //! and every event, reconnect and stream error reaches whoever subscribed to its hub.
 
 mod coalesce;
+mod fanout;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -17,6 +18,7 @@ use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
 use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
+use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,9 +103,11 @@ impl Wakes {
 
 struct SubQueue {
     items: VecDeque<Incoming>,
-    /// Barrier generation of each queued item (strictly parallel to `items`), so multiple
-    /// barriers inside `items` (`P1 -> barrier -> P2 -> barrier -> P3`) are preserved exactly.
+    /// `barrier_gen` of each queued item (strictly parallel to `items`), preserving coalescing
+    /// barriers across all `Incoming` variants.
     item_gens: VecDeque<u64>,
+    /// Non-quiet stream deliveries accumulated since this subscriber last drained empty.
+    unpolled_batches: u64,
     /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
     /// whether `items` is empty or non-empty.
     barrier_gen: u64,
@@ -149,13 +153,20 @@ impl SubQueue {
         let m = self.items.pop_front()?;
         let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
         self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
+        if self.items.is_empty() {
+            self.unpolled_batches = 0;
+        }
         Some((item_gen, m))
     }
 
     fn shrink_if_oversized(&mut self) {
-        if self.items.is_empty() && self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
-            self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
-            self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+        if self.items.is_empty() {
+            if self.items.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.items.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
+            if self.item_gens.capacity() > SUB_QUEUE_SHRINK_TRIGGER {
+                self.item_gens.shrink_to(SUB_QUEUE_SHRINK_FLOOR);
+            }
         }
     }
 }
@@ -229,11 +240,25 @@ impl EventReceiver {
         limit: usize,
         dropped: &mut Vec<Incoming>,
     ) -> (usize, bool) {
+        let (drained, more, _) = self.drain_coalesced_with_batches_into(dst, limit, dropped);
+        (drained, more)
+    }
+
+    /// Like [`Self::drain_coalesced_into`], also returning the `unpolled_batches` count cleared
+    /// atomically under the same queue lock when the drain empties this receiver (`0` if items
+    /// remain).
+    pub fn drain_coalesced_with_batches_into(
+        &self,
+        dst: &mut VecDeque<Incoming>,
+        limit: usize,
+        dropped: &mut Vec<Incoming>,
+    ) -> (usize, bool, u64) {
         let non_empty = self.has_pending();
         if limit == 0 || !non_empty {
-            return (0, non_empty);
+            return (0, non_empty, 0);
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        let batches_before = q.unpolled_batches;
         let mut drained = 0usize;
         while drained < limit
             && let Some((item_gen, m)) = q.pop_front()
@@ -253,9 +278,41 @@ impl EventReceiver {
             }
         }
         let more = !q.items.is_empty();
+        let cleared_batches = if !more {
+            q.unpolled_batches = 0;
+            batches_before
+        } else {
+            0
+        };
         q.shrink_if_oversized();
         self.state.store(q.state_bits(), Ordering::Release);
-        (drained, more)
+        (drained, more, cleared_batches)
+    }
+
+    /// Discards every queued item, advancing the barrier generation so subsequent coalescing never
+    /// merges across the discard boundary, and drops retired items outside the queue lock.
+    pub fn clear(&self) {
+        let drained = {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.barrier_gen = q.barrier_gen.wrapping_add(1);
+            q.current_gen_floor = 0;
+            q.dst_segment = None;
+            q.unpolled_batches = 0;
+            q.item_gens.clear();
+            let items = std::mem::take(&mut q.items);
+            q.shrink_if_oversized();
+            self.state.store(q.state_bits(), Ordering::Release);
+            items
+        };
+        drop(drained);
+    }
+
+    /// Non-quiet stream deliveries accumulated since this receiver last drained empty.
+    pub fn unpolled_batches(&self) -> u64 {
+        if !self.has_pending() {
+            return 0;
+        }
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).unpolled_batches
     }
 
     /// Non-blocking approximate heap bytes retained by queued items (for export-time attribution).
@@ -278,6 +335,7 @@ impl Drop for EventReceiver {
             q.rx_closed = true;
             q.current_gen_floor = 0;
             q.dst_segment = None;
+            q.unpolled_batches = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             self.state.store(q.state_bits(), Ordering::Release);
@@ -306,10 +364,15 @@ impl Drop for Sub {
 
 impl Sub {
     fn wants(&self, m: &Incoming) -> bool {
-        self.only.is_none_or(|ty| {
-            matches!(m, Incoming::Event { ty: t, .. } if t == ty)
-                || (ty == "session.tool.progress" && matches!(m, Incoming::ToolProgress { .. }))
-                || matches!(m, Incoming::ToolEvent(ev) if ev.event_type() == ty)
+        self.only.is_none_or(|ty| match m {
+            Incoming::Event { ty: t, .. } => t == ty,
+            Incoming::Delta(delta) => delta.event_type() == ty,
+            Incoming::StepStreamed(step) => step.event_type() == ty,
+            Incoming::PartLifecycle(lc) => lc.event_type() == ty,
+            Incoming::UsageUpdated(usage) => usage.event_type() == ty,
+            Incoming::ToolProgress { .. } => ty == "session.tool.progress",
+            Incoming::ToolEvent(ev) => ev.event_type() == ty,
+            _ => false,
         })
     }
 
@@ -343,6 +406,7 @@ impl Sub {
             retired.push(cloned);
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         Self::push_locked(&mut q, &self.state, cloned, retired);
         SendOutcome::Sent
     }
@@ -361,6 +425,7 @@ impl Sub {
             retired.push(m);
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         Self::push_locked(&mut q, &self.state, m, retired);
         SendOutcome::Sent
     }
@@ -380,6 +445,7 @@ impl Sub {
                 retired.extend(cloned);
                 return SendOutcome::Closed;
             }
+            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             for m in cloned {
                 Self::push_locked(&mut q, &self.state, m, retired);
             }
@@ -400,6 +466,7 @@ impl Sub {
             retired.extend(steps.into_iter().flatten());
             return SendOutcome::Closed;
         }
+        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         for step in steps {
             match step {
                 Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
@@ -428,7 +495,12 @@ impl Sub {
                 retired.push(m);
             }
         }
-        if sent { SendOutcome::Sent } else { SendOutcome::Quiet }
+        if sent {
+            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
+            SendOutcome::Sent
+        } else {
+            SendOutcome::Quiet
+        }
     }
 }
 
@@ -485,6 +557,7 @@ impl EventHub {
         let queue = Arc::new(Mutex::new(SubQueue {
             items: VecDeque::new(),
             item_gens: VecDeque::new(),
+            unpolled_batches: 0,
             barrier_gen: 0,
             current_gen_floor: 0,
             dst_segment: None,
@@ -530,127 +603,42 @@ pub const HUB_AT: &str = "hubAt";
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
+/// Converts a microsecond offset from the process's first hub back into a monotonic [`Instant`].
+pub fn heard_at_us(us: u64) -> Option<Instant> {
+    Some(*EPOCH.get()? + Duration::from_micros(us))
+}
+
 /// When the hub heard stream event `data`.
 pub fn heard_at(data: &serde_json::Value) -> Option<Instant> {
-    Some(*EPOCH.get()? + Duration::from_micros(data[HUB_AT].as_u64()?))
+    heard_at_us(data[HUB_AT].as_u64()?)
 }
 
 fn stamp_heard(m: &mut Incoming, heard: u64) {
-    if let Incoming::Event { data, .. } = m
-        && let Some(map) = data.as_object_mut()
-    {
-        map.insert(HUB_AT.into(), heard.into());
+    match m {
+        Incoming::Delta(delta) => {
+            delta.hub_at_us = Some(heard);
+        }
+        Incoming::StepStreamed(step) => {
+            step.hub_at_us = Some(heard);
+        }
+        Incoming::PartLifecycle(lc) => {
+            lc.hub_at_us = Some(heard);
+        }
+        Incoming::UsageUpdated(usage) => {
+            usage.hub_at_us = Some(heard);
+        }
+        Incoming::ToolEvent(ev) => {
+            if let Some(inner) = Arc::get_mut(ev) {
+                inner.hub_at_us = Some(heard);
+            }
+        }
+        Incoming::Event { data, .. } => {
+            if let Some(map) = data.as_object_mut() {
+                map.insert(HUB_AT.into(), heard.into());
+            }
+        }
+        _ => {}
     }
-}
-
-/// Non-blocking fan-out of one message across `subs`, moving ownership into the last subscriber
-/// that wants `m` (so filtered tail subscribers like `express` do not force the main subscriber to
-/// clone) while recording coalescing barriers on skipped filtered subscribers.
-fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let mut retired = Vec::new();
-    let barrier = is_coalesce_barrier(&m);
-    let Some(mut last_want) = subs.iter().rposition(|s| s.wants(&m)) else {
-        if barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.push(m);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_one_cloned(&m, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_one_owned(m, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
-}
-
-/// Non-blocking fan-out of a batch across `subs`, moving ownership into the last subscriber that
-/// matches at least one message in `batch` while preserving coalescing barriers on filtered subs.
-fn deliver_batch(
-    subs: &mut Vec<Sub>,
-    batch: VecDeque<Incoming>,
-    mut retired: Vec<Incoming>,
-) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let any_barrier = batch.iter().any(is_coalesce_barrier);
-    let Some(mut last_want) = subs.iter().rposition(|s| batch.iter().any(|m| s.wants(m))) else {
-        if any_barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.extend(batch);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_cloned(&batch, any_barrier, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_owned(batch, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if any_barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
 }
 
 /// Drains `inbox` into `subs` under the `fan` mutex; every subscriber uses an in-memory coalescing

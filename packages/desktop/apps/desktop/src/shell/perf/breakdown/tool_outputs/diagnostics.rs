@@ -161,14 +161,67 @@ pub(in crate::shell::perf) struct ToolOutputDiagnostics {
     pub(crate) ineligible_output_bytes_by_reason: IneligibleReasonBytes,
 }
 
+/// Export-time privacy-safe snapshot of `procwatch::alloc::heap()` counters and static thread
+/// tags reconciled against additive Rust `GlobalAlloc` rows in `memory.breakdown`.
+///
+/// Every tag key is a compile-time `&'static str` (never runtime paths, IDs, or text), and zero-byte
+/// tags are omitted on export. Signed tag net bytes reflect cross-thread allocation/free balance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell::perf) struct AllocatorDiagnostics {
+    pub(crate) live_bytes: u64,
+    pub(crate) peak_bytes: u64,
+    pub(crate) allocation_requests: u64,
+    pub(crate) largest_allocation_bytes: u64,
+    pub(crate) accounted_breakdown_bytes: u64,
+    pub(crate) unattributed_live_bytes: u64,
+    pub(crate) tags: Vec<(&'static str, i64)>,
+}
+
+impl AllocatorDiagnostics {
+    fn write_json(&self, out: &mut impl Write) -> io::Result<()> {
+        write!(
+            out,
+            "{{ \"liveBytes\": {}, \"peakBytes\": {}, \"allocationRequests\": {}, \
+             \"largestAllocationBytes\": {}, \"accountedBreakdownBytes\": {}, \
+             \"unattributedLiveBytes\": {}, \"tags\": {{",
+            self.live_bytes,
+            self.peak_bytes,
+            self.allocation_requests,
+            self.largest_allocation_bytes,
+            self.accounted_breakdown_bytes,
+            self.unattributed_live_bytes,
+        )?;
+        let mut first = true;
+        for &(tag, live_bytes) in &self.tags {
+            if live_bytes == 0 {
+                continue;
+            }
+            if first {
+                out.write_all(b" ")?;
+                first = false;
+            } else {
+                out.write_all(b", ")?;
+            }
+            write_json_static_str(out, tag)?;
+            write!(out, ": {{ \"liveBytes\": {live_bytes} }}")?;
+        }
+        if !first {
+            out.write_all(b" ")?;
+        }
+        out.write_all(b"} }")
+    }
+}
+
 /// Top-level `"diagnostics"` payload attached to exported `rune.perf.v1` JSON.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::shell::perf) struct ExportDiagnostics {
     pub(crate) tool_outputs: ToolOutputDiagnostics,
     pub(crate) pose_scroll: rune::present::PoseTelemetry,
     /// Optional: omitted until this window's perf panel has probed a timeline frame.
     pub(in crate::shell::perf) timeline_veto:
         Option<crate::shell::perf::timeline_veto::TimelineVetoReport>,
+    /// Optional: omitted on `wasm32` or when `procwatch::alloc::Counting` is not installed.
+    pub(in crate::shell::perf) allocator: Option<AllocatorDiagnostics>,
 }
 
 impl ExportDiagnostics {
@@ -301,8 +354,28 @@ impl ExportDiagnostics {
         out.write_all(b"\n    },\n    \"poseScroll\": ")?;
         crate::shell::perf::pose::write_json(&self.pose_scroll, out)?;
         crate::shell::perf::timeline_veto::write_field(self.timeline_veto.as_ref(), out)?;
+        if let Some(alloc) = &self.allocator {
+            out.write_all(b",\n    \"allocator\": ")?;
+            alloc.write_json(out)?;
+        }
         out.write_all(b"\n  }")
     }
+}
+
+fn write_json_static_str(out: &mut impl Write, s: &'static str) -> io::Result<()> {
+    out.write_all(b"\"")?;
+    for b in s.bytes() {
+        match b {
+            b'"' => out.write_all(b"\\\"")?,
+            b'\\' => out.write_all(b"\\\\")?,
+            b'\n' => out.write_all(b"\\n")?,
+            b'\r' => out.write_all(b"\\r")?,
+            b'\t' => out.write_all(b"\\t")?,
+            0x00..=0x1f => write!(out, "\\u{b:04x}")?,
+            _ => out.write_all(&[b])?,
+        }
+    }
+    out.write_all(b"\"")
 }
 
 fn write_opt_u64(out: &mut impl Write, v: Option<u64>) -> io::Result<()> {

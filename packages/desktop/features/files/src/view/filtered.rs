@@ -1,6 +1,5 @@
 //! The Files tree's filtered view: the files whose path holds the filter's query, flat, best first.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -63,10 +62,10 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
         .pb(12.0)
         .growth(GrowthSpec::default())
         .role("listbox")
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             LIST_ROW_H,
-            move |_s: &H, i| Cow::Owned(format!("ff:{}", keys_vec[i])),
+            move |_s: &H, i, emit| opencode_ui::virtual_key::emit_prefixed_key("ff:", &keys_vec[i], emit),
             move |_s: &H, i| {
                 let path = &filtered[i];
                 let highlighted = matched_path.as_deref().map_or(i == 0, |hp| hp == path);
@@ -74,7 +73,8 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                 let on = active || highlighted;
                 let trimmed = opencode_kit::path::trim(path);
                 let (dir, name) = opencode_kit::path::split(path);
-                let (click_p, dbl_p) = (path.clone(), path.clone());
+                let id: Rc<str> = Rc::from(path.as_str());
+                let (click_p, dbl_p) = (Rc::clone(&id), Rc::clone(&id));
                 let t = tree_icons::file(name);
                 // `file-tree-v2-row` (`packages/gui-plugins/src/file/list.tsx:201-206`): 28 tall,
                 // 8 in, 6 apart, 6 round; folder muted, filename `text-text-base` (v1 `--text-base`,
@@ -117,7 +117,7 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
                     .child(label);
                 let status = kinds.as_ref().and_then(|k| k.get(path.as_str())).and_then(|k| kind_status(k));
                 let r = r.children(status.map(|st| chrome::change_letter(&pal, st)));
-                attach_open_in_context::<H>(r, path.clone())
+                attach_open_in_context::<H>(r, id)
             },
         )
         .virtual_rows_version(version);

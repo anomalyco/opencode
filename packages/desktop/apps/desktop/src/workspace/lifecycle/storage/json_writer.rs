@@ -66,6 +66,7 @@ fn worker() -> Option<&'static Sender<Job>> {
 }
 
 fn run_worker(rx: mpsc::Receiver<Job>) {
+    procwatch::alloc::tag_thread("desktop.storage");
     while let Ok(job) = rx.recv() {
         match job {
             Job::Write { state_key, seq, value } => {

@@ -9,8 +9,7 @@ use rune_core::Waker;
 use rune_core::machine::Effects;
 use rune_core::task::Queue;
 
-use super::{Incoming, Request, Server, Write, encode_component, list};
-use crate::model;
+use super::{Incoming, Request, Server, Write, list};
 use crate::wire_error::{WireError, WireKind};
 
 /// Official `connectTimeout = 2_000` (`packages/client/src/solid/connection.ts:32`): how long
@@ -93,8 +92,9 @@ pub(super) enum StreamEvent {
     Frame { connected: bool, now: rune_core::time::Instant },
     /// The connection attempt failed, timed out, returned an unexpected response, rejected
     /// handshake, or ended (EOF).
+    #[cfg(not(target_arch = "wasm32"))]
     Failed { error: WireError, loopback: bool, now: rune_core::time::Instant },
-    /// Like [`StreamEvent::Failed`], carrying an optional parsed HTTP `Retry-After` duration.
+    /// Like `StreamEvent::Failed`, carrying an optional parsed HTTP `Retry-After` duration.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     FailedWithRetryAfter { error: WireError, loopback: bool, now: rune_core::time::Instant, retry_after: Option<Duration> },
     /// The retry sleep elapsed naturally.
@@ -119,9 +119,9 @@ pub(super) enum StreamEffect {
     DeliverFrame,
     /// First event was not `server.connected`; close this response and feed `StreamEvent::Failed`.
     RejectHandshake(WireError),
-    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake` (native always
-    /// wakes so `EventHub` drains `inbox` on every retry).
-    ReportDown { error: WireError, #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] wake: bool },
+    /// Report `Incoming::StreamDown(error)` to `inbox`, waking the window iff `wake` (both native
+    /// and web always wake so `EventHub` drains `inbox` on every retry).
+    ReportDown { error: WireError, #[allow(dead_code)] wake: bool },
     /// Wait `delay_ms`, interruptible by `wake_reconnects()`, then feed [`StreamEvent::WaitElapsed`]
     /// or [`StreamEvent::Woken`].
     Wait { delay_ms: u64 },
@@ -168,47 +168,21 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = StreamState::Open { connected_at, attempt };
             Effects::one(StreamEffect::DeliverFrame)
         }
+        #[cfg(not(target_arch = "wasm32"))]
         (
             prev @ (StreamState::Open { .. }
             | StreamState::Initial
             | StreamState::Reconnecting { .. }
             | StreamState::AuthReconnecting { .. }),
-            ev @ (StreamEvent::Failed { .. } | StreamEvent::FailedWithRetryAfter { .. }),
-        ) => {
-            let (error, loopback, now, retry_after) = match ev {
-                StreamEvent::Failed { error, loopback, now } => (error, loopback, now, None),
-                StreamEvent::FailedWithRetryAfter { error, loopback, now, retry_after } => (error, loopback, now, retry_after),
-                _ => unreachable!(),
-            };
-            if is_auth_refused(&error) {
-                let (prev_auth, wake) = match prev {
-                    StreamState::AuthReconnecting { auth_attempt, last_error } => (auth_attempt, last_error != error),
-                    StreamState::Reconnecting { last_error, .. } => (0, last_error.as_ref() != Some(&error)),
-                    StreamState::Open { .. } | StreamState::Initial => (0, true),
-                    _ => unreachable!(),
-                };
-                let auth_attempt = prev_auth.saturating_add(1);
-                let delay_ms = auth_retry_delay_ms(auth_attempt);
-                *state = StreamState::AuthWaiting { auth_attempt, last_error: error.clone() };
-                Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
-            } else {
-                let (base, wake) = match prev {
-                    // Reset attempt counter only when the stream stayed connected >= reconnectDelay
-                    // (`packages/client/src/solid/connection.ts:158-159`).
-                    StreamState::Open { connected_at, attempt } => {
-                        (if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt }, true)
-                    }
-                    StreamState::Initial => (0, true),
-                    StreamState::Reconnecting { attempt, last_error } => (attempt, last_error.as_ref() != Some(&error)),
-                    StreamState::AuthReconnecting { last_error, .. } => (0, last_error != error),
-                    _ => unreachable!(),
-                };
-                let next_attempt = base.saturating_add(1);
-                let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error, retry_after);
-                *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
-                Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
-            }
-        }
+            StreamEvent::Failed { error, loopback, now },
+        ) => step_failed(state, prev, error, loopback, now, None),
+        (
+            prev @ (StreamState::Open { .. }
+            | StreamState::Initial
+            | StreamState::Reconnecting { .. }
+            | StreamState::AuthReconnecting { .. }),
+            StreamEvent::FailedWithRetryAfter { error, loopback, now, retry_after },
+        ) => step_failed(state, prev, error, loopback, now, retry_after),
         (StreamState::Waiting { attempt, last_error }, StreamEvent::WaitElapsed) => {
             *state = StreamState::Reconnecting { attempt, last_error: Some(last_error) };
             Effects::none()
@@ -225,6 +199,44 @@ pub(super) fn stream_step(state: &mut StreamState, event: StreamEvent) -> Effect
             *state = prev;
             Effects::none()
         }
+    }
+}
+
+fn step_failed(
+    state: &mut StreamState,
+    prev: StreamState,
+    error: WireError,
+    loopback: bool,
+    now: rune_core::time::Instant,
+    retry_after: Option<Duration>,
+) -> Effects<StreamEffect> {
+    if is_auth_refused(&error) {
+        let (prev_auth, wake) = match prev {
+            StreamState::AuthReconnecting { auth_attempt, last_error } => (auth_attempt, last_error != error),
+            StreamState::Reconnecting { last_error, .. } => (0, last_error.as_ref() != Some(&error)),
+            StreamState::Open { .. } | StreamState::Initial => (0, true),
+            _ => unreachable!(),
+        };
+        let auth_attempt = prev_auth.saturating_add(1);
+        let delay_ms = auth_retry_delay_ms(auth_attempt);
+        *state = StreamState::AuthWaiting { auth_attempt, last_error: error.clone() };
+        Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
+    } else {
+        let (base, wake) = match prev {
+            // Reset attempt counter only when the stream stayed connected >= reconnectDelay
+            // (`packages/client/src/solid/connection.ts:158-159`).
+            StreamState::Open { connected_at, attempt } => {
+                (if now.duration_since(connected_at) >= Duration::from_millis(RECONNECT_DELAY_MS) { 0 } else { attempt }, true)
+            }
+            StreamState::Initial => (0, true),
+            StreamState::Reconnecting { attempt, last_error } => (attempt, last_error.as_ref() != Some(&error)),
+            StreamState::AuthReconnecting { last_error, .. } => (0, last_error != error),
+            _ => unreachable!(),
+        };
+        let next_attempt = base.saturating_add(1);
+        let delay_ms = reconnect_delay_ms(loopback, next_attempt, &error, retry_after);
+        *state = StreamState::Waiting { attempt: next_attempt, last_error: error.clone() };
+        Effects::two(StreamEffect::ReportDown { error, wake }, StreamEffect::Wait { delay_ms })
     }
 }
 
@@ -502,18 +514,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision),
                         Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()),
                         Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()),
-                        Write::SaveSecretForm { name, value, scope, project_id, session, form, directory } => {
-                            server
-                                .set_secret(&name, &value, scope, project_id.as_deref())
-                                .and_then(|_| {
-                                    server.reply_form_in(
-                                        &session,
-                                        &form,
-                                        serde_json::json!({ "status": "saved", "scope": scope.as_str() }),
-                                        directory.as_deref(),
-                                    )
-                                })
-                        }
+                        Write::SaveSecretForm { name, value, scope, project_id, session, form, directory } => server
+                            .set_secret(&name, &value, scope, project_id.as_deref())
+                            .and_then(|_| server.reply_form_in(&session, &form, serde_json::json!({ "status": "saved", "scope": scope.as_str() }), directory.as_deref())),
                         Write::Interrupt(session) => server.stop(&session).map(|interrupted| {
                             if let (Some(interrupted), Some(ticket)) = (interrupted, &ticket) {
                                 inbox_tx.send(Incoming::InterruptAcknowledged { session, attempt: ticket.attempt, interrupted }).ok();
@@ -622,10 +625,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::RevertCommit(session) => server.revert_commit(&session),
                         Write::TakeBack { session, message } => server.take_back(&session, &message),
                         Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => {
-                            let body = prompt.command_body().to_string().into_bytes();
                             let applied = server.prepare_from_revert(&session, &prompt);
                             let srv = server.clone();
-                            let Some(res) = applied.map_or_else(|e| Some(Err(e)), |()| handoff_exec(move || srv.write_bytes(&format!("/api/session/{session}/command"), body, super::Expect::Command).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
+                            let Some(res) = applied.map_or_else(|e| Some(Err(e)), |request| handoff_exec(move || srv.post_prepared(&session, &prompt, request).map(|_| ()), prompt_id.clone(), &inbox_tx, &wake)) else { return ControlFlow::Continue(()); };
                             res
                         }
                         Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).map(|_| ()),
@@ -712,9 +714,9 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let send_res = |res: Result<Incoming, WireError>| send(res.unwrap_or_else(Incoming::Failed));
                     let ok = match r {
                         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
-                        Request::Sessions => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(Incoming::Sessions)),
+                        Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).map(|sessions| Incoming::Sessions { sessions, epoch })),
                         Request::Projects => send_res(server.projects().map(Incoming::Projects)),
-                        Request::DefaultDirectory => server.get("/api/location").ok().as_ref().and_then(model::parse_location).is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
+                        Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
                         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()); send(Incoming::Flags { directory, req, outcome }) }
                         Request::Info(id) => send_res(server.fetch_session(&id).map(Incoming::Info)),
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
@@ -723,8 +725,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },
-                        Request::Active => send(match server.get("/api/session/active") {
-                            Ok(v) => Incoming::Active(v.get("data").unwrap_or(&v).as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect()),
+                        Request::Active { epoch } => send(match server.active_sessions() {
+                            Ok(ids) => Incoming::Active { ids, epoch },
                             Err(e) => Incoming::ActiveFailed(e),
                         }),
                         Request::Pending { session, directory, epoch } => {
@@ -735,8 +737,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             };
                             send(Incoming::Pending { session, directory, epoch, permissions, forms })
                         }
-                        Request::Worktrees { project, root } => send_res(server.get(&format!("/api/worktree?projectID={}", encode_component(&project))).map(|v| Incoming::Worktrees { project, directories: model::parse_worktrees(&v, &root), managed: model::parse_managed_worktrees(&v, &root) })),
-                        Request::Branches { directory, search } => { let result = server.branches(&directory, &search); send(Incoming::Branches { directory, search, result }) }
+                        Request::Worktrees { project, root } => send_res(server.worktrees(&project, &root).map(|(directories, managed)| Incoming::Worktrees { project, directories, managed })),
+                        Request::Branches { directory, search, generation } => { let result = server.branches(&directory, &search); send(Incoming::Branches { directory, search, generation, result }) }
                         Request::Inbox { session: id, since } => { let result = server.read_media_refs(&format!("/api/session/{id}/inbox")).map(|v| list(&v)); send(Incoming::Inbox { session: id, since, result }) }
                         // As Desktop's family sync, a failed read leaves the family as it was.
                         Request::Children(id) => server.fetch_children(&id).map_or(true, |sessions| send(Incoming::Children { parent: id, sessions })),

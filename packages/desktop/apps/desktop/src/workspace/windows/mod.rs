@@ -28,15 +28,24 @@ mod persistence;
 pub mod placement;
 pub mod reopen;
 mod settings_sync;
+mod shown;
 pub mod store;
 pub mod taskbar;
 pub mod tear;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
 pub use open::{new_window, open_settings_window};
 pub use persistence::quit_saved;
 pub use settings_sync::{sync_color_scheme, sync_keep_service_running, sync_server_removed, sync_settings, sync_zoom};
+pub use shown::{
+    any_other_window_unreported, other_windows_shown, sync_shown,
+    visit_other_windows_cached_user_messages,
+};
+pub(crate) use shown::{
+    any_other_live_window, any_other_window_page_work_in_flight, any_window_settings_open,
+    other_windows_all_shown, other_windows_use_server,
+};
 
 /// Persistent frame key and window id for the singleton popped-out Settings window
 /// (`packages/desktop/src/main/windows/index.ts`, `opencode#67759`).
@@ -195,6 +204,9 @@ struct Open {
     /// Every `(server, session_id)` this window holds in its tabs or active route, so another
     /// window resting (`App::rest`) never evicts a session still open here.
     shown: Vec<(opencode_kit::servers::ServerKey, String)>,
+    /// Every server referenced by this window's tabs (including drafts), active route, Home/Settings
+    /// foreground server, or checked-out server so sibling windows never truncate a shared server.
+    servers: Vec<opencode_kit::servers::ServerKey>,
     /// Weak handles to every `Pages` prefetch cache in this window (active and parked servers)
     /// so another window's `App::rest` never prunes user-message metadata for pages cached here.
     pages: Vec<crate::session_pages::CacheRef>,
@@ -317,6 +329,7 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: l
             settings_open: life.is_settings(),
             shown_stamp: 0,
             shown: Vec::new(),
+            servers: Vec::new(),
             pages: Vec::new(),
         });
     });
@@ -328,163 +341,6 @@ pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: l
             false
         });
     }
-}
-
-/// Records the `(server, session_id)` entries this window holds in its open tabs and active route
-/// (plus its `Pages` prefetch cache handle), so another window's `App::rest` never evicts sessions
-/// or user-message metadata still live here (no-op on single-window `wasm32`).
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn sync_shown(_s: &App) {}
-
-/// Records the `(server, session_id)` entries this window holds in its open tabs and active route
-/// (plus its `Pages` prefetch cache handle), so another window's `App::rest` never evicts sessions
-/// or user-message metadata still live here.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn sync_shown(s: &App) {
-    if s.window.id.is_empty() {
-        return;
-    }
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut h = DefaultHasher::new();
-    rune::Tracked::version(&s.tabs).hash(&mut h);
-    rune::Tracked::version(&s.route).hash(&mut h);
-    let stamp = h.finish().max(1);
-    OPEN.with(|o| {
-        let mut o = o.borrow_mut();
-        let Some(w) = o.iter_mut().find(|w| w.id == s.window.id) else { return };
-        w.reported = true;
-        w.settings_open = s.settings_open() || s.window.is_settings();
-        if !crate::servers::runtime::same_cache_refs(s, &w.pages) {
-            w.pages = crate::servers::runtime::all_cache_refs(s);
-        }
-        if w.shown_stamp == stamp {
-            return;
-        }
-        w.shown_stamp = stamp;
-        w.shown.clear();
-        for t in s.tabs.iter().filter(|t| !t.is_draft()) {
-            w.shown.push((t.server.clone(), t.id.clone()));
-        }
-        if let crate::Route::Session { server, id } = &*s.route
-            && !w.shown.iter().any(|(srv, sid)| srv == server && sid == id)
-        {
-            w.shown.push((server.clone(), id.clone()));
-        }
-    });
-}
-
-/// True when Settings (either inline or the dedicated popped-out Settings window) is currently
-/// open in `s` or any other live window in this process.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub(crate) fn any_window_settings_open(s: &App) -> bool {
-    s.settings_open() || s.window.is_settings()
-}
-
-/// True when Settings (either inline or the dedicated popped-out Settings window) is currently
-/// open in `s` or any other live window in this process.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn any_window_settings_open(s: &App) -> bool {
-    s.settings_open()
-        || s.window.is_settings()
-        || OPEN.with(|o| {
-            o.borrow()
-                .iter()
-                .any(|w| w.life != life::Life::Kept && (w.life.is_settings() || w.settings_open))
-        })
-}
-
-/// True when any other open window was registered but has not yet completed its first turn and
-/// reported its shown tabs/route.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn any_other_window_unreported(_exclude_id: &str) -> bool {
-    false
-}
-
-/// True when any other open window was registered but has not yet completed its first turn and
-/// reported its shown tabs/route.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn any_other_window_unreported(exclude_id: &str) -> bool {
-    OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && !w.reported))
-}
-
-/// Every session id open in a tab or active route of any OTHER open window on `server`.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn other_windows_shown(_exclude_id: &str, _server: &opencode_kit::servers::ServerKey) -> Vec<String> {
-    Vec::new()
-}
-
-/// Every session id open in a tab or active route of any OTHER open window on `server`.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn other_windows_shown(exclude_id: &str, server: &opencode_kit::servers::ServerKey) -> Vec<String> {
-    OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .filter(|w| w.id != exclude_id)
-            .flat_map(|w| w.shown.iter().filter(|(srv, _)| srv == server).map(|(_, sid)| sid.clone()))
-            .collect()
-    })
-}
-
-/// Every session id open in a tab or active route of any OTHER live window, across all servers.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub(crate) fn other_windows_all_shown(_exclude_id: &str) -> Vec<String> {
-    Vec::new()
-}
-
-/// Every session id open in a tab or active route of any OTHER live window, across all servers.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_windows_all_shown(exclude_id: &str) -> Vec<String> {
-    OPEN.with(|o| {
-        o.borrow()
-            .iter()
-            .filter(|w| w.id != exclude_id && w.life != life::Life::Kept)
-            .flat_map(|w| w.shown.iter().map(|(_, sid)| sid.clone()))
-            .collect()
-    })
-}
-
-/// Whether any OTHER live window besides `exclude_id` is currently open.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub(crate) fn any_other_live_window(_exclude_id: &str) -> bool {
-    false
-}
-
-/// Whether any OTHER live window besides `exclude_id` is currently open.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn any_other_live_window(exclude_id: &str) -> bool {
-    OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && w.life != life::Life::Kept))
-}
-
-/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn visit_other_windows_cached_user_messages(_exclude_id: &str, _visit: &mut impl FnMut(&str)) {}
-
-/// Visits user message ids held by every OTHER open window's per-window `Pages` prefetch cache.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn visit_other_windows_cached_user_messages(exclude_id: &str, visit: &mut impl FnMut(&str)) {
-    OPEN.with(|o| {
-        for w in o.borrow().iter().filter(|w| w.id != exclude_id) {
-            for cache in &w.pages { cache.visit_user_message_ids(visit); }
-        }
-    });
-}
-
-/// Whether any OTHER open window has an in-flight or unmerged `Pages` worker read.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub(crate) fn any_other_window_page_work_in_flight(_exclude_id: &str) -> bool { false }
-
-/// Whether any OTHER open window has an in-flight or unmerged `Pages` worker read.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn any_other_window_page_work_in_flight(exclude_id: &str) -> bool {
-    OPEN.with(|o| o.borrow().iter().filter(|w| w.id != exclude_id).flat_map(|w| w.pages.iter()).any(crate::session_pages::CacheRef::has_in_flight_work))
 }
 
 /// Window `id` came to the front.
@@ -727,6 +583,20 @@ pub fn focused_main() -> Option<(String, WindowHandle, AppHandle<App>)> {
             .filter(|w| w.life.saved())
             .max_by_key(|w| w.focused)
             .map(|w| (w.id.clone(), w.handle.clone(), w.app.clone()))
+    })
+}
+
+/// Any live window's `AppHandle<App>` (preferring the focused main window), used for
+/// process-wide quit consent requests such as update restarts.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn any_app_handle() -> Option<AppHandle<App>> {
+    focused_main().map(|(_, _, app)| app).or_else(|| {
+        OPEN.with(|o| {
+            o.borrow()
+                .iter()
+                .find(|w| w.life != life::Life::Kept)
+                .map(|w| w.app.clone())
+        })
     })
 }
 

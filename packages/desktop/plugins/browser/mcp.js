@@ -6,7 +6,7 @@
 const mcp = {};
 
 const MAX_TEXT_BYTES = 32 * 1024;
-const UNSUPPORTED = "The browser isn't available on this platform yet in OpenCode (Rune)";
+const UNSUPPORTED = "The browser isn't available on this platform yet in OpenCode";
 
 const ACTIONABLE = new Set([
     "button",
@@ -170,7 +170,7 @@ mcp.create = function (ctx, Browser, Layout) {
         if (eng.state === "starting") {
             throw new Error("Browser engine is still starting; try again in a moment");
         }
-        throw new Error("Browser engine isn't installed yet in OpenCode (Rune)");
+        throw new Error("Browser engine isn't installed yet in OpenCode");
     }
 
     // Answer once the page says where it went (it changed address and stopped loading, was refused
