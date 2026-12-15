@@ -409,11 +409,25 @@ await llm("x", { model: "openai/gpt-5#high" })`,
 })
 
 describe("instructions", () => {
-  test("hides agent() and agent.start() when subagent spawning is denied", async () => {
-    const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
-    const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
+  test("shows only the targets a session can start", async () => {
+    const read = (targets?: ReadonlyArray<string>) =>
+      Effect.runPromise(CodeModeAgents.instructions(true, targets)[0]!.read)
+    const full = await read(["general", "explore"])
+    const defaulted = await read()
+    const generalOnly = await read(["general"])
+    const narrow = await read(["reviewer", "planner"])
+    const llmOnly = await read([])
     expect(typeof full === "string" && full).toContain("agent.start(")
     expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
+    expect(typeof full === "string" && full).toContain('default `"general"`')
+    expect(defaulted).toEqual(full)
+    expect(typeof generalOnly === "string" && generalOnly).toContain(
+      'default `"general"`; this session can start: `"general"`',
+    )
+    expect(typeof generalOnly === "string" && generalOnly).not.toContain('"explore"')
+    expect(typeof narrow === "string" && narrow).toContain("`agent` option is required")
+    expect(typeof narrow === "string" && narrow).toContain('`"reviewer"`, `"planner"`')
+    expect(typeof narrow === "string" && narrow).not.toContain('default `"general"`, use')
     expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
     expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")

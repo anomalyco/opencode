@@ -135,6 +135,33 @@ const layer = Layer.effect(
     const websearch = yield* WebSearch.Service
     const signatures = yield* ThinkingSignature.Service
 
+    // Only non-hidden, non-primary agents this session's effective policy may start, including ones it may ask about.
+    const eligibleTargets = (policy: Permission.Policy.Policy): Effect.Effect<ReadonlyArray<string>> =>
+      Effect.gen(function* () {
+        if (!Permission.Policy.hasDeny(policy, "subagent")) {
+          const general = yield* agents.get(Agent.ID.make("general"))
+          const explore = yield* agents.get(Agent.ID.make("explore"))
+          if (
+            general !== undefined &&
+            !general.hidden &&
+            general.mode !== "primary" &&
+            explore !== undefined &&
+            !explore.hidden &&
+            explore.mode !== "primary"
+          )
+            return ["general", "explore"]
+        }
+        return (yield* agents.list())
+          .flatMap((info) =>
+            info.hidden ||
+            info.mode === "primary" ||
+            Permission.Policy.evaluate(policy, "subagent", info.id).effect === "deny"
+              ? []
+              : [info.id],
+          )
+          .toSorted()
+      })
+
     const resolveModel = (
       session: SessionSchema.Info,
       request: { readonly kind: SessionRequestKind; readonly agent: Agent.ID },
@@ -217,10 +244,13 @@ const layer = Layer.effect(
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
       const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
-      const delegate =
-        !Permission.Policy.isActionDenied(policy, "subagent") &&
-        (yield* SubagentDepth.reached(session, store, config)) === undefined
-      if (!delegate) available.hidden.add("subagent")
+      const depth = yield* SubagentDepth.reached(session, store, config)
+      const delegate = !Permission.Policy.isActionDenied(policy, "subagent") && depth === undefined
+      const targets = delegate ? yield* eligibleTargets(policy) : []
+      // A bare subagent tool with no startable agent would be uncallable.
+      if (targets.length === 0) available.hidden.add("subagent")
+      // An independent session would otherwise reset the depth chain or escape this agent's deny rules.
+      if (!delegate) available.hidden.add("opencode_session_create")
       const tools = yield* registry.snapshot(policy, {
         mode,
         services,
@@ -256,7 +286,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
+          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, targets),
           loaded.mcp,
           loaded.references,
           loaded.skills,
