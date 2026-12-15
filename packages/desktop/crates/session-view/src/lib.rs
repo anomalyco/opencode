@@ -201,6 +201,8 @@ pub trait TimelineHost: Sized + 'static {
     }
 
     fn active_session_id(&self) -> Option<&str>;
+    /// Session whose timeline is mounted on screen (differs from `active_session_id` during a cold open).
+    fn displayed_session_id(&self) -> Option<&str> { self.active_session_id() }
     /// Whether `active_session_id()`'s timeline is currently visible on screen (not covered by a
     /// full-page surface such as Settings), so streaming pacers pause wakes and snap unwatched
     /// bytes cleanly while occluded.

@@ -170,12 +170,17 @@ pub(super) fn active_session_id(app: &App) -> Option<&str> {
 }
 
 #[inline]
-pub(super) fn active_displayed_session(app: &App) -> Option<&str> {
+pub(super) fn displayed_session_id(app: &App) -> Option<&str> {
     let _paused = rune::tracked::Paused::new();
     match rune::Tracked::untracked(&app.route) {
-        Route::Session { id, .. } => Some(app.displayed_session(id).unwrap_or(id.as_str())),
+        Route::Session { id, .. } => app.displayed_session(id),
         _ => None,
     }
+}
+
+#[inline]
+pub(super) fn active_displayed_session(app: &App) -> Option<&str> {
+    displayed_session_id(app).or_else(|| active_session_id(app))
 }
 
 #[inline]
