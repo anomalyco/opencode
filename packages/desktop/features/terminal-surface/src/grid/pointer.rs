@@ -7,7 +7,7 @@ use rune::{
     TextStyle, Transition, Tx, WheelEvent, el, icon, row, text,
 };
 use opencode_ui::style::composer_fill;
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::OUTLINE_QUOTE;
 use terminal::{
     GhosttyKey, GridPoint, KeyInput, MouseBtn, MouseInput, MouseKind, ScrollOp, ScrollbarSnapshot,
@@ -649,9 +649,7 @@ fn quote_toolbar_shell(p: &Pal, button: El) -> El {
         .center_y()
         .radius(8.0)
         .fill(composer_fill(p))
-        .box_shadow(Pal::ring_out(p.ring))
-        .shadow(2.0, 4.0, p.shadow_far)
-        .shadow(1.0, 2.0, p.shadow)
+        .elevate(p.raised)
         .transition(Transition::none())
         .motion(Spring::NONE)
         .opacity_motion(INSTANT)

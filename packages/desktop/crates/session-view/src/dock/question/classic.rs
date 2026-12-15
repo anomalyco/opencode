@@ -310,7 +310,7 @@ fn card(p: &Pal, picked: bool, ring: bool, keyboard: bool) -> El {
     let c = row().w_full().gap(8.0).radius(6.0).fill(p.bg_base).motion(Spring::NONE).hover_motion(crate::style::INSTANT, crate::style::INSTANT);
     let c = if picked {
         let [far, near, edge_ring, edge] = p.raised;
-        c.box_shadow(edge).box_shadow(edge_ring).box_shadow(near).box_shadow(far)
+        c.box_shadow(far).box_shadow(near).box_shadow(edge_ring).box_shadow(edge)
     } else {
         c.hover(p.layer1).box_shadow(Shadow { spread: 0.5, color: p.border, inset: true, ..Shadow::default() })
     };

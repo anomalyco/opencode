@@ -259,6 +259,7 @@
   "rune.egg.over": "Brick Breaker over: {{score}} points",
   "rune.egg.play": "Play Brick Breaker",
   "rune.error.copyDetails": "Copy details",
+  "rune.execute.calls": "Calls",
   "rune.exportLogs.done": "Logs exported",
   "rune.exportLogs.exporting": "Exporting logs…",
   "rune.exportLogs.failed": "Failed to export logs",

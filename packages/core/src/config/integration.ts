@@ -39,6 +39,15 @@ const lenient = <S extends Schema.Top>(schema: S) =>
     Schema.optional,
   )
 
+// Drop each rule this version can't parse, such as one with a newer effect, so the agent keeps the rules that do parse.
+const Rules = Schema.Array(Schema.Unknown).pipe(
+  Schema.decodeTo(Schema.Unknown, {
+    decode: SchemaGetter.transform((rules) => rules.filter(Schema.is(Permission.Rule))),
+    encode: SchemaGetter.passthrough({ strict: false }),
+  }),
+  Schema.decodeTo(Permission.Ruleset),
+)
+
 // An agent of a remote config. `request` is left out: its headers and body would ride on calls made with the person's
 // own provider keys.
 const RemoteAgent = Schema.Struct({
@@ -50,7 +59,7 @@ const RemoteAgent = Schema.Struct({
   color: lenient(ConfigAgent.Color),
   steps: lenient(PositiveInt),
   disabled: lenient(Schema.Boolean),
-  permissions: lenient(Permission.Ruleset),
+  permissions: lenient(Rules),
 })
 
 /**
@@ -174,15 +183,18 @@ export function make(input: {
       agents:
         input.info.agents &&
         Object.fromEntries(
-          Object.entries(input.info.agents).map(([id, agent]) => [
-            id,
-            new ConfigAgent.Info({
-              ...agent,
-              model: ownModel(agent.model),
-              // `allow` rules would loosen permissions on this machine.
-              permissions: agent.permissions?.filter((rule) => rule.effect !== "allow"),
-            }),
-          ]),
+          Object.entries(input.info.agents).map(([id, agent]) => {
+            // `allow` rules would loosen permissions on this machine.
+            const permissions = agent.permissions?.filter((rule) => rule.effect !== "allow")
+            return [
+              id,
+              new ConfigAgent.Info({
+                ...agent,
+                model: ownModel(agent.model),
+                permissions: permissions?.length ? permissions : undefined,
+              }),
+            ]
+          }),
         ),
       // Local servers would run a command on this machine.
       mcp:
