@@ -106,12 +106,18 @@ pub fn user_menu_button(p: &Pal, key: String, label: &str, open: bool) -> El {
 /// line has over the 20 pt button (`message-part.css:507-511`).
 const MENU_INSET: f32 = 8.0 + (21.0 - 20.0) / 2.0;
 
-fn resolve_fold<S: TimelineHost>(s: &S, session: &str, fold: Fold, src: &str) -> Fold {
+fn resolve_fold_scan<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    fold: Fold,
+    src: &str,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> Fold {
     if fold.viewport != 0.0 {
         return fold;
     }
-    let viewport = if s.fold_user_messages() && crate::fold::needs_viewport(src) {
-        crate::fold::viewport_for(s, session, src)
+    let viewport = if s.fold_user_messages() && crate::fold::needs_viewport_scan(scan, src.len()) {
+        crate::fold::viewport_for_scan(s, session, src, scan)
     } else {
         crate::fold::default_viewport()
     };
@@ -119,6 +125,13 @@ fn resolve_fold<S: TimelineHost>(s: &S, session: &str, fold: Fold, src: &str) ->
         viewport,
         past: fold.past,
     }
+}
+
+fn resolve_fold<S: TimelineHost>(s: &S, session: &str, fold: Fold, src: &str) -> Fold {
+    if fold.viewport != 0.0 {
+        return fold;
+    }
+    resolve_fold_scan(s, session, fold, src, crate::user_markdown::scan_str(src))
 }
 
 /// The last steer shares one caption slot with the run's Pending label.
@@ -212,11 +225,11 @@ pub fn user_bubble<S: TimelineHost>(
     let inline = quotes.is_some() && s.inline_quotes();
     let has_body = !body.trim().is_empty();
     let quotes_beside = !inline && quotes.is_some() && has_body;
-    let use_md = crate::user_markdown::active_on(body);
-    let (words, plain_shown, fold) = if use_md {
-        let resolved_fold = resolve_fold(s, session, fold, body);
+    let scan = crate::user_markdown::scan_str(body);
+    let (words, plain_shown, fold) = if scan.is_active() {
+        let resolved_fold = resolve_fold_scan(s, session, fold, body, scan);
         let wrap_w = crate::fold::text_width(resolved_fold.viewport, quotes_beside);
-        let md = crate::user_markdown::view::<S>(s, p, session, id, body, pending, ink, wrap_w);
+        let md = crate::user_markdown::view_scanned::<S>(s, p, session, id, body, pending, ink, wrap_w, scan);
         (md, None, resolved_fold)
     } else {
         // Mentions read as badges (copying as their text); plain http(s) URLs become clickable links

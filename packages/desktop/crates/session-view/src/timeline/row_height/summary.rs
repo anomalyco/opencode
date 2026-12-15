@@ -442,8 +442,20 @@ pub(super) fn cached_user_estimate(
     if len == 0 {
         return None;
     }
+    let user_md = crate::user_markdown::enabled();
+    if user_md && len > ESTIMATE_MAX_BYTES {
+        return None;
+    }
     let mentions = opencode_kit::mention::user_mentions(id);
     if !mentions.is_empty() {
+        return None;
+    }
+    if (len <= ESTIMATE_MAX_BYTES && text.may_have_session_id())
+        || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty())
+    {
+        return None;
+    }
+    if user_md && crate::user_markdown::scan_prose(text).has_markdown() {
         return None;
     }
     let key = UserEstKey {
@@ -453,7 +465,7 @@ pub(super) fn cached_user_estimate(
         width_px: col_w.to_bits(),
         bubble_max_px: crate::style::bubble_max().to_bits(),
         extras_gen: opencode_kit::model::prompt_extras_generation(),
-        flags: u8::from(fold_user) | (u8::from(crate::user_markdown::enabled()) << 1),
+        flags: u8::from(fold_user) | (u8::from(user_md) << 1),
     };
     let mut h = FxHasher::default();
     (id, key.len, key.width_px, key.bubble_max_px, key.flags, key.mentions_sig).hash(&mut h);

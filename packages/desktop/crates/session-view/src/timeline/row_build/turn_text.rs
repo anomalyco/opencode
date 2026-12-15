@@ -47,7 +47,7 @@ impl RowSpec {
         let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
-        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, body_scan, proof)
+        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, body_scan, proof, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -67,6 +67,7 @@ impl RowSpec {
         footer: bool,
         body_scan: Option<TextScan>,
         proof: Option<model::TextAppendProof>,
+        resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
     ) -> El {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
@@ -75,7 +76,7 @@ impl RowSpec {
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
-        let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key);
+        let (md_el, max_w, pl) = markdown_view_top(s, p, &t.session, &self.key, shown_body, reveal, streaming, (message, part), prompt, body_scan, &media_skip, stream_key, resolved_chips);
         // A late delimiter (or EOF) can replace prefix + tail with one document.
         // Keep its parent stable and retire the old blocks in the same paint.
         let (mut md_key_buf, mut md_key_owned) = ([0u8; 160], String::new());
@@ -161,7 +162,14 @@ impl RowSpec {
             (m.markdown.version(), m.viewing.as_ref().map(|v| v.id.as_str()), directory)
         });
         let own = parts::has_reply_hover(t, message, part, live, footer).then(|| t.messages[message].id());
-        let chips = body_scan.has(FLAG_SES).then(|| body.with_str(|b| crate::session_chips::version(s, paced_slice.map_or(b, |n| &b[..n]))));
+        let (chips, resolved_chips) = if body_scan.has(FLAG_SES) {
+            let (ver, resolved) = body.with_str(|b| {
+                crate::session_chips::resolve_with_version(s, paced_slice.map_or(b, |n| &b[..n]))
+            });
+            (Some(ver), Some(resolved))
+        } else {
+            (None, None)
+        };
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
@@ -192,10 +200,10 @@ impl RowSpec {
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             if has_math {
                 rune_kit::math::collect(&self.key, || {
-                    self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof)
+                    self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof, resolved_chips)
                 })
             } else {
-                self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof)
+                self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof, resolved_chips)
             }
         }))
     }
