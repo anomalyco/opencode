@@ -362,6 +362,12 @@ impl session_view::TimelineHost for App {
         self.settings.fold_user
     }
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            if tx.button() != rune::PointerButton::Middle {
+                crate::deep_links::open_message_session(self, id, tx);
+            }
+            return;
+        }
         let click = match self.settings.file_links {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
@@ -382,6 +388,10 @@ impl session_view::TimelineHost for App {
         true
     }
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            self.open_session_chip_menu(id, press, tx);
+            return true;
+        }
         crate::files::reply::menu(self, url, press, tx)
     }
     fn transcript_media(&self) -> bool {
@@ -432,7 +442,18 @@ impl session_view::TimelineHost for App {
         state::code_links_version(self, session)
     }
     fn reply_media_version(&self, session: &str) -> u64 {
-        crate::files::reply::media_version(self, session)
+        crate::files::reply::media_version(self, session) ^ crate::session::media::version(self, session).rotate_left(32)
+    }
+    fn reply_media_width(&self) -> f32 {
+        let width = self.content_width();
+        if self.narrow() || !self.side_open() { return width; }
+        let window = self.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
+        if window <= 0.0 { return width; }
+        // The bento uses absolute frames, unlike prose which wraps to the available chat width.
+        width.min((self.chat_width(window) - 52.0).max(1.0))
+    }
+    fn reply_index(&self, session: &str) -> Option<&session_view::media::index::ReplyIndex> {
+        crate::session::media::index(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")

@@ -20,6 +20,13 @@ impl Find {
         }
     }
 
+    pub(crate) fn complete_results(&self) -> Option<&Results> {
+        match &self.open()?.answer {
+            Answer::Complete { results, .. } => Some(results),
+            _ => None,
+        }
+    }
+
     /// The query the matches are for.
     pub(crate) fn answered(&self) -> Option<&str> {
         match &self.open()?.answer {

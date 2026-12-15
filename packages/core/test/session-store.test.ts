@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { asc, eq } from "drizzle-orm"
-import { Effect } from "effect"
+import { DateTime, Effect } from "effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -79,10 +79,22 @@ const insertAssistant = (input: {
   completed?: boolean
   error?: boolean
   inline?: boolean
+  tool?: boolean
 }) =>
   Effect.gen(function* () {
     const database = yield* Database.Service
     const id = SessionMessage.ID.make(input.id)
+    const toolPart = {
+      type: "tool" as const,
+      id: `call_${input.seq}`,
+      name: "shell",
+      state: {
+        status: "completed" as const,
+        input: {},
+        content: [{ type: "text" as const, text: "tool output" }] as const,
+      },
+      time: { created: DateTime.makeUnsafe(input.seq), completed: DateTime.makeUnsafe(input.seq) },
+    }
     yield* database.db
       .insert(SessionMessageTable)
       .values({
@@ -104,14 +116,46 @@ const insertAssistant = (input: {
     if (input.inline) return
     yield* database.db
       .insert(SessionPartTable)
+      .values([
+        {
+          message_id: id,
+          session_id: input.sessionID,
+          ordinal: 0,
+          type: "text",
+          time_created: input.seq,
+          time_updated: input.seq,
+          data: SessionHistory.encodePart({ type: "text", text: input.text }),
+        },
+        ...(input.tool
+          ? [
+              {
+                message_id: id,
+                session_id: input.sessionID,
+                ordinal: 1,
+                type: "tool" as const,
+                time_created: input.seq,
+                time_updated: input.seq,
+                data: SessionHistory.encodePart(toolPart),
+              },
+            ]
+          : []),
+      ])
+      .run()
+  })
+
+const insertIdle = (sessionID: Session.ID, seq: number) =>
+  Effect.gen(function* () {
+    const database = yield* Database.Service
+    yield* database.db
+      .insert(SessionMessageTable)
       .values({
-        message_id: id,
-        session_id: input.sessionID,
-        ordinal: 0,
-        type: "text",
-        time_created: input.seq,
-        time_updated: input.seq,
-        data: SessionHistory.encodePart({ type: "text", text: input.text }),
+        id: SessionMessage.ID.make(`msg_idle_${sessionID}_${seq}`),
+        session_id: sessionID,
+        seq,
+        type: "idle",
+        time_created: seq,
+        time_updated: seq,
+        data: { outcome: "succeeded", time: { created: seq } },
       })
       .run()
   })
@@ -562,5 +606,60 @@ describe("SessionStore", () => {
       expect(yield* store.lastAssistantAfter({ sessionID, afterSeq: 5 })).toBeUndefined()
       expect(yield* store.lastAssistantAfter({ sessionID, afterSeq: 9 })).toBeUndefined()
     }),
+  )
+
+  it.effect(
+    "turnFinalAssistantsAfter returns only the final completed assistant of each turn, oldest first, since the boundary",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = Session.ID.make("ses_turn_finals")
+        yield* seedSessions([{ id: sessionID, updated: 0 }])
+        const store = yield* SessionStore.Service
+        // Turn 1: an intermediate tool-calling narration step, then the final text, then an idle marker.
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_t1_narration",
+          seq: 2,
+          text: "Checking the tests",
+          completed: true,
+          tool: true,
+        })
+        yield* insertAssistant({ sessionID, id: "msg_t1_final", seq: 3, text: "Turn one complete", completed: true })
+        yield* insertIdle(sessionID, 4)
+        // Turn 2: same shape, its own final text.
+        yield* insertAssistant({
+          sessionID,
+          id: "msg_t2_narration",
+          seq: 5,
+          text: "Running the suite",
+          completed: true,
+          tool: true,
+        })
+        yield* insertAssistant({ sessionID, id: "msg_t2_final", seq: 6, text: "Turn two complete", completed: true })
+        yield* insertIdle(sessionID, 7)
+
+        const turns = yield* store.turnFinalAssistantsAfter({ sessionID })
+        expect(turns.map((message) => message.id)).toEqual([
+          SessionMessage.ID.make("msg_t1_final"),
+          SessionMessage.ID.make("msg_t2_final"),
+        ])
+        expect(turns.map((message) => message.content)).toEqual([
+          [{ type: "text", text: "Turn one complete" }],
+          [{ type: "text", text: "Turn two complete" }],
+        ])
+
+        // Advancing the cursor past turn 1 does not repeat it.
+        expect(
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 4 })).map((message) => message.id),
+        ).toEqual([SessionMessage.ID.make("msg_t2_final")])
+
+        // A turn whose final row is incomplete or errored contributes nothing, even after a completed narration step.
+        yield* insertAssistant({ sessionID, id: "msg_t3_narration", seq: 8, text: "More work", completed: true, tool: true })
+        yield* insertAssistant({ sessionID, id: "msg_t3_error", seq: 9, text: "Failed", completed: true, error: true })
+        yield* insertIdle(sessionID, 10)
+        expect(
+          (yield* store.turnFinalAssistantsAfter({ sessionID, afterSeq: 7 })).map((message) => message.id),
+        ).toEqual([])
+      }),
   )
 })

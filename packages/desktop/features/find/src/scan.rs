@@ -11,6 +11,7 @@ use rune_kit::search::Fold;
 
 use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
 use crate::machine::Anchor;
+use crate::preview::PreviewEvent;
 use crate::transcript_index::{Index, KEY_BUDGET, Kind, Results, Source, retire};
 use crate::{Effect, Event, FindHost, State, apply_event};
 
@@ -46,6 +47,7 @@ pub(crate) enum Copying {
         structural_rev: u64,
         first_id: Option<String>,
         last_copied_id: Option<String>,
+        last_prompt: Option<u32>,
         next: Source,
         done: usize,
         hash: DefaultHasher,
@@ -97,13 +99,35 @@ fn capture_lit(s: &dyn FindHost) -> (Option<LitSnapshot>, Option<(Box<str>, usiz
     (lit, f.lit_start())
 }
 
-fn clear_answer_and_probe(s: &mut dyn FindHost) {
+fn clear_answer_and_probe(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     if let Some(open) = s.find_mut().open_mut()
         && !matches!(open.answer, Answer::None)
     {
         retire(std::mem::take(&mut open.answer));
     }
+    crate::preview::dispatch(s, PreviewEvent::Close, tx);
     drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
+}
+
+fn sync_preview(
+    s: &mut dyn FindHost,
+    lit: Option<(Box<str>, usize)>,
+    prefer_active: bool,
+    tx: Option<&mut Tx>,
+) {
+    if !s.find().preview_open() {
+        return;
+    }
+    let total = s.find().preview_count();
+    let active = s.find().active_index();
+    let index = if prefer_active {
+        active
+    } else {
+        lit.as_ref()
+            .and_then(|(k, l)| s.find().complete_results()?.place(k, *l))
+            .unwrap_or_else(|| s.find().preview_index().unwrap_or(active))
+    };
+    crate::preview::dispatch(s, PreviewEvent::Sync { index, total }, tx);
 }
 
 fn settle_or_sync(s: &mut dyn FindHost, active: usize, scroll: bool, tx: Option<&mut Tx>) {
@@ -188,7 +212,7 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
 /// Keeps Find's session up with the route: another session's timeline keeps Find open on
 /// that session's matches (`session.changed`), and leaving the session view closes it, as
 /// Desktop's search goes with its session screen (`disposed`).
-fn sync_session(s: &mut dyn FindHost) -> Option<String> {
+fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
     let Some(id) = s.active_session_id().map(str::to_owned) else {
         let dirty = {
             let f = s.find();
@@ -200,6 +224,11 @@ fn sync_session(s: &mut dyn FindHost) -> Option<String> {
                 match effect {
                     Effect::Release(open) => f.finish_close(open),
                     Effect::RetireAnswer(answer) => retire(answer),
+                    Effect::Preview(e) => {
+                        if let Some(tx) = tx.as_deref_mut() {
+                            crate::preview::run_effect(e, tx);
+                        }
+                    }
                     Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
                 }
             }
@@ -221,6 +250,11 @@ fn sync_session(s: &mut dyn FindHost) -> Option<String> {
             match effect {
                 Effect::RetireAnswer(answer) => retire(answer),
                 Effect::Release(open) => f.finish_close(open),
+                Effect::Preview(e) => {
+                    if let Some(tx) = tx.as_deref_mut() {
+                        crate::preview::run_effect(e, tx);
+                    }
+                }
                 Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
             }
         }
@@ -236,19 +270,19 @@ pub fn sync_index(s: &mut dyn FindHost) {
 }
 
 /// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
-    let current = sync_session(s);
+pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) {
+    let current = sync_session(s, tx.as_deref_mut());
     // Settings covers the session, which keeps its Find as it was.
     if s.settings_open() {
         return;
     }
     let current = current.unwrap_or_default();
     if !s.find().is_open() || current.is_empty() {
-        clear_answer_and_probe(s);
+        clear_answer_and_probe(s, tx);
         return;
     }
     let Some(shape) = find_shape(s, &current) else {
-        clear_answer_and_probe(s);
+        clear_answer_and_probe(s, tx);
         return;
     };
     let q = s.find().query().to_owned();
@@ -261,11 +295,16 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
         {
             retire(std::mem::take(&mut open.answer));
         }
+        if s.find().preview_open() {
+            crate::preview::dispatch(s, PreviewEvent::Close, tx);
+        }
         if s.find().open().is_some_and(|o| !matches!(o.anchor, Anchor::Settled)) {
             drop(s.find_mut().state.step(Event::AnchorSettled { active: 0, scroll: false }));
         }
     } else if s.find().answered() != Some(q.as_str()) || (indexed && waiting) {
+        let query_changed = s.find().answered() != Some(q.as_str());
         let (lit, prev_lit) = capture_lit(s);
+        let preview_lit = (!query_changed).then(|| s.find().preview_lit()).flatten();
         let fold = search_fold(s);
         let current_index = s.find().open().and_then(|o| o.index.clone());
         let answer = match current_index {
@@ -285,7 +324,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
             retire(std::mem::replace(&mut open.answer, answer));
         }
         if is_complete {
-            resolve_complete(s, !copying, lit, prev_lit, tx);
+            resolve_complete(s, !copying, lit, prev_lit, tx.as_deref_mut());
         } else {
             let kept = prev_lit
                 .as_ref()
@@ -294,6 +333,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
             drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
             drop(s.find_mut().state.step(Event::MatchesSynced { kept }));
         }
+        sync_preview(s, preview_lit, query_changed, tx);
     } else if let Some(tx) = tx
         && let Some(ans_shape) = s.find().open().and_then(|o| match (&o.anchor, &o.answer) {
             (Anchor::Message(_), Answer::Complete { shape: s, .. }) => Some(*s),
@@ -396,13 +436,14 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     let cur_flags = u8::from(live) << 2 | u8::from(outlines) << 1 | u8::from(user_md);
     let cur_rev = t.structural_rev();
     let cur_first = t.messages.first().map(Message::id);
-    let (mut next, mut done, mut hash) = match copying {
+    let (mut next, mut done, mut hash, mut last_prompt) = match copying {
         Copying::Running {
             session,
             flags,
             structural_rev,
             first_id,
             last_copied_id,
+            last_prompt,
             next,
             done,
             hash,
@@ -413,7 +454,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
             && first_id.as_deref() == cur_first
             && (done == 0 || last_copied_id.as_deref() == t.messages.get(done - 1).map(Message::id)) =>
         {
-            (next, done, hash)
+            (next, done, hash, last_prompt)
         }
         other => {
             if !matches!(other, Copying::Idle) {
@@ -421,18 +462,25 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
             }
             let mut hash = DefaultHasher::new();
             (live, outlines, user_md).hash(&mut hash);
-            (Source::new(0), 0, hash)
+            (Source::new(0), 0, hash, None)
         }
     };
     let last_reply = live
         .then(|| shown.checked_sub(1).filter(|&i| matches!(t.messages[i], Message::Assistant(_))))
         .flatten();
     let mut copied_bytes = 0usize;
-    let push = |next: &mut Source, hash: &mut DefaultHasher, bytes: &mut usize, id: &str, n: u32, kind: Kind, body: &str| {
+    let push = |next: &mut Source,
+                hash: &mut DefaultHasher,
+                bytes: &mut usize,
+                id: &str,
+                n: u32,
+                kind: Kind,
+                body: &str,
+                prompt: Option<u32>| {
         let sig = str_sig(body);
         (id, n, kind as u8, sig).hash(hash);
         *bytes = bytes.saturating_add(body.len());
-        next.push(id, n, kind, body, sig);
+        next.push(id, n, kind, body, sig, prompt);
     };
     let budget = next.len() + COPY_BUDGET;
     while done < shown && next.len() < budget && copied_bytes < COPY_BYTE_BUDGET {
@@ -448,17 +496,21 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
                     }
                     let text_cow = text.as_cow();
                     let kind = if outlines && text.may_have_fence() && (text_cow.contains("```ui") || text_cow.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
-                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow);
+                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow, last_prompt);
                 }
             }
             Message::User { id, text } if !text.is_blank() || !opencode_kit::model::user_comments(id).is_empty() => {
+                last_prompt = Some(next.len() as u32);
                 let text_cow = text.as_cow();
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, None);
                 } else {
                     let shown = s.bubble_text(id, &text_cow);
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, None);
                 }
+            }
+            Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => {
+                last_prompt = None;
             }
             _ => {}
         }
@@ -472,6 +524,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
             structural_rev: cur_rev,
             first_id: cur_first.map(str::to_owned),
             last_copied_id,
+            last_prompt,
             next,
             done,
             hash,
@@ -501,6 +554,7 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         return false;
     }
     let (lit, prev_lit) = capture_lit(s);
+    let preview_lit = s.find().preview_lit();
     let landed = {
         let f = s.find_mut();
         if !f.is_open() {
@@ -541,5 +595,6 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     let is_current = current_shape == Some(shape)
         && s.find().open().is_some_and(|o| matches!(o.copying, Copying::Idle));
     resolve_complete(s, is_current, lit, prev_lit, Some(tx));
+    sync_preview(s, preview_lit, false, Some(tx));
     true
 }

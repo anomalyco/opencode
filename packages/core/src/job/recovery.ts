@@ -64,6 +64,8 @@ export const RecoverySchema = Schema.Union([
     ...subagent,
     parentSessionID: SessionSchema.ID,
     outstanding: Schema.optionalKey(Schema.Array(OutstandingItem)),
+    /** Report cursor: only turns after this sequence belong to a held subagent's next report. */
+    afterSeq: Schema.optionalKey(Schema.Number),
   }),
 ])
 

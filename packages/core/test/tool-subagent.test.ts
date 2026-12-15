@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -228,6 +228,23 @@ const withSubagent = (location: Location.Ref) =>
       }),
     ).pipe(Effect.provide(locations.get(location)))
   })
+
+test("subagent_join wording simplifies idle wording while leaving flag-off unchanged", () => {
+  const child = Session.ID.make("ses_wording_child")
+  const joined = SubagentTool.backgroundResult(child, false, true)
+  expect(joined.output).toContain(
+    'The subagent is working in the background (sessionID: ses_wording_child). You will receive a <background-result kind="subagent"> message when it goes idle.',
+  )
+  expect(joined.output).not.toContain("later round of work")
+  expect(SubagentTool.description(false, true)).toContain(
+    'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
+  )
+  expect(SubagentTool.description(false, true)).not.toContain("each time the child goes idle")
+
+  const legacy = SubagentTool.backgroundResult(child, false)
+  expect(legacy.output).toContain("when it goes idle, and again after each later round of work.")
+  expect(SubagentTool.description(false)).toContain("each time the child goes idle, including after later work.")
+})
 
 describe("SubagentTool", () => {
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>

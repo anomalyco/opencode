@@ -91,7 +91,7 @@ impl RowSpec {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
+        let media_skip = if !streaming && s.transcript_media() && (body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
@@ -199,7 +199,7 @@ impl RowSpec {
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
-        let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
+        let inline_media = (!streaming && s.transcript_media() && (body_scan.has(FLAG_TICK) || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
         let ver = (
             cx.base,

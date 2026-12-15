@@ -133,6 +133,7 @@ struct TabMeta<'a> {
     picked: bool,
     raw_mark: Option<TabItemStatus>,
     muted: bool,
+    has_draft: bool,
     shortcut: Option<usize>,
 }
 
@@ -153,8 +154,9 @@ fn tab_meta<'a>(
     let picked = st.selection.contains(uid);
     let raw_mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
+    let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
-    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, shortcut }
+    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, shortcut }
 }
 
 struct PillBuilt {
@@ -182,12 +184,17 @@ fn build_pill(
         (false, _) => crate::icons::tab_badge(s, p, m.face.project, &project_or_dir(m.face.project, m.face.dir), m.shortcut, show_hints),
     };
     let status = mark.filter(|st| !m.active || matches!(st, TabItemStatus::Busy | TabItemStatus::Attention)).map(|st| status_mark(p, st));
+    let has_status = status.is_some();
     let is_editing = editing.is_some();
+    let show_draft = m.has_draft && !is_editing && drag_count.is_none();
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if m.active { p.text } else if m.picked { p.muted } else { p.faint };
     let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     let title = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
+        None if show_draft => {
+            row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
+        }
         None if m.active || status.is_some() || drag_count.is_some() || hover_none => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().mr(END_CLEAR)
                 .clip_fade_x_linear(0.0, TITLE_FADE).child(make_label().truncate_fade_width(0.0).mr(-END_CLEAR))
@@ -253,6 +260,7 @@ fn build_pill(
         .child(super::look::wash(fill))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
+        .children(show_draft.then(|| el().key("draft").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))))
         .children(tail);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)
@@ -311,13 +319,18 @@ fn build_tab_row(
     let built = build_pill(s, p, m, ctx.sidebar_w, ctx.show_hints, ctx.hover_none, editing, false, None, false);
     let anchor = format!("sec-tab-{}", m.uid);
     let layout_key = format!("row:{}", m.uid);
+    let show_draft = m.has_draft && !is_editing;
     let mut r = built
         .pill
         .key(anchor.clone())
         .role("tab")
         .label(m.face.title.clone())
         .focus_selected(m.active)
-        .focus_inset(p)
+        .focus_inset(p);
+    if m.muted || show_draft {
+        r = r.description(super::super::pins::row_description(m.raw_mark, m.muted, show_draft));
+    }
+    r = r
         .hover(if m.active || hidden_by_preview || m.marked || is_editing { Color::TRANSPARENT } else { p.hover })
         .hover_group_focus()
         .hover_motion(INSTANT, INSTANT)
@@ -404,7 +417,7 @@ pub(super) fn tab_row(
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index),
-        (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
+        (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
     )
         .hash(&mut h);
     rune::memo(slot_key, h.finish(), || build_tab_row(s, p, &meta, index, ctx, place, 0.0, slot_key, None))

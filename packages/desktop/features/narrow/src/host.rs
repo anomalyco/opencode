@@ -32,6 +32,7 @@ pub struct NarrowTab {
     pub uid: String,
     pub title: String,
     pub is_draft: bool,
+    pub has_draft: bool,
     pub status: Option<NarrowTabStatus>,
 }
 
@@ -56,10 +57,6 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     }
     /// Whether the Settings screen currently covers the active route.
     fn settings_open(&self) -> bool {
-        false
-    }
-    /// Whether the Home route is currently shown (and Settings is not open).
-    fn is_home_route(&self) -> bool {
         false
     }
 
@@ -138,8 +135,8 @@ pub trait NarrowHost: opencode_kernel::AppEnv {
     fn new_session(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
-    /// Navigates to Home (from the tabs drawer).
-    fn toggle_home(&mut self, tx: &mut Tx) {
+    /// Opens session search (from the tabs drawer).
+    fn open_session_search(&mut self, tx: &mut Tx) {
         let _ = tx;
     }
     /// Selects tab `uid` (from the tabs drawer).
