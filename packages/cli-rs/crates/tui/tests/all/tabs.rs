@@ -945,19 +945,23 @@ fn continue_shows_no_tab_and_mounts_no_route_until_it_resolves() {
 }
 
 /// `StartupLoading`: `--continue` resolving in under 500 ms shows no loading indicator at all; past that, "Loading
-/// session…" shows until the session opens, then "Finishing startup…" until it has shown for 3 s, in the current theme.
+/// session…" shows until the session opens, then "Finishing startup…" until it has shown for 3 s, in the current theme;
+/// `skipInitialLoading` never shows it.
 #[test]
 fn continue_shows_loading_only_once_it_resolves_slowly() {
-    for slow in [false, true] {
+    // `skipInitialLoading` (`OPENCODE_FAST_BOOT`) shows none however slowly it resolves.
+    for (slow, skip) in [(false, false), (true, false), (true, true)] {
+        let shown = slow && !skip;
         let mut routes = routes();
         let latest = json!({ "data": [support::test_session("ses_b", "Write the docs")], "cursor": {} });
         routes.insert(0, MemoryRoute::json("GET", "/api/session", 200, &latest));
         let held = Arc::new(Held { memory: Memory::new(routes), gate: Arc::new(tokio::sync::Semaphore::new(0)) });
         let deps = Deps { route: Route::Home, continue_: true, events: true, ..support::deps(held.clone()) };
-        let h = support::mount(100, 30, deps);
+        let args = opencode_tui::Args { skip_initial_loading: skip, ..opencode_tui::Args::default() };
+        let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
         h.app.advance(Duration::from_millis(if slow { 500 } else { 499 }));
-        assert_eq!(h.app.render().text().contains("Loading session…"), slow, "{}", h.app.text());
-        if slow {
+        assert_eq!(h.app.render().text().contains("Loading session…"), shown, "{}", h.app.text());
+        if shown {
             // A theme switch repaints it in place.
             assert!(h.tui.theme.borrow_mut().set("tokyonight"));
             h.tui.theme_changed();
@@ -969,9 +973,9 @@ fn continue_shows_loading_only_once_it_resolves_slowly() {
         h.wait_for("Write the docs");
         let screen = h.app.render().text();
         assert!(!screen.contains("Loading session…"), "{screen}");
-        assert_eq!(screen.contains("Finishing startup…"), slow, "{screen}");
+        assert_eq!(screen.contains("Finishing startup…"), shown, "{screen}");
         h.app.advance(Duration::from_millis(2999));
-        assert_eq!(h.app.render().text().contains("Finishing startup…"), slow, "{}", h.app.text());
+        assert_eq!(h.app.render().text().contains("Finishing startup…"), shown, "{}", h.app.text());
         h.app.advance(Duration::from_millis(1));
         assert!(!h.app.render().text().contains("Finishing startup…"), "{}", h.app.text());
         h.app.advance(Duration::from_secs(5));

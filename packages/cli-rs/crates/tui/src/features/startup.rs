@@ -34,6 +34,8 @@ pub struct Args {
     /// An explicit `--server` other than the registered service: tabs and terminal selections are stored apart
     /// (`server.storageKey`).
     pub storage_key: Option<String>,
+    /// `skipInitialLoading` (`OPENCODE_FAST_BOOT`): no loading indicator shows while `--continue` or `--fork` resolves.
+    pub skip_initial_loading: bool,
 }
 
 impl Default for Args {
@@ -56,6 +58,7 @@ impl Default for Args {
             no_plugins: false,
             flags: None,
             storage_key: None,
+            skip_initial_loading: false,
         }
     }
 }
@@ -191,8 +194,7 @@ pub fn run(tui: &Tui, continue_: bool) {
         tui.startup.args.agent.clone(),
         tui.startup.model().map(|(provider, model)| Model::new(&provider, &model)),
     );
-    // `OPENCODE_FAST_BOOT` (`skipInitialLoading`) never shows it.
-    if tui.startup.resolving() && std::env::var_os("OPENCODE_FAST_BOOT").is_none_or(|value| value.is_empty()) {
+    if tui.startup.resolving() && !tui.startup.args.skip_initial_loading {
         let timer = tui.app.set_timeout(
             LOADING_WAIT,
             bind!(tui, |tui, cx| {
