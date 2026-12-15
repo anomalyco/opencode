@@ -4,8 +4,10 @@ import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
+import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
+import { SessionBackground } from "./background.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
@@ -47,6 +49,16 @@ export interface Interface {
   ) => Effect.Effect<boolean>
   /** Resolves once this process owns no active execution for the Session. Returns immediately when idle and never starts work. */
   readonly awaitIdle: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Rechecks a held subagent report after blocking work settles or is cancelled. */
+  readonly recheckSubagent?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
+  readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+  /** Stops a cancelled idle held subagent's tree and optionally delivers its cancelled report. */
+  readonly cancelIdleSubagent?: (
+    sessionID: SessionSchema.ID,
+    stop: Effect.Effect<void>,
+    options: { readonly report: boolean },
+  ) => Effect.Effect<void>
 }
 
 /** Routes execution from a Session ID to its selected instance's runner. */
@@ -106,7 +118,24 @@ export const layer = Layer.effect(
       draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
+      // SessionExecution is Global-scoped while Flag.Service is Location-scoped; resolve the predicate
+      // through the Session's Location. Tests without a Flag location default to the flag off.
+      subagentJoinEnabled: (sessionID) =>
+        Effect.gen(function* () {
+          const session = yield* store.get(sessionID)
+          if (!session) return false
+          return yield* Flag.Service.use((flags) => Effect.succeed(flags.current().subagent_join.enabled)).pipe(
+            instances.provide(session),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(false)),
+            Effect.catchDefect(() => Effect.succeed(false)),
+          )
+        }),
+      pending: (sessionID) => SessionBackground.pendingInbox(db, sessionID),
     })
+    yield* Effect.acquireRelease(
+      jobs.onSettled(() => subagentReport.recheckAll()),
+      (unsubscribe) => unsubscribe,
+    )
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
     // Stops a running execution as a user's stop, retiring its doorbells without resuming steering.
@@ -240,6 +269,23 @@ export const layer = Layer.effect(
       resume: coordinator.run,
       wake: coordinator.wake,
       awaitIdle: coordinator.awaitIdle,
+      recheckSubagent: (sessionID) =>
+        subagentReport.recheck(sessionID).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("Failed to recheck held subagent", { sessionID, cause }).pipe(Effect.asVoid),
+          ),
+        ),
+      restoreHeldSubagent: subagentReport.restoreHeld,
+      cancelIdleSubagent: (sessionID, stop, options) =>
+        subagentReport.cancelIdle(sessionID, stop, options.report).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("Failed to cancel held subagent", { sessionID, cause }).pipe(Effect.asVoid),
+          ),
+        ),
     })
   }),
 )

@@ -1,0 +1,382 @@
+import type { FileSystem } from "@opencode/core/filesystem"
+import { describe, expect } from "bun:test"
+import { Agent } from "@opencode/core/agent"
+import { Bus } from "@opencode/core/bus"
+import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Database } from "@opencode/core/database/database"
+import { Flag } from "@opencode/core/flag"
+import { Instance } from "@opencode/core/instance/service"
+import { Job } from "@opencode/core/job"
+import { JobTable } from "@opencode/core/job/sql"
+import { KV } from "@opencode/core/kv"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { makeLocationServiceMap } from "./fixture/location-service-map"
+import type { LocationServices } from "@opencode/core/location-services"
+import { Model } from "@opencode/core/model"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
+import { Provider } from "@opencode/core/provider"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Session } from "@opencode/core/session"
+import { SessionExecution } from "@opencode/core/session/execution"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SessionInbox } from "@opencode/core/session/inbox"
+import { SessionMessage } from "@opencode/core/session/message"
+import { SessionRunner } from "@opencode/core/session/runner/index"
+import { SessionSchema } from "@opencode/core/session/schema"
+import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionStore } from "@opencode/core/session/store"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Context, DateTime, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { eq } from "drizzle-orm"
+import { testEffect } from "./lib/effect"
+
+const it = testEffect(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionStore.node,
+      SessionInbox.node,
+      Job.node,
+      KV.node,
+      CodeModeRepl.node,
+      CodeModeSnapshotFile.node,
+      Session.node,
+    ]),
+  ),
+)
+
+type SessionID = SessionSchema.ID
+
+const sessionID = (value: string) => SessionSchema.ID.make(value)
+const encodeMessage = Schema.encodeSync(SessionMessage.Info)
+
+describe("subagent_join held subagent restart recovery", () => {
+  const buildRestart = (
+    scope: Scope.Closeable,
+    drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void>,
+    drains: SessionID[] = [],
+    flagOverrides = "subagent_join",
+  ) =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionLayer = Layer.effect(
+        Session.Service,
+        Effect.gen(function* () {
+          const execution = yield* SessionExecution.Service
+          return Session.Service.of({
+            ...sessions,
+            synthetic: (input) =>
+              sessions
+                .synthetic({ ...input, resume: false })
+                .pipe(Effect.tap(() => (input.resume === false ? Effect.void : execution.wake(input.sessionID)))),
+          })
+        }),
+      )
+      const runner = Layer.succeed(
+        SessionRunner.Service,
+        SessionRunner.Service.of({
+          drain: (input) =>
+            Effect.sync(() => void drains.push(input.sessionID)).pipe(
+              Effect.andThen(drain(input)),
+              Effect.provideService(SessionInbox.Service, inbox),
+              Effect.as(SessionRunner.DrainResult.Complete()),
+            ),
+        }),
+      )
+      const locations = Layer.effect(
+        LocationServiceMap.Service,
+        makeLocationServiceMap(
+          () =>
+            // The restart test only needs the Session runner and flag from the Location graph.
+            // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+            Layer.merge(runner, Flag.testLayer([], { overrides: flagOverrides })) as unknown as Layer.Layer<
+              LocationServices,
+              FileSystem.DirectoryNotFoundError
+            >,
+        ),
+      )
+      return yield* Layer.buildWithScope(
+        SessionRestart.layer().pipe(
+          Layer.provideMerge(sessionLayer),
+          Layer.provideMerge(Layer.fresh(SessionExecution.layer)),
+          Layer.provide(Layer.succeed(Database.Service, database)),
+          Layer.provide(Layer.succeed(Bus.Service, bus)),
+          Layer.provide(Layer.succeed(SessionStore.Service, store)),
+          Layer.provide(Layer.succeed(Job.Service, jobs)),
+          Layer.provide(
+            Layer.succeed(
+              SessionInbox.Service,
+              inbox,
+            ),
+          ),
+          Layer.provide(
+            AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),
+          ),
+        ),
+        scope,
+      )
+    })
+
+  it.effect("rehydrates an unclaimed held subagent with its notificationID and reports once", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = sessionID("ses_restart_join_parent")
+      const child = sessionID("ses_restart_join_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Held restart" })
+      yield* seedAssistant(database, child, 2, "Held answer")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Held restart",
+        timeCreated: 2,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).not.toContain(child)
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(reports[0]?.id).toBe(notificationID)
+      const body = reportText(reports[0])
+      expect(body).toContain('state="completed"')
+      expect(body).toContain("Held answer")
+      expect(body).not.toContain("Background work still running:")
+      expect(body).not.toContain('state="running"')
+      expect(yield* jobRows(database, child)).toEqual([])
+      expect(yield* claimValue(database, child)).toBeNull()
+    }),
+  )
+
+  it.effect("wakes a held subagent when its inbox already has pending work instead of reporting", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_restart_wake_parent")
+      const child = sessionID("ses_restart_wake_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Held wake" })
+      yield* seedAssistant(database, child, 2, "Held answer")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Held wake",
+        timeCreated: 2,
+      })
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "pending prompt" }, delivery: "queue" },
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+
+      expect(drains).toContain(child)
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      const rows = yield* jobRows(database, child)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ notification_id: notificationID, status: "running" })
+      expect(yield* claimValue(database, child)).toBeNull()
+    }),
+  )
+
+  it.effect("keeps a held ancestor waiting for a nested held grandchild without duplicating job rows", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = sessionID("ses_restart_nested_parent")
+      const child = sessionID("ses_restart_nested_child")
+      const grandchild = sessionID("ses_restart_nested_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Held ancestor" })
+      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Held grandchild" })
+      yield* seedAssistant(database, child, 2, "Ancestor answer")
+      yield* seedAssistant(database, grandchild, 2, "Grandchild answer")
+      const childNotification = SessionMessage.ID.create()
+      const grandchildNotification = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID: childNotification,
+        status: "running",
+        description: "Held ancestor",
+        timeCreated: 1,
+      })
+      yield* seedSubagentRow(database, {
+        parent: child,
+        child: grandchild,
+        notificationID: grandchildNotification,
+        status: "running",
+        description: "Held grandchild",
+        timeCreated: 2,
+      })
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+
+      // The grandchild reported to the child; the child stays held with its original row, not duplicated.
+      const parentReports = yield* SessionInbox.list(database.db, parent)
+      expect(parentReports).toEqual([])
+      const childInbox = yield* SessionInbox.list(database.db, child)
+      expect(childInbox).toHaveLength(1)
+      expect(reportText(childInbox[0])).toContain("Grandchild answer")
+      expect(drains).toContain(child)
+      const rows = yield* jobRows(database, child)
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({ notification_id: childNotification, status: "running" })
+      expect(yield* jobRows(database, grandchild)).toEqual([])
+    }),
+  )
+})
+
+function seedSessions(
+  database: Database.Service["Service"],
+  sessionIDs: ReadonlyArray<SessionID>,
+  values: Partial<Pick<typeof SessionTable.$inferInsert, "parent_id" | "title">> & { readonly agent?: string } = {},
+) {
+  const { agent, ...rest } = values
+  return Effect.gen(function* () {
+    yield* database.db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .onConflictDoNothing()
+      .run()
+      .pipe(Effect.orDie)
+    yield* database.db
+      .insert(SessionTable)
+      .values(
+        sessionIDs.map((id) => ({
+          id,
+          project_id: Project.ID.global,
+          slug: id,
+          directory: "/project",
+          title: rest.title ?? id,
+          version: "test",
+          ...(rest.parent_id ? { parent_id: rest.parent_id } : {}),
+          ...(agent ? { agent: Agent.ID.make(agent) } : {}),
+        })),
+      )
+      .run()
+      .pipe(Effect.orDie)
+  })
+}
+
+function seedAssistant(
+  database: Database.Service["Service"],
+  sessionID: SessionID,
+  seq: number,
+  text: string,
+) {
+  const id = SessionMessage.ID.make(`msg_seed_${sessionID}_${seq}`)
+  const {
+    id: _,
+    type,
+    ...data
+  } = encodeMessage(
+    SessionMessage.Assistant.make({
+      id,
+      type: "assistant",
+      agent: Agent.ID.make("build"),
+      model: { id: Model.ID.make("model"), providerID: Provider.ID.make("provider") },
+      content: [SessionMessage.AssistantText.make({ type: "text", text })],
+      time: { created: DateTime.makeUnsafe(0), completed: DateTime.makeUnsafe(1) },
+    }),
+  )
+  return database.db
+    .insert(SessionMessageTable)
+    .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
+    .run()
+    .pipe(Effect.orDie)
+}
+
+function seedSubagentRow(
+  database: Database.Service["Service"],
+  input: {
+    readonly parent: SessionID
+    readonly child: SessionID
+    readonly notificationID: SessionMessage.ID
+    readonly status: "running" | "completed" | "error" | "cancelled"
+    readonly description: string
+    readonly timeCreated: number
+  },
+) {
+  return database.db
+    .insert(JobTable)
+    .values({
+      notification_id: input.notificationID,
+      id: input.child,
+      session_id: input.parent,
+      child_session_id: input.child,
+      kind: "subagent",
+      title: input.description,
+      status: input.status,
+      output: null,
+      error: null,
+      recovery: {
+        kind: "subagent",
+        parentSessionID: input.parent,
+        childSessionID: input.child,
+        agent: "explore",
+        description: input.description,
+      },
+      time_created: input.timeCreated,
+      time_updated: input.timeCreated,
+    })
+    .run()
+    .pipe(Effect.orDie)
+}
+
+function jobRows(database: Database.Service["Service"], child: SessionID) {
+  return database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)
+}
+
+function claimValue(database: Database.Service["Service"], sessionID: SessionID) {
+  return database.db
+    .select({ claimed: SessionTable.time_suspended })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.claimed),
+    )
+}
+
+function reportText(item: SessionInbox.Info | undefined) {
+  if (item?.type !== "synthetic") return ""
+  return item.payload.text
+}

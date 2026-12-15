@@ -1,10 +1,14 @@
 export * as SessionBackground from "./background.js"
 
 import type { Kind, Status } from "@opencode/schema/job"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
+import { sql } from "drizzle-orm"
 import { Effect } from "effect"
+import { CodeModeAgents } from "../codemode/agents.js"
+import type { Database } from "../database/database.js"
 import type { Job } from "../job.js"
 import type { OutstandingItem } from "../job/recovery.js"
-import type { SessionSchema } from "./schema.js"
+import { SessionSchema } from "./schema.js"
 
 export type Lookup = {
   readonly get: (
@@ -40,7 +44,9 @@ export const outstanding = Effect.fnUntraced(function* (
 ) {
   const parents = new Map<SessionSchema.ID, SessionSchema.ID | null>()
   const owned = yield* Effect.filter(yield* jobs.runningBackground, (recovery) =>
-    descends(store, parents, recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID, sessionID),
+    recovery.kind === "shell" && ShellPersistent.isMarked(recovery)
+      ? Effect.succeed(false)
+      : descends(store, parents, recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID, sessionID),
   )
   const items: OutstandingItem[] = owned.map((recovery) => {
     if (recovery.kind === "codemode") return recovery
@@ -79,6 +85,98 @@ export const outstanding = Effect.fnUntraced(function* (
       agent: info.agent ?? "subagent",
       description: info.title ?? "Subagent",
     })
+  }
+  return items
+})
+
+export type PendingInbox = {
+  readonly sessionID: SessionSchema.ID
+  readonly type: "user" | "synthetic"
+  readonly delivery: "steer" | "queue"
+}
+
+export type BlockingItem =
+  | { readonly kind: "job"; readonly recovery: Job.Recovery }
+  | {
+      readonly kind: "inbox"
+      readonly sessionID: SessionSchema.ID
+      readonly itemType: "user" | "synthetic"
+      readonly delivery: "steer" | "queue"
+    }
+  | { readonly kind: "active"; readonly sessionID: SessionSchema.ID }
+
+/** Pending promotable inbox prompts in a Session's subtree, oldest first. */
+export const pendingInbox = Effect.fn("SessionBackground.pendingInbox")(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+) {
+  const rows = yield* db
+    .all<{ sessionID: string; type: string; delivery: string }>(
+      sql`
+        WITH RECURSIVE subtree(id) AS (
+          SELECT id FROM session_v2 WHERE id = ${sessionID}
+          UNION ALL
+          SELECT s.id FROM session_v2 s JOIN subtree t ON s.parent_id = t.id
+        )
+        SELECT i.session_id AS sessionID, i.type AS type, i.delivery AS delivery
+        FROM session_inbox i JOIN subtree t ON i.session_id = t.id
+        WHERE i.type IN ('user', 'synthetic')
+        ORDER BY i.enqueued_seq
+      `,
+    )
+    .pipe(Effect.orDie)
+  return rows.map(
+    (row): PendingInbox => ({
+      sessionID: SessionSchema.ID.make(row.sessionID),
+      type: row.type === "user" ? "user" : "synthetic",
+      delivery: row.delivery === "steer" ? "steer" : "queue",
+    }),
+  )
+})
+
+/**
+ * Unfinished non-persistent work owned by a Session or its descendants, in the order:
+ * unacknowledged background jobs (!consumed), pending promotable inbox prompts, then
+ * active non-stopping descendants. Persistent shell jobs are skipped at every level.
+ */
+export const blocking = Effect.fnUntraced(function* (
+  jobs: Pick<Job.Interface, "unacknowledgedBackground"> & {
+    readonly runningBackground?: Effect.Effect<readonly Job.Recovery[]>
+    readonly get?: Job.Interface["get"]
+  },
+  store: Lookup,
+  sessionID: SessionSchema.ID,
+  active?: ReadonlySet<SessionSchema.ID>,
+  pending?: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<PendingInbox>>,
+) {
+  const parents = new Map<SessionSchema.ID, SessionSchema.ID | null>()
+  const owned = yield* Effect.filter(
+    yield* jobs.unacknowledgedBackground,
+    (recovery) =>
+      recovery.kind === "shell" && ShellPersistent.isMarked(recovery)
+        ? Effect.succeed(false)
+        : descends(store, parents, recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID, sessionID),
+  )
+  const items: BlockingItem[] = owned.map((recovery) => ({ kind: "job" as const, recovery }))
+  if (pending) {
+    const pendingItems = yield* pending(sessionID)
+    for (const item of pendingItems) {
+      items.push({
+        kind: "inbox",
+        sessionID: item.sessionID,
+        itemType: item.type,
+        delivery: item.delivery,
+      })
+    }
+  }
+  if (active && active.size > 0) {
+    for (const activeID of active) {
+      if (activeID === sessionID || CodeModeAgents.isStopping(activeID)) continue
+      const tracked = jobs.get ? yield* jobs.get(activeID) : undefined
+      if (tracked?.status === "cancelled") continue
+      if (!(yield* descends(store, parents, activeID, sessionID))) continue
+      items.push({ kind: "active", sessionID: activeID })
+    }
   }
   return items
 })

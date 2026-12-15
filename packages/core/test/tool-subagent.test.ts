@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope, Stream } from "effect"
 import { AIError, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
@@ -228,6 +228,18 @@ const withSubagent = (location: Location.Ref) =>
       }),
     ).pipe(Effect.provide(locations.get(location)))
   })
+
+test("subagent_join wording does not promise a report each time the child goes idle", () => {
+  const child = Session.ID.make("ses_wording_child")
+  const joined = SubagentTool.backgroundResult(child, false, true)
+  expect(joined.output).toContain("single <background-result")
+  expect(joined.output).not.toContain("when it goes idle")
+  expect(SubagentTool.description(false, true)).not.toContain("each time the child goes idle")
+
+  const legacy = SubagentTool.backgroundResult(child, false)
+  expect(legacy.output).toContain("when it goes idle")
+  expect(SubagentTool.description(false)).toContain("each time the child goes idle")
+})
 
 describe("SubagentTool", () => {
   completionIt.live("admits one durable completion across live delivery and restart replay", () =>
