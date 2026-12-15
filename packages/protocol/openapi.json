@@ -21954,6 +21954,9 @@
               "no_project": {
                 "type": "boolean"
               },
+              "move_session_project": {
+                "type": "boolean"
+              },
               "sidebar_multi_select": {
                 "type": "boolean"
               },
