@@ -172,7 +172,7 @@ fn drive_requested() -> bool {
 
 /// Shared launch eligibility for first-launch onboarding: persisting main window attached to the
 /// local sidecar, outside stories, Drive runs, disabled local server, and non-local `--server`.
-fn eligible_for_onboarding(s: &App) -> bool {
+pub(crate) fn eligible_for_onboarding(s: &App) -> bool {
     s.persists()
         && !s.window.is_settings()
         && rune::Tracked::untracked(&s.fixture_run.stage).is_none()
@@ -181,10 +181,9 @@ fn eligible_for_onboarding(s: &App) -> bool {
         && crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(s))
 }
 
-/// Shared launch eligibility for the first-launch splash screen (identical to onboarding, minus
-/// headless runs).
+/// Real-time harness windows exercise the same first-launch splash as native windows.
 pub(crate) fn eligible_for_splash(s: &App) -> bool {
-    !crate::headless() && eligible_for_onboarding(s)
+    (!crate::headless() || crate::realtime()) && eligible_for_onboarding(s)
 }
 
 /// Whether first-launch onboarding is still pending and not suppressed by a deferred Desktop seed.

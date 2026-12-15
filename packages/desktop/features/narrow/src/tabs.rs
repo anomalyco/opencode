@@ -1,6 +1,6 @@
 //! The narrow titlebar's tabs (`titlebar.tsx:581-706`, `titlebar.css:32-107`): one trigger in
-//! place of Home, Search and the tab strip, showing the open tab's avatar, title and the tab
-//! count, which opens a drawer of every tab, New session, Home, Settings and Help.
+//! place of Search and the tab strip, showing the open tab's avatar, title and the tab
+//! count, which opens a drawer of every tab, New session, Search, Settings and Help.
 
 use opencode_i18n::t;
 use rune::{El, Icon, PointerPress, TextStyle, Tx, col, el, icon, row, text};
@@ -38,11 +38,9 @@ fn press_new_session(host: &mut dyn NarrowHost, tx: &mut Tx) {
     crate::tabs_drawer(host, TabsEvent::Close, tx);
 }
 
-fn press_home(host: &mut dyn NarrowHost, tx: &mut Tx) {
-    if !host.is_home_route() {
-        host.toggle_home(tx);
-    }
+fn press_search(host: &mut dyn NarrowHost, tx: &mut Tx) {
     crate::tabs_drawer(host, TabsEvent::Close, tx);
+    host.open_session_search(tx);
 }
 
 fn press_settings(host: &mut dyn NarrowHost, tx: &mut Tx) {
@@ -83,7 +81,7 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         (Some(t), None) => s.tab_avatar(p, &t.uid),
     };
     let title = match &tab {
-        None => t!("home.title").to_owned(),
+        None => t!("command.session.new").to_owned(),
         Some(t) => t.title.clone(),
     };
     let busy = tab.as_ref().is_some_and(|t| !t.is_draft && t.status == Some(NarrowTabStatus::Busy));
@@ -117,7 +115,6 @@ pub fn trigger<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
 
 /// The drawer's contents (`mobile-tabs-drawer`): 8 below the handle, its sections 8 apart.
 pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
-    let home = s.is_home_route();
     let current = s.current_tab_uid();
     let tabs = s
         .narrow_tabs()
@@ -127,21 +124,11 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_inset(p)
         .hover(p.layer2)
         .on_press(|s: &mut H, tx: &mut Tx| press_new_session(s, tx));
-    let mut home_row = button(
-        "narrow-tabs-home",
-        home.then_some(p.pressed),
-        &SESSIONS_STACK,
-        16.0,
-        t!("home.title"),
-        if home { p.text } else { p.faint },
-        if home { p.icon } else { p.icon_faint },
-    )
-    .w_full()
-    .focus_inset(p)
-    .on_press(|s: &mut H, tx: &mut Tx| press_home(s, tx));
-    if home {
-        home_row = home_row.fill(p.layer2);
-    }
+    let search = button("narrow-tabs-search", None, &ic::MAGNIFYING_GLASS, 16.0, t!("command.session.search"), p.faint, p.icon_faint)
+        .w_full()
+        .focus_inset(p)
+        .hover(p.layer2)
+        .on_press(|s: &mut H, tx: &mut Tx| press_search(s, tx));
     let settings = button("narrow-tabs-settings", None, &ic::SETTINGS_GEAR, 14.0, t!("sidebar.settings"), p.faint, p.icon_faint)
         .grow(1.0)
         .shrink()
@@ -170,7 +157,7 @@ pub fn drawer<H: NarrowHost + 'static>(s: &H, p: &Pal) -> El {
                 .gap(4.0)
                 .pt(8.0)
                 .child(el().key("rule").pin(Some(0.0), Some(0.0), Some(0.0), None).h(hairline).fill(p.border_muted))
-                .child(home_row)
+                .child(search)
                 .child(row().key("narrow-tabs-utility").w_full().gap(4.0).center_y().child(settings).child(help)),
         )
 }

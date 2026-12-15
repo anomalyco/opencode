@@ -7,7 +7,7 @@ use opencode_plugin_spec::PanelMobileKind;
 use rune::{El, PointerPress, Tx};
 use session_view::palette::Pal;
 
-use crate::{App, Route};
+use crate::App;
 
 fn make_narrow_tab(s: &App, t: &crate::tabs::Tab) -> NarrowTab {
     let title = crate::view::tab_strip::face(s, t).title;
@@ -34,10 +34,6 @@ impl NarrowHost for App {
 
     fn settings_open(&self) -> bool {
         App::settings_open(self)
-    }
-
-    fn is_home_route(&self) -> bool {
-        self.route == Route::Home && !App::settings_open(self)
     }
 
     fn chrome(&self) -> NarrowChrome {
@@ -263,8 +259,8 @@ impl NarrowHost for App {
         App::new_session(self, tx);
     }
 
-    fn toggle_home(&mut self, tx: &mut Tx) {
-        App::toggle_home(self, tx);
+    fn open_session_search(&mut self, tx: &mut Tx) {
+        App::open_session_search(self, tx);
     }
 
     fn select_tab(&mut self, uid: &str, tx: &mut Tx) {

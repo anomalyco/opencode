@@ -173,14 +173,9 @@ const TABLE: &[Entry] = &[
     // ── Global (checked ahead of field editing in composer/Home search, and after picker_key) ───
     // Top tabs have no sidebar: the keys pass through, as Desktop registers no command there.
     direct(Bind::Sidebar, Phase::Global, false, |s, tx| s.shows_sidebar() && s.toggle_sidebar(tx)),
-    // Matches Desktop's `home.toggle` (`packages/app/src/shell/titlebar/titlebar.tsx`): opens the
-    // project browser when project navigation is active, toggles back to the previous tab when
-    // already on Home, and focuses Home search when entering Home. Kept direct rather than routed
-    // through the hidden `"home"` command (which currently calls `go_home`) to avoid changing behaviour.
+    // The former Home shortcut opens session search.
     direct(Bind::Home, Phase::Global, false, |s, tx| {
-        if s.toggle_home(tx) {
-            s.focus_home_search(tx);
-        }
+        s.open_session_search(tx);
         true
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
