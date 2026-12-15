@@ -1,4 +1,7 @@
 import { describe, expect } from "bun:test"
+import type { LanguageModel } from "@opencode/ai/effect"
+import { anthropic } from "@opencode/ai/providers/anthropic"
+import { openai } from "@opencode/ai/providers/openai"
 import type { SessionContext } from "@opencode/plugin/effect/session"
 import { Document, Info } from "@opencode/schema/config"
 import { Event } from "@opencode/schema/event"
@@ -7,13 +10,14 @@ import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
+import { ModelResolver } from "@opencode/core/model-resolver"
 import { WarmingPlugin } from "@opencode/core/plugin/warming"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
-import { Clock, DateTime, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
+import { Clock, DateTime, Duration, Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "../lib/effect"
 import { host } from "./host"
@@ -21,6 +25,8 @@ import { host } from "./host"
 const sessionID = Session.ID.make("ses_warming_test")
 const directory = AbsolutePath.make("/project")
 const model = Model.Info.default(Provider.ID.make("test"), Model.ID.make("test-model"))
+// Anthropic takes explicit cache markers; a model missing from its catalog lists no cache TTL.
+const explicit = anthropic().model("test-model")
 
 const session = Session.Info.make({
   id: sessionID,
@@ -46,14 +52,15 @@ const miss = { read: 0, write: 1000 }
 const unreported = { read: 0, write: 0 }
 
 /**
- * Runs the warming plugin with the given top-level `warming` and a catalog holding the test model's `cache`. Each ping
- * reports the next cache usage in `usage` and takes `ping` to respond.
+ * Runs the warming plugin with the given top-level `warming` and a catalog holding the test model's `cache`, which
+ * resolves to `resolved`. Each ping reports the next cache usage in `usage` and takes `ping` to respond.
  */
 const run = Effect.fnUntraced(function* (
   warming: unknown,
   cache?: Provider.Cache,
   usage: ReadonlyArray<typeof hit> = [],
   ping = Duration.zero,
+  resolved: LanguageModel = explicit,
 ) {
   const warms: number[] = []
   const events = yield* Queue.unbounded<
@@ -88,7 +95,19 @@ const run = Effect.fnUntraced(function* (
     }),
   ).pipe(
     Effect.provide(
-      Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
+      Layer.mergeAll(
+        Config.testLayer([new Document({ type: "document", info: Schema.decodeUnknownSync(Info)({ warming }) })]),
+        Layer.mock(ModelResolver.Service, {
+          resolveModel: (selected) =>
+            Effect.succeed({
+              model: resolved,
+              ref: Model.Ref.make({ id: selected.id, providerID: selected.providerID }),
+              capabilities: selected.capabilities,
+              cost: selected.cost,
+              limit: selected.limit,
+            }),
+        }),
+      ),
     ),
   )
   const hook = (name: string) => {
@@ -140,12 +159,35 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("doesn't warm a cache that outlives the warming window", () =>
+  it.effect("warms at 90% of the shortest TTL in the model's capabilities without a cache.ttl", () =>
     Effect.gen(function* () {
-      const warming = yield* run(true, { ttl: "1h" })
+      const warming = yield* run(true, undefined, [], Duration.zero, anthropic().model("claude-haiku-4-5"))
+      yield* warming.turn
+      for (const minutes of [4, 4.5, 9]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4.5, 9])
+    }),
+  )
+
+  it.effect("doesn't warm a cache that lasts the whole warming window", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "30m" })
       yield* warming.turn
       for (const minutes of [4, 27, 54]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("doesn't warm a model without explicit prompt caching unless the interval is set", () =>
+    Effect.gen(function* () {
+      const implicit = openai().model("gpt-test")
+      const auto = yield* run(true, undefined, [], Duration.zero, implicit)
+      yield* auto.turn
+      for (const minutes of [4, 8]) yield* auto.at(minutes)
+      expect(auto.warms).toEqual([])
+      const timed = yield* run({ interval: "2 minutes" }, undefined, [], Duration.zero, implicit)
+      yield* timed.turn
+      for (const minutes of [10, 12]) yield* timed.at(minutes)
+      expect(timed.warms).toEqual([10, 12])
     }),
   )
 
