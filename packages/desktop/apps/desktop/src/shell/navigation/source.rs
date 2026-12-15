@@ -663,8 +663,9 @@ pub fn collect_input(s: &App) -> ViewInput {
     let groups: Rc<GroupsDoc> = match &cache.groups_doc {
         Some(doc) if cache.groups_ver == new_nav_ver => Rc::clone(doc),
         Some(doc) if **doc == nav_state.groups.doc => {
+            let reused = Rc::clone(doc);
             cache.groups_ver = new_nav_ver;
-            Rc::clone(doc)
+            reused
         }
         _ => {
             let built = Rc::new(nav_state.groups.doc.clone());
