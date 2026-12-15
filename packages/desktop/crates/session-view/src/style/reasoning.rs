@@ -83,19 +83,26 @@ pub fn reasoning<S: TimelineHost>(
 
 /// Fallback expanded body height estimate (points) for a run of thoughts when the open row has
 /// not yet been measured, used by the pinned-end collapse sweep cap (`disclosure::FOLD_TRAVEL_CAP`).
+///
+/// Streams at most 4 KiB per settled part (plus O(1) tail-byte accounting) because
+/// `FOLD_TRAVEL_CAP` maxes out at 2000 pt (default 1000 pt), avoiding a full redundant `ColdStr`
+/// decompression ahead of [`reasoning_body`].
 pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
     const LINE_H: f32 = 20.0;
     const PARA_GAP: f32 = 12.0;
     // Rough average characters per line at the thought font size inside the timeline column.
     const CHARS_PER_LINE: f32 = 68.0;
+    const MAX_PREFIX_BYTES: usize = 4096;
+    const MAX_SWEEP_CAP: f32 = 2000.0;
     let (mut total, mut non_empty) = (NESTED_GAP, 0usize);
     for part in parts {
         if part.body.is_blank() {
             continue;
         }
-        let cow = part.body.as_cow();
+        let cow = part.body.prefix(MAX_PREFIX_BYTES);
+        let tail_bytes = part.body.len().saturating_sub(cow.len());
         let trimmed = cow.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() && tail_bytes == 0 {
             continue;
         }
         if non_empty > 0 {
@@ -115,6 +122,12 @@ pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
                 total +=
                     (line.trim().chars().count().max(1) as f32 / CHARS_PER_LINE).ceil() * LINE_H;
             }
+        }
+        if tail_bytes > 0 {
+            total += (tail_bytes as f32 / CHARS_PER_LINE).ceil() * LINE_H;
+        }
+        if total > MAX_SWEEP_CAP {
+            return total;
         }
     }
     if non_empty == 0 { 0.0 } else { total }

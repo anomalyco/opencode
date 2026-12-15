@@ -443,7 +443,11 @@ pub(super) struct CallsRowHooks<'a> {
     pub(super) script_file_ver: &'a dyn Fn() -> u64,
     pub(super) detail_of: &'a dyn Fn(Range<usize>) -> u64,
     pub(super) store: &'a dyn Fn(CacheWrite, u64, usize, Option<u64>, &[Step<'_>]),
-    pub(super) build: &'a dyn Fn(&[Step<'_>], bool, &HashMap<String, (&str, String)>) -> El,
+    pub(super) build: &'a dyn Fn(
+        &[Step<'_>],
+        bool,
+        &HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
+    ) -> El,
 }
 
 #[allow(clippy::too_many_arguments)]

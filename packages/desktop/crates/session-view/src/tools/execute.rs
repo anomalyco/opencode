@@ -353,7 +353,7 @@ fn call_row<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call, n: usize, call: 
     item
 }
 
-fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
+pub(super) fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: bool, flat: bool) -> El {
     let k = sub_key(id, "output");
     let mut line = row()
         .key(if flat { format!("output-row-{id}") } else { "output-row".into() })
@@ -379,7 +379,7 @@ fn output_row_header<S: TimelineHost>(p: &Pal, id: &str, lines: usize, open: boo
     col().key(if flat { format!("script-output-{id}") } else { "output-item".into() }).w_full().child(line)
 }
 
-fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
+pub(super) fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, flat: bool) -> El {
     let k = sub_key(c.id, "output");
     let open = s.expanded().contains(&k);
     let shutting = crate::disclosure::is_shutting(s, &k);
@@ -395,7 +395,7 @@ fn output_row_for_call<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call,
 }
 
 /// Script output row (`ExecuteOutputRow`).
-pub(crate) fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
+fn output_row<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out: &str, flat: bool) -> El {
     let k = sub_key(id, "output");
     // Shutting, the chevron and the row flip at once, while the output stays mounted under the
     // row's clip: its height drops now so the fold springs from the press.

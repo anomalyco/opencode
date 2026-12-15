@@ -450,7 +450,7 @@ pub(super) fn step_foot<S: TimelineHost>(
     live: bool,
     steps: &[Step],
     after_ids: &std::collections::HashSet<&str>,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
 ) -> f32 {
     let Some(first) = steps.first() else {
         return TRIGGER_INSET;
@@ -506,7 +506,7 @@ fn step_item<S: TimelineHost>(
     live: bool,
     fade: f32,
     after_ids: &std::collections::HashSet<String>,
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> El {
     let Some(first) = steps.first() else {
         return col();
