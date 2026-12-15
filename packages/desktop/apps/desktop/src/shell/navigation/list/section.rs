@@ -1,4 +1,8 @@
+use std::rc::Rc;
+
 use opencode_i18n::{plural, t};
+use opencode_kit::model::SharedStr;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu};
@@ -142,8 +146,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         });
     }
     if group_id.is_some() || project_id.is_some() || has_marks {
-        let unread = sec.unread.clone();
-        let read = sec.read.clone();
+        let unread = Rc::clone(&sec.unread);
+        let read = Rc::clone(&sec.read);
         let server = project_server.unwrap_or_else(|| crate::servers::runtime::active(s).clone());
         hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
             let mut has_base = false;
@@ -170,7 +174,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                     menu = menu.item(Item::new("sec:mark-unread", t!("navigation.section.markAllUnread")));
                 }
             }
-            let (gid, pid, srv, unread, read) = (group_id.clone(), project_id.clone(), server.clone(), unread.clone(), read.clone());
+            let (gid, pid, srv, unread, read) = (group_id.clone(), project_id.clone(), server.clone(), Rc::clone(&unread), Rc::clone(&read));
             popup::open(s, menu, press, tx, move |s: &mut App, picked, tx| {
                 let Some(picked) = picked else { return };
                 tx.instant();
@@ -200,7 +204,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
     hdr
 }
 
-fn mark_section_read(s: &mut App, keys: &[(opencode_kit::servers::ServerKey, String)], read: bool) {
+fn mark_section_read(s: &mut App, keys: &[(ServerKey, SharedStr)], read: bool) {
     for (server, id) in keys {
         let _ = crate::servers::runtime::with_server(s, server, |s| {
             if read {
