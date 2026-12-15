@@ -44,6 +44,12 @@ export type SchemaType = Schema.Decoder<unknown> | JsonSchema
 /** Context passed to a tool call: its stable idempotency key (`<runId>:<callId>`). */
 export type ToolContext = {
   readonly key: string
+  /** This call already ran before a suspend and is running again; a host can reuse what the first run produced. */
+  readonly again?: boolean
+  /** Whether the run is suspending: an interruption now leaves the call to run again on resume. */
+  readonly suspending?: () => boolean
+  /** This call is safe to interrupt at a suspend and run again on resume. */
+  readonly idempotent?: boolean
 }
 
 export type ExecuteFn<Input = unknown, Output = unknown, R = never> = (

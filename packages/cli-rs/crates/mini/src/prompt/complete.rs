@@ -2,9 +2,9 @@
 //! the server's ranking.
 
 use opencode_api::js::locale_compare;
-use opencode_ui::fuzzy;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::{self, LineRange};
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::{self, LineRange};
 use unicode_width::UnicodeWidthStr;
 
 use super::menu::Item;
@@ -159,10 +159,7 @@ pub fn files(results: &[String], range: Option<LineRange>, directory: &str, widt
             let mut url = parse::file_url(Flavor::NATIVE, &parse::resolve(Flavor::NATIVE, directory, item));
             let mut filename = item.clone();
             if let Some(range) = range.filter(|_| !is_directory) {
-                filename = match range.end {
-                    Some(end) => format!("{item}#{}-{end}", range.start),
-                    None => format!("{item}#{}", range.start),
-                };
+                filename = format!("{item}{}", range.suffix());
                 url.push_str(&format!("?start={}", range.start));
                 if let Some(end) = range.end {
                     url.push_str(&format!("&end={end}"));

@@ -3,9 +3,8 @@ import path from "path"
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Config } from "@opencode/core/config"
-import { Directory, Document, type Entry, Info } from "@opencode/schema/config"
+import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { SkillFile } from "@opencode/core/config/plugin/skill-file"
 import { SkillScan } from "@opencode/core/config/plugin/skill-scan"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -63,12 +62,10 @@ const startEntries = Effect.fnUntraced(function* (
       reload: service.reload,
     },
   })
-  yield* ConfigCompatibilityPlugin.Plugin.effect(pluginHost).pipe(
+  yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
   )
-  yield* ConfigSkillPlugin.Plugin.effect(
-    pluginHost,
-  ).pipe(
+  yield* ConfigSkillPlugin.Plugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
     Effect.provideService(SkillDiscovery.Service, discovery),
     Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
@@ -132,9 +129,9 @@ describe("SkillFile.parse", () => {
     expect(parse("disable-model-invocation: yes")).toMatchObject({ skill: { autoinvoke: false } })
     expect(parse("disable-model-invocation: false")).not.toMatchObject({ skill: { autoinvoke: expect.anything() } })
     expect(parse("disable-model-invocation: maybe")).not.toMatchObject({ skill: { autoinvoke: expect.anything() } })
-    expect(
-      parse("disable-model-invocation: true\nmetadata:\n  opencode/autoinvoke: true"),
-    ).toMatchObject({ skill: { autoinvoke: true } })
+    expect(parse("disable-model-invocation: true\nmetadata:\n  opencode/autoinvoke: true")).toMatchObject({
+      skill: { autoinvoke: true },
+    })
   })
 
   test("parses root and nested skill ids and metadata flags", () => {
@@ -207,7 +204,9 @@ describe("ConfigSkillPlugin.Plugin", () => {
             { claude: [AbsolutePath.make(claude)], agents: [AbsolutePath.make(agents)] },
           )
           const watcher = yield* Watcher.Test
-          expect(yield* watcher.subscriptions()).toEqual(expected.map((item) => ({ path: item, type: "directory", ignore: SkillScan.ignore.toSorted() })))
+          expect(yield* watcher.subscriptions()).toEqual(
+            expected.map((item) => ({ path: item, type: "directory", ignore: SkillScan.ignore.toSorted() })),
+          )
         }),
       ),
     ),
@@ -422,9 +421,139 @@ describe("ConfigSkillPlugin.Plugin", () => {
             await fs.mkdir(path.join(source, "deploy"), { recursive: true })
             await write(source, "deploy", "Deploy")
           })
-          yield* emitAndWait({ type: "create", path: source })
+          // The new watch is listed once its native subscription starts, a moment before its stream listens, so an event
+          // emitted in between is dropped. The rescan that adds the watch can also find the directory and load the skill
+          // by itself, before emitAndWait would subscribe. Wait for the skill, emitting again while it is missing.
+          const deadline = Date.now() + 10_000
+          while (!(yield* skill.list()).some((item) => item.id === Skill.ID.make("deploy"))) {
+            if (Date.now() > deadline) return yield* Effect.die(new Error("the deploy skill was never loaded"))
+            yield* watcher.emit({ type: "create", path: source })
+            yield* Effect.sleep("200 millis")
+          }
           expect((yield* skill.list()).map((item) => item.id)).toEqual([Skill.ID.make("deploy")])
         }),
+      ),
+    ),
+  )
+
+  it.effect("rescans on a config update only when the skill sources changed", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const directory = path.join(tmp.path, "skills")
+          const added = path.join(tmp.path, "added")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(directory, "probe"), { recursive: true })
+            await fs.mkdir(path.join(added, "review"), { recursive: true })
+            await write(directory, "probe", "Initial")
+            await write(added, "review", "Review")
+          })
+          const config = yield* Config.Test
+          const watcher = yield* Watcher.Test
+          const bus = yield* Bus.Service
+          const service = yield* Skill.Service
+          const entry = (shell: string, skills = [directory]) =>
+            new Document({ type: "document", info: decode({ shell, skills }) })
+          yield* config.setEntries([entry("first")])
+          let reloads = 0
+          yield* ConfigSkillPlugin.Plugin.effect(
+            host({
+              event: { subscribe: () => bus.subscribe(Event.Updated) },
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          )
+          yield* drain
+          const subscriptions = yield* watcher.subscriptions()
+
+          yield* config.setEntries([entry("second")])
+          yield* bus.publish(Event.Updated, {})
+          yield* drain
+          expect(reloads).toBe(0)
+          expect(yield* watcher.subscriptions()).toEqual(subscriptions)
+
+          // The watches left in place still deliver file changes.
+          yield* Effect.promise(() => write(directory, "probe", "Updated"))
+          yield* watcher.emit({ type: "update", path: path.join(directory, "probe", "SKILL.md") })
+          yield* advance(() => reloads === 1)
+          expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Updated"])
+
+          yield* config.setEntries([entry("second", [directory, added])])
+          yield* bus.publish(Event.Updated, {})
+          yield* advance(() => reloads === 2)
+          expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Updated", "Review"])
+        }).pipe(
+          Effect.provide(Config.testLayer()),
+          Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
+          Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home: tmp.path })),
+          Effect.provideService(
+            Location.Service,
+            Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+          ),
+        ),
+      ),
+    ),
+  )
+
+  it.effect("retries a remote source that loaded nothing on the next config update", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const url = "https://example.test/skills/"
+          const review = path.join(tmp.path, "remote", "review")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(review, { recursive: true })
+            await write(path.dirname(review), "review", "Review")
+          })
+          let pulls = 0
+          const discovery = SkillDiscovery.Service.of({
+            pull: () =>
+              Effect.suspend(() =>
+                pulls++ === 0 ? Effect.die("offline") : Effect.succeed([AbsolutePath.make(review)]),
+              ),
+          })
+          const config = yield* Config.Test
+          const bus = yield* Bus.Service
+          const service = yield* Skill.Service
+          const entry = (shell: string) => new Document({ type: "document", info: decode({ shell, skills: [url] }) })
+          yield* config.setEntries([entry("first")])
+          let reloads = 0
+          yield* ConfigSkillPlugin.Plugin.effect(
+            host({
+              event: { subscribe: () => bus.subscribe(Event.Updated) },
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          ).pipe(Effect.provideService(SkillDiscovery.Service, discovery))
+          expect(yield* service.list()).toEqual([])
+          expect(pulls).toBe(1)
+
+          yield* config.setEntries([entry("second")])
+          yield* bus.publish(Event.Updated, {})
+          yield* advance(() => reloads === 1)
+          expect((yield* service.list()).map((skill) => skill.description)).toEqual(["Review"])
+          expect(pulls).toBe(2)
+
+          // Once the source has loaded, an unrelated update leaves it alone.
+          yield* config.setEntries([entry("third")])
+          yield* bus.publish(Event.Updated, {})
+          yield* drain
+          expect(reloads).toBe(1)
+          expect(pulls).toBe(2)
+        }).pipe(
+          Effect.provide(Config.testLayer()),
+          Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home: tmp.path })),
+          Effect.provideService(
+            Location.Service,
+            Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+          ),
+        ),
       ),
     ),
   )
@@ -438,7 +567,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           const service = yield* Skill.Service
           const configTest = yield* Config.Test
           let reloads = 0
-          yield* ConfigCompatibilityPlugin.Plugin.effect(
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
             host({
               skill: {
                 list: () => Effect.die("unused skill.list"),
@@ -468,10 +597,10 @@ describe("ConfigSkillPlugin.Plugin", () => {
           expect((yield* service.list()).find((item) => item.id === "review")?.description).toBe("Review once")
         }).pipe(
           Effect.provide(
-            Config.testLayer(
-              [new Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })],
-              { claude: [AbsolutePath.make(path.join(tmp.path, ".claude"))], agents: [] },
-            ),
+            Config.testLayer([new Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })], {
+              claude: [AbsolutePath.make(path.join(tmp.path, ".claude"))],
+              agents: [],
+            }),
           ),
         ),
       ),

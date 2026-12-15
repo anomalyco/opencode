@@ -1,13 +1,36 @@
 //! Syntax highlighting and numbered code views.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use opentui::prelude::*;
 use opentui::syntax::SyntaxTheme;
 use opentui::widget::{Code, LineNumbers};
 
 use crate::theme::{Paints, Theme, contrast};
 
-/// Maps theme tokens to capture styles for code, Markdown and the prompt.
-pub fn syntax_theme(theme: &Theme) -> SyntaxTheme {
+/// Maps theme tokens to capture styles for code, Markdown and the prompt. Shared: every call in an equal theme
+/// returns a clone of one `Arc`, which OpenTUI's views keep instead of a copy each.
+pub fn syntax_theme(theme: &Theme) -> Arc<SyntaxTheme> {
+    SHARED.with_borrow_mut(|shared| {
+        if let Some((_, syntax)) = shared.iter().find(|(kept, _)| kept == theme) {
+            return syntax.clone();
+        }
+        let syntax = Arc::new(styles(theme));
+        // A few at once: each surface (page, dialog) is a theme of its own.
+        if shared.len() == 4 {
+            shared.remove(0);
+        }
+        shared.push((theme.clone(), syntax.clone()));
+        syntax
+    })
+}
+
+thread_local! {
+    static SHARED: RefCell<Vec<(Theme, Arc<SyntaxTheme>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn styles(theme: &Theme) -> SyntaxTheme {
     let syntax = &theme.syntax;
     let markdown = &theme.markdown;
     let feedback = &theme.text.feedback;
@@ -110,26 +133,33 @@ pub fn syntax_theme(theme: &Theme) -> SyntaxTheme {
     styles
 }
 
-/// Paste chips use the page color for contrast. For transparent pages, use the terminal background if known or a
-/// contrasting neutral shade.
+/// The page color: dark in dark mode, light in light mode. A transparent page (the system theme) still carries the
+/// terminal's background, which is what shows through: the terminal's background or text, whichever reads better on
+/// the chip, drawn opaque; black or white when neither reaches 4.5:1 (`readableOn`).
 fn paste_text(theme: &Theme) -> Color {
     let page = theme.background.base;
     if page.a == 255 {
         return page;
     }
-    if (page.r, page.g, page.b) != (0, 0, 0) {
-        return Color::rgb(page.r, page.g, page.b);
-    }
     let chip = theme.text.feedback.warning.base;
-    // The best contrast against one color is always at the darkest or the lightest step.
-    let neutral = theme.neutral().0.into_iter().filter(|step| step.a == 255);
-    neutral.max_by(|a, b| contrast(*a, chip).total_cmp(&contrast(*b, chip))).unwrap_or(theme.text.base)
+    // The first of the best, as TypeScript's `reduce` keeps it on a tie.
+    let best = |first: Color, rest: &[Color]| {
+        rest.iter().fold(first, |best, &color| if contrast(color, chip) > contrast(best, chip) { color } else { best })
+    };
+    let chosen = best(
+        Color::rgb(page.r, page.g, page.b),
+        &[Color::rgb(theme.text.base.r, theme.text.base.g, theme.text.base.b)],
+    );
+    if contrast(chosen, chip) >= 4.5 {
+        return chosen;
+    }
+    best(chosen, &[Color::rgb(0, 0, 0), Color::rgb(255, 255, 255)])
 }
 
 /// Read-only code in the theme's text color, highlighted as `filetype` (`<code conceal={false} fg={text.base}>`).
 /// It shows all its lines, wraps at a word as Core's `<code>` does, and takes no focus, as in the transcript. Its
 /// text is final, so it keeps no parse tree for appends: a caller with new text builds a new view.
-pub fn view(app: &App, theme: &Theme, syntax: &SyntaxTheme, filetype: Option<&str>, content: &str) -> Code {
+pub fn view(app: &App, theme: &Theme, syntax: &Arc<SyntaxTheme>, filetype: Option<&str>, content: &str) -> Code {
     crate::grammars::register();
     Code::new(app)
         .fg(theme.text.base)

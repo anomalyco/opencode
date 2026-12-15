@@ -1,6 +1,7 @@
 //! Renders tool patches as split or unified diffs.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use opentui::prelude::*;
 use opentui::syntax::SyntaxTheme;
@@ -100,7 +101,7 @@ pub struct Look {
 pub fn view(
     app: &App,
     theme: &Theme,
-    syntax: &SyntaxTheme,
+    syntax: &Arc<SyntaxTheme>,
     patch: &str,
     view: DiffView,
     filetype: Option<&str>,
@@ -115,7 +116,7 @@ pub fn view(
 pub fn view_painted(
     app: &App,
     theme: &Theme,
-    syntax: &SyntaxTheme,
+    syntax: &Arc<SyntaxTheme>,
     patch: &str,
     view: DiffView,
     filetype: Option<&str>,
@@ -141,7 +142,7 @@ impl Patch {
     pub fn new(
         app: &App,
         theme: &Theme,
-        syntax: &SyntaxTheme,
+        syntax: &Arc<SyntaxTheme>,
         patch: &str,
         view: DiffView,
         filetype: Option<&str>,
@@ -161,7 +162,7 @@ impl Patch {
     pub fn set_view(&self, view: DiffView) {
         for part in self.parts.borrow().iter() {
             if let Part::Diff(diff) = part {
-                diff.view(view);
+                finish(&diff.view(view));
             }
         }
     }
@@ -172,7 +173,7 @@ impl Patch {
         &self,
         app: &App,
         theme: &Theme,
-        syntax: &SyntaxTheme,
+        syntax: &Arc<SyntaxTheme>,
         patch: &str,
         view: DiffView,
         filetype: Option<&str>,
@@ -199,7 +200,7 @@ impl Patch {
     }
 
     /// Paints the patch in `theme`, whose syntax theme is `syntax`.
-    pub fn restyle(&self, theme: &Theme, syntax: &SyntaxTheme) {
+    pub fn restyle(&self, theme: &Theme, syntax: &Arc<SyntaxTheme>) {
         let look = look(theme);
         for part in self.parts.borrow().iter() {
             match part {
@@ -320,7 +321,7 @@ pub struct Chunked {
     mounted: RefCell<Vec<Option<Diff>>>,
     gutter: std::cell::Cell<DiffGutter>,
     look: std::cell::Cell<Look>,
-    syntax: RefCell<SyntaxTheme>,
+    syntax: RefCell<Arc<SyntaxTheme>>,
 }
 
 impl Chunked {
@@ -328,7 +329,7 @@ impl Chunked {
     pub fn new(
         app: &App,
         theme: &Theme,
-        syntax: &SyntaxTheme,
+        syntax: &Arc<SyntaxTheme>,
         patch: &str,
         filetype: Option<&str>,
         gutter_padding: u32,
@@ -381,7 +382,7 @@ impl Chunked {
     }
 
     /// Paints the mounted chunks in `theme`, whose syntax theme is `syntax`, and the ones mounted from now on.
-    pub fn restyle(&self, theme: &Theme, syntax: &SyntaxTheme) {
+    pub fn restyle(&self, theme: &Theme, syntax: &Arc<SyntaxTheme>) {
         let look = look(theme);
         self.look.set(look);
         *self.syntax.borrow_mut() = syntax.clone();
@@ -408,7 +409,7 @@ impl Chunked {
         for code in [left, right] {
             code.fg(look.text).focusable(false);
         }
-        diff
+        finish(&diff)
     }
 
     /// Mounts the chunks that rows `top..top + height` of the file overlap, and one on each side, and unmounts the
@@ -451,7 +452,7 @@ impl Chunked {
 pub fn view_with(
     app: &App,
     look: &Look,
-    syntax: &SyntaxTheme,
+    syntax: &Arc<SyntaxTheme>,
     patch: &str,
     view: DiffView,
     filetype: Option<&str>,
@@ -465,7 +466,7 @@ pub fn view_with(
 fn build(
     app: &App,
     look: &Look,
-    syntax: &SyntaxTheme,
+    syntax: &Arc<SyntaxTheme>,
     patch: &str,
     view: DiffView,
     filetype: Option<&str>,
@@ -483,7 +484,7 @@ fn fill(
     column: &View,
     app: &App,
     look: &Look,
-    syntax: &SyntaxTheme,
+    syntax: &Arc<SyntaxTheme>,
     patch: &str,
     view: DiffView,
     filetype: Option<&str>,
@@ -514,10 +515,21 @@ fn fill(
         for code in [left, right] {
             code.fg(look.text).focusable(false);
         }
+        let diff = finish(&diff);
         column.add(&diff);
         parts.push(Part::Diff(diff));
     }
     parts
+}
+
+/// Lets the diff's code views drop their parse trees, about 40 bytes per byte of code, once their highlight lands:
+/// a patch never grows, and a theme restyles the highlight without one. Text that changes, as switching between
+/// unified and split changes it, keeps a tree again until the next call.
+fn finish(diff: &Diff) -> Diff {
+    let (left, right) = diff.code_views();
+    left.finish();
+    right.finish();
+    diff.clone()
 }
 
 /// The largest line number the patch's `@@` lines reach on either side, at least 1.

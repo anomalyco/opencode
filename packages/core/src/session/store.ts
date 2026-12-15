@@ -1,18 +1,22 @@
 export * as SessionStore from "./store.js"
 
 import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
 import { Database } from "../database/database.js"
+import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
+import { SessionInbox } from "./inbox.js"
 import { fromRow } from "./info.js"
+import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
 const ListInputBase = {
@@ -57,6 +61,8 @@ export interface Interface {
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
+  /** The model the Session's latest assistant message ran on, read without loading the message. */
+  readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
    * The newest completed, error-free assistant message above the sequence
    * bound. Reads newest-first in pages so a long run of incomplete steps does
@@ -87,7 +93,7 @@ export interface Interface {
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
   /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
-  readonly release: (sessionID: Session.ID) => Effect.Effect<void>
+  readonly release: (sessionID: Session.ID, wakeThroughSeq?: number) => Effect.Effect<void>
   /**
    * Release abandoned claims when the child's parent was deleted.
    */
@@ -100,6 +106,8 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
+
+const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
 
 const layer = Layer.effect(
   Service,
@@ -159,7 +167,18 @@ const layer = Layer.effect(
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
-        if ("project" in input && input.subpath !== undefined) conditions.push(eq(SessionTable.path, input.subpath))
+        if ("project" in input && input.subpath !== undefined) {
+          const exact = eq(SessionTable.path, input.subpath)
+          // V1 could leave path unset. Only the project's own directory proves that such a row is at the root.
+          const root =
+            input.subpath === ""
+              ? db
+                  .select({ worktree: ProjectTable.worktree })
+                  .from(ProjectTable)
+                  .where(eq(ProjectTable.id, input.project))
+              : undefined
+          conditions.push(root ? or(exact, and(isNull(SessionTable.path), eq(SessionTable.directory, root)))! : exact)
+        }
         if (input.search) conditions.push(sql`${SessionTable.title} GLOB ${titlePattern(input.search)}`)
         if (input.parentID !== undefined)
           conditions.push(
@@ -195,15 +214,26 @@ const layer = Layer.effect(
       }),
       messages: Effect.fn("SessionStore.messages")(function* (input) {
         return (yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))).map((message) =>
-          LiveToolMetadata.overlay(message),
+          LiveText.overlay(LiveToolMetadata.overlay(message)),
         )
       }),
       messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input) {
-        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map(
-          LiveToolMetadata.overlay,
+        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map((message) =>
+          LiveText.overlay(LiveToolMetadata.overlay(message)),
         )
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
+      lastModel: Effect.fn("SessionStore.lastModel")(function* (sessionID) {
+        const row = yield* db
+          .select({ model: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.model')` })
+          .from(SessionMessageTable)
+          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "assistant")))
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
+      }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
         let cursorSeq: number | undefined
         while (true) {
@@ -234,13 +264,13 @@ const layer = Layer.effect(
         const row = yield* messageRow(messageID)
         if (!row) return undefined
         const [message] = yield* SessionHistory.decodeMessageRows(db, [row]).pipe(Effect.orDie)
-        return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
+        return message && { sessionID: row.session_id, message: LiveText.overlay(LiveToolMetadata.overlay(message)) }
       }),
       messageWithRefs: Effect.fn("SessionStore.messageWithRefs")(function* (messageID) {
         const row = yield* messageRow(messageID)
         if (!row) return undefined
         const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(Effect.orDie)
-        return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
+        return message && { sessionID: row.session_id, message: LiveText.overlay(LiveToolMetadata.overlay(message)) }
       }),
       listSuspended: Effect.fn("SessionStore.listSuspended")(function* () {
         return yield* db
@@ -265,7 +295,10 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      release: Effect.fn("SessionStore.release")(function* (sessionID) {
+      release: Effect.fn("SessionStore.release")(function* (sessionID, wakeThroughSeq) {
+        // A terminal retires wakes this execution started with. A later admission may
+        // have rung the doorbell during settlement and still need a successor.
+        if (wakeThroughSeq !== undefined) yield* SessionInbox.retireWakes(db, sessionID, wakeThroughSeq)
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })

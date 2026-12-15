@@ -5,6 +5,10 @@ import { isRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
 export const AISDK_PREFIX = "aisdk:"
+export const SAP_AI_CORE_PACKAGES: readonly string[] = [
+  "@jerome-benoit/sap-ai-provider-v2",
+  "@jerome-benoit/sap-ai-provider",
+]
 export const isAISDK = (value: string | undefined): value is string => value?.startsWith(AISDK_PREFIX) ?? false
 export const aisdk = (value: string) => (isAISDK(value) ? value : `${AISDK_PREFIX}${value}`)
 export function packageName(value: string): string
@@ -177,11 +181,12 @@ const HOSTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
 }
 
 export function native(npm: string, context: Context & { readonly settings?: Provider.Settings }): string | undefined {
-  const host = HOSTS[context.providerID]?.[npm]
+  const hosts = Object.hasOwn(HOSTS, context.providerID) ? HOSTS[context.providerID] : undefined
+  const host = hosts && Object.hasOwn(hosts, npm) ? hosts[npm] : undefined
   if (host) return host
   if (npm === "@ai-sdk/amazon-bedrock/mantle") return mantle(context.modelID)
   if (npm === "@ai-sdk/azure" && azureChat(context)) return "@opencode/ai/providers/azure/chat"
-  return PACKAGES[npm]
+  return Object.hasOwn(PACKAGES, npm) ? PACKAGES[npm] : undefined
 }
 
 const azureChat = (context: Context & { readonly settings?: Provider.Settings }) =>
@@ -207,10 +212,15 @@ function resolve(
   context: Context & { readonly settings?: Provider.Settings; readonly builtins: ReadonlySet<string> },
 ): string | undefined {
   const npm = packageName(specifier)
-  if (isAISDK(specifier) || npm in PACKAGES || npm in (HOSTS[context.providerID] ?? {})) return native(npm, context)
+  if (
+    isAISDK(specifier) ||
+    Object.hasOwn(PACKAGES, npm) ||
+    (Object.hasOwn(HOSTS, context.providerID) && Object.hasOwn(HOSTS[context.providerID], npm))
+  )
+    return native(npm, context)
   if (npm === "@opencode/ai/providers/amazon-bedrock/mantle" || npm === "@opencode/ai/providers/amazon-bedrock-mantle")
     return mantle(context.modelID)
-  if (npm in LEGACY_VERTEX) return LEGACY_VERTEX[npm]
+  if (Object.hasOwn(LEGACY_VERTEX, npm)) return LEGACY_VERTEX[npm]
   if (
     (npm === "@opencode/ai/providers/azure" || npm === "@opencode/ai/providers/azure/responses") &&
     azureChat(context)
@@ -321,6 +331,111 @@ function bedrockRequest(modelID: string | undefined, settings: Legacy): Pick<Ove
     ...(settings.serviceTier === undefined ? {} : { serviceTier: { type: settings.serviceTier } }),
   }
   return Object.keys(body).length === 0 ? {} : { body }
+}
+
+type NativeOptions = Readonly<Record<string, unknown>>
+type Mapping = (value: unknown) => NativeOptions
+
+/**
+ * AI SDK provider option names, as v1 configs carry them, and the typed `native` options each becomes on a native
+ * package's API: a name (often the same one), a function giving the options it can become, or `null` for a setting
+ * only the AI SDK read. These names are no API's wire fields, so whatever the API doesn't type is left out: a native
+ * API would send it as written. A wire field (`store`, `user`, `thinking`, `safetySettings`, …) isn't listed and is
+ * sent like any other key, except under `wire`, which maps one onto a typed option where the API has one. Amazon
+ * Bedrock and OpenRouter constructor settings are translated by `rewrite` instead.
+ */
+const OPTIONS: Readonly<Record<string, string | Mapping | { readonly wire: Mapping } | null>> = {
+  // OpenAI, Azure and the OpenAI-compatible hosts
+  reasoningEffort: "reasoningEffort",
+  reasoningSummary: "reasoningSummary",
+  textVerbosity: "textVerbosity",
+  parallelToolCalls: "parallelToolCalls",
+  promptCacheKey: "promptCacheKey",
+  promptCacheRetention: "promptCacheRetention",
+  safetyIdentifier: "safetyIdentifier",
+  maxToolCalls: "maxToolCalls",
+  topLogprobs: "topLogprobs",
+  previousResponseId: "previousResponseId",
+  maxCompletionTokens: "maxCompletionTokens",
+  // A number of top log probabilities is Responses' `topLogprobs`.
+  logprobs: { wire: (value) => (typeof value === "number" ? { topLogprobs: value } : {}) },
+  logitBias: null,
+  systemMessageMode: null,
+  forceReasoning: null,
+  // Anthropic
+  effort: "effort",
+  cacheControl: "cacheControl",
+  contextManagement: "contextManagement",
+  disableParallelToolUse: (value) => (typeof value === "boolean" ? { parallelToolCalls: !value } : {}),
+  sendReasoning: null,
+  structuredOutputMode: null,
+  toolStreaming: null,
+  // Google: Interactions spells Gemini's thinking config as a level and a summary switch.
+  thinkingConfig: {
+    wire: (value) => ({
+      thinkingConfig: value,
+      ...(isRecord(value) && value.thinkingLevel !== undefined ? { thinkingLevel: value.thinkingLevel } : {}),
+      ...(isRecord(value) && typeof value.includeThoughts === "boolean"
+        ? { thinkingSummaries: value.includeThoughts ? "auto" : "none" }
+        : {}),
+    }),
+  },
+  threshold: null,
+  retrievalConfig: null,
+  // Mistral
+  safePrompt: "safePrompt",
+  documentImageLimit: "documentImageLimit",
+  documentPageLimit: "documentPageLimit",
+  // Groq: a parsed or hidden reasoning format is whether to include reasoning.
+  reasoningFormat: (value) =>
+    value === "parsed" || value === "hidden" ? { includeReasoning: value === "parsed" } : {},
+  // Alibaba
+  enableThinking: "enableThinking",
+  thinkingBudget: "thinkingBudget",
+  // xAI
+  searchParameters: null,
+  // Applied by the model resolver: `extraBody` as the body overlay, `includeUsage: false` as `streamUsage: false`.
+  extraBody: null,
+  includeUsage: null,
+  // Configured the AI SDK provider or call.
+  name: null,
+  strictJsonSchema: null,
+  structuredOutputs: null,
+  supportsStructuredOutputs: null,
+}
+
+/** AI SDK settings no native package reads, for every model type. */
+export const sdkSettings = Object.keys(OPTIONS).filter((key) => OPTIONS[key] === null)
+
+/**
+ * A native language model's `native` options with AI SDK option names mapped onto the typed options of its API
+ * (`typed`, the API's `nativeKeys`).
+ */
+export function nativeOptions(native: NativeOptions, typed: ReadonlyArray<string>) {
+  const entries = Object.entries(native)
+  const typedOptions = ([key, value]: [string, unknown]) => {
+    const option = OPTIONS[key]
+    if (option === undefined || option === null) return []
+    const mapped =
+      typeof option === "string"
+        ? { [option]: value }
+        : typeof option === "function"
+          ? option(value)
+          : option.wire(value)
+    return Object.entries(mapped).filter(([name]) => typed.includes(name))
+  }
+  // A key the table doesn't list, and a wire field the API has no typed option for, are sent as written.
+  const asWritten = entries.filter((entry) => {
+    const option = OPTIONS[entry[0]]
+    return option === undefined || (isRecord(option) && typedOptions(entry).length === 0)
+  })
+  // A name spelled as its typed option wins over one another name maps to.
+  const direct = (entry: [string, unknown]) => typeof OPTIONS[entry[0]] === "string"
+  return Object.fromEntries([
+    ...entries.filter((entry) => !direct(entry)).flatMap(typedOptions),
+    ...entries.filter(direct).flatMap(typedOptions),
+    ...asWritten,
+  ])
 }
 
 // Constructor options the native OpenRouter package takes as headers, plus `compatibility`, which the

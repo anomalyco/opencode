@@ -1,0 +1,213 @@
+---
+title: "Responses WebSocket"
+description: "รันเทิร์นของ OpenAI Responses ผ่าน WebSocket หนึ่งรายการบน OpenCode Models หรือ Go ต่อด้วย previous_response_id และขัดจังหวะการตอบกลับที่กำลังทำงาน"
+---
+
+Responses WebSocket เปิดการเชื่อมต่อเดียวไว้สำหรับการสนทนา แทนการส่งคำขอ HTTP ใหม่ทุกเทิร์น แต่ละเทิร์นเป็นคำขอ Responses ธรรมดา การกำหนดเส้นทางโมเดล การแปลโปรโตคอล การเรียกเก็บเงิน และการใช้จึงทำงานเหมือนบนเอนด์พอยต์ [OpenAI Responses](/console/api/inference#openai-responses) บริบทของการสนทนาจะไม่ถูกเก็บไว้หลังการเชื่อมต่อปิด
+
+ใช้กับโมเดลแบบเสียเงินจาก [OpenCode Models](/console/models) หรือการสมัครสมาชิก [Go](/console/go) จากไคลเอนต์ของคุณเอง โมเดลแชตฟรีใช้ได้เฉพาะภายใน OpenCode
+
+## เอนด์พอยต์
+
+| โมเดล           | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+ทั้งสองเอนด์พอยต์รับเฟรมและเฮดเดอร์เดียวกัน ใช้โมเดล Go บน URL ของ Go ดู[เอนด์พอยต์ของ Go](/console/go#endpoints) สำหรับ ID โมเดลของ Go
+
+เฟรมแบบเต็มจะละ `previous_response_id` หรือตั้งเป็น `null` และเริ่มบริบทใหม่ เฟรมแรกบนการเชื่อมต่อต้องเป็นเฟรมแบบเต็ม และเฟรมแบบเต็มต้องมี `model` เดลตาจะมี `previous_response_id` และต่อจากการตอบกลับล่าสุดที่เสร็จสมบูรณ์บนการเชื่อมต่อ ทั้งสองเป็นเฟรม `response.create`
+
+## การตรวจสอบสิทธิ์
+
+ส่ง[คีย์ API ส่วนตัว](/console/api#personal-api-keys)หรือ[คีย์บัญชีบริการ](/console/api#service-accounts)เป็นโทเคน Bearer พร้อม ID เซสชันที่คงที่สำหรับการสนทนา
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+เกตเวย์ใช้ ID เซสชันเพื่อให้การกำหนดเส้นทางและ affinity ของพรอมต์แคชคงที่สำหรับการสนทนา ID นี้ไม่ใช่บริบทของการสนทนา การเชื่อมต่อใหม่จะเริ่มโดยไม่มีเช็กพอยต์ แม้คุณจะใช้ ID เซสชันซ้ำ หากต้องการเก็บการสนทนาไว้ ให้เชื่อมต่อใหม่และส่งเฟรมแบบเต็มที่มีอินพุตก่อนหน้า
+
+แฮนด์เชกตรวจว่ามีเฮดเดอร์ทั้งสอง คีย์ที่หายไปคืน HTTP `401` เซสชันที่หายไปคืน `400` และไม่มีความจุคืน `503` คีย์ที่มีอยู่แต่ไม่ถูกต้องจะผ่านแฮนด์เชก จากนั้นเทิร์นแรกจะคืนอีเวนต์ `error` พร้อมสถานะ `401` และปิด
+
+## เชื่อมต่อและส่งเทิร์น
+
+ติดตั้ง `ws` บันทึกตัวอย่างเป็น `example.mjs` แล้วรันด้วยคีย์ API ของคุณ นี่คือตัวอย่างแบบครั้งเดียวที่ส่งหนึ่งเทิร์นและปิดซ็อกเกตเมื่อเทิร์นนั้นจบ
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+หากต้องการทำต่อบนการเชื่อมต่อเดิม ให้ใช้ส่วนถัดไป
+
+<Callout>
+  `WebSocket` ของเบราว์เซอร์ตั้ง `Authorization` หรือ `x-opencode-session` ไม่ได้ ให้ใช้ Node กับ `ws`, Bun
+  หรือไคลเอนต์อื่นที่ตั้งเฮดเดอร์แฮนด์เชกได้
+</Callout>
+
+เทิร์นของโมเดลคือเฟรม `response.create` ใส่ฟิลด์คำขอ Responses ไว้ข้าง `type` เช่น `model`, `input`, `instructions` และ `tools` `response.interrupt` เป็นเฟรมอีกชนิดเดียว
+
+ทุกข้อความ Responses คืออีเวนต์ JSON หนึ่งรายการจากสตรีม `response.created` มี ID ของการตอบกลับ `response.output_text.delta` มีข้อความ และ `response.completed` มีการตอบกลับสุดท้ายพร้อมการใช้และค่าใช้จ่าย เทิร์นจบด้วยอีเวนต์สุดท้าย และไม่มีการส่ง `[DONE]`
+
+ซ็อกเกตสตรีมเสมอและไม่เก็บการสนทนา `stream`, `store`, `background` และ `stream_options` จึงไม่เปลี่ยนพฤติกรรม
+
+`usage` บน `response.completed` มีฟิลด์ค่าใช้จ่ายเหมือนการตอบกลับ HTTP ดู[ค่าใช้จ่าย](/console/api/inference#cost)
+
+## สนทนาต่อ
+
+ส่งเดลตาหลังการตอบกลับก่อนหน้าเสร็จ อินพุตของมันจะถูกต่อเข้ากับเช็กพอยต์ของการเชื่อมต่อ ซึ่งเก็บอินพุตก่อนหน้าและเอาต์พุตของการตอบกลับที่เสร็จแล้ว ภายใน handler ของ `response.completed` ในตัวอย่างข้างต้น ให้ลบ `socket.close()` และส่งเทิร์นถัดไปด้วย ID ที่เพิ่งได้รับ
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` ต้องระบุการตอบกลับล่าสุดที่เสร็จสมบูรณ์บนการเชื่อมต่อนี้ ID คือ `response.id` จาก `response.created` หรือ `response.completed` เช่น `resp_ws_...`
+
+- เฟรมแบบเต็มที่ไม่มี `previous_response_id` เริ่มบริบทใหม่ เช็กพอยต์ก่อนหน้ายังใช้ได้หากเทิร์นแบบเต็มล้มเหลว
+- เดลตาเปลี่ยนโมเดลไม่ได้ จะคืน `previous_response_not_found` โดยตั้ง `param` เป็น `model` และเปิดการเชื่อมต่อไว้
+- ฟิลด์อื่นสืบทอดจากเช็กพอยต์ `client_metadata` เป็นรายเทิร์นและไม่สืบทอดเลย ส่งเฉพาะสิ่งที่เปลี่ยน ออบเจกต์ซ้อนเช่น `text` หรือ `reasoning` แทนที่ทั้งออบเจกต์ จึงต้องส่งออบเจกต์ทั้งหมด หากต้องการล้างเครื่องมือ ให้ส่ง `"tools": []`
+- ID ที่เก่า ID จากอีกการเชื่อมต่อ หรือ ID จากอีกการตอบกลับจะคืน `previous_response_not_found` และเปิดการเชื่อมต่อไว้ ส่งเฟรมแบบเต็มเพื่อเริ่มใหม่
+- ซ็อกเกตใหม่ไม่รับ `previous_response_id` เลย ให้เริ่มด้วยเฟรมแบบเต็ม
+- เฉพาะการตอบกลับที่เสร็จสมบูรณ์เท่านั้นที่เป็นเช็กพอยต์ถัดไป เทิร์นที่ล้มเหลวและถูกขัดจังหวะจะคงเช็กพอยต์ก่อนหน้าไว้
+
+## ขัดจังหวะการตอบกลับ
+
+ส่งเฟรม `response.interrupt` ขณะการตอบกลับกำลังทำงาน ใช้ `response.id` จาก `response.created`
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+การขัดจังหวะครั้งแรกสำหรับการตอบกลับที่ส่ง `response.created` แล้วและยังไม่ถึงอีเวนต์สุดท้ายจะได้ `response.interrupt.accepted` จากนั้น `response.incomplete` โดยตั้ง `incomplete_details.reason` เป็น `interrupted` การขัดจังหวะซ้ำและการขัดจังหวะหลังอีเวนต์สุดท้ายจะได้เพียง `response.interrupt.accepted` ก่อน `response.created` อีเวนต์ที่ตอบรับอาจมี `"response_id": null`
+
+การขัดจังหวะหยุดการส่งมอบและปิดเทิร์น แต่ไม่ได้รับประกันการยกเลิกที่ upstream ทันที
+
+ถ้าละ `response_id` ไว้ เฟรมจะเล็งไปที่การตอบกลับที่กำลังทำงาน เมื่อมีเทิร์นทำงานอยู่ `response_id` อื่นจะคืน `previous_response_not_found` และเปิดการเชื่อมต่อไว้ เมื่อไม่มีเทิร์นทำงานอยู่ เฟรมจะถูกตอบรับโดยไม่เริ่มเทิร์น
+
+## ทำให้การเชื่อมต่อทำงานอยู่
+
+เซิร์ฟเวอร์ส่ง `{"type":"keepalive"}` หลัง 25 วินาทีโดยไม่มีอีเวนต์อื่นระหว่างเทิร์น ให้เพิกเฉย อีเวนต์นี้ไม่มี `sequence_number` และไม่เปลี่ยนการตอบกลับหรือการใช้
+
+รอ `response.completed`, `response.failed` หรือ `response.incomplete` ก่อนส่งเทิร์นถัดไป ก่อนอีเวนต์สุดท้ายนั้น เฟรมจะได้อีเวนต์ `error` ที่มีโค้ด `response_in_progress` และไม่ถูกเข้าคิว
+
+| ขีดจำกัด                    | ค่า       |
+| --------------------------- | --------- |
+| เฟรมแรก                     | 30 วินาที |
+| การเชื่อมต่อที่ไม่ได้ใช้งาน | 3 นาที    |
+| Keepalive                   | 25 วินาที |
+| บริบทต่อการเชื่อมต่อ        | 32 MiB    |
+| เอาต์พุตต่อเทิร์น           | 8 MiB     |
+| เฟรมขาเข้าที่ใหญ่ที่สุด     | 32 MiB    |
+| เฟรมที่รอหลังอีเวนต์สุดท้าย | 256 KiB   |
+
+หลังอีเวนต์สุดท้าย เกตเวย์อาจยังปิดเทิร์นนั้นอยู่ เฟรมถัดไปจะรอในสล็อตเดียวและต้องมีขนาดไม่เกิน 256 KiB เฟรมที่เกิน 256 KiB และไม่เกิน 32 MiB จะได้ `websocket_connection_limit_reached` และไม่ถูกเข้าคิว ให้รอสักครู่แล้วส่งใหม่ หรือเชื่อมต่อใหม่ด้วยเฟรมแบบเต็ม เฟรมที่เกิน 32 MiB จะปิดด้วยโค้ด `1009` ขีดจำกัดขาเข้า 32 MiB ยังใช้เมื่อไม่มีเทิร์นกำลังปิด
+
+การเชื่อมต่อที่ไม่ได้ใช้งานจะปิดด้วยโค้ด `1000` การปิดซ็อกเกตจะทิ้งบริบทของมัน ไม่มีเส้นทาง `GET /responses/{id}` และไม่มีการสนทนาที่เก็บไว้ให้ทำต่อ
+
+## ข้อผิดพลาด
+
+ข้อผิดพลาดระดับการเชื่อมต่อคืออีเวนต์ `error` ที่มี `code`, `message`, `param`, `status` และออบเจกต์ `error` ซ้อนที่มี `code`, `message` และ `param` เดียวกัน ตัวอย่างเช่น เฟรมที่ส่งขณะการตอบกลับกำลังทำงานจะคืนอีเวนต์นี้
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+ความล้มเหลวของผู้ให้บริการหลังสตรีมเริ่มแล้วคือ `response.failed`
+
+| สิ่งที่เกิดขึ้น                    | สิ่งที่ได้รับ                                                         |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| ไม่มีคีย์ตอนเชื่อมต่อ              | HTTP `401`                                                            |
+| ไม่มีเซสชันตอนเชื่อมต่อ            | HTTP `400`                                                            |
+| ไม่มีความจุตอนเชื่อมต่อ            | HTTP `503`                                                            |
+| คีย์ไม่ถูกต้อง                     | อีเวนต์ `error` พร้อมสถานะ `401` แล้วปิด                              |
+| ผู้ให้บริการคืน `401` หรือ `403`   | อีเวนต์ `error` พร้อมสถานะนั้น แล้วปิด                                |
+| เฟรมก่อนอีเวนต์สุดท้าย             | `error` ที่มีโค้ด `response_in_progress`                              |
+| `previous_response_id` เก่าหรือผิด | `error` ที่มีโค้ด `previous_response_not_found`                       |
+| เปลี่ยนโมเดลบนเดลตา                | `previous_response_not_found` โดยตั้ง `param` เป็น `model`            |
+| JSON หรือชนิดเฟรมไม่ถูกต้อง        | `error` แล้วปิด `1008`                                                |
+| ไม่มีเฟรมแรกภายใน 30 วินาที        | `error` ที่มีโค้ด `websocket_connection_limit_reached` แล้วปิด `1008` |
+| เฟรมเกิน 32 MiB                    | ปิด `1009`                                                            |
+| บริบทหรือเอาต์พุตเกินงบประมาณ      | ปิด `1009`                                                            |
+| ความจุร่วมหมด                      | ปิด `1009`                                                            |
+| ไม่ได้ใช้งาน 3 นาที                | ปิด `1000`                                                            |
+| ผู้ให้บริการล้มเหลวกลางสตรีม       | `response.failed`                                                     |
+
+การเชื่อมต่อใช้ความจุร่วมของเกตเวย์ inference `503` ตอนเชื่อมต่อหรือ `1009` กลางเทิร์นอาจมาจากความจุร่วมนั้นได้แม้การเชื่อมต่อนี้จะต่ำกว่าขีดจำกัดของตัวเอง
+
+การปฏิเสธอื่นก่อนเริ่มสตรีมจะคงการเชื่อมต่อและเช็กพอยต์ก่อนหน้าไว้ เทิร์นที่ล้มเหลวหรือถูกขัดจังหวะจะไม่ยืนยันเอาต์พุต

@@ -6,16 +6,23 @@ import type {
   SessionMessageAssistantReasoning,
   SessionMessageAssistantText,
 } from "@opencode/client"
+import { viewerMedia, type MediaItem } from "../../component/media/model"
+import { MediaStrip } from "../../component/media/strip"
+import { useTranscriptMedia } from "../../config/flag"
 import { Spinner } from "../../component/spinner"
+import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
 import { usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
+import { inPart } from "./gallery"
 import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
+import { useInlineMath } from "../../ui/inline-math"
+import { useFindHighlight } from "./find-view"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -135,7 +142,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
         streaming={props.streaming}
         syntaxStyle={thinkingSyntax()}
         content={props.content}
-        tableOptions={{ style: "grid", cellPaddingX: 1 }}
+        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={true}
         fg={theme.text.muted}
       />
@@ -200,26 +207,67 @@ function ReasoningHeader(props: {
 export function TextPart(props: {
   last: boolean
   part: SessionMessageAssistantText
+  partID: string
   message: SessionMessageAssistant
 }) {
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
   const plugins = usePlugin()
+  const links = useSessionLinks()
+  const math = useInlineMath()
+  const find = useFindHighlight(() => ({
+    messageID: props.message.id,
+    partID: props.partID,
+    text: props.part.text.trim(),
+  }))
   return (
     <Show when={props.part.text.trim()}>
       <box paddingLeft={3} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
-          ref={useSessionLinks()}
+          ref={(renderable) => {
+            links(renderable)
+            math(renderable)
+            find(renderable)
+          }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
           content={props.part.text.trim()}
           streaming={props.message.time.completed === undefined}
-          tableOptions={{ style: "grid", cellPaddingX: 1 }}
+          tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}
           bg={theme.background.base}
+        />
+      </box>
+      <SessionMedia match={inPart(props.message.id, props.partID)} />
+    </Show>
+  )
+}
+
+// The gallery items `match` selects. A tile opens the viewer over the whole session's gallery at that item, while the
+// transcript shows media.
+export function SessionMedia(props: { match: (item: MediaItem) => boolean; paddingLeft?: number }) {
+  const ctx = use()
+  const media = useMedia()
+  const gallery = () => ctx.media?.() ?? []
+  const transcriptMedia = useTranscriptMedia()
+  const items = createMemo(() => (transcriptMedia() ? gallery().filter(props.match) : []))
+  const paddingLeft = () => props.paddingLeft ?? 3
+
+  return (
+    <Show when={items().length > 0}>
+      <box flexShrink={0} paddingTop={1} paddingLeft={paddingLeft()} paddingRight={2} paddingBottom={1}>
+        <MediaStrip
+          items={items()}
+          // The left border of a user message takes one more cell.
+          width={ctx.width - paddingLeft() - 3}
+          height={Math.max(4, Math.min(8, Math.floor(ctx.terminal.height / 4)))}
+          onOpen={(index) => {
+            const view = viewerMedia(gallery(), items()[index])
+            media.openViewer(view.items, view.index)
+          }}
         />
       </box>
     </Show>

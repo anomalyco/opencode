@@ -68,6 +68,8 @@ export interface Interface {
   readonly run: (request: Request) => Effect.Effect<void, Error>
   // OpenCode stopped running the session, so a turn still waiting for tool results will not get them.
   readonly idle: (sessionID: string) => Effect.Effect<void>
+  // Stops the session's process in the background. Its saved Claude session stays, so the next request resumes it.
+  readonly retire: (sessionID: string) => Effect.Effect<void>
   // OpenCode deleted the session, so nothing can resume it.
   readonly remove: (sessionID: string) => Effect.Effect<void>
 }
@@ -107,9 +109,9 @@ export function registry() {
     )
   }, Effect.uninterruptible)
 
-  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry) {
+  const armIdle = Effect.fn("ClaudeSessions.armIdle")(function* (entry: Entry, delay: number = IDLE_MS) {
     if (entry.idle) yield* Fiber.interrupt(entry.idle)
-    entry.idle = yield* Effect.sleep(IDLE_MS).pipe(
+    entry.idle = yield* Effect.sleep(delay).pipe(
       Effect.andThen(entry.lock.withPermit(stop(entry))),
       Effect.catch((error) => Effect.logWarning(error)),
       Effect.forkDetach,
@@ -145,6 +147,7 @@ export function registry() {
     readonly storage: SessionRecord.Storage
     readonly directory: string
   }) {
+    const scope = yield* Effect.scope
     const records = SessionRecord.make(input.storage)
     owners++
     yield* cancelHandover()
@@ -202,20 +205,38 @@ export function registry() {
         }),
       )
       const process = opened.process
-      // A new process reports its version, login and models, which keeps the model list current without a separate check.
-      if (starting) {
+      // Apply controls before sending input or releasing parked tool results.
+      const switching = process.model !== request.model
+      if (switching) {
+        yield* attempt(() => process.session.setModel(request.model))
+        process.model = request.model
+      }
+      if (starting || switching) {
         const configDir = request.connection?.CLAUDE_CONFIG_DIR
-        yield* input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true })
+        const loggedIn = ClaudeProbe.isLoggedIn(opened.probe.account)
+        const report = (window?: number) => {
+          const context = window ? { id: request.model, window } : undefined
+          if (starting)
+            return input.status.report({ type: "ready", probe: opened.probe, configDir, fromChat: true, context })
+          if (context) return input.status.report({ type: "context", configDir, context })
+          return Effect.void
+        }
+        if (request.sessionID && loggedIn && ClaudeProbe.supportsContext(opened.probe.version)) {
+          // Start the control on the selected model, but don't hold the prompt for its reply.
+          yield* attempt(process.session.contextWindow).pipe(
+            Effect.timeout("1 second"),
+            Effect.orElseSucceed(() => undefined),
+            Effect.flatMap(report),
+            Effect.forkIn(scope, { startImmediately: true }),
+          )
+        } else {
+          yield* report()
+        }
         // Fail before sending the prompt, because Claude Code's own error does not say which folder needs a login.
-        if (!ClaudeProbe.isLoggedIn(opened.probe.account)) {
+        if (!loggedIn) {
           yield* stop(entry)
           return yield* Effect.fail(new Error(ClaudeProbe.loginMessage(configDir)))
         }
-      }
-      // Apply controls before sending input or releasing parked tool results.
-      if (process.model !== request.model) {
-        yield* attempt(() => process.session.setModel(request.model))
-        process.model = request.model
       }
       if (process.effort !== request.effort) {
         yield* attempt(() => process.session.setEffort(request.effort))
@@ -369,8 +390,6 @@ export function registry() {
     ) {
       const boundary = SyncDecision.boundary(request.prompt, source)
       if (!source || !boundary) return 0
-      // Validate catch-up input before creating a forked transcript on disk.
-      yield* attemptSync(() => CatchUp.content(request.prompt, boundary.start))
       const fork = yield* attempt(() =>
         input.io.fork(source.claudeSessionID, boundary.messageID, request.connection?.CLAUDE_CONFIG_DIR),
       )
@@ -494,6 +513,13 @@ export function registry() {
       yield* armIdle(entry)
     })
 
+    const retire = Effect.fn("ClaudeSessions.retire")(function* (sessionID: string) {
+      const entry = entries.get(sessionID)
+      if (!entry || entry.active) return
+      // Runs as the idle timer, so the caller does not wait for the process to exit and a new request cancels it.
+      yield* armIdle(entry, 0)
+    })
+
     const remove = Effect.fn("ClaudeSessions.remove")(function* (sessionID: string) {
       const entry = entries.get(sessionID)
       entries.delete(sessionID)
@@ -501,7 +527,7 @@ export function registry() {
       yield* records.remove(sessionID)
     })
 
-    return { run, idle, remove } satisfies Interface
+    return { run, idle, retire, remove } satisfies Interface
   })
 
   return { attach, close }

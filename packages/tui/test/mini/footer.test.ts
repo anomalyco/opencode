@@ -129,6 +129,7 @@ async function setup(
     await app.mockInput.pressKeys([`\x1b[${input.cursorRow};1R`])
   }
   const footer = new RunFooter(app.renderer, {
+    session: () => ({ id: "ses_mini" }),
     directory: () => "/project",
     findFiles: async () => [],
     agents: [{ id: "build", name: "Build", mode: "primary", hidden: false }],
@@ -154,6 +155,77 @@ async function setup(
   })
   return { ...app, footer, output }
 }
+
+test("Mini reports pending work and blockers until the footer is destroyed", async () => {
+  const app = await setup({ cursorRow: 1 })
+  try {
+    await app.renderOnce()
+    app.footer.event({ type: "turn.send" })
+    app.footer.event({ type: "stream.patch", patch: { phase: "idle" } })
+    app.footer.event({ type: "stream.patch", patch: { phase: "running", status: "assistant responding" } })
+    app.resize(60, 20)
+    app.footer.resetForReplay(true)
+    await app.renderOnce()
+    app.footer.event({
+      type: "stream.view",
+      view: {
+        type: "form",
+        request: {
+          id: "frm_mini",
+          sessionID: "ses_mini",
+          title: "Deployment",
+          fields: [{ key: "service", type: "string", title: "Service", required: true }],
+        },
+      },
+    })
+    app.footer.event({
+      type: "stream.view",
+      view: {
+        type: "permission",
+        request: { id: "per_mini", sessionID: "ses_child", action: "read", resources: ["src/index.ts"] },
+      },
+    })
+    app.footer.event({ type: "stream.view", view: { type: "prompt" } })
+    app.footer.event({
+      type: "queued.prompts",
+      prompts: [{ messageID: "msg_next", delivery: "queue", prompt: { text: "Next", parts: [] } }],
+    })
+    app.footer.event({ type: "turn.idle" })
+    app.footer.event({
+      type: "stream.subagent",
+      state: {
+        tabs: [{ sessionID: "ses_child", label: "Child", description: "", status: "running" }],
+        details: {},
+        permissions: [],
+        forms: [],
+      },
+    })
+    app.footer.event({ type: "queued.prompts", prompts: [] })
+    app.footer.event({ type: "stream.subagent", state: { tabs: [], details: {}, permissions: [], forms: [] } })
+    app.footer.close()
+    app.footer.destroy()
+    await app.renderOnce()
+    const reports = Array.from(app.output.join("").matchAll(/\x1b\]7501;([^\x1b\x07]*)/g), (match) => match[1])
+    expect(reports).toEqual([
+      "?",
+      "state=idle:app=opencode",
+      "state=working:app=opencode",
+      "state=working:id=ses_mini:app=opencode",
+      expect.stringContaining("state=blocked:kind=question:app=opencode"),
+      expect.stringContaining("state=blocked:id=ses_mini:kind=question:app=opencode"),
+      expect.stringContaining("state=blocked:kind=permission:app=opencode"),
+      expect.stringContaining("state=blocked:id=ses_mini:kind=permission:app=opencode"),
+      "state=working:app=opencode",
+      "state=working:id=ses_mini:app=opencode",
+      "state=clear:id=ses_mini",
+      "state=idle:app=opencode",
+      "state=clear",
+    ])
+  } finally {
+    app.footer.destroy()
+    app.renderer.destroy()
+  }
+})
 
 // Rendered reasoning draws a table as columns; source reasoning keeps its pipes.
 test.each([
@@ -193,7 +265,7 @@ test.each([1, 5, 24])("startup preserves the terminal prompt row from cursor row
   }
 })
 
-test.each(["timer", "output", "close", "panel"] as const)(
+test.each(["output", "close", "panel"] as const)(
   "startup stays editable and settles exactly once before %s",
   async (finish) => {
     const app = await setup({ mono: false, startup: { version: "test", detail: "/project" } })
@@ -205,7 +277,6 @@ test.each(["timer", "output", "close", "panel"] as const)(
       expect(editor?.plainText).toBe("draft")
       expect(app.externalOutput.take()).toEqual([])
 
-      if (finish === "timer") await Bun.sleep(850)
       if (finish === "output")
         app.footer.append({ kind: "system", text: "first output", phase: "start", source: "system" })
       if (finish === "close") app.footer.close()

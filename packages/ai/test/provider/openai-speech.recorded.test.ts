@@ -1,13 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { Speech } from "../../src/experimental.js"
-import { OpenAI } from "../../src/providers.js"
+import { ai } from "../../src/effect.js"
+import { Speech } from "../../src/speech.js"
+import { OpenAI } from "../../src/providers/openai.js"
 import { recordedTests } from "../recorded-test.js"
 import { TEXT, collectSpeech } from "./speech-recording.js"
 
-const model = OpenAI.configure({
+const model = OpenAI.openai({
   apiKey: process.env.OPENAI_API_KEY ?? "fixture",
-}).speech("gpt-4o-mini-tts")
+}).speech("gpt-4o-mini-tts", { api: "openai-speech" })
 
 const recorded = recordedTests({
   prefix: "openai-speech",
@@ -22,7 +23,7 @@ describe("OpenAI Speech recorded", () => {
       const response = yield* Speech.generate({ model, text: TEXT, voice: "coral" })
 
       expect(response.audio.mediaType).toBe("audio/mpeg")
-      expect((yield* response.audio.bytes()).length).toBeGreaterThan(0)
+      expect((yield* ai.bytes(response.audio)).length).toBeGreaterThan(0)
     }),
   )
 
@@ -32,7 +33,7 @@ describe("OpenAI Speech recorded", () => {
 
       expect(finish.audio.mediaType).toBe("audio/pcm")
       expect(finish.audio.info).toMatchObject({ encoding: "pcm_s16le", sampleRate: 24000, channels: 1 })
-      expect(finish.usage?.type).toBe("tokens")
+      expect(finish.usage?.audio?.output?.tokens).toBeGreaterThan(0)
     }),
   )
 })

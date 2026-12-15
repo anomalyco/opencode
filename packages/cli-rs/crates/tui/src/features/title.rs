@@ -12,7 +12,7 @@ pub struct Title {
 
 impl Title {
     fn set(&self, tui: &Tui, title: String) {
-        let title = opencode_ui::terminal_title(&title);
+        let title = opencode_tui_ui::terminal_title(&title);
         if self.sent.borrow().as_deref() == Some(title.as_str()) {
             return;
         }
@@ -82,7 +82,7 @@ pub fn clear(tui: &Tui) {
 
 /// Read the latest `terminal.title` setting.
 fn enabled(tui: &Tui) -> bool {
-    crate::features::system_commands::title_enabled(&tui.settings.info())
+    crate::features::system_commands::title_enabled(&tui.config().info)
 }
 
 /// "OpenCode" without a title or with a fallback title; otherwise "OC | " and the title cut to 40 characters.

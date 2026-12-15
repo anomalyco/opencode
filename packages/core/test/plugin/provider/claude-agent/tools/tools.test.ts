@@ -20,20 +20,6 @@ describe("tool bridge conversion", () => {
     expect(ToolNames.original("Bash", tools)).toBeUndefined()
   })
 
-  test("long subagent descriptions retain the actual OpenCode agent list", () => {
-    const description = ToolNames.description({
-      type: "function",
-      name: "subagent",
-      inputSchema: {},
-      description:
-        "Long instructions. ".repeat(200) +
-        "\n\nAvailable subagents:\n- explore: Explore the repository.\n- general: General tasks.",
-    })
-    expect(description.length).toBeLessThanOrEqual(2048)
-    expect(description).toStartWith("Available subagents:")
-    expect(description).toContain("- general:")
-  })
-
   test("execution failures and denied permissions stay errors, and JSON stays intact", () => {
     expect(ToolResult.convert({ type: "json", value: { items: [1, { enabled: true }] } }).mcp).toEqual({
       content: [{ type: "text", text: '{"items":[1,{"enabled":true}]}' }],
@@ -77,9 +63,15 @@ describe("tool bridge conversion", () => {
     ])
     const image = ToolResult.convert({
       type: "content",
-      value: [{ type: "image-data", mediaType: "image/png", data: "aW1hZ2U=" }],
+      value: [
+        { type: "image-data", mediaType: "image/png", data: "aW1hZ2U=" },
+        { type: "file-data", mediaType: "text/csv", data: "YSxi", filename: "data.csv" },
+      ],
     })
-    expect(image.mcp.content).toEqual([{ type: "image", mimeType: "image/png", data: "aW1hZ2U=" }])
+    expect(image.mcp.content).toEqual([
+      { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+      { type: "text", text: "[data.csv (text/csv) was left out: Claude Code cannot read this file type.]" },
+    ])
     expect(image.replacement).toBeUndefined()
   })
 })

@@ -11,8 +11,8 @@ import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Schema } from "effect"
 import { Frontend, Handshake } from "@opencode/protocol/simulation"
+import { Terminal } from "@opencode/protocol/simulation/terminal"
 import { buildRust, command, parityRoot, sandbox, type Side } from "../../cli/client"
-import { freePort } from "../../lib/port"
 import { connectDrive } from "../../sim/drive"
 
 const viewport = { cols: 100, rows: 30 }
@@ -40,14 +40,14 @@ const steps: Step[] = [
     result: Handshake.Response,
   },
   { method: "ui.matches", params: { text: "ctrl+p commands" }, result: Frontend.Matches, until: true },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "home" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "home" },
   { method: "ui.type", params: { text: "hello drive" }, result: Frontend.State },
   { method: "ui.matches", params: { text: "hello drive" }, result: Frontend.Matches },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "typed" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "typed" },
   // The simulated server has no provider, so both clients answer a submit with the integration dialog.
   { method: "ui.enter", result: Frontend.State },
   { method: "ui.matches", params: { text: "Popular" }, result: Frontend.Matches, until: true },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "submitted" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "submitted" },
   { method: "ui.press", params: { key: "escape" }, result: Frontend.State },
   { method: "ui.press", params: { key: "backspace" }, result: Frontend.State },
   { method: "ui.press", params: { key: "a", modifiers: { ctrl: true } }, result: Frontend.State },
@@ -56,7 +56,7 @@ const steps: Step[] = [
   { method: "ui.mouse", params: { action: "scroll", x: 10, y: 5, direction: "down" }, result: Frontend.State },
   { method: "ui.mouse", params: { action: "move", x: 100, y: 5 } },
   { method: "ui.resize", params: { cols: 90, rows: 28 }, result: Frontend.State },
-  { method: "ui.capture", result: Frontend.CapturedFrame, capture: "edited-resized" },
+  { method: "ui.capture", result: Terminal.CapturedFrame, capture: "edited-resized" },
   // TS lists its renderables; the Rust TUI has no renderable numbers and lists none (`T14a-drive-capabilities`).
   { method: "ui.state", result: Frontend.State },
 ]
@@ -69,12 +69,12 @@ await writeFile(
   JSON.stringify({ experimental: { "new-designs": true }, animations: false, debug: { devtools: false } }),
 )
 await buildRust(["rs"])
-const ports = Array.from({ length: 3 }, freePort)
-const server = `http://127.0.0.1:${ports[0]}`
-const serve = Bun.spawn(command("ts", ["serve", "--port", String(ports[0])]), {
+// The server asks the kernel for its port at bind time and prints the address it bound, so no other parity run can
+// take a checked-then-bound port in between (flakes-n).
+const serve = Bun.spawn(command("ts", ["serve", "--port", "0"]), {
   cwd: box.cwd,
   env: { ...box.env, OPENCODE_SIMULATE: "1" },
-  stdout: "ignore",
+  stdout: Bun.file(path.join(box.root, "server.stdout")),
   stderr: Bun.file(path.join(box.root, "server.log")),
 })
 const children: { kill(): void }[] = [serve]
@@ -82,9 +82,10 @@ process.on("exit", () => children.forEach((child) => child.kill()))
 
 const report: Record<string, unknown> = {}
 try {
+  const server = await waitForEndpoint(path.join(box.root, "server.stdout"), /server listening on (http:\/\/\S+)/)
   await waitForServer(server)
   const results = {} as Record<Side, Awaited<ReturnType<typeof drive>>>
-  for (const [index, side] of (["ts", "rs"] as const).entries()) results[side] = await drive(side, ports[index + 1])
+  for (const side of ["ts", "rs"] as const) results[side] = await drive(side, server)
   const out = path.join(parityRoot, "out", "H.4")
   await mkdir(out, { recursive: true })
   for (const side of ["ts", "rs"] as const)
@@ -106,13 +107,14 @@ try {
   children.forEach((child) => child.kill())
 }
 
-async function drive(side: Side, port: number) {
+async function drive(side: Side, server: string) {
   const registry = path.join(box.root, `drive-${side}`)
   await mkdir(registry, { recursive: true })
   await writeFile(
     path.join(registry, "parity.json"),
     JSON.stringify({
-      endpoints: { ui: `ws://127.0.0.1:${port}`, backend: `ws://127.0.0.1:${port + 1000}` },
+      // The client binds its own UI endpoint; it never uses the backend one (the TUI does not connect to it).
+      endpoints: { ui: "ws://127.0.0.1:0", backend: "ws://127.0.0.1:0" },
       viewport,
     }),
   )
@@ -130,10 +132,13 @@ async function drive(side: Side, port: number) {
     stderr: Bun.file(path.join(box.root, `${side}.stderr`)),
   })
   children.push(client)
-  await waitForLine(path.join(box.root, `${side}.stderr`), "opencode drive ui websocket:")
-  const drive = await connectDrive(`ws://127.0.0.1:${port}`, side)
+  const endpoint = await waitForEndpoint(
+    path.join(box.root, `${side}.stderr`),
+    /opencode drive ui websocket: (ws:\/\/\S+)/,
+  )
+  const drive = await connectDrive(endpoint, side)
   const call = drive.call
-  const captures: Record<string, Frontend.CapturedFrame> = {}
+  const captures: Record<string, Terminal.CapturedFrame> = {}
   const outcomes: unknown[] = []
   for (const step of steps) {
     console.error(`${side} ${step.method} ${JSON.stringify(step.params ?? {})}`)
@@ -149,7 +154,7 @@ async function drive(side: Side, port: number) {
     }
     if (!step.result) throw new Error(`${side} ${step.method}: expected an error, got a result`)
     const decoded = Schema.decodeUnknownSync(step.result)(response.result)
-    if (step.capture) captures[step.capture] = decoded as Frontend.CapturedFrame
+    if (step.capture) captures[step.capture] = decoded as Terminal.CapturedFrame
     outcomes.push(summary(step.method, decoded))
   }
   drive.close()
@@ -162,7 +167,7 @@ async function drive(side: Side, port: number) {
 function summary(method: string, decoded: unknown) {
   if (method === "simulation.handshake") return { capabilities: (decoded as Handshake.Response).capabilities }
   if (method === "ui.capture") {
-    const frame = decoded as Frontend.CapturedFrame
+    const frame = decoded as Terminal.CapturedFrame
     return { cols: frame.cols, rows: frame.rows, cursor: frame.cursor }
   }
   if (method === "ui.matches") return decoded
@@ -170,7 +175,7 @@ function summary(method: string, decoded: unknown) {
   return { editor: state.focused.editor, elements: state.elements.length }
 }
 
-function text(frame: Frontend.CapturedFrame) {
+function text(frame: Terminal.CapturedFrame) {
   return frame.lines
     .map((line) =>
       line.spans
@@ -182,8 +187,8 @@ function text(frame: Frontend.CapturedFrame) {
 }
 
 // Cells that differ in text, colors, or attributes, and the rows with a text difference.
-function compare(ts: Frontend.CapturedFrame, rs: Frontend.CapturedFrame) {
-  const cells = (frame: Frontend.CapturedFrame) =>
+function compare(ts: Terminal.CapturedFrame, rs: Terminal.CapturedFrame) {
+  const cells = (frame: Terminal.CapturedFrame) =>
     frame.lines.map((line) =>
       line.spans.flatMap((span) => {
         const chars = [...span.text]
@@ -225,14 +230,17 @@ async function waitForServer(url: string) {
   throw new Error("the simulated server did not start")
 }
 
-async function waitForLine(file: string, prefix: string) {
+// The endpoint a process printed after binding: the only way to learn the port it asked the kernel for.
+async function waitForEndpoint(file: string, pattern: RegExp) {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
-    const text = await Bun.file(file)
-      .text()
-      .catch(() => "")
-    if (text.includes(prefix)) return
+    const match = pattern.exec(
+      await Bun.file(file)
+        .text()
+        .catch(() => ""),
+    )
+    if (match?.[1]) return match[1]
     await Bun.sleep(100)
   }
-  throw new Error(`no ${prefix} line in ${file}`)
+  throw new Error(`no ${pattern} line in ${file}`)
 }

@@ -39,6 +39,16 @@ pub struct Preference {
     pub variant: IndexMap<String, String>,
 }
 
+/// Which of [`Preference`]'s fields a write replaces.
+#[derive(Clone, Copy, Default)]
+struct Fields {
+    recent: bool,
+    favorite: bool,
+    variant: bool,
+}
+
+const ALL: Fields = Fields { recent: true, favorite: true, variant: true };
+
 fn models(value: Option<&Value>) -> Vec<Model> {
     let Some(items) = value.and_then(Value::as_array) else { return Vec::new() };
     items
@@ -65,7 +75,7 @@ fn variants(value: Option<&Value>) -> IndexMap<String, String> {
 pub fn decode(value: Option<&Value>) -> Map<String, Value> {
     let mut document = value.and_then(Value::as_object).cloned().unwrap_or_default();
     let preference = preference(&document);
-    put(&mut document, &preference, true, true, true);
+    put(&mut document, &preference, ALL);
     document
 }
 
@@ -77,17 +87,19 @@ fn preference(document: &Map<String, Value>) -> Preference {
     }
 }
 
-fn put(document: &mut Map<String, Value>, value: &Preference, recent: bool, favorite: bool, variant: bool) {
+fn put(document: &mut Map<String, Value>, value: &Preference, fields: Fields) {
     let list = |models: &[Model]| Value::Array(models.iter().map(Model::to_value).collect());
-    if recent {
+    let map = |map: &IndexMap<String, String>| {
+        Value::Object(map.iter().map(|(key, item)| (key.clone(), Value::String(item.clone()))).collect())
+    };
+    if fields.recent {
         document.insert("recent".into(), list(&value.recent));
     }
-    if favorite {
+    if fields.favorite {
         document.insert("favorite".into(), list(&value.favorite));
     }
-    if variant {
-        let map = value.variant.iter().map(|(key, item)| (key.clone(), Value::String(item.clone()))).collect();
-        document.insert("variant".into(), Value::Object(map));
+    if fields.variant {
+        document.insert("variant".into(), map(&value.variant));
     }
 }
 
@@ -104,7 +116,8 @@ pub fn recent_models(model: &Model, recent: &[Model]) -> Vec<Model> {
 
 /// `favoriteModels`.
 pub fn favorite_models(model: &Model, favorite: &[Model], enabled: bool) -> Vec<Model> {
-    let rest = favorite.iter().filter(|item| item.key() != model.key()).cloned();
+    let key = model.key();
+    let rest = favorite.iter().filter(|item| item.key() != key).cloned();
     if enabled { std::iter::once(model.clone()).chain(rest).collect() } else { rest.collect() }
 }
 
@@ -141,14 +154,15 @@ impl ModelPreferences {
     pub fn add_recent(&self, model: &Model) -> Result<(), lock::Error> {
         self.update(|current| {
             let recent = recent_models(model, &current.recent);
-            (Preference { recent, ..Preference::default() }, (true, false, false))
+            (Preference { recent, ..Preference::default() }, Fields { recent: true, ..Fields::default() })
         })
     }
 
+    /// `setFavorite`.
     pub fn set_favorite(&self, model: &Model, enabled: bool) -> Result<(), lock::Error> {
         self.update(|current| {
             let favorite = favorite_models(model, &current.favorite, enabled);
-            (Preference { favorite, ..Preference::default() }, (false, true, false))
+            (Preference { favorite, ..Preference::default() }, Fields { favorite: true, ..Fields::default() })
         })
     }
 
@@ -164,7 +178,7 @@ impl ModelPreferences {
             let mut variant = current.variant.clone();
             let next = normalize_variant(value).unwrap_or("default");
             variant.insert(model.key(), next.to_string());
-            (Preference { variant, ..Preference::default() }, (false, false, true))
+            (Preference { variant, ..Preference::default() }, Fields { variant: true, ..Fields::default() })
         })
     }
 
@@ -185,14 +199,14 @@ impl ModelPreferences {
     }
 
     // `update(change)`: the patch replaces only the lists it names, sanitized again.
-    fn update(&self, change: impl FnOnce(&Preference) -> (Preference, (bool, bool, bool))) -> Result<(), lock::Error> {
+    fn update(&self, change: impl FnOnce(&Preference) -> (Preference, Fields)) -> Result<(), lock::Error> {
         lock::with_lock(&self.locks, &self.file.to_string_lossy(), &self.lock, || {
             let mut document = self.read();
-            let (patch, (recent, favorite, variant)) = change(&preference(&document));
+            let (patch, fields) = change(&preference(&document));
             // As TS `patch()`: an empty ID or variant is dropped rather than written.
             let mut staged = Map::new();
-            put(&mut staged, &patch, true, true, true);
-            put(&mut document, &preference(&staged), recent, favorite, variant);
+            put(&mut staged, &patch, ALL);
+            put(&mut document, &preference(&staged), fields);
             write_json_atomic(&self.file, &Value::Object(document))
         })?
         .map_err(lock::Error::Io)

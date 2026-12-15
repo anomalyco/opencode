@@ -71,11 +71,7 @@ async fn live_store_reads_locations_and_resolves_a_session() {
             count(location.reference.as_deref().map(<[_]>::len)),
             count(location.skill.as_deref().map(<[_]>::len)),
             state.shells(None).len(),
-            count(
-                state
-                    .forms("global", Some(state.default_location()))
-                    .map(|forms| forms.len())
-            ),
+            state.forms("global", Some(state.default_location())).len(),
         );
     });
 

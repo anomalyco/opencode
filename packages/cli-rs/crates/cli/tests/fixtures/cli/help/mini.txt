@@ -12,7 +12,7 @@
   [32m--replay-limit[0m [2minteger[0m    Limit replay to the newest N messages (default: 200)
   [32m--model[0m, [32m-m[0m [2mstring[0m        Model to use in the format provider/model
   [32m--agent[0m [2mstring[0m            Agent to use
-  [32m--prompt[0m [2mstring[0m           Prompt to use
+  [32m--prompt[0m, [32m-p[0m [2mstring[0m       Prompt to use
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information

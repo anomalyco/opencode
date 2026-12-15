@@ -1,17 +1,20 @@
 export * as SessionRunnerModel from "./model.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { LanguageModel } from "@opencode/ai/effect"
+import type { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
-import { Provider } from "@opencode/schema/provider"
 import { Context, Effect, Layer, Schema } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
+import { Identity } from "../../identity.js"
+import { Integration } from "../../integration.js"
 import { ModelAvailability } from "../../model-availability.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { Model as ModelService } from "../../model.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
+import { SessionStore } from "../store.js"
 
 export class ModelNotSelectedError extends Schema.TaggedError<ModelNotSelectedError>()(
   "SessionRunnerModel.ModelNotSelectedError",
@@ -91,7 +94,11 @@ export interface Interface {
     available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
   ) => Effect.Effect<
     { readonly info: Model.Info; readonly variant: Model.VariantID | undefined },
-    ModelNotSelectedError | ModelUnavailableError | ModelBlockedByAvailabilityError | ModelAvailability.TimezoneError
+    | ModelNotSelectedError
+    | ModelUnavailableError
+    | ModelBlockedByAvailabilityError
+    | ModelAvailability.TimezoneError
+    | Integration.AuthorizationError
   >
   /** Availability is sampled lazily for each explicitly selected model resolution. */
   readonly resolve: (
@@ -109,6 +116,7 @@ export const resolved = (
   options: {
     readonly capabilities: Model.Capabilities
     readonly variant?: Model.VariantID
+    readonly credentialID?: Resolved["credentialID"]
     readonly cost: Model.Info["cost"]
     readonly limit: Model.Info["limit"]
     readonly compaction?: Provider.Compaction
@@ -121,6 +129,7 @@ export const resolved = (
     providerID: Provider.ID.make(model.provider),
     ...(options.variant === undefined ? {} : { variant: options.variant }),
   }),
+  credentialID: options.credentialID,
   capabilities: options.capabilities,
   cost: options.cost,
   limit: options.limit,
@@ -135,6 +144,9 @@ export const layer = Layer.effect(
     const agents = yield* Agent.Service
     const hooks = yield* PluginHooks.Service
     const models = yield* ModelService.Service
+    const store = yield* SessionStore.Service
+    const providers = yield* Provider.Service
+    const identities = yield* Identity.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     type Selection = { readonly info: Model.Info; readonly variant: Model.VariantID | undefined }
     type SelectionError = ModelBlockedByAvailabilityError | ModelAvailability.TimezoneError
@@ -196,11 +208,20 @@ export const layer = Layer.effect(
       if (session.model) {
         const info = yield* find(session.model)
         if (info) return yield* choose(info, session.model.variant)
+        // A provider that uses an identity has no models while it is signed out, so it asks for the sign-in, as chat does.
+        const named = (yield* providers.get(session.model.providerID))?.experimental?.identity
+        if (named !== undefined)
+          yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
         return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
       }
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
-      if (preferred) return yield* choose(preferred, agent!.variant)
+      if (preferred) return yield* choose(preferred, agent.variant)
+      // The server default follows the latest Session used anywhere, so a Session without a model stays on the model
+      // its last step ran on instead of moving to a newer default mid-conversation.
+      const ran = yield* store.lastModel(session.id)
+      const previous = ran && (yield* find(ran))
+      if (previous) return yield* choose(previous, ran.variant)
       const info = yield* resolver.fallback()
       if (info) return yield* choose(info, undefined)
       return yield* new ModelNotSelectedError({ sessionID: session.id })
@@ -249,5 +270,13 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, ModelService.node],
+  deps: [
+    ModelResolver.node,
+    Agent.node,
+    PluginHooks.node,
+    ModelService.node,
+    SessionStore.node,
+    Provider.node,
+    Identity.node,
+  ],
 })

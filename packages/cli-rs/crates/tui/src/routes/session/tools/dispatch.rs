@@ -4,16 +4,18 @@ use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent,
 };
 use opencode_plugin::claim;
-use opencode_ui::motion::Spinner;
-use opencode_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_display_metadata};
-use serde_json::Map;
+use opencode_tui_ui::motion::Spinner;
+use std::borrow::Cow;
+
+use indexmap::IndexMap;
+use opencode_tui_ui::tool_info::{ToolInput, ToolKind, tool_display_content, tool_metadata};
 use unicode_width::UnicodeWidthStr;
 
 use super::{edit, execute, generic, inline, patch, question, read, shell, subagent, todo, write};
 use crate::dialogs::open::truncate_file_path;
 use crate::prelude::*;
 use crate::routes::session::messages::images::{Images, tool_images};
-use crate::routes::session::messages::list::{Context, RowEvent};
+use crate::routes::session::messages::list::{Context, RowEvent, Switch};
 use crate::routes::session::permission;
 use opentui::input::strip_ansi_sequences;
 
@@ -107,7 +109,7 @@ impl Tool {
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
         if self.claimed(cx, message, part) {
-            self.images.update(cx, tool_images(part));
+            self.update_images(cx, message, part);
             return;
         }
         // `toolDisplay`: every tool without a view of its own shares the generic one.
@@ -139,8 +141,18 @@ impl Tool {
             self.body.add(body.root());
             *view = Some((display, body));
         }
-        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, part));
-        self.images.update(cx, tool_images(part));
+        view.as_ref().expect("tool view").1.update(cx, &Props::new(cx, message, part));
+        drop(view);
+        self.update_images(cx, message, part);
+    }
+
+    /// `ToolImages`: the call's images, or with rich media its images and videos as tiles.
+    fn update_images(&self, cx: &Context<'_>, message: &SessionMessageAssistant, part: &SessionMessageAssistantTool) {
+        if cx.rich_media {
+            self.images.update_media(cx, crate::media::model::tool_media(&message.id.0, part));
+        } else {
+            self.images.update(cx, tool_images(part));
+        }
     }
 
     /// Shows the call with the plugin that claims its tool, while the claim accepts it; false when the view must.
@@ -186,39 +198,52 @@ impl Tool {
     }
 }
 
-/// `ToolProps`: what every view reads from the call.
+/// `ToolProps`: what every view reads from the call, borrowed from the store: a message's every change updates each
+/// of its rows, and most of them show none of the output.
 pub struct Props<'a> {
+    /// The ID of the call's message.
+    pub message: &'a str,
     pub part: &'a SessionMessageAssistantTool,
     /// The input, or empty while it streams as text.
     pub input: ToolInput<'a>,
-    pub metadata: Map<String, Value>,
-    /// The text of the content items, `None` while the input streams.
-    pub output: Option<String>,
+    pub metadata: Cow<'a, IndexMap<String, Value>>,
+    /// The content items, `None` while the input streams. Joined only when asked: most updates change none of them.
+    content: Option<Cow<'a, [ToolContent]>>,
     /// The session's first permission request waits on this call (`useToolPermission`).
     pub permission: bool,
 }
 
 impl<'a> Props<'a> {
-    fn new(cx: &Context<'_>, part: &'a SessionMessageAssistantTool) -> Self {
+    fn new(cx: &Context<'_>, message: &'a SessionMessageAssistant, part: &'a SessionMessageAssistantTool) -> Self {
         let streaming = matches!(part.state, SessionMessageAssistantToolState::Streaming(_));
-        let output = (!streaming).then(|| {
-            tool_display_content(&part.state)
-                .iter()
-                .filter_map(|content| match content {
-                    ToolContent::Text(text) => Some(text.text.clone()),
-                    ToolContent::File(file) => Some(file.name.clone().flatten().unwrap_or_else(|| file.uri.clone())),
-                    ToolContent::Unknown(_) => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
         Self {
+            message: message.id.as_str(),
             part,
             input: ToolInput::of(&part.state),
-            metadata: tool_display_metadata(&part.state),
-            output,
+            metadata: tool_metadata(&part.state),
+            content: (!streaming).then(|| tool_display_content(&part.state)),
             permission: permission::tool_pending(cx.tui, cx.state, cx.session, &part.id),
         }
+    }
+
+    /// The text of the content items, one per line: a file by its name, else its URI. A single item is borrowed.
+    pub fn output(&self) -> Option<Cow<'_, str>> {
+        let texts: Vec<&str> = texts(self.content.as_deref()?).collect();
+        Some(match texts.as_slice() {
+            [text] => Cow::Borrowed(text),
+            texts => Cow::Owned(texts.join("\n")),
+        })
+    }
+
+    /// Whether [`Self::output`] is `shown`, compared item by item without joining them.
+    pub fn output_is(&self, shown: Option<&str>) -> bool {
+        let (Some(content), Some(mut rest)) = (self.content.as_deref(), shown) else {
+            return self.content.is_none() && shown.is_none();
+        };
+        texts(content).enumerate().all(|(index, text)| {
+            let next = if index == 0 { Some(rest) } else { rest.strip_prefix('\n') };
+            next.and_then(|next| next.strip_prefix(text)).inspect(|next| rest = next).is_some()
+        }) && rest.is_empty()
     }
 
     pub fn status(&self) -> Status {
@@ -240,6 +265,14 @@ impl<'a> Props<'a> {
     }
 }
 
+fn texts(content: &[ToolContent]) -> impl Iterator<Item = &str> {
+    content.iter().filter_map(|content| match content {
+        ToolContent::Text(text) => Some(text.text.as_str()),
+        ToolContent::File(file) => Some(file.name.as_ref().and_then(Option::as_deref).unwrap_or(&file.uri)),
+        ToolContent::Unknown(_) => None,
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Streaming,
@@ -253,7 +286,7 @@ pub enum Status {
 pub fn format_path(cx: &Context<'_>, input: Option<&str>) -> String {
     let cwd = std::env::current_dir().unwrap_or_default();
     let home = std::env::home_dir();
-    opencode_ui::path::format(input.unwrap_or_default(), cx.directory, &cwd, home.as_deref())
+    opencode_tui_ui::path::format(input.unwrap_or_default(), cx.directory, &cwd, home.as_deref())
 }
 
 /// The width tool rows lay out in (`ctx.width`).
@@ -277,12 +310,14 @@ pub fn number(value: f64) -> String {
 
 /// `finiteNumber(value)`, when it is not 0 (`finiteNumber(x) || …`).
 pub fn finite(value: Option<&Value>) -> Option<f64> {
-    value.and_then(opencode_ui::tool_info::finite_number).filter(|number| *number != 0.0)
+    value.and_then(opencode_tui_ui::tool_info::finite_number).filter(|number| *number != 0.0)
 }
 
 /// What an [`InlineTool`] shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Inline {
+    /// The call's ID, which keeps the error open or closed when the row is built again.
+    pub id: String,
     pub icon: &'static str,
     /// The `color` prop: overrides every other color.
     pub color: Option<Color>,
@@ -304,6 +339,7 @@ pub struct Inline {
 impl Inline {
     pub fn new(props: &Props<'_>, icon: &'static str, pending: &str, complete: bool) -> Self {
         Self {
+            id: props.part.id.clone(),
             icon,
             color: None,
             complete,
@@ -345,7 +381,7 @@ struct InlineInner {
     /// The status badge beside a running call's spinner.
     badge: RefCell<Option<Text>>,
     hover: Cell<bool>,
-    expanded: Cell<bool>,
+    expanded: Switch,
     painted: RefCell<Painted>,
     click: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -371,13 +407,13 @@ impl InlineTool {
             state: RefCell::default(),
             badge: RefCell::default(),
             hover: Cell::new(false),
-            expanded: Cell::new(false),
+            expanded: cx.toggles.switch(),
             painted: RefCell::new(Painted::None),
             click: RefCell::default(),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable || state.failed());
-            inner.root.mouse_pointer(opencode_ui::click_pointer(clickable));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
             inner.hover.set(hovered && clickable);
             inner.recolor();
         }));
@@ -388,7 +424,7 @@ impl InlineTool {
             let (failed, error_click) =
                 inner.state.borrow().as_ref().map_or((false, false), |state| (state.failed(), state.error_click));
             if failed && !error_click {
-                inner.expanded.set(!inner.expanded.get());
+                inner.expanded.flip();
                 inner.paint_error();
                 return;
             }
@@ -430,6 +466,7 @@ impl InlineTool {
         if inner.state.borrow().as_ref() == Some(&inline) {
             return;
         }
+        inner.expanded.key(format!("error {}", inline.id));
         inner.root.clear();
         inner.badge.take();
         let theme = &inner.theme.get();
@@ -622,7 +659,7 @@ impl BlockTool {
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
             let clickable = inner.state.borrow().as_ref().is_some_and(|state| state.clickable);
-            inner.root.mouse_pointer(opencode_ui::click_pointer(clickable));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(clickable));
             inner.hover.set(hovered && clickable);
             inner.paint_background();
         }));

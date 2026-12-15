@@ -8,16 +8,16 @@ use std::sync::{Arc, mpsc};
 
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelRef, ProviderInfo, SessionInfo,
-    UsageLimitsInfo,
+    AgentInfo, AgentInfoMode, IntegrationInfo, LocationQueryInput, ModelInfo, ModelInfoStatus, ModelRef, ProviderInfo,
+    SessionInfo, UsageLimitsInfo,
 };
 use opencode_local::model_pref::{self, Model, ModelPreferences, Preference};
 use opencode_local::storage::Storage;
 use opencode_local::watch::Watch;
 use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_store::{Data, Parts, Selected};
-use opencode_ui::dialog::Dialogs;
-use opencode_ui::toast::Toasts;
+use opencode_tui_ui::dialog::Dialogs;
+use opencode_tui_ui::toast::Toasts;
 
 use crate::prelude::*;
 
@@ -93,6 +93,8 @@ pub struct Local {
     pub(crate) startup_agent: RefCell<Option<String>>,
     /// First model to try when falling back.
     pub(crate) startup_model: RefCell<Option<Model>>,
+    /// Indexed models for the current catalog `Arc`, rebuilt only when the catalog changes.
+    model_index: RefCell<Option<Rc<ModelIndex>>>,
     watch: RefCell<Option<Watch>>,
     pub(crate) layers: RefCell<Vec<Disposer>>,
     pub(crate) go_memory: RefCell<crate::dialogs::go_upsell::Seen>,
@@ -156,6 +158,7 @@ impl Local {
             warned: RefCell::default(),
             startup_agent: RefCell::default(),
             startup_model: RefCell::default(),
+            model_index: RefCell::default(),
             watch: RefCell::new(None),
             layers: RefCell::new(Vec::new()),
             go_memory: RefCell::default(),
@@ -383,8 +386,29 @@ impl Local {
         self.catalog(|data| f(data.and_then(|data| data.model.as_deref()).unwrap_or_default()))
     }
 
+    /// Indexed lookup into the current catalog's models, cached per catalog `Arc`.
+    pub(crate) fn model_index(&self) -> Option<Rc<ModelIndex>> {
+        let models = self.catalog(|data| data?.model.clone())?;
+        let mut slot = self.model_index.borrow_mut();
+        if slot.as_ref().is_none_or(|cached| !Arc::ptr_eq(&cached.models, &models)) {
+            *slot = Some(Rc::new(ModelIndex::new(models)));
+        }
+        slot.clone()
+    }
+
     pub fn model_info(&self, model: &Model) -> Option<ModelInfo> {
-        self.models(|models| models.iter().find(|item| is(item, model)).cloned())
+        self.model_index()?.get(&model.provider_id, &model.model_id).cloned()
+    }
+
+    /// Model `model` of `provider` in `models`, through the cached index when `models` is the current catalog, as a
+    /// transcript's are unless its session works in another directory.
+    pub(crate) fn find_model<'m>(&self, models: &'m [ModelInfo], provider: &str, model: &str) -> Option<&'m ModelInfo> {
+        let indexed = |index: &Rc<ModelIndex>| std::ptr::eq(index.models(), models);
+        let cached = self.model_index.borrow().clone().filter(indexed);
+        match cached.or_else(|| self.model_index().filter(indexed)) {
+            Some(index) => models.get(index.position(provider, model)?),
+            None => models.iter().find(|item| item.provider_id.as_str() == provider && item.id == model),
+        }
     }
 
     /// Runs `f` on the providers (empty until loaded).
@@ -445,8 +469,12 @@ impl Local {
 
     pub fn connected(&self) -> bool {
         self.catalog(|data| {
-            data.and_then(|data| data.integration.as_ref())
-                .is_some_and(|list| list.iter().any(|item| !item.connections.is_empty()))
+            let Some(data) = data else { return false };
+            has_connected_provider(
+                data.integration.as_deref().unwrap_or(&[]),
+                data.provider.as_deref().unwrap_or(&[]),
+                data.model.as_deref().unwrap_or(&[]),
+            )
         })
     }
 
@@ -458,8 +486,12 @@ impl Local {
         self.state.borrow().preference.favorite.clone()
     }
 
+    pub fn is_favorite(&self, model: &Model) -> bool {
+        self.state.borrow().preference.favorite.iter().any(|item| item == model)
+    }
+
     fn is_valid(&self, model: &Model) -> bool {
-        self.models(|models| models.iter().any(|item| is(item, model)))
+        self.model_index().is_some_and(|index| index.contains(&model.provider_id, &model.model_id))
     }
 
     pub fn agents(&self) -> Vec<AgentInfo> {
@@ -486,7 +518,8 @@ impl Local {
             }
         };
         self.catalog(|data| {
-            listed(data).find(|agent| Some(&agent.id.0) == selected.as_ref()).or_else(|| listed(data).next()).cloned()
+            // A command can switch the session to a hidden agent, which stays out of the list but is still in use.
+            primary(data).find(|agent| Some(&agent.id.0) == selected.as_ref()).or_else(|| listed(data).next()).cloned()
         })
     }
 
@@ -549,7 +582,7 @@ impl Local {
         if let Some(configured) = self.configured().filter(|c| self.is_valid(&c.model)) {
             return Some(configured.model);
         }
-        let recent = self.recent();
+        let recent = self.state.borrow().preference.recent.clone();
         if let Some(model) = recent.into_iter().find(|item| self.is_valid(item)) {
             return Some(model);
         }
@@ -784,7 +817,7 @@ impl Local {
         }
         let enabled = {
             let mut state = self.state.borrow_mut();
-            let enabled = !state.preference.favorite.contains(model);
+            let enabled = !state.preference.favorite.iter().any(|item| item == model);
             state.preference.favorite = model_pref::favorite_models(model, &state.preference.favorite, enabled);
             enabled
         };
@@ -866,8 +899,8 @@ impl Local {
                 Selection { variant: model_pref::normalize_variant(value).map(str::to_owned), ..current.clone() },
             );
         }
-        self.state.borrow_mut().preference.variant.insert(current.model.key(), value.unwrap_or("default").to_owned());
         let model = current.model;
+        self.state.borrow_mut().preference.variant.insert(model.key(), value.unwrap_or("default").to_owned());
         let value = value.map(str::to_owned);
         self.write(move |file| file.save_variant(&model, value.as_deref()));
         self.notify();
@@ -884,12 +917,134 @@ impl Local {
     }
 }
 
-/// The agents a user picks from: neither subagents nor hidden.
-fn listed(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clone {
-    let agents = data.and_then(|data| data.agent.as_deref()).unwrap_or_default();
-    agents.iter().filter(|agent| !matches!(agent.mode, AgentInfoMode::Subagent) && !agent.hidden)
+/// Indexed model lookup keyed by the catalog `Arc` it came from, because the model picker looks up every model and
+/// catalogs such as OpenRouter's hold thousands.
+pub(crate) struct ModelIndex {
+    models: Arc<[ModelInfo]>,
+    by_provider: HashMap<String, HashMap<String, usize>>,
 }
 
-pub(crate) fn is(info: &ModelInfo, model: &Model) -> bool {
-    info.provider_id.0 == model.provider_id && info.id == model.model_id
+impl ModelIndex {
+    fn new(models: Arc<[ModelInfo]>) -> Self {
+        let mut by_provider: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for (index, model) in models.iter().enumerate() {
+            by_provider.entry(model.provider_id.0.clone()).or_default().entry(model.id.clone()).or_insert(index);
+        }
+        Self { models, by_provider }
+    }
+
+    pub(crate) fn models(&self) -> &[ModelInfo] {
+        &self.models
+    }
+
+    pub(crate) fn get(&self, provider_id: &str, model_id: &str) -> Option<&ModelInfo> {
+        self.models.get(self.position(provider_id, model_id)?)
+    }
+
+    fn position(&self, provider_id: &str, model_id: &str) -> Option<usize> {
+        self.by_provider.get(provider_id)?.get(model_id).copied()
+    }
+
+    pub(crate) fn contains(&self, provider_id: &str, model_id: &str) -> bool {
+        self.by_provider.get(provider_id).is_some_and(|models| models.contains_key(model_id))
+    }
+}
+
+/// Primary agents, including hidden ones that a command can switch a session to.
+fn primary(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clone {
+    let agents = data.and_then(|data| data.agent.as_deref()).unwrap_or_default();
+    agents.iter().filter(|agent| !matches!(agent.mode, AgentInfoMode::Subagent))
+}
+
+/// The agents a user picks from: neither subagents nor hidden.
+fn listed(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clone {
+    primary(data).filter(|agent| !agent.hidden)
+}
+
+/// Any stored or detected connection, or a listed provider with models beyond the keyless OpenCode catalog, such as
+/// one declared only in config. Matches `hasConnectedProvider` in `packages/tui/src/util/connected-provider.ts`.
+pub fn has_connected_provider(
+    integrations: &[IntegrationInfo],
+    providers: &[ProviderInfo],
+    models: &[ModelInfo],
+) -> bool {
+    if integrations.iter().any(|integration| !integration.connections.is_empty()) {
+        return true;
+    }
+    let providers: HashSet<&str> = providers.iter().map(|provider| provider.id.0.as_str()).collect();
+    models.iter().any(|model| {
+        model.provider_id.0 != "opencode"
+            && !matches!(model.status, ModelInfoStatus::Deprecated)
+            && providers.contains(model.provider_id.0.as_str())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn integration(connections: Value) -> IntegrationInfo {
+        serde_json::from_value(json!({
+            "id": "provider", "name": "Provider", "methods": [], "connections": connections,
+        }))
+        .unwrap()
+    }
+
+    fn provider(id: &str) -> ProviderInfo {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "activation": "enabled", "package": "openai-compatible",
+        }))
+        .unwrap()
+    }
+
+    fn model(provider_id: &str, status: &str) -> ModelInfo {
+        serde_json::from_value(json!({
+            "id": "m", "modelID": "m", "providerID": provider_id, "name": "M",
+            "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+            "variants": [], "time": { "released": 0 }, "cost": [], "status": status, "enabled": true,
+            "limit": { "context": 128000, "output": 4096 },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn has_connected_provider_matches_typescript() {
+        let opencode = model("opencode", "active");
+        let ollama = model("ollama", "active");
+        let deprecated = model("ollama", "deprecated");
+        let providers = vec![provider("opencode"), provider("ollama")];
+        let cases = [
+            ("nothing listed", vec![], vec![], vec![], false),
+            (
+                "only OpenCode's keyless models",
+                vec![integration(json!([]))],
+                providers.clone(),
+                vec![opencode.clone()],
+                false,
+            ),
+            (
+                "a stored credential",
+                vec![integration(json!([{
+                    "type": "credential", "method": "key", "id": "cred_1", "label": "Work",
+                }]))],
+                vec![],
+                vec![],
+                true,
+            ),
+            (
+                "a detected environment variable",
+                vec![integration(json!([{ "type": "env", "name": "OPENAI_API_KEY" }]))],
+                vec![],
+                vec![],
+                true,
+            ),
+            ("a provider declared only in config", vec![], providers.clone(), vec![opencode, ollama.clone()], true),
+            ("only deprecated models", vec![], providers, vec![deprecated], false),
+            ("models of a provider that is not listed", vec![], vec![provider("opencode")], vec![ollama], false),
+        ];
+        for (name, integrations, providers, models, expected) in cases {
+            assert_eq!(has_connected_provider(&integrations, &providers, &models), expected, "{name}");
+        }
+    }
 }

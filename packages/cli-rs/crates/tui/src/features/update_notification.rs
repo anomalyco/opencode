@@ -1,7 +1,7 @@
 //! Register update actions only when an updater is available. Keep dismissed notices in shared storage.
 
 use opencode_api::generated::{EventKind, V2Event};
-use opencode_ui::motion::FadeInText;
+use opencode_tui_ui::motion::FadeInText;
 
 use crate::prelude::*;
 

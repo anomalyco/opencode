@@ -186,6 +186,13 @@ impl State {
     }
 
     fn publish(&mut self, location: &Location, catalog: Catalog, loaded: Loaded) {
+        // The list the location holds already changes nothing, so the views that show it are not drawn again.
+        let held = self.locations.get(location).and_then(|data| data.model.as_ref());
+        if let (Loaded::Model(models), Some(held)) = (&loaded, held)
+            && Arc::ptr_eq(models, held)
+        {
+            return;
+        }
         loaded.publish(self.location_mut(location, Parts::catalogs(&[catalog])));
     }
 
@@ -234,19 +241,28 @@ impl State {
             }
             _ => {}
         }
-        let Some(location) = located(event) else { return };
+        let Some(location) = located(event) else {
+            // A catalog change published outside a Location's context (a plugin's deferred registration) carries no
+            // location, and the catalog publishes no further event once it settles. It may belong to any Location here.
+            if let Some(catalog) = catalog_event(event) {
+                let locations: Vec<Location> = self.locations.keys().cloned().collect();
+                for location in &locations {
+                    self.refresh_catalog(catalog, location, effects);
+                }
+            }
+            return;
+        };
         let location = Location::from(location);
+        if let Some(catalog) = catalog_event(event) {
+            self.refresh_catalog(catalog, &location, effects);
+            return;
+        }
         match event {
-            V2Event::ProviderUpdated(_) => self.refresh_catalog(Catalog::Provider, &location, effects),
-            V2Event::ModelUpdated(_) => self.refresh_catalog(Catalog::Model, &location, effects),
-            V2Event::AgentUpdated(_) => self.refresh_catalog(Catalog::Agent, &location, effects),
-            V2Event::CommandUpdated(_) => self.refresh_catalog(Catalog::Command, &location, effects),
-            V2Event::SkillUpdated(_) => self.refresh_catalog(Catalog::Skill, &location, effects),
             // The event names only the current branch. Reload the rest: the default branch and
             // provider can change with it, and a read served before the location's VCS provider
             // loaded has neither.
             V2Event::VcsBranchUpdated(_) => self.refresh_catalog(Catalog::Vcs, &location, effects),
-            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location),
+            V2Event::FormCreated(event) => self.on_form_created(&event.data.form, &location, effects),
             V2Event::ShellCreated(event) => self.on_shell_created(&event.data.info, &location),
             V2Event::ShellExited(event) => self.remove_shell(&event.data.id, &location),
             V2Event::ShellDeleted(event) => self.remove_shell(&event.data.id, &location),
@@ -288,6 +304,18 @@ impl State {
     /// Publishes a catalog under the location the server answered with; model and provider reads also under the
     /// requested one.
     pub(crate) fn complete_catalog(&mut self, read: CatalogRead, at: Location, loaded: Loaded) {
+        // Directories mostly list the same models, about 15 MB of them, and a reload mostly lists what it reloads: an
+        // answer equal to a list a location holds keeps that one, and its own copy goes when the read ends.
+        let loaded = match loaded {
+            Loaded::Model(models) => Loaded::Model(
+                self.locations
+                    .values()
+                    .filter_map(|data| data.model.clone())
+                    .find(|held| *held == models)
+                    .unwrap_or(models),
+            ),
+            loaded => loaded,
+        };
         if read.catalog.alias() && at != read.location {
             self.publish(&read.location, read.catalog, loaded.clone());
         }
@@ -361,6 +389,17 @@ impl State {
         if changed {
             self.touch_location(location, Parts::catalogs(&[Catalog::Integration]));
         }
+    }
+}
+
+fn catalog_event(event: &V2Event) -> Option<Catalog> {
+    match event {
+        V2Event::ProviderUpdated(_) => Some(Catalog::Provider),
+        V2Event::ModelUpdated(_) => Some(Catalog::Model),
+        V2Event::AgentUpdated(_) => Some(Catalog::Agent),
+        V2Event::CommandUpdated(_) => Some(Catalog::Command),
+        V2Event::SkillUpdated(_) => Some(Catalog::Skill),
+        _ => None,
     }
 }
 

@@ -1,18 +1,24 @@
 import { hostname } from "node:os"
-import { Duration, Effect } from "effect"
+import { Effect } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { PersistentPty } from "@opencode/core/persistent-pty"
-import { UnauthorizedError } from "@opencode/protocol/errors"
+import { ForbiddenError, UnauthorizedError } from "@opencode/protocol/errors"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { ServerInfo } from "../server-info"
 import { ServerPairing } from "../pairing"
+import { RemoteAccess } from "../remote-access"
 
 export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handlers) =>
   Effect.gen(function* () {
     const pairing = yield* ServerPairing.Service
     const auth = yield* ServerAuth.Config
+    const denied = yield* RemoteAccess.make
+    const allowed = Effect.gen(function* () {
+      const message = yield* denied
+      if (message !== undefined) return yield* new ForbiddenError({ message })
+    })
 
     return handlers
       .handle("server.info", () =>
@@ -28,30 +34,26 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           }
         }),
       )
-      .handle("server.pair", () => pairing.issue())
+      .handle("server.pair", () => allowed.pipe(Effect.andThen(pairing.issue())))
       .handle(
         "server.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
+          yield* allowed
           const request = yield* HttpServerRequest.HttpServerRequest
-          // Browser navigations ask for HTML; everything else is an API client that wants the token.
+          // Browser navigations ask for HTML: redirect to the web app with the pairing code in the URL fragment
+          // without consuming the code or setting any cookie. Rune Web redeems it via GET /auth/connect/:code with
+          // Accept: application/json and stores the token explicitly.
           const browser = request.headers.accept?.includes("text/html") === true
-          const token = (yield* pairing.consume(ctx.params.code)) ? ServerAuth.issueSession(auth) : undefined
-          if (token === undefined) {
-            if (!browser) return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
-            return HttpServerResponse.text(
-              "This pairing link expired or was already used. Run `opencode pair` to get a new one.",
-              { status: 401 },
+          if (browser) {
+            return HttpServerResponse.redirect(`/#pair=${encodeURIComponent(ctx.params.code)}`).pipe(
+              HttpServerResponse.setHeader("cache-control", "no-store"),
             )
           }
-          if (!browser) return { token }
-          return HttpServerResponse.redirect("/").pipe(
-            HttpServerResponse.setCookieUnsafe(ServerAuth.sessionCookieName(request.headers.host), token, {
-              path: "/",
-              httpOnly: true,
-              sameSite: "lax",
-              maxAge: Duration.seconds(ServerAuth.SESSION_TTL_SECONDS),
-            }),
-          )
+          const token = (yield* pairing.consume(ctx.params.code)) ? ServerAuth.issueSession(auth) : undefined
+          if (token === undefined) {
+            return yield* new UnauthorizedError({ message: "Pairing link expired or already used" })
+          }
+          return { token }
         }),
       )
   }),

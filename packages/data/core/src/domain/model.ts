@@ -40,6 +40,9 @@ export type ModelStatMetric = {
   inputCostMicrocents: number
   outputCostMicrocents: number
   totalCostMicrocents: number
+  requests?: number
+  avgTtfbMs?: number | null
+  avgOutputTps?: number | null
 }
 
 export declare namespace ModelStatRepo {

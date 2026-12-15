@@ -1,0 +1,425 @@
+//! Composer attachment encoding, clipboard media, file helpers, and thumbnail/file chip row (`p254`).
+
+pub mod audio;
+mod chips;
+
+pub use chips::*;
+pub(crate) use chips::{card_ink, card_slot, file_subtitle, path_subtitle};
+
+use std::path::Path;
+
+use opencode_kit::model::{Attachment, Message, Transcript};
+use rune::{ClipboardContent, Tx};
+
+use super::ComposerHost;
+use crate::images::identity;
+
+/// The server's cap on one inline attachment (20 MB).
+pub const MAX_BYTES: usize = 20 << 20;
+
+/// The MIME type by extension of media the model reads natively, else `None`.
+pub fn native_mime(path: &Path) -> Option<&'static str> {
+    match path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg" | "jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("pdf") => Some("application/pdf"),
+        Some(ext) => audio::mime_for_extension(ext),
+        None => None,
+    }
+}
+
+/// Like [`native_mime`], filtered to modalities the selected model reads natively
+/// (`packages/app/src/composer/attachments/attachments.ts` `native`), extended to audio that
+/// the server can forward (`packages/core/src/session/model-request.ts` `unsupportedMedia`).
+pub fn native_mime_for(path: &Path, input: crate::pickers::AttachmentInput) -> Option<&'static str> {
+    match native_mime(path)? {
+        "application/pdf" if input.pdf => Some("application/pdf"),
+        m if m.starts_with("image/") && input.image => Some(m),
+        m if m.starts_with("audio/") && input.audio => Some(m),
+        _ => None,
+    }
+}
+
+/// `attachmentMime`: native media by extension; otherwise text when the first 4 KB has no NUL
+/// and few control bytes, else binary.
+pub fn mime_for(path: &Path, head: &[u8]) -> &'static str {
+    if let Some(m) = native_mime(path) {
+        return m;
+    }
+    let control = head.iter().filter(|&&b| b < 9 || (b > 13 && b < 32)).count();
+    if head.contains(&0) || (!head.is_empty() && control as f32 / head.len() as f32 > 0.3) {
+        return "application/octet-stream";
+    }
+    "text/plain"
+}
+
+pub fn name_of(path: &Path) -> String {
+    path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned()
+}
+
+/// Reads up to 4 KB from `path` for MIME sniffing.
+pub fn head(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(4096);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(4096).read_to_end(&mut buf))
+        .map_err(|e| format!("{}: {e}", name_of(path)))?;
+    Ok(buf)
+}
+
+/// Loads a native media file small enough to travel inline.
+pub fn from_path(path: &Path) -> Result<Attachment, String> {
+    let name = name_of(path);
+    let mime = native_mime(path).ok_or_else(|| format!("{name} doesn't go inline"))?;
+    let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(format!("{name} is over 20 MB"));
+    }
+    Ok(Attachment { mime: mime.into(), name, bytes: bytes.into(), media: None })
+}
+
+pub use opencode_kit::prompt::{attachment_inputs as inputs, path_lines};
+
+/// Whether the clipboard carries rich text (plain text plus RTF), as Word, Excel and other Office
+/// apps put beside a rendered image. Browsers' "Copy image" can put plain text and HTML beside
+/// the image, but never RTF (`shouldHandlePasteAsAttachment`, `opencode#68197`).
+pub fn is_rich_text_paste(content: &ClipboardContent) -> bool {
+    !content.text().is_empty()
+        && (content.rtf().is_some()
+            || content
+                .offered_types()
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case("text/rtf") || t.eq_ignore_ascii_case("application/rtf")))
+}
+
+/// Plain/HTML clipboard text kept as a fallback while an async media format read runs.
+pub struct FallbackText {
+    pub text: String,
+    pub html: Option<String>,
+    pub own_pills: bool,
+}
+
+impl FallbackText {
+    /// Captures text and optional HTML when `content` carries non-empty plain text.
+    pub fn from_content(content: &ClipboardContent) -> Option<Self> {
+        (!content.text().is_empty()).then(|| Self {
+            text: content.text().to_owned(),
+            html: content.html().map(str::to_owned),
+            own_pills: content.has_own_pills(),
+        })
+    }
+
+    /// Inserts the saved text (or rich HTML, preserving Rune mention pills) at the caret.
+    pub fn apply<S: ComposerHost>(self, s: &mut S, tx: &mut Tx) {
+        let edit = s.composer_edit_mut();
+        match self.html.as_deref().filter(|_| edit.is_rich() && !edit.is_secure()) {
+            Some(html) if self.own_pills => {
+                edit.paste_html_with_pills(html, &self.text);
+            }
+            Some(html) => {
+                edit.paste_html(html, &self.text);
+            }
+            None => {
+                edit.paste(&self.text);
+            }
+        }
+        edit.mark_edited();
+        tx.animated();
+        s.composer_on_change(tx);
+    }
+}
+
+/// Supported inline image clipboard format names across Linux (MIME), macOS (UTI), and Windows
+/// (registered names), ordered from lossless/preferred to fallback.
+const IMAGE_FORMATS: &[(&[&str], &str, &str)] = &[
+    (&["image/png", "public.png", "png"], "image/png", "png"),
+    (&["image/webp", "org.webmproject.webp", "webp"], "image/webp", "webp"),
+    (&["image/jpeg", "image/jpg", "public.jpeg", "jfif"], "image/jpeg", "jpg"),
+    (&["image/gif", "com.compuserve.gif", "gif"], "image/gif", "gif"),
+];
+
+/// Picks the highest-priority natively attachable image format advertised in `offered`, returning
+/// `(raw_offered_name, canonical_mime, extension)`.
+pub fn clipboard_image_format(offered: &[String]) -> Option<(String, &'static str, &'static str)> {
+    for &(aliases, mime, ext) in IMAGE_FORMATS {
+        if let Some(found) = offered.iter().find(|entry| {
+            let ty = entry.split(';').next().unwrap_or_default().trim();
+            aliases.iter().any(|alias| ty.eq_ignore_ascii_case(alias))
+        }) {
+            return Some((found.clone(), mime, ext));
+        }
+    }
+    None
+}
+
+/// Validates magic header bytes for raw clipboard image payloads (non-empty).
+pub fn has_image_magic(mime: &str, bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    match mime {
+        "image/png" => bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR",
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+/// Validates size (`1..=MAX_BYTES`) and magic header bytes for raw clipboard image payloads.
+pub fn valid_image_bytes(mime: &str, bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_BYTES && has_image_magic(mime, bytes)
+}
+
+/// Result of attempting to attach clipboard files or pasted media.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasteOutcome {
+    Attached,
+    /// Rejected with a user-visible toast (e.g. >20 MiB or non-vision model); do not fall through
+    /// to another image decoder or double-toast.
+    Rejected,
+    Unhandled,
+}
+
+/// Picks the lowest unused `pasted-image-N.<ext>` name across `existing`.
+pub fn next_pasted_image_name(existing: &[Attachment], ext: &str) -> String {
+    next_pasted_name("image", ext, |name| existing.iter().any(|a| a.name == name))
+}
+
+/// Clipboard bytes have no filename; reuse an available number when a chip is removed.
+pub fn next_pasted_name(kind: &str, ext: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("pasted-{kind}-{n}.{ext}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`,
+/// enforcing the 20 MiB inline limit and the selected model's vision support with a clear toast.
+pub fn try_attach_pasted_image<S: ComposerHost>(
+    s: &mut S,
+    mime: &str,
+    ext: &str,
+    bytes: impl Into<std::sync::Arc<[u8]>>,
+) -> PasteOutcome {
+    if s.composer_shell_mode() {
+        return PasteOutcome::Unhandled;
+    }
+    let bytes: std::sync::Arc<[u8]> = bytes.into();
+    if bytes.is_empty() {
+        return PasteOutcome::Unhandled;
+    }
+    if bytes.len() > MAX_BYTES {
+        let title = opencode_i18n::t!("rune.attach.failed");
+        let desc = opencode_i18n::t!("desktop.picker.error.sizeLimit", limit = MAX_BYTES >> 20);
+        s.composer_paste_rejected(title, &desc);
+        return PasteOutcome::Rejected;
+    }
+    if !s.composer_accepts_images() {
+        let title = opencode_i18n::t!("rune.attach.failed");
+        s.composer_paste_rejected(title, "The selected model does not support image attachments.");
+        return PasteOutcome::Rejected;
+    }
+    let name = next_pasted_image_name(s.composer_attachments(), ext);
+    if s.composer_paste_attachment(Attachment {
+        mime: mime.into(),
+        name,
+        bytes,
+        media: None,
+    }) {
+        PasteOutcome::Attached
+    } else {
+        PasteOutcome::Unhandled
+    }
+}
+
+/// Attaches decoded or raw clipboard image bytes as the lowest unused `pasted-image-N.<ext>`.
+pub fn attach_pasted_image<S: ComposerHost>(
+    s: &mut S,
+    mime: &str,
+    ext: &str,
+    bytes: impl Into<std::sync::Arc<[u8]>>,
+) -> bool {
+    try_attach_pasted_image(s, mime, ext, bytes) == PasteOutcome::Attached
+}
+
+/// Synchronously attaches files or a pre-decoded PNG image from `content`, reporting whether an
+/// attachment landed or was explicitly rejected.
+pub fn paste_immediate_outcome<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> PasteOutcome {
+    if s.composer_shell_mode() {
+        return PasteOutcome::Unhandled;
+    }
+    if !content.files().is_empty() && s.composer_paste_files(content.files()) {
+        return PasteOutcome::Attached;
+    }
+    let Some(img) = content.image() else { return PasteOutcome::Unhandled };
+    try_attach_pasted_image(s, "image/png", "png", img.png())
+}
+
+/// Synchronously attaches files or a pre-decoded PNG image from `content`.
+pub fn paste_immediate<S: ComposerHost>(s: &mut S, content: &ClipboardContent) -> bool {
+    paste_immediate_outcome(s, content) == PasteOutcome::Attached
+}
+
+/// Pastes files or an image from the clipboard into the host's composer attachments.
+pub fn paste<S: ComposerHost>(s: &mut S, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    // Word, Excel and other Office apps add RTF and a rendered image beside the text; let the
+    // text field paste the text instead of attaching the rendered image (`opencode#68197`).
+    // Shell mode (`!`) accepts only text, never binary or file attachments.
+    if s.composer_shell_mode() || is_rich_text_paste(content) {
+        return false;
+    }
+    match paste_immediate_outcome(s, content) {
+        PasteOutcome::Attached => {
+            tx.follow_edge();
+            return true;
+        }
+        PasteOutcome::Rejected => {
+            tx.instant();
+            return true;
+        }
+        PasteOutcome::Unhandled => {}
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((raw_fmt, mime, ext)) = clipboard_image_format(content.offered_types()) {
+        let fallback = FallbackText::from_content(content);
+        tx.read_clipboard_format(raw_fmt, move |s: &mut S, data, tx| {
+            if !s.composer_shell_mode()
+                && let Some(bytes) = data.filter(|b| has_image_magic(mime, b))
+            {
+                match try_attach_pasted_image(s, mime, ext, bytes) {
+                    PasteOutcome::Attached => {
+                        tx.animated();
+                        tx.follow_edge();
+                    }
+                    PasteOutcome::Rejected => tx.instant(),
+                    PasteOutcome::Unhandled => {
+                        if let Some(fb) = fallback {
+                            fb.apply(s, tx);
+                        }
+                    }
+                }
+            } else if let Some(fb) = fallback {
+                fb.apply(s, tx);
+            }
+        });
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = tx;
+    false
+}
+
+/// Deduplicating push helper for a host's `Vec<Attachment>`; returns `true` if inserted.
+pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
+    if list.iter().any(|f| f.bytes == a.bytes && f.media == a.media) {
+        return false;
+    }
+    list.push(a);
+    true
+}
+
+/// A direct send has already appended its user message. A busy send or edited
+/// steer only exists in the inbox, even though it flies to the same bubble key.
+fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<(bool, bool)> {
+    s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
+        Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
+        _ => None,
+    }).flatten()
+}
+
+/// The first prompt starts in the middle of the window. Start Working's wipe
+/// once the bubble has cleared the lane, not at the end of its spring tail.
+/// The launch still releases the gate if either element disappears.
+fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
+    let bottom = std::rc::Rc::new(std::cell::Cell::new(None));
+    let drawn_bottom = bottom.clone();
+    tx.read_presented(format!("u-{prompt}/bubble"), move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        drawn_bottom.set(drawn.map(|([_, y, _, h], _)| y + h));
+    });
+    tx.read_presented(format!("tail-{prompt}/lane/status"), move |s: &mut S, drawn, tx| {
+        tx.live_only();
+        let fades = &s.working_state().fades;
+        if !fades.launched(&prompt) || fades.pending_gate.get() != 0.0 { return; }
+        let (Some(edge), Some(([_, top, _, _], _))) = (bottom.get(), drawn) else { return };
+        if edge + 4.0 <= top {
+            fades.pending_gate.set(1.0);
+        } else {
+            reveal_when_clear::<S>(tx, prompt);
+        }
+    });
+}
+
+pub(super) fn launch_prompt<S: crate::TimelineHost>(
+    s: &mut S,
+    session: &str,
+    local: &str,
+    from: &str,
+    tx: &mut Tx,
+) {
+    let prompt = transcript_prompt(s, session, local);
+    let has_text = prompt.map(|(text, _)| text).unwrap_or_else(|| s.inbox_for(session)
+        .and_then(|i| i.items.iter().find(|i| i.id == local))
+        .is_some_and(|i| !i.text.trim().is_empty()));
+    let refs = opencode_kit::mention::user_path_attachments(local);
+    let files = opencode_kit::model::user_files(local);
+    let has_bubble = has_text
+        || !opencode_kit::model::user_comments(local).is_empty()
+        || (refs.is_empty() && files.is_empty() && opencode_kit::model::user_secrets(local).is_empty());
+    let fades = &s.working_state().fades;
+    if files.iter().any(|f| f.is_image()) { fades.launch_attachments(local); }
+    // Pending owns its own presence fade. Only a real opening flight can hold Working.
+    let gate = (prompt.is_some() && (has_bubble || !refs.is_empty() || files.iter().any(|f| !f.is_image())))
+        .then(|| fades.launch(local));
+    if prompt == Some((true, true)) && refs.is_empty() && files.is_empty() && from == "prompt" {
+        // Read the first flight frame after the send has committed.
+        let prompt = local.to_owned();
+        tx.read_presented(from, move |_: &mut S, _, tx| {
+            tx.live_only();
+            reveal_when_clear::<S>(tx, prompt);
+        });
+    }
+    let mut launch = |source: String, target: String| {
+        if let Some(gate) = &gate {
+            tx.launch_gated(source, target, gate.clone());
+        } else {
+            tx.launch(source, target);
+        }
+    };
+    for (i, r) in refs.iter().enumerate() {
+        launch(format!("attachments-strip/path-{}", r.path), format!("ui-{local}/attachments/ref-{i}"));
+    }
+    for (i, f) in files.iter().enumerate().filter(|(_, f)| !f.is_image()) {
+        launch(format!("attachments-strip/chip-{}", identity(f)), format!("ui-{local}/attachments/file-{i}"));
+    }
+    if has_bubble {
+        launch(from.to_owned(), format!("u-{local}/bubble"));
+    }
+}
+
+/// Settles local prompt echoes against freshly fetched server messages.
+pub fn reconcile(echoes: &mut Vec<(String, String, String)>, t: &mut Transcript, fresh: &[Message]) {
+    echoes.retain(|(session, id, body)| {
+        if *session != t.session {
+            return true;
+        }
+        if fresh.iter().any(|m| m.id() == id) {
+            return false;
+        }
+        let known = |mid: &str| t.messages.iter().any(|m| m.id() == mid);
+        let twin = fresh.iter().any(|m| {
+            matches!(m, Message::User { id: mid, text } if mid != id && text.with_str(|s| s.trim() == body) && !known(mid))
+        });
+        if twin {
+            t.messages.retain(|m| m.id() != id);
+        }
+        !twin
+    });
+}

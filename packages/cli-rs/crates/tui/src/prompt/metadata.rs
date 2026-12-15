@@ -1,5 +1,6 @@
 //! Agent, model, variant, and usage labels below the prompt.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use opencode_api::generated::{
@@ -7,7 +8,7 @@ use opencode_api::generated::{
 };
 use opencode_store::location::{Catalog as Read, Location};
 use opencode_store::{Data, Parts, State, Task};
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::theme::Theme;
 use opentui::prelude::*;
 use unicode_width::UnicodeWidthStr;
 
@@ -127,7 +128,7 @@ pub(crate) fn configured(entries: &[ConfigEntry]) -> Option<Choice> {
     entries.iter().rev().find_map(|entry| match entry {
         ConfigEntry::Document(document) => match document.info.model.as_ref()? {
             ConfigEntryDocumentInfoModel::String(value) => {
-                let (provider, model) = value.split_once('/')?;
+                let (provider, model) = value.0.split_once('/')?;
                 Some(Choice { provider_id: provider.to_owned(), model_id: model.to_owned(), variant: None })
             }
             ConfigEntryDocumentInfoModel::Object(value) => Some(Choice {
@@ -154,15 +155,22 @@ pub struct Display {
 
 pub struct Row {
     text: Text,
+    /// The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
+    measured: Cell<Option<u16>>,
 }
 
 impl Row {
     pub fn new(app: &App) -> Self {
-        Self { text: Text::new(app, "").truncate(true).wrap(WrapMode::None).min_height(1) }
+        Self { text: Text::new(app, "").truncate(true).wrap(WrapMode::None).min_height(1), measured: Cell::new(None) }
     }
 
     pub fn root(&self) -> &Text {
         &self.text
+    }
+
+    /// Records the width the row was laid out at; true when it changed.
+    pub fn measure(&self, width: u16) -> bool {
+        self.measured.replace(Some(width)) != Some(width)
     }
 
     pub fn set(&self, theme: &Theme, mode: Mode, display: &Display, highlight: Color, terminal_width: u16) {
@@ -170,7 +178,10 @@ impl Row {
             Mode::Shell => vec![display.agent.clone().unwrap_or_else(|| "Shell".into()).fg(highlight)],
             Mode::Normal if display.agent.is_none() => Vec::new(),
             Mode::Normal => {
-                let width = usize::from(terminal_width).saturating_sub(if terminal_width < 44 { 9 } else { 13 });
+                let width = self.measured.get().map_or_else(
+                    || usize::from(terminal_width).saturating_sub(if terminal_width < 44 { 9 } else { 13 }),
+                    usize::from,
+                );
                 let layout = layout(width, terminal_width, display);
                 let mut spans = Vec::new();
                 if let Some(agent) = &layout.agent {
@@ -209,12 +220,10 @@ fn layout(width: usize, terminal_width: u16, display: &Display) -> Display {
     let narrow = terminal_width < 44;
     let agent = if narrow { None } else { display.agent.clone() };
     let provider = if narrow { String::new() } else { display.provider.clone() };
-    let short = provider.rsplit(" / ").next().unwrap_or(&provider).to_owned();
     let full = Display { agent: agent.clone(), provider, ..display.clone() };
     let candidates = [
         full.clone(),
         Display { auto: false, ..full.clone() },
-        Display { auto: false, provider: short, ..full.clone() },
         Display { auto: false, provider: String::new(), ..full },
     ];
     if let Some(fit) = candidates.into_iter().find(|candidate| flat(candidate).width() <= width) {
@@ -295,7 +304,11 @@ mod tests {
     fn layout_drops_the_provider_before_it_truncates_the_model() {
         let full = display("Claude Sonnet", "OpenCode / Anthropic", Some("high"));
         assert_eq!(layout(80, 100, &full).provider, "OpenCode / Anthropic");
-        assert_eq!(layout(40, 100, &full).provider, "Anthropic");
+        // A provider name is shown whole or not at all, never cut at a " / " inside it.
+        for width in 0..80 {
+            let provider = layout(width, 100, &full).provider;
+            assert!(provider.is_empty() || provider == "OpenCode / Anthropic", "{width}: {provider}");
+        }
         assert_eq!(layout(30, 100, &full).provider, "");
         let narrow = layout(18, 100, &full);
         assert_eq!(narrow.model, "Claude S…");
@@ -316,7 +329,6 @@ mod tests {
         };
         assert_eq!(flat(&full), "Build · Claude Sonnet OpenCode / Anthropic · high  $5 left");
         // The provider goes before the limit does, and the model truncates around it.
-        assert_eq!(layout(50, 100, &full).provider, "Anthropic");
         assert_eq!(layout(40, 100, &full).provider, "");
         let narrow = layout(30, 100, &full);
         assert_eq!(narrow.model, "Claude S…");

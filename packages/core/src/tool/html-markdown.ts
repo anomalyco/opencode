@@ -49,11 +49,11 @@ type Chunk = string | { raw: string }
 
 export const MAX_MARKDOWN_BYTES = 5 * 1024 * 1024
 const CONTENT_BYTES = MAX_MARKDOWN_BYTES - 64 * 1024
+const encoder = new TextEncoder()
 
 export function convertHTMLToMarkdown(html: string) {
   const output: Chunk[] = []
   const stack: Frame[] = []
-  const encoder = new TextEncoder()
   let pendingSpace = false
   let pendingIndent = ""
   let last = ""
@@ -77,25 +77,25 @@ export function convertHTMLToMarkdown(html: string) {
   let activeDetails: Frame["details"] | undefined
 
   const sliceBytes = (value: string, bytes: number) => {
-    if (encoder.encode(value).byteLength <= bytes) return value
-    const characters = Array.from(value)
-    let low = 0
-    let high = characters.length
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2)
-      if (encoder.encode(characters.slice(0, middle).join("")).byteLength <= bytes) low = middle
-      else high = middle - 1
-    }
-    return characters.slice(0, low).join("")
+    if (bytes <= 0) return ""
+    if (Buffer.byteLength(value, "utf8") <= bytes) return value
+    // encodeInto encodes only what fits and stops at a whole Unicode scalar value.
+    return value.slice(0, encoder.encodeInto(value, new Uint8Array(bytes)).read)
   }
   const append = (value: string, content = false) => {
     const limit = content ? CONTENT_BYTES : MAX_MARKDOWN_BYTES
     if (!value || outputBytes >= limit) return
-    const bytes = encoder.encode(value)
+    const bytes = Buffer.byteLength(value, "utf8")
     const remaining = limit - outputBytes
-    const next = bytes.byteLength <= remaining ? value : sliceBytes(value, remaining)
+    if (bytes <= remaining) {
+      output.push(value)
+      outputBytes += bytes
+      last = value.at(-1) ?? last
+      return
+    }
+    const next = sliceBytes(value, remaining)
     output.push(next)
-    outputBytes += bytes.byteLength <= remaining ? bytes.byteLength : encoder.encode(next).byteLength
+    outputBytes += Buffer.byteLength(next, "utf8")
     last = next.at(-1) ?? last
   }
   const appendRaw = (value: string) => {
@@ -106,7 +106,7 @@ export function convertHTMLToMarkdown(html: string) {
   const take = (start: number) => {
     const chunks = output.splice(start)
     const value = chunks.map((chunk) => (typeof chunk === "string" ? chunk : chunk.raw)).join("")
-    outputBytes -= encoder.encode(value).byteLength
+    outputBytes -= Buffer.byteLength(value, "utf8")
     return value
   }
   const quotePrefix = () => "> ".repeat(Math.min(8, quoteDepth))
@@ -217,7 +217,7 @@ export function convertHTMLToMarkdown(html: string) {
       let payload = sliceBytes(code.text, available)
       while (payload) {
         const padding = /^[ `]|[ `]$/.test(payload) && !/^ +$/.test(payload) ? " " : ""
-        const bytes = encoder.encode(payload).byteLength
+        const bytes = Buffer.byteLength(payload, "utf8")
         if (bytes + padding.length * 2 <= available) {
           appendRaw(`${fence}${padding}${payload}${padding}${fence}`)
           return
@@ -241,7 +241,7 @@ export function convertHTMLToMarkdown(html: string) {
     for (;;) {
       const candidate = `${prefix}${payload}${payload.endsWith("\n") ? "" : "\n"}${fence}`
       const value = quote ? candidate.replace(/^/gm, quote) : candidate
-      const valueBytes = encoder.encode(value).byteLength
+      const valueBytes = Buffer.byteLength(value, "utf8")
       if (outputBytes + valueBytes <= CONTENT_BYTES) {
         appendRaw(value)
         block()
@@ -250,7 +250,7 @@ export function convertHTMLToMarkdown(html: string) {
       // No amount of trimming can make the empty fenced block fit.
       if (!payload) return
       const excess = valueBytes - Math.max(0, CONTENT_BYTES - outputBytes)
-      payload = sliceBytes(payload, Math.max(0, encoder.encode(payload).byteLength - Math.ceil(excess)))
+      payload = sliceBytes(payload, Math.max(0, Buffer.byteLength(payload, "utf8") - Math.ceil(excess)))
     }
   }
 
@@ -381,7 +381,7 @@ export function convertHTMLToMarkdown(html: string) {
         const alt = (attributes.alt ?? "").replace(/([\\\]])/g, "\\$1")
         const close = `](${destination(attributes.src ?? "")}${title(attributes.title)})`
         const open = "!["
-        const available = CONTENT_BYTES - outputBytes - encoder.encode(open + close).byteLength
+        const available = CONTENT_BYTES - outputBytes - Buffer.byteLength(open + close, "utf8")
         inline(`${open}${sliceBytes(alt, Math.max(0, available))}${close}`, true)
         return
       }

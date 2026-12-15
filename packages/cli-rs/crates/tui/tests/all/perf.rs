@@ -37,6 +37,13 @@ const SESSIONS: usize = 2_000;
 const PROVIDERS: usize = 40;
 const MODELS_PER_PROVIDER: usize = 50;
 const EVENTS: usize = 20_000;
+const HEAVY: &str = "ses_heavy";
+/// The heavy session's tool calls besides the big patch and the big shell output.
+const HEAVY_TOOLS: usize = 40;
+const PATCH_LINES: usize = 5_000;
+const SHELL_OUTPUT: usize = 2 << 20;
+/// Text deltas streamed into the heavy message, one per frame.
+const HEAVY_DELTAS: usize = 200;
 
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
@@ -129,6 +136,68 @@ fn scroll() {
     probe.finish("scroll", steps);
 }
 
+/// A reader going through a whole long session: Home, Page Down until the view stops moving, then Page Up back to the
+/// head. Memory should stay bounded by the rows near the view, not grow with every page passed. Most of what a mounted
+/// row holds is OpenTUI's native memory, which the counting allocator does not see, so the line also carries the
+/// process's malloc peak and what malloc still holds at the end, over the start (`malloc_peak`, `malloc_kept`).
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn scroll_all() {
+    let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
+    wait_tail(&h, LONG, TURNS);
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    first(&h);
+    malloc.sample();
+    let mut steps = 0;
+    for command in ["session.page.down", "session.page.up"] {
+        let mut screen = h.app.text();
+        let mut still = 0;
+        while still < 2 {
+            assert!(steps < 20_000, "{command} never reached an end:\n{screen}");
+            h.dispatch(command);
+            settle(&h.app);
+            malloc.sample();
+            steps += 1;
+            let now = h.app.text();
+            still = if now == screen { still + 1 } else { 0 };
+            screen = now;
+        }
+    }
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("scroll_all", steps, malloc);
+    let screen = h.app.text();
+    assert!(screen.contains("Question 1 "), "the head never showed again:\n{screen}");
+}
+
+/// The jumps of a reader in a long session: Home (which loads every older page), End, Home and End again, then ten
+/// steps back by user message from the bottom. A step that finds no target among the mounted rows mounts the next
+/// chunk; it used to mount every row.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn jump_home_end() {
+    let h = mount(Server::new().long(), support::session_route(LONG), 120, 40);
+    wait_tail(&h, LONG, TURNS);
+    settle(&h.app);
+    let probe = Probe::start();
+    first(&h);
+    for command in ["session.last", "session.first", "session.last"] {
+        h.dispatch(command);
+        settle(&h.app);
+    }
+    for _ in 0..10 {
+        h.dispatch("session.message.user.previous");
+        settle(&h.app);
+    }
+    probe.finish("jump_home_end", 14);
+    let screen = h.app.text();
+    // The first step from the bottom lands on the last question, so ten end nine before it.
+    let question = format!("Question {} ", TURNS - 9);
+    assert!(screen.contains(&question), "the walk did not land on {question}:\n{screen}");
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn resize() {
@@ -148,6 +217,197 @@ fn resize() {
     }
     settle(&h.app);
     probe.finish("resize", 5 * sizes.len() as u64);
+}
+
+/// Find-in-session over a long session with unmounted rows: opens Find, types a query character by
+/// character, steps 20 matches forwards and 5 backwards across the bounded window, and closes Find.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn find_long() {
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("session-find".to_owned(), true)].into_iter().collect()),
+        ..support::still()
+    };
+    let deps = Deps {
+        config: support::config(info),
+        route: support::session_route(LONG),
+        ..support::deps(Arc::new(Server::new().long()))
+    };
+    let h = support::mount(120, 40, deps);
+    h.app.set_verify(false);
+    wait_tail(&h, LONG, TURNS);
+    first(&h);
+    h.dispatch("session.last");
+    settle(&h.app);
+    let probe = Probe::start();
+    h.dispatch("session.find");
+    frame(&h.app);
+    let query = "Answer";
+    for ch in query.chars() {
+        h.app.type_text(&ch.to_string());
+        frame(&h.app);
+    }
+    settle(&h.app);
+    for _ in 0..20 {
+        h.app.press("enter");
+        frame(&h.app);
+    }
+    for _ in 0..5 {
+        h.app.press("up");
+        frame(&h.app);
+    }
+    h.app.press("escape");
+    settle(&h.app);
+    let units = 1 + query.len() as u64 + 25 + 1;
+    probe.finish("find_long", units);
+    assert!(!h.app.text().contains("Find in session..."));
+}
+
+/// Worst-case Find-in-session over a long session with `TURNS` (200) third-party plugin-claimed fences
+/// and a one-letter query (`"a"`) that matches every fence, mounting all off-window parts for real
+/// while the query is active and releasing them with `fence-gone` when Find closes.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn find_plugin_fences() {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use opencode_plugin_abi::{Fenced, Plugin, Setup, Span as AbiSpan};
+
+    static LIVE: std::sync::OnceLock<Mutex<HashSet<u64>>> = std::sync::OnceLock::new();
+    let live = LIVE.get_or_init(|| Mutex::new(HashSet::new()));
+    live.lock().unwrap().clear();
+
+    fn setup(setup: &mut Setup) -> Result<(), String> {
+        let live = LIVE.get().unwrap();
+        setup.on_fence_gone(move |key| {
+            live.lock().unwrap().remove(&key);
+        });
+        setup.code_block("customfence", move |_, fence| {
+            live.lock().unwrap().insert(fence.key);
+            Fenced::Lines {
+                lines: vec![
+                    vec![AbiSpan::new("╭──────────────╮")],
+                    vec![AbiSpan::new("│ custom block │")],
+                    vec![AbiSpan::new("╰──────────────╯")],
+                ],
+                fg: None,
+                drag: false,
+            }
+        });
+        Ok(())
+    }
+
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("session-find".to_owned(), true)].into_iter().collect()),
+        ..support::still()
+    };
+    let deps = Deps {
+        config: support::config(info),
+        route: support::session_route(LONG),
+        builtins: vec![
+            opencode_mermaid::plugin().into(),
+            opencode_latex::plugin().into(),
+            Plugin { id: "perf.customfence", setup }.into(),
+        ],
+        ..support::deps(Arc::new(Server::new().plugin_fences()))
+    };
+    let h = support::mount(120, 40, deps);
+    h.app.set_verify(false);
+    wait_tail(&h, LONG, TURNS);
+    first(&h);
+    h.dispatch("session.last");
+    settle(&h.app);
+    let live_before = live.lock().unwrap().len();
+    assert!(live_before < TURNS, "expected most plugin fences off-window before Find (live={live_before})");
+
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    h.dispatch("session.find");
+    frame(&h.app);
+    h.app.type_text("a");
+    frame(&h.app);
+    settle(&h.app);
+    malloc.sample();
+    let live_peak = live.lock().unwrap().len();
+    assert_eq!(live_peak, TURNS, "expected all {TURNS} matching plugin fences mounted while query is active");
+    h.app.press("escape");
+    settle(&h.app);
+    let live_after = live.lock().unwrap().len();
+    assert_eq!(live_after, live_before, "expected all extra plugin fences released on close");
+    let malloc = malloc.finish();
+    probe.finish_with("find_plugin_fences", 3, malloc);
+    assert!(!h.app.text().contains("Find ·"));
+}
+
+/// Opens a session whose last message holds [`HEAVY_TOOLS`] tool calls, a 2 MiB shell output and a 5,000-line patch,
+/// at 200 columns, where patches show split, with each call on a row of its own. `malloc_kept` is what the open session
+/// holds with its rows mounted.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn tool_rows() {
+    let h = mount_tools(Server::new().heavy(), Route::Home);
+    let tui = h.tui.clone();
+    assert!(h.app.wait_until(WAIT, || tui.local.ready() && tui.local.current().is_some()));
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    tui.navigate(support::session_route(HEAVY));
+    wait_tail(&h, HEAVY, 1);
+    malloc.sample();
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("tool_rows", 1, malloc);
+    let screen = h.app.text();
+    assert!(screen.contains("let value_"), "the patch never showed:\n{screen}");
+}
+
+/// Streams [`HEAVY_DELTAS`] text deltas, one per frame, into the message of [`tool_rows`], whose tool rows each delta
+/// updates.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn tool_stream() {
+    let h = mount_tools(Server::new().heavy(), support::session_route(HEAVY));
+    let tui = h.tui.clone();
+    wait_tail(&h, HEAVY, 1);
+    settle(&h.app);
+    let mut seq = 0;
+    let mut event = |kind: &str, mut data: Value| {
+        seq += 1;
+        data["sessionID"] = json!(HEAVY);
+        data["assistantMessageID"] = json!("msg_0001b");
+        json!({
+            "id": format!("evt_{seq}"), "created": 10_000 + seq, "type": kind,
+            "durable": { "aggregateID": HEAVY, "seq": seq, "version": 1 },
+            "data": data,
+        })
+        .to_string()
+    };
+    let events: Vec<Vec<String>> = std::iter::once(event("session.text.started", json!({ "ordinal": 0 })))
+        .chain(
+            (0..HEAVY_DELTAS)
+                .map(|index| event("session.text.delta", json!({ "ordinal": 0, "delta": format!("word{index} ") }))),
+        )
+        .map(|event| vec![event])
+        .collect();
+    let wanted = tui.data.remote().wanted();
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    connected(
+        events,
+        |batch| read(batch, &wanted),
+        |mut batch| {
+            tui.data.apply_payloads(&mut batch);
+            h.app.wait_until(WAIT, || tui.synced());
+            frame(&h.app);
+            malloc.sample();
+        },
+    );
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("tool_stream", HEAVY_DELTAS as u64, malloc);
+    let screen = h.app.text();
+    assert!(screen.contains(&format!("word{}", HEAVY_DELTAS - 1)), "the text never streamed:\n{screen}");
 }
 
 #[test]
@@ -207,6 +467,73 @@ fn model_picker() {
     assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
 }
 
+/// The model picker over 10,000 models in a 200x60 terminal: open it, step a page and a half down, type a query and
+/// erase it. A mounted row is mostly OpenTUI's native memory, so the line carries the malloc peak too.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn model_picker_large() {
+    let h = mount(Server::new().providers(200), Route::Home, 200, 60);
+    let local = h.tui.local.clone();
+    let loaded = h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && local.connected() && local.models(|models| models.len() >= 10_000)
+    });
+    assert!(loaded, "the catalog never loaded:\n{}", h.app.text());
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    opencode_tui::dialogs::model::show(&local, None);
+    settle(&h.app);
+    malloc.sample();
+    let mut keys = 0;
+    let mut key = |press: &dyn Fn()| {
+        press();
+        frame(&h.app);
+        malloc.sample();
+        keys += 1;
+    };
+    for _ in 0..36 {
+        key(&|| h.app.press("down"));
+    }
+    let query = "model 4 7";
+    for character in query.chars() {
+        key(&|| h.app.type_text(&character.to_string()));
+    }
+    for _ in query.chars() {
+        key(&|| h.app.press("backspace"));
+    }
+    settle(&h.app);
+    let malloc = malloc.finish();
+    probe.finish_with("model_picker_large", keys, malloc);
+    assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
+}
+
+/// The model picker opened and closed ten times over 5,000 models. Each close should free the picker's rows, most of
+/// them OpenTUI's native memory, so what malloc still holds at the end (`malloc_kept`) should not grow with the count.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn model_picker_cycle() {
+    let h = mount(Server::new().providers(100), Route::Home, 120, 40);
+    let local = h.tui.local.clone();
+    let loaded = h.app.wait_until(WAIT, || {
+        local.ready() && local.catalog_ready() && local.connected() && local.models(|models| models.len() >= 5_000)
+    });
+    assert!(loaded, "the catalog never loaded:\n{}", h.app.text());
+    settle(&h.app);
+    let malloc = Malloc::start();
+    let probe = Probe::start();
+    for _ in 0..10 {
+        opencode_tui::dialogs::model::show(&local, None);
+        settle(&h.app);
+        malloc.sample();
+        assert!(h.app.text().contains("Search models"), "the picker is not open:\n{}", h.app.text());
+        h.tui.dialogs.clear();
+        settle(&h.app);
+        malloc.sample();
+    }
+    let malloc = malloc.finish();
+    probe.finish_with("model_picker_cycle", 10, malloc);
+}
+
 #[test]
 #[ignore = "performance scenario; run with `bun run perf`"]
 fn store_open() {
@@ -224,6 +551,26 @@ fn store_open() {
         }
     });
     probe.finish("store_open", 2 * TURNS as u64);
+    assert_eq!(data.read(|state| state.messages(&id).len()), 2 * TURNS);
+}
+
+/// Reads the newest page again over a session loaded to its start, as every reconnect does for each open tab.
+#[test]
+#[ignore = "performance scenario; run with `bun run perf`"]
+fn store_reread() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build_local(Default::default()).unwrap();
+    let client = Client::with_transport("http://opencode.local", Arc::new(Server::new().long())).unwrap();
+    let id = SessionID(LONG.into());
+    let options = StoreOptions { directory: support::DIRECTORY.into(), ..StoreOptions::default() };
+    let data = runtime.block_on(async { Data::local(client, options) });
+    runtime.block_on(async {
+        data.message_sync(&id).await.unwrap();
+        data.message_load_more(&id, LoadMore { all: true, cancel: None, keep: None }).await.unwrap();
+    });
+    let probe = Probe::start();
+    data.message_invalidate(&id);
+    runtime.block_on(async { data.message_sync(&id).await.unwrap() });
+    probe.finish("store_reread", 1);
     assert_eq!(data.read(|state| state.messages(&id).len()), 2 * TURNS);
 }
 
@@ -301,8 +648,30 @@ fn decode_responses() {
     assert_eq!(decoded, 2 * TURNS + SESSIONS + PROVIDERS * MODELS_PER_PROVIDER);
 }
 
+/// The config carries an `experimental` key, as users' configs do, so a per-frame copy of the config shows in the counts.
 fn mount(server: Server, route: Route, width: u16, height: u16) -> support::Harness {
-    let deps = Deps { config: support::config(support::still()), route, ..support::deps(Arc::new(server)) };
+    mount_with(server, route, width, height, None)
+}
+
+/// [`mount`] with tool calls on rows of their own, as they show with `session.verbosity` medium or in an opened group.
+fn mount_tools(server: Server, route: Route) -> support::Harness {
+    use opencode_local::cli_config::{Session, Verbosity};
+    mount_with(server, route, 200, 60, Some(Session { verbosity: Some(Verbosity::Medium), ..Session::default() }))
+}
+
+fn mount_with(
+    server: Server,
+    route: Route,
+    width: u16,
+    height: u16,
+    session: Option<opencode_local::cli_config::Session>,
+) -> support::Harness {
+    let info = opencode_local::cli_config::Info {
+        experimental: Some([("perf-probe".to_owned(), true)].into_iter().collect()),
+        session,
+        ..support::still()
+    };
+    let deps = Deps { config: support::config(info), route, ..support::deps(Arc::new(server)) };
     let harness = support::mount(width, height, deps);
     harness.app.set_verify(false);
     harness
@@ -347,6 +716,49 @@ fn first(h: &support::Harness) {
     });
     assert!(loaded, "the history never loaded:\n{}", h.app.text());
     settle(&h.app);
+}
+
+/// The bytes malloc has handed out and not taken back, for every thread and for OpenTUI's native side as well as
+/// Rust, sampled where a scenario asks: its peak and its change over the start.
+struct Malloc {
+    start: Option<u64>,
+    peak: std::cell::Cell<u64>,
+}
+
+impl Malloc {
+    fn start() -> Self {
+        let start = malloc_in_use();
+        Self { start, peak: std::cell::Cell::new(start.unwrap_or(0)) }
+    }
+
+    fn sample(&self) {
+        if let Some(now) = malloc_in_use() {
+            self.peak.set(self.peak.get().max(now));
+        }
+    }
+
+    /// The fields for the `PERF` line; null where the allocator cannot tell.
+    fn finish(self) -> Value {
+        self.sample();
+        let end = malloc_in_use();
+        json!({
+            "malloc_peak": self.start.map(|start| self.peak.get() - start),
+            "malloc_kept": self.start.zip(end).map(|(start, end)| end as i64 - start as i64),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[allow(unsafe_code)]
+fn malloc_in_use() -> Option<u64> {
+    // SAFETY: `mallinfo2` only reads the allocator's counters.
+    let info = unsafe { libc::mallinfo2() };
+    Some((info.uordblks + info.hblkhd) as u64)
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn malloc_in_use() -> Option<u64> {
+    None
 }
 
 /// A fake server whose answers are serialized up front, so serving one costs a copy.
@@ -410,10 +822,15 @@ impl Server {
     }
 
     /// [`PROVIDERS`] providers of [`MODELS_PER_PROVIDER`] models each.
-    fn models(mut self) -> Self {
+    fn models(self) -> Self {
+        self.providers(PROVIDERS)
+    }
+
+    /// `count` providers of [`MODELS_PER_PROVIDER`] models each.
+    fn providers(mut self, count: usize) -> Self {
         let directory = support::DIRECTORY;
-        let providers: Vec<Value> = (0..PROVIDERS).map(provider).collect();
-        let models: Vec<Value> = (0..PROVIDERS)
+        let providers: Vec<Value> = (0..count).map(provider).collect();
+        let models: Vec<Value> = (0..count)
             .flat_map(|provider| {
                 (0..MODELS_PER_PROVIDER).map(move |model| {
                     json!({
@@ -445,6 +862,124 @@ impl Server {
         self
     }
 
+    /// [`HEAVY`]: a question, then a reply still running, with [`HEAVY_TOOLS`] small and middling tool calls, a shell
+    /// call that printed [`SHELL_OUTPUT`] bytes, and last a patch of [`PATCH_LINES`] lines of Rust.
+    fn heavy(mut self) -> Self {
+        let tool = |index: usize, name: &str, input: Value, metadata: Value, output: String| {
+            json!({
+                "type": "tool", "id": format!("call_{index}"), "name": name,
+                "state": {
+                    "status": "completed", "input": input, "metadata": metadata,
+                    "content": [{ "type": "text", "text": output }],
+                },
+                "time": { "created": 200_000, "ran": 200_000, "completed": 200_500 },
+            })
+        };
+        let lines = |count: usize, width: usize| {
+            (0..count).map(|line| format!("{line:>6} {}\n", "x".repeat(width))).collect::<String>()
+        };
+        let mut content: Vec<Value> = (0..HEAVY_TOOLS)
+            .map(|index| match index % 4 {
+                0 => tool(
+                    index,
+                    "read",
+                    json!({ "filePath": format!("/project/src/m{index}.rs") }),
+                    json!({}),
+                    lines(400, 40),
+                ),
+                1 => tool(
+                    index,
+                    "grep",
+                    json!({ "pattern": "fn ", "path": "/project" }),
+                    json!({ "matches": 3 }),
+                    lines(200, 60),
+                ),
+                2 => tool(
+                    index,
+                    "bash",
+                    json!({ "command": format!("cargo test -p m{index}"), "description": "Run the tests" }),
+                    json!({}),
+                    lines(500, 40),
+                ),
+                _ => tool(index, "lsp", json!({ "operation": "hover", "line": index }), json!({}), lines(1_000, 40)),
+            })
+            .collect();
+        content.push(tool(
+            HEAVY_TOOLS,
+            "bash",
+            json!({ "command": "cat build.log", "description": "Show the build log" }),
+            json!({}),
+            lines(SHELL_OUTPUT / 48, 40),
+        ));
+        let mut patch =
+            format!("--- a/src/big.rs\n+++ b/src/big.rs\n@@ -1,{0} +1,{0} @@\n", PATCH_LINES - PATCH_LINES / 5);
+        for line in 0..PATCH_LINES {
+            let sign = match line % 5 {
+                3 => '-',
+                4 => '+',
+                _ => ' ',
+            };
+            patch.push_str(&format!("{sign}    let value_{line} = compute({line}, \"text {line}\");\n"));
+        }
+        let file = json!({
+            "file": "src/big.rs", "type": "update", "patch": patch,
+            "additions": PATCH_LINES / 5, "deletions": PATCH_LINES / 5,
+        });
+        content.push(tool(
+            HEAVY_TOOLS + 1,
+            "apply_patch",
+            json!({ "patchText": "*** Begin Patch\n*** Update File: src/big.rs\n*** End Patch" }),
+            json!({ "files": [file] }),
+            "Success. Updated the following files:\nM src/big.rs".into(),
+        ));
+        let messages = vec![
+            json!({ "id": "msg_0001a", "type": "user", "text": "Question heavy", "time": { "created": 100_000 } })
+                .to_string(),
+            json!({
+                "id": "msg_0001b", "type": "assistant", "agent": "build",
+                "model": { "providerID": "provider-0", "id": "model-0-0" },
+                "time": { "created": 101_000 },
+                "tokens": { "input": 10, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+                "content": content,
+            })
+            .to_string(),
+        ];
+        self.messages.insert(HEAVY.into(), messages);
+        self
+    }
+
+    fn plugin_fences(mut self) -> Self {
+        let mut messages = Vec::with_capacity(2 * TURNS);
+        for turn in 1..=TURNS {
+            let created = turn as u64 * 100_000;
+            messages.push(
+                json!({
+                    "id": format!("msg_{turn:04}a"),
+                    "type": "user",
+                    "text": format!("Question {turn} prompt"),
+                    "time": { "created": created },
+                })
+                .to_string(),
+            );
+            let body = format!("Reply {turn}\n\n```customfence\nblock {turn} alpha payload\n```");
+            messages.push(
+                json!({
+                    "id": format!("msg_{turn:04}b"),
+                    "type": "assistant",
+                    "agent": "build",
+                    "model": { "providerID": "provider-0", "id": "model-0-0" },
+                    "time": { "created": created + 1000, "completed": created + 3000 },
+                    "finish": "stop",
+                    "tokens": { "input": 10, "output": 10, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+                    "content": [{ "type": "text", "text": body }],
+                })
+                .to_string(),
+            );
+        }
+        self.messages.insert(LONG.into(), messages);
+        self
+    }
+
     fn answer(&self, request: &Request) -> (u16, Bytes) {
         let path = request.url.path();
         let query: HashMap<String, String> = request.url.query_pairs().into_owned().collect();
@@ -464,11 +999,10 @@ impl Server {
                 Some(messages) => (200, message_page(messages, &query)),
                 None => (200, Bytes::from_static(b"{\"data\":[],\"cursor\":{}}")),
             },
-            [_, "inbox" | "permission" | "form"] => (200, Bytes::from_static(b"{\"data\":[]}")),
-            _ if path.ends_with("/form") || path.ends_with("/permission") || path.ends_with("/request") => {
-                (200, Bytes::from(support::list(support::DIRECTORY, json!([])).to_string()))
-            }
-            _ if ["/api/command", "/api/skill", "/api/reference", "/api/form"].contains(&path) => {
+            [_, "inbox"] => (200, Bytes::from_static(b"{\"data\":[]}")),
+            _ if ["/api/command", "/api/skill", "/api/reference", "/api/form", "/api/permission/request"]
+                .contains(&path) =>
+            {
                 (200, Bytes::from(support::list(support::DIRECTORY, json!([])).to_string()))
             }
             _ => (404, Bytes::from_static(b"{}")),

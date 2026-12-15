@@ -1,5 +1,5 @@
 [package]
-name = "opencode-ui"
+name = "opencode-tui-ui"
 description = "UI kit on opentui: themes, keymap, dialogs, and content widgets."
 version.workspace = true
 edition.workspace = true
@@ -19,6 +19,7 @@ log.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+unicode-segmentation.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 

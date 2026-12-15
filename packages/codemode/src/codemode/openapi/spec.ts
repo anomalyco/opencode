@@ -273,17 +273,19 @@ export const componentDefinitions = (
 
 const withDefinitions = (schema: JsonSchema, definitions: Readonly<Record<string, JsonSchema>>): JsonSchema => {
   if (Object.keys(definitions).length === 0) return schema
-  const local = isRecord(schema.$defs) ? schema.$defs : {}
-  return { ...schema, $defs: { ...definitions, ...local } }
+  if (!isRecord(schema.$defs)) return { ...schema, $defs: definitions }
+  return { ...schema, $defs: { ...definitions, ...schema.$defs } }
 }
 
-const isJsonMediaType = (mediaType: string): boolean => {
-  const normalized = mediaType.split(";")[0]?.trim().toLowerCase() ?? ""
+const mediaEssence = (mediaType: string): string => mediaType.split(";")[0]?.trim().toLowerCase() ?? ""
+
+export const isJsonMediaType = (mediaType: string): boolean => {
+  const normalized = mediaEssence(mediaType)
   return normalized === "application/json" || normalized.endsWith("+json")
 }
 
 const isBinaryMediaType = (document: Document, mediaType: string, value: unknown): boolean => {
-  const normalized = mediaType.split(";")[0]?.trim().toLowerCase() ?? ""
+  const normalized = mediaEssence(mediaType)
   if (!isJsonMediaType(normalized) && !normalized.startsWith("text/")) return true
   if (!isRecord(value)) return false
   const schema = resolve(document, value.schema)
@@ -528,9 +530,7 @@ export const operationOutput = (
   const streams = responses.value.some(
     (response) =>
       isRecord(response.content) &&
-      Object.keys(response.content).some(
-        (mediaType) => mediaType.split(";")[0]?.trim().toLowerCase() === "text/event-stream",
-      ),
+      Object.keys(response.content).some((mediaType) => mediaEssence(mediaType) === "text/event-stream"),
   )
   if (streams) return { ok: false, reason: "SSE operations are not supported" }
   const binary = responses.value.some(

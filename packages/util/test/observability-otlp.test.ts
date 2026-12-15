@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Tracer } from "effect"
 import { Otlp } from "../src/observability/otlp.js"
 
 test("exports a span through the configured OTLP trace endpoint", async () => {
@@ -18,13 +18,17 @@ test("exports a span through the configured OTLP trace endpoint", async () => {
   })
 
   try {
-    await Effect.gen(function* () {
-      const tracing = yield* Otlp.tracingLayer(
-        { endpoint: server.url.origin, headers: "x-otel-test=present" },
-        { client: "test", version: "1.0.0", channel: "local" },
-      )
-      yield* Effect.void.pipe(Effect.withSpan("otlp-smoke"), Effect.provide(tracing))
-    }).pipe(Effect.scoped, Effect.runPromise)
+    const tracing = Otlp.tracingLayer(
+      { endpoint: server.url.origin, headers: "x-otel-test=present" },
+      { client: "test", version: "1.0.0", channel: "local" },
+    )
+    const tracer = await Effect.service(Tracer.Tracer).pipe(
+      Effect.withSpan("otlp-smoke"),
+      Effect.provide(tracing),
+      Effect.scoped,
+      Effect.runPromise,
+    )
+    expect(tracer.context).toBeUndefined()
 
     expect(requests).toHaveLength(1)
     expect(paths).toEqual(["/v1/traces"])

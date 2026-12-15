@@ -4,7 +4,6 @@ import { Agent } from "@opencode/core/agent"
 import { Location } from "@opencode/core/location"
 import { Model } from "@opencode/core/model"
 import { ModelAvailability } from "@opencode/core/model-availability"
-import { ModelResolver } from "@opencode/core/model-resolver"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
@@ -15,10 +14,7 @@ import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
 const it = testEffect(
-  SessionRunnerModel.layer.pipe(
-    Layer.provideMerge(ModelResolver.layer.pipe(Layer.provideMerge(PluginTestLayer))),
-    Layer.provide(ModelAvailability.Now.at(new Date("2026-11-09T12:00:00Z"))),
-  ),
+  PluginTestLayer.pipe(Layer.provide(ModelAvailability.Now.at(new Date("2026-11-09T12:00:00Z")))),
 )
 
 function model(ref: string, availability?: Model.Info["availability"]) {

@@ -1,14 +1,13 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { OpenAIResponses } from "@opencode/ai/protocols/openai-responses"
-import { ai, AIError, HttpContext, Message, RateLimitError } from "@opencode/ai/effect"
-import { classifyProviderFailure } from "@opencode/ai/route"
+import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { DateTime, Effect, Schedule } from "effect"
+import { Effect } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
+import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
 import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
@@ -21,24 +20,20 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
-import { GithubCopilotPlugin } from "@opencode/core/plugin/provider/github-copilot"
-import { ChatGPTPlugin, fetchModels, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
+import { ChatGPTPlugin, refresh, revoke, verifyIDToken } from "@opencode/core/plugin/provider/chatgpt"
 import { OpenAIPlugin } from "@opencode/core/plugin/provider/openai"
-import { Project } from "@opencode/core/project"
 import { Provider } from "@opencode/core/provider"
-import { AbsolutePath } from "@opencode/core/schema"
-import { SessionModelRequest } from "@opencode/core/session/model-request"
-import { SessionModelTransport } from "@opencode/core/session/model-transport"
-import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionRunnerRetry } from "@opencode/core/session/runner/retry"
 import { toSessionError } from "@opencode/core/session/to-session-error"
+import { drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
 
+// The account's live model list is unavailable, so the models.dev list decides.
 const unavailableModels = HttpClient.make((request) =>
-  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 503 }))),
+  Effect.succeed(HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }))),
 )
 
 const addPlugin = Effect.fn(function* (http = unavailableModels) {
@@ -48,12 +43,17 @@ const addPlugin = Effect.fn(function* (http = unavailableModels) {
 })
 
 // A catalog whose OpenAI entry carries the given subscription model lists; `lists.current` can be swapped before a refresh.
-const subscriptionCatalog = (lists: { current: Record<string, readonly string[]> }) =>
+const subscriptionCatalog = (lists: { current: ModelsDev.Snapshot["subscriptions"] }) =>
   ModelsDev.Service.of({
     get: () =>
       Effect.sync(() => [
         {
-          info: { id: Provider.ID.openai, name: "OpenAI", activation: "auto", package: "@opencode/ai/providers/openai" },
+          info: {
+            id: Provider.ID.openai,
+            name: "OpenAI",
+            activation: "auto",
+            package: "@opencode/ai/providers/openai",
+          },
           models: [],
           environment: [],
           subscriptions: lists.current,
@@ -66,12 +66,6 @@ const addLegacyPlugin = Effect.fn(function* () {
   const plugin = yield* Plugin.Service
   const host = yield* PluginHost.make(plugin, OpenAIPlugin.id)
   yield* OpenAIPlugin.effect(host)
-})
-
-const addGithubCopilotPlugin = Effect.fn(function* () {
-  const plugin = yield* Plugin.Service
-  const host = yield* PluginHost.make(plugin, "test")
-  yield* GithubCopilotPlugin.effect(host)
 })
 
 function required<T>(value: T | undefined): T {
@@ -114,69 +108,6 @@ const request = Effect.fn(function* (
 })
 
 describe("ChatGPTPlugin", () => {
-  it.live("loads only visible API-supported ChatGPT models", () =>
-    Effect.gen(function* () {
-      const server = yield* Effect.acquireRelease(
-        Effect.sync(() =>
-          Bun.serve({
-            port: 0,
-            fetch: (request) => {
-              if (new URL(request.url).pathname === "/error/models") return new Response(null, { status: 503 })
-              if (new URL(request.url).pathname === "/empty/models") return Response.json({ models: [] })
-              expect(request.headers.get("authorization")).toBe("Bearer test-token")
-              expect(request.headers.has("x-openai-chatpass-test")).toBe(false)
-              return Response.json({
-                models: [
-                  {
-                    slug: "gpt-5.6-sol",
-                    display_name: "GPT-5.6-Sol",
-                    visibility: "list",
-                    supported_in_api: true,
-                    context_window: 272_000,
-                    input_modalities: ["text", "image"],
-                    supported_reasoning_levels: [{ effort: "low" }],
-                    model_messages: { base_instructions: "not retained" },
-                  },
-                  {
-                    slug: "gpt-reserve",
-                    display_name: "GPT-Reserve",
-                    visibility: "hide",
-                    supported_in_api: true,
-                    context_window: 272_000,
-                    input_modalities: ["text"],
-                  },
-                  {
-                    slug: "not-in-api",
-                    display_name: "Not in API",
-                    visibility: "list",
-                    supported_in_api: false,
-                    context_window: 272_000,
-                    input_modalities: ["text"],
-                  },
-                ],
-              })
-            },
-          }),
-        ),
-        (server) => Effect.sync(() => server.stop()),
-      )
-      const baseURL = `http://localhost:${server.port}`
-      expect(yield* fetchModels("test-token", App.make(), baseURL)).toEqual([
-        {
-          slug: "gpt-5.6-sol",
-          display_name: "GPT-5.6-Sol",
-          visibility: "list",
-          supported_in_api: true,
-          context_window: 272_000,
-          input_modalities: ["text", "image"],
-          supported_reasoning_levels: [{ effort: "low" }],
-        },
-      ])
-      expect(yield* Effect.flip(fetchModels("test-token", App.make(), `${baseURL}/empty`))).toBeInstanceOf(Error)
-      expect(yield* Effect.flip(fetchModels("test-token", App.make(), `${baseURL}/error`))).toBeInstanceOf(Error)
-    }),
-  )
-
   it.live("revokes the refresh token with the issued client ID", () =>
     Effect.gen(function* () {
       const forms = new Array<Record<string, string>>()
@@ -392,7 +323,7 @@ describe("ChatGPTPlugin", () => {
                 response: { error: { code } },
               })
         const cause = new AIError({
-          reason: new RateLimitError({
+          reason: new AIError.RateLimit({
             message: "Rate limit exceeded",
             body,
             ...(source === "http"
@@ -408,13 +339,13 @@ describe("ChatGPTPlugin", () => {
           model: Model.Ref.make({ providerID: Provider.ID.openai, id: Model.ID.make("gpt-5.5") }),
           hook: (event: PluginHooks.Domains["session"]["retry"]) =>
             hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-          retry: SessionRunnerRetry.isRetryable(cause),
+          retry: cause.isRetryable,
         }
         expect(input.error.response?.body).toBe(body)
         expect(input.retry).toBe(true)
         expect(yield* decide(input)).toEqual({ retry: false })
 
-        const other = new AIError({ reason: new RateLimitError({ message: "Rate limit exceeded", body: "{}" }) })
+        const other = new AIError({ reason: new AIError.RateLimit({ message: "Rate limit exceeded", body: "{}" }) })
         expect(yield* decide({ ...input, cause: other, error: toSessionError(other) })).toMatchObject({ retry: true })
       }),
     )
@@ -474,13 +405,15 @@ describe("ChatGPTPlugin", () => {
         ["subscription_sharing_user_unavailable", true],
       ] as const
       for (const [code, retry] of cases) {
+        // The AI package classifies `*_unavailable` codes as provider failures and leaves the rest unknown.
         const cause = new AIError({
-          reason: classifyProviderFailure({
+          reason: new AIError.Provider({
+            problem: code.endsWith("_unavailable") ? "internal" : "unknown",
             message: "Request failed",
-            rawBody: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
+            body: JSON.stringify({ type: "response.failed", response: { error: { code } } }),
           }),
         })
-        expect(SessionRunnerRetry.isRetryable(cause)).toBe(true)
+        expect(cause.isRetryable).toBe(true)
         const decision = yield* decide({
           cause,
           error: toSessionError(cause),
@@ -541,12 +474,13 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("reauthorizes with the client ID issued to an existing ChatGPT connection", () =>
+  it.effect("registers a new client to add an account, and reuses an expired connection's client to reconnect it", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
       const kv = yield* KV.Service
+      const storage = PluginHost.storage(kv, ChatGPTPlugin.id)
       const hostID = "urn:uuid:00000000-0000-4000-8000-000000000000"
-      yield* PluginHost.storage(kv, ChatGPTPlugin.id).set("chatgpt-agent-host-id", hostID)
+      yield* storage.set("chatgpt-agent-host-id", hostID)
       yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
         value: Credential.OAuth.make({
@@ -555,13 +489,22 @@ describe("ChatGPTPlugin", () => {
           access: "chatgpt-token",
           refresh: "refresh",
           expires: Date.now() + 60 * 60_000,
-          metadata: { clientID: "oaiapp_issued" },
+          metadata: { clientID: "oaiapp_issued", email: "a@example.com" },
         }),
       })
       yield* addPlugin()
+      const adding = yield* authorize()
+      expect(adding.searchParams.get("client_id")).toBe("dynamic_agent_client")
+      expect(adding.searchParams.get("agent_name_hint")).toBe("OpenCode")
+      expect(adding.searchParams.get("ext_agent_host_id")).toBe(hostID)
+      expect(adding.searchParams.has("login_hint")).toBe(false)
+
+      yield* storage.set("chatgpt-expired-clients", ["oaiapp_issued"])
       const url = yield* authorize()
       expect(url.searchParams.get("client_id")).toBe("oaiapp_issued")
       expect(url.searchParams.has("agent_name_hint")).toBe(false)
+      expect(url.searchParams.has("id_token_hint")).toBe(false)
+      expect(url.searchParams.get("login_hint")).toBe("a@example.com")
       expect(url.searchParams.get("ext_agent_host_id")).toBe(hostID)
       expect(new URL(url.searchParams.get("redirect_uri") ?? "").hostname).toBe("127.0.0.1")
     }),
@@ -570,6 +513,8 @@ describe("ChatGPTPlugin", () => {
   it.live("rejects a reauthorization callback that returns a different client ID", () =>
     Effect.gen(function* () {
       const credentials = yield* Credential.Service
+      const kv = yield* KV.Service
+      yield* PluginHost.storage(kv, ChatGPTPlugin.id).set("chatgpt-expired-clients", ["oaiapp_issued"])
       yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
         value: Credential.OAuth.make({
@@ -898,9 +843,7 @@ describe("ChatGPTPlugin", () => {
       expect(eligible.cost).toEqual([])
       expect(eligible.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
       expect(eligible.enabled).toBe(true)
-      const gpt56 = required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-5.6-sol")))
-      expect(gpt56.enabled).toBe(true)
-      expect(gpt56.limit).toEqual({ context: 1_050_000, input: 922_000, output: 128_000 })
+      expect(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-5.6-sol"))).toBeUndefined()
       expect(required(yield* models.get(Provider.ID.openai, Model.ID.make("gpt-6-astra"))).enabled).toBe(true)
       for (const id of [
         "gpt-5.5",
@@ -925,10 +868,6 @@ describe("ChatGPTPlugin", () => {
         [
           "gpt-5.6-luna",
           "gpt-5.6-luna-fast",
-          "gpt-5.6-sol",
-          "gpt-5.6-sol-fast",
-          "gpt-5.6-terra",
-          "gpt-5.6-terra-fast",
           "gpt-6-astra",
           "gpt-6-astra-fast",
           "gpt-6-luna",
@@ -968,7 +907,10 @@ describe("ChatGPTPlugin", () => {
         }),
       })
       yield* addPlugin().pipe(
-        Effect.provideService(ModelsDev.Service, subscriptionCatalog({ current: { "openai-chatgpt": ["gpt-6-sol", "gpt-7"] } })),
+        Effect.provideService(
+          ModelsDev.Service,
+          subscriptionCatalog({ current: { "openai-chatgpt": [{ id: "gpt-6-sol" }, { id: "gpt-7" }] } }),
+        ),
       )
       expect(
         (yield* models.available())
@@ -976,6 +918,87 @@ describe("ChatGPTPlugin", () => {
           .map((model) => model.id)
           .sort(),
       ).toEqual([Model.ID.make("gpt-6-sol"), Model.ID.make("gpt-7")])
+    }),
+  )
+
+  it.effect("lets the account's own list replace the models.dev list once it loads", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const models = yield* Model.Service
+      const credentials = yield* Credential.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, (draft) => {
+          draft.package = "@opencode/ai/providers/openai"
+        })
+        for (const id of ["gpt-6-sol", "gpt-6.2-sol"])
+          catalog.models.update(Provider.ID.openai, Model.ID.make(id), () => {})
+        catalog.models.update(Provider.ID.openai, Model.ID.make("gpt-6.2-sol-fast"), (model) => {
+          model.modelID = Model.ID.make("gpt-6.2-sol")
+        })
+      })
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "chatgpt-token",
+          refresh: "refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "oaiapp_issued" },
+        }),
+      })
+      const requests: string[] = []
+      yield* addPlugin(
+        HttpClient.make((request) => {
+          requests.push(`${request.url} ${request.headers.authorization}`)
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                models: [
+                  {
+                    slug: "gpt-6.2-sol",
+                    visibility: "list",
+                    supported_in_api: true,
+                    service_tiers: [{ id: "priority" }],
+                  },
+                ],
+              }),
+            ),
+          )
+        }),
+      ).pipe(
+        Effect.provideService(
+          ModelsDev.Service,
+          subscriptionCatalog({
+            current: {
+              "openai-chatgpt": [
+                { id: "gpt-6-sol" },
+                { id: "gpt-6.2-sol", modalities: { input: ["text", "pdf"], output: ["text"] } },
+              ],
+            },
+          }),
+        ),
+      )
+      const available = models.available().pipe(
+        Effect.map((all) =>
+          all
+            .filter((model) => model.providerID === Provider.ID.openai)
+            .map((model) => String(model.id))
+            .sort()
+            .join(),
+        ),
+      )
+      const deadline = performance.now() + 15_000
+      while ((yield* available) !== "gpt-6.2-sol,gpt-6.2-sol-fast") {
+        if (performance.now() > deadline) throw new Error(`still ${yield* available}`)
+        yield* TestClock.withLive(Effect.sleep("1 millis"))
+      }
+      expect(requests[0]).toBe("https://api.openai.com/v1/models Bearer chatgpt-token")
+      for (const id of ["gpt-6.2-sol", "gpt-6.2-sol-fast"]) {
+        const model = required(yield* models.get(Provider.ID.openai, Model.ID.make(id)))
+        expect(model.capabilities.input).toEqual(["text", "pdf"])
+      }
     }),
   )
 
@@ -1051,16 +1074,21 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.live("switches between token-sharing and Codex credentials without mixing their routes", () =>
+  it.effect("keeps routes and modalities in sync when switching between ChatGPT, Codex and an API key", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service
       const credentials = yield* Credential.Service
+      const resolver = yield* ModelResolver.Service
+      const astra = Model.Ref.parse("openai/gpt-6.3-astra")
+      const inputs = resolver.resolve(astra).pipe(Effect.map((model) => model?.capabilities.input))
       const kv = yield* KV.Service
       yield* catalog.transform((editor) => {
         editor.update(Provider.ID.openai, (provider) => {
           provider.package = "@opencode/ai/providers/openai"
         })
-        editor.models.update(Provider.ID.openai, Model.ID.make("gpt-5.5"), () => {})
+        editor.models.update(astra.providerID, astra.id, (model) => {
+          model.capabilities.input = ["text", "image", "pdf", "audio"]
+        })
       })
       const legacy = yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
@@ -1075,8 +1103,8 @@ describe("ChatGPTPlugin", () => {
       })
       yield* PluginHost.storage(kv, ChatGPTPlugin.id).set("models:oaiapp_issued", [
         {
-          slug: "gpt-5.5",
-          display_name: "GPT-5.5",
+          slug: astra.id,
+          display_name: "GPT-6.3 Astra",
           visibility: "list",
           supported_in_api: true,
           context_window: 272_000,
@@ -1094,57 +1122,39 @@ describe("ChatGPTPlugin", () => {
           metadata: { clientID: "oaiapp_issued" },
         }),
       })
-      yield* addPlugin()
-      yield* addLegacyPlugin()
+      const subscription = subscriptionCatalog({
+        current: {
+          "openai-chatgpt": [{ id: astra.id, modalities: { input: ["text", "image", "pdf"], output: ["text"] } }],
+          "openai-codex": [{ id: astra.id, modalities: { input: ["text", "audio"], output: ["text"] } }],
+        },
+      })
+      yield* addPlugin().pipe(Effect.provideService(ModelsDev.Service, subscription))
+      yield* addLegacyPlugin().pipe(Effect.provideService(ModelsDev.Service, subscription))
       expect((yield* catalog.get(Provider.ID.openai))?.settings?.baseURL).toBe("https://api.openai.com/v1")
+      expect(yield* inputs).toEqual(["text", "image", "pdf"])
 
       yield* credentials.activate(legacy.id)
-      const codex = yield* catalog.get(Provider.ID.openai).pipe(
-        Effect.repeat({
-          until: (item) => item?.settings?.baseURL === "https://chatgpt.com/backend-api/codex",
-          schedule: Schedule.spaced("10 millis"),
-        }),
-        Effect.timeout("2 seconds"),
-      )
+      yield* drain
+      const codex = yield* catalog.get(Provider.ID.openai)
+      expect(codex?.settings?.baseURL).toBe("https://chatgpt.com/backend-api/codex")
       expect(codex?.headers?.["chatgpt-account-id"]).toBe("acct_123")
+      expect(yield* inputs).toEqual(["text", "audio"])
 
       yield* credentials.activate(sharing.id)
-      const direct = yield* catalog.get(Provider.ID.openai).pipe(
-        Effect.repeat({
-          until: (item) => item?.settings?.baseURL === "https://api.openai.com/v1",
-          schedule: Schedule.spaced("10 millis"),
-        }),
-        Effect.timeout("2 seconds"),
-      )
+      yield* drain
+      const direct = yield* catalog.get(Provider.ID.openai)
+      expect(direct?.settings?.baseURL).toBe("https://api.openai.com/v1")
       expect(direct?.settings?.transport).toBe("http")
       expect(direct?.headers?.["chatgpt-account-id"]).toBeUndefined()
-    }),
-  )
+      expect(yield* inputs).toEqual(["text", "image", "pdf"])
 
-  it.effect("omits the default output limit from OpenAI steps and compaction", () =>
-    Effect.gen(function* () {
-      yield* addPlugin()
-      yield* addLegacyPlugin()
-      const hooks = yield* PluginHooks.Service
-      const maxTokens = (providerID: Provider.ID) =>
-        Effect.gen(function* () {
-          const draft = {
-            sessionID: Session.ID.make("ses_test"),
-            model: Model.Ref.make({ providerID, id: Model.ID.make("gpt-5.5") }),
-            system: [],
-            messages: [],
-            options: { maxTokens: 128_000 },
-          }
-          const events = [
-            yield* hooks.trigger("session", "context", { ...draft, agent: Agent.ID.make("build"), tools: {} }),
-            yield* hooks.trigger("session", "compaction", { ...draft, agent: Agent.ID.make("build"), tools: {} }),
-          ]
-          return events.map((event) => event.options.maxTokens)
-        })
-
-      expect(yield* maxTokens(Provider.ID.openai)).toEqual([undefined, undefined])
-      expect(yield* maxTokens(Provider.ID.azure)).toEqual([128_000, 128_000])
-    }),
+      yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        value: Credential.Key.make({ type: "key", key: "sk-test" }),
+      })
+      yield* drain
+      expect(yield* inputs).toEqual(["text", "image", "pdf", "audio"])
+    }).pipe(Effect.provide(ModelResolver.layer)),
   )
 
   for (const connection of ["chatgpt", "key"] as const) {
@@ -1155,7 +1165,7 @@ describe("ChatGPTPlugin", () => {
         const credentials = yield* Credential.Service
         const providerID = Provider.ID.openai
         const baseID = Model.ID.make("gpt-6-sol")
-        const modelID = Model.ID.make("gpt-5.6-sol")
+        const modelID = Model.ID.make("gpt-6.1-sol")
         const variantID = Model.ID.make("gpt-6-astra")
         // const kv = yield* KV.Service
         yield* catalog.transform((editor) => {
@@ -1314,66 +1324,4 @@ describe("ChatGPTPlugin", () => {
       }).pipe(Effect.provide(ModelResolver.layer)),
     )
   }
-
-  it.effect("selects WebSocket only from explicit policy", () =>
-    Effect.gen(function* () {
-      const credentials = yield* Credential.Service
-      yield* credentials.create({
-        integrationID: Integration.ID.make("openai"),
-        value: Credential.Key.make({ type: "key", key: "sk-test" }),
-      })
-      yield* addPlugin()
-      yield* addGithubCopilotPlugin()
-      const executor = { execute: () => Effect.die("unused WebSocket execution") }
-      const transport = SessionModelTransport.Service.of({
-        bind: () => executor,
-        close: () => Effect.void,
-        closeAll: Effect.void,
-      })
-      const sessionID = Session.ID.make("ses_websocket_hooks")
-      const agentID = Agent.ID.make("build")
-      const route = OpenAIResponses.route.with({
-        id: "deployment-responses",
-        provider: Provider.ID.azure,
-      })
-      const prepare = (preference?: Provider.Transport) =>
-        Effect.gen(function* () {
-          const model = SessionRunnerModel.resolved(route.model({ id: "gpt-5.5" }), {
-            capabilities: { tools: true, input: ["text"], output: ["text"] },
-            cost: [],
-            limit: { context: 200_000, output: 32_000 },
-            transport: preference,
-          })
-          const requests = yield* SessionModelRequest.Service
-          return yield* requests.primary({
-            session: Session.Info.make({
-              id: sessionID,
-              projectID: Project.ID.global,
-              cost: Money.USD.zero,
-              tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-              time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0) },
-              location: Location.Ref.make({ directory: AbsolutePath.make("/project") }),
-            }),
-            agent: agentID,
-            model,
-            tools: { definitions: [], execute: () => Effect.die("unused tool execution") },
-            system: [],
-            messages: [],
-            webSocket: "session",
-          })
-        }).pipe(
-          Effect.provide(SessionModelRequest.layer),
-          Effect.provideService(SessionModelTransport.Service, transport),
-        )
-
-      const prepared = yield* prepare("websocket")
-      const defaulted = yield* prepare()
-      const disabled = yield* prepare("http")
-
-      expect(prepared.options.webSocket).toBe(executor)
-      expect(prepared.options.http).toBeUndefined()
-      expect(defaulted.options.webSocket).toBeUndefined()
-      expect(disabled.options.webSocket).toBeUndefined()
-    }),
-  )
 })

@@ -17,8 +17,6 @@ import type {
 import type { SelectedFieldsFlat } from "drizzle-orm/sqlite-core/query-builders/select.types"
 import type { PreparedQueryConfig } from "drizzle-orm/sqlite-core/session"
 import { SQLiteTable } from "drizzle-orm/sqlite-core/table"
-import { extractUsedTable } from "drizzle-orm/sqlite-core/utils"
-import type { Subquery } from "drizzle-orm/subquery"
 import { type DrizzleTypeError, haveSameKeys } from "drizzle-orm/utils"
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core/columns/common"
 import { QueryBuilder } from "drizzle-orm/sqlite-core/query-builders/query-builder"
@@ -135,9 +133,8 @@ export class SQLiteEffectInsertBuilder<
 
   constructor(
     protected table: TTable,
-    protected session: SQLiteEffectSession<TEffectHKT, TRunResult, any>,
+    protected session: SQLiteEffectSession<TEffectHKT, TRunResult>,
     protected dialect: SQLiteDialect,
-    private withList?: Subquery[],
   ) {}
 
   values(
@@ -153,7 +150,7 @@ export class SQLiteEffectInsertBuilder<
     if (values.length === 0) {
       throw new Error("values() must be called with at least one value")
     }
-    return new SQLiteEffectInsertBase(this.table, values, this.session, this.dialect, this.withList)
+    return new SQLiteEffectInsertBase(this.table, values, this.session, this.dialect)
   }
 
   select(
@@ -180,7 +177,7 @@ export class SQLiteEffectInsertBuilder<
       )
     }
 
-    return new SQLiteEffectInsertBase(this.table, select, this.session, this.dialect, this.withList, true)
+    return new SQLiteEffectInsertBase(this.table, select, this.session, this.dialect, true)
   }
 }
 
@@ -229,12 +226,11 @@ export class SQLiteEffectInsertBase<
   constructor(
     table: TTable,
     values: SQLiteInsertConfig["values"],
-    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult, any>,
+    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult>,
     private effectDialect: SQLiteDialect,
-    withList?: Subquery[],
     select?: boolean,
   ) {
-    this.config = { table, values: values as any, withList, select }
+    this.config = { table, values: values as any, select }
   }
 
   returning(): SQLiteEffectInsertReturningAll<this, TDynamic>
@@ -295,21 +291,16 @@ export class SQLiteEffectInsertBase<
   }
 
   /** @internal */
-  _prepare(isOneTimeQuery = true): SQLiteEffectInsertPrepare<this, TEffectHKT> {
-    return this.effectSession[isOneTimeQuery ? "prepareOneTimeQuery" : "prepareQuery"](
+  _prepare(): SQLiteEffectInsertPrepare<this, TEffectHKT> {
+    return this.effectSession.prepareQuery(
       this.effectDialect.sqlToQuery(this.getSQL()),
       this.config.returning,
       this.config.returning ? "all" : "run",
-      undefined,
-      {
-        type: "insert",
-        tables: extractUsedTable(this.config.table),
-      },
     ) as SQLiteEffectInsertPrepare<this, TEffectHKT>
   }
 
   prepare(): SQLiteEffectInsertPrepare<this, TEffectHKT> {
-    return this._prepare(false)
+    return this._prepare()
   }
 
   run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {
