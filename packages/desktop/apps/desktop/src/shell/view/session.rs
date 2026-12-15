@@ -15,7 +15,7 @@ pub(crate) use session_view::timeline::{
     timeline_row_builds,
 };
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn markdown_tinted(p: &Pal, src: &str, fade: f32, streaming: bool, color: Color, width: f32) -> El {
     session_view::style::markdown_tinted::<App>(p, src, fade, streaming, color, width)
 }
@@ -220,7 +220,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         let native_pills_inputs = (
             (id, palette_key, locale_id, hover_none, settled_software, device_scale),
             (s.narrow(), s.layout.narrow.sm()),
-            (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage),
+            (capsule_seen, capsule_stamp, session_chrome_id, sessions_lineage, crate::surfaces::automations::pill::stamp(s, id)),
             (
                 rune::Tracked::id(&s.transcripts),
                 s.own_transcript_summary_version(id),
@@ -233,7 +233,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                 (rune::Tracked::id(&s.appearance_state.reduced_motion), rune::Tracked::version(&s.appearance_state.reduced_motion)),
                 (rune::Tracked::id(&s.diag.knobs), rune::Tracked::version(&s.diag.knobs)),
                 (s.kernel.slots.cell_id(&crate::subagents::SHELLS), s.kernel.slots.version(&crate::subagents::SHELLS)),
-                (s.kernel.slots.cell_id(&crate::todos::TODO_OPEN), s.kernel.slots.version(&crate::todos::TODO_OPEN)),
+                (s.kernel.slots.cell_id(&crate::pill_menu::PILL_MENU), s.kernel.slots.version(&crate::pill_menu::PILL_MENU)),
             ),
         );
         let pills_inputs = (native_pills_inputs, plugin_pills_hash);
@@ -290,8 +290,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                     // Scope scrollbar hover to the timeline area above `composer_dock`, matching
                     // `jump::over` (`jump.rs:308`) and official `screen.tsx:446-455` + `session-composer-region.tsx:52-60`
                     // (where the composer dock is a `z-[70]` sibling above `viewRoot`, not inside it).
+                    let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+                    let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
                     session_view::jump::over_scroll_counted(s, p, shown, scroll_fade, pill_count, pill_list, top)
-                        .scroll_bar_hover(&format!("scroll-{shown}"))
+                        .scroll_bar_hover(scroll_key)
                         .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
                             let nav = s.kernel.slots.untracked(&crate::message_nav::MESSAGE_NAV);
                             if nav.view.get() != Some(r) {
@@ -364,7 +366,9 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             .fill(p.bg_base)
             .child(bar);
         if let Some(shown) = displayed {
-            wrap = wrap.scroll_bar_hover(&format!("scroll-{shown}"));
+            let (mut scroll_key_buf, mut scroll_key_owned) = ([0u8; 160], String::new());
+            let scroll_key = stack_region_key(&mut scroll_key_buf, &mut scroll_key_owned, "scroll-", shown);
+            wrap = wrap.scroll_bar_hover(scroll_key);
         }
         if opening_inert {
             wrap = wrap.inert();
@@ -482,11 +486,11 @@ fn pills_region(
         (n, &native_pills_inputs, plugin_pills_hash).hash(&mut sh);
         sh.finish().max(1)
     };
-    // Keep enclosing `page` subscribed to `SHELLS` and `TODO_OPEN` even on cached-empty
+    // Keep enclosing `page` subscribed to `SHELLS` and `PILL_MENU` even on cached-empty
     // early returns so pill openings/toggles always invalidate.
     let _ = (
         s.kernel.slots.get(&crate::subagents::SHELLS),
-        s.kernel.slots.get(&crate::todos::TODO_OPEN),
+        s.kernel.slots.get(&crate::pill_menu::PILL_MENU),
     );
     let mut h = DefaultHasher::new();
     pills_inputs.hash(&mut h);
@@ -527,17 +531,20 @@ fn pills_region(
     if count > 0 { (count, vec![region_el], rev) } else { (0, Vec::new(), 0) }
 }
 
-/// The pills over the composer: the subagent capsule, then the todo pill beside it.
+/// The pills over the composer: the subagent capsule, then the session's automations still to
+/// run, then the todo pill.
 fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     // Background activity's Hidden takes the running work's capsule away (`activity-chips.tsx`).
+    // The automations pill stays: it is the only sign that something will still wake the session.
     let capsule = (s.settings.background_activity != crate::settings::BackgroundActivity::Off).then(|| crate::subagents::capsule(s, p, id)).flatten();
-    let gap = if capsule.is_some() { crate::jump::GAP } else { 0.0 };
     // The timeline's edge rises over their row first, so a pill fades in only once nothing is
     // under it, and goes at once so the edge can come back down (t1129).
     let enter = |pill: El| pill.transition(rune::Transition::asymmetric(rune::Transition::opacity(), rune::Transition::none())).enter_delay(PILL_WAIT);
+    let automations = crate::surfaces::automations::pill::pill(s, p, id).map(|a| a.ml(if capsule.is_some() { crate::jump::GAP } else { 0.0 }));
+    let gap = if capsule.is_some() || automations.is_some() { crate::jump::GAP } else { 0.0 };
     let todo = crate::todos::pill(s, p, id).map(|t| t.ml(gap));
     let plugin_pills = crate::plugin_host::pill_views(s, p, id);
-    let own_count = usize::from(capsule.is_some()) + usize::from(todo.is_some());
+    let own_count = usize::from(capsule.is_some()) + usize::from(automations.is_some()) + usize::from(todo.is_some());
     let total = own_count + plugin_pills.len();
     if total == 0 {
         return Vec::new();
@@ -545,6 +552,9 @@ fn pills(s: &App, p: &Pal, id: &str) -> Vec<El> {
     let mut out = Vec::with_capacity(total);
     if let Some(c) = capsule {
         out.push(enter(c));
+    }
+    if let Some(a) = automations {
+        out.push(enter(a));
     }
     if let Some(t) = todo {
         out.push(enter(t));

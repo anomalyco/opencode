@@ -112,11 +112,11 @@ deprecated, are left out.
 
 | Field          | Meaning                                                                                                                                                                                                                                                                             |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`         | The kind of model, such as `chat`, `embedding`, `image`, or `decision`.                                                                                                                                                                                                             |
+| `type`         | The kind of model, such as `chat`, `embedding`, `image`, `video`, `transcription`, `speech`, or `decision`.                                                                                                                                                                                                             |
 | `id`           | The model ID to send in requests. It is also the key in `models`.                                                                                                                                                                                                                   |
 | `name`         | Display name.                                                                                                                                                                                                                                                                       |
 | `limit`        | `context` is the context window. `input` caps a request's input when the model sets one. `output` caps the response.                                                                                                                                                                |
-| `cost`         | US dollars per 1M tokens: `text.input.price`, `text.input.cache.read`, `text.input.cache.write`, and `text.output.price`. `0` means free. Missing cache fields mean the model has no cache price. Some models add `cost.multipliers`, which raise the price at the times they name. |
+| `cost`         | US dollars. `text.input.price`, `text.input.cache.read`, `text.input.cache.write`, and `text.output.price` are per 1M tokens. Transcription models use `audio.input` with `unit: "minute"`, and character-billed speech models use `text.input` with `unit: "character"`, priced per 1M characters. `0` means free. Missing cache fields mean the model has no cache price. Some models add `cost.multipliers`, which raise the price at the times they name. |
 | `capabilities` | What the model can do, such as tool calls and reasoning effort.                                                                                                                                                                                                                     |
 | `modalities`   | Accepted input types, such as `text`, `image/png`, or `application/pdf`, and output types.                                                                                                                                                                                          |
 | `api`          | The Console URL and SDK to use for this model. See [Model API](#model-api).                                                                                                                                                                                                         |
@@ -124,8 +124,10 @@ deprecated, are left out.
 ### Model API
 
 `api` has one entry, keyed by the protocol the model speaks: `chat-completions` for OpenAI Chat Completions, `responses`
-for OpenAI Responses, `messages` for Anthropic Messages, `generate-content` for Gemini, and `embeddings` for
-[OpenAI Embeddings](/console/models#embedding-models). It is the protocol's
+for OpenAI Responses, `messages` for Anthropic Messages, `generate-content` for Gemini, `embeddings` for
+[OpenAI Embeddings](/console/models#embedding-models), `transcriptions` for
+[OpenAI Transcriptions](/console/api/inference#speech-to-text), and `speech` for
+[OpenAI Speech](/console/api/inference#text-to-speech). It is the protocol's
 models.dev entry with the vendor's URL replaced by Console's, and the other protocols left out.
 
 | Field            | Meaning                                                                                                                                                                                                                                            |

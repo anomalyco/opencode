@@ -90,7 +90,11 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
         store.insert(id.clone(), payload.clone());
         INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
     }
-    let files = parse_user_attachments(&payload["files"]);
+    let (files, mentions) = attachment::parse_user_attachments(&payload["files"]);
+    // The local echo can already be in the transcript when the prompt is delivered.
+    if !mentions.is_empty() {
+        attachment::store_user_files(&id, files.clone(), mentions);
+    }
     let item = InboxItem { id, text, delivery, files };
     sync_steer_files(&item);
     Some(item)

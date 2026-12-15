@@ -7,7 +7,6 @@ use opencode_kit::model::{self, Message, Transcript};
 use rune::{Color, El, col, el, row, text};
 
 use super::{MENU_INSET, PENDING_H, markdown_style};
-use crate::disclosure::Disclosures;
 use crate::palette::Pal;
 use crate::style::INSTANT;
 
@@ -32,8 +31,6 @@ pub(super) fn user_bubble_shell(
     let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
-        .max_w(crate::style::bubble_max())
-        .shrink()
         .px(12.0)
         .pt(8.0)
         .corners([10.0, top, end, 10.0])
@@ -192,12 +189,15 @@ pub(super) fn build_bubble_face(
 
 #[inline(never)]
 pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fold: bool) -> El {
-    let c = col().w_full().pt(over).child(
-        row()
-            .w_full()
-            .justify_end()
-            .child(row().w_frac(0.82).justify_end().child(face)),
-    );
+    // A column sizes the bubble to its longest wrapped line instead of
+    // shrinking the unwrapped text to the width limit.
+    let lane = col()
+        .w_frac(0.82)
+        .max_w(crate::style::bubble_max())
+        .self_end()
+        .items_end()
+        .child(face.max_w_frac(1.0));
+    let c = col().w_full().pt(over).child(lane);
     match status {
         Some(status) => {
             let act = row()
@@ -215,29 +215,6 @@ pub(super) fn wrap_bubble_row(face: El, status: Option<El>, over: f32, moving_fo
         }
         None => c,
     }
-}
-
-#[inline(never)]
-pub(super) fn fade_floor_clearance_extra(
-    expanded: &Disclosures,
-    specs: &super::super::Projection,
-    fold_user: bool,
-) -> Option<f32> {
-    if !fold_user {
-        return None;
-    }
-    let mut tail = (0..specs.len()).rev().filter_map(|i| specs.get(i));
-    let last = tail.next()?;
-    let (row, extra) = if matches!(last.content, super::super::RowContent::PendingFooter) {
-        (tail.next(), PENDING_H)
-    } else {
-        (Some(last), 0.0)
-    };
-    let id = row.and_then(|r| r.key.strip_prefix("u-"))?;
-    expanded
-        .get_prefixed(crate::fold::KEY_PREFIX, id)
-        .is_some()
-        .then_some(extra)
 }
 
 #[inline(never)]

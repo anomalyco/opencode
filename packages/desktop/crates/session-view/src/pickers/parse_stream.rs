@@ -7,7 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use opencode_kit::json::lenient::{Atom, KeyStr, lenient_arms, map_visitor, seq_visitor};
+use opencode_kit::json::lenient::{
+    Atom, KeyStr, StrictIgnored, lenient_arms, map_visitor, seq_visitor, strict_drain_map,
+    strict_drain_seq,
+};
 use opencode_kit::model::{Model, ModelGroupName, ModelInputs, ModelPromotion, ModelRef, ModelSpeed};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -15,32 +18,6 @@ use serde_json::Value;
 use super::order;
 use super::shared::{ParsedAgents, ParsedModels, StreamedMetaTarget, StreamedModelMeta};
 use super::{Pickers, intern_group, normalized_variant, tight_string, wall_ms};
-
-/// Zero-alloc strict ignorer using `deserialize_any` so overflowed numbers (e.g. `1e999`) are
-/// rejected identically to `serde_json::Value`, unlike `serde::de::IgnoredAny`.
-struct StrictIgnored;
-
-fn strict_drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
-    while seq.next_element::<StrictIgnored>()?.is_some() {}
-    Ok(())
-}
-
-fn strict_drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
-    while map.next_entry::<KeyStr<'de>, StrictIgnored>()?.is_some() {}
-    Ok(())
-}
-
-impl<'de> de::Deserialize<'de> for StrictIgnored {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            lenient_arms!(StrictIgnored, StrictIgnored);
-            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(StrictIgnored) }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> { strict_drain_map(map)?; Ok(StrictIgnored) }
-        }
-        d.deserialize_any(V)
-    }
-}
 
 fn decode_str<'de, V: Visitor<'de>>(raw: &'de str, visitor: V, fallback: impl FnOnce() -> V::Value) -> V::Value {
     let mut de = serde_json::Deserializer::from_str(raw);
@@ -152,7 +129,7 @@ impl<'de> Visitor<'de> for ProvidersVisitor {
     }
 }
 
-fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
+pub(super) fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
     decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
 }
 
@@ -212,7 +189,7 @@ impl<'de> Visitor<'de> for AgentsVisitor {
     }
 }
 
-fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
+pub(super) fn parse_agents_str(raw: &str) -> (Box<[String]>, HashMap<String, ModelRef>) {
     decode_str(raw, AgentsVisitor(AgentParseMode::Live), || (Box::new([]), HashMap::new()))
 }
 
@@ -293,7 +270,7 @@ impl<'de> Visitor<'de> for ConfigVisitor {
     }
 }
 
-fn parse_config_str(raw: &str) -> Option<ModelRef> {
+pub(super) fn parse_config_str(raw: &str) -> Option<ModelRef> {
     decode_str(raw, ConfigVisitor, || None)
 }
 
@@ -708,7 +685,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
     }
 }
 
-fn parse_models_stream(
+pub(super) fn parse_models_stream(
     raw: &str,
     names: &HashMap<String, String>,
     now: i64,

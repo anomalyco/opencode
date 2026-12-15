@@ -91,8 +91,8 @@ fn stage_picture_face(v: &FileVideo, box_w: f32, box_h: f32, controls: Option<El
 fn stage_shell(p: &Pal, box_w: f32, box_h: f32, picture: El, expand: El, loading: bool) -> El {
     // Keep outer ring and drop shadow off the clipped video element so `clip_rounded` does not clip them.
     let frame = el().key("artifact-video-frame").w(box_w).h(box_h).radius(4.0).fill(Color::BLACK)
+        .box_shadow(Shadow { y: 12.0, blur: 32.0, spread: -12.0, color: Color::BLACK.alpha(if p.dark { 0.45 } else { 0.25 }), ..Shadow::default() })
         .box_shadow(Pal::ring_out(p.border))
-        .box_shadow(Shadow { y: 12.0, blur: 32.0, spread: -12.0, color: p.text.alpha(0.25), ..Shadow::default() })
         .child(picture)
         .child(expand);
     el().key("artifact-stage").grow(1.0).min_h(0.0).w_full().fill(p.layer1).center()
@@ -196,7 +196,7 @@ fn controls_shell(c: ControlsFrame) -> El {
     let buttons = row().key("media-buttons").instant_changes().pin(Some(0.0), None, Some(0.0), Some(TIMELINE)).h(BUTTON).center_y()
         .child(c.play_btn)
         .child(text(clock(c.time)).font(TIME).color(Color::WHITE))
-        .child(text(format!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
+        .child(rune::el::text_fmt(format_args!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
         .child(el().grow(1.0))
         .child(c.mute_btn)
         .child(c.fullscreen_slot)

@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use rune::{Key, KeyEvent, Keybind};
+use rune::{Key, KeyEvent, Keybind, Tx};
 
 /// The app's tab keys: Alt+↑/↓ (with Shift, unread ones) and Ctrl+Tab.
 static TAB_KEYS: LazyLock<Keybind> =
@@ -25,8 +25,8 @@ pub(crate) fn page_zoom_dir(ev: &KeyEvent) -> Option<i32> {
     }
 }
 
-pub(crate) fn is_shell_shortcut(ev: &KeyEvent) -> bool {
-    if TAB_KEYS.matches(ev) {
+pub(crate) fn is_shell_shortcut(ev: &KeyEvent, tx: &Tx) -> bool {
+    if TAB_KEYS.matches_tx(ev, tx) {
         return true;
     }
     match ev.key {

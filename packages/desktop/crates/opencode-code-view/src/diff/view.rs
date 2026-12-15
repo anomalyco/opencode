@@ -42,8 +42,8 @@ pub fn default_file_header(p: &Pal, path: &str, status: FileStatus, adds: usize,
         .child(text(name.to_owned()).key("name").font(NAME_TY).color(p.text))
         .children((!dir.is_empty()).then(|| text(dir.to_owned()).key("dir").font(PATH_TY).color(p.muted).shrink().min_w(0.0).truncate_fade()));
     let counts = row().key("counts").gap(8.0).center_y()
-        .children((adds + dels > 0).then(|| text(format!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
-        .children((adds + dels > 0).then(|| text(format!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
     row().key("file-header").w_full().px(16.0).py(8.0).gap(8.0).center_y().fill(p.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border).border_layout().child(title).child(counts)
 }
@@ -103,7 +103,19 @@ impl<S: 'static> DiffViewer<S> {
                 });
         }
         if let Some(notes) = self.notes.clone() {
-            let gutters: Vec<f32> = (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect();
+            let gutters = match st.only() {
+                Some(active_f) => NoteGutters::Single {
+                    file: active_f,
+                    width: if active_f < st.files().len() {
+                        dv.annotation_gutter_w(&st.state, active_f)
+                    } else {
+                        0.0
+                    },
+                },
+                None => NoteGutters::All(
+                    (0..st.files().len()).map(|f| dv.annotation_gutter_w(&st.state, f)).collect(),
+                ),
+            };
             dv = bind_notes_hooks(dv, s, *p, get.clone(), notes, gutters);
         }
         let root = dv.build(s, &k);
@@ -167,7 +179,21 @@ fn bind_file_header<S: 'static>(dv: DiffView<S>, pal: Pal, get: Get<S>, get_mut:
     })
 }
 
-fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: Vec<f32>) -> DiffView<S> {
+enum NoteGutters {
+    Single { file: usize, width: f32 },
+    All(Vec<f32>),
+}
+
+impl NoteGutters {
+    fn width(&self, file: usize) -> f32 {
+        match self {
+            Self::Single { file: active, width } => if *active == file { *width } else { 0.0 },
+            Self::All(gutters) => gutters.get(file).copied().unwrap_or(0.0),
+        }
+    }
+}
+
+fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, notes: Rc<dyn LineNotes<S>>, gutters: NoteGutters) -> DiffView<S> {
     let quiet = notes.plus_quiet(s);
     let (sg, sn, cg, cn, mg, mn) = (get.clone(), notes.clone(), get.clone(), notes.clone(), get.clone(), notes.clone());
     dv.touch_select_code(true)
@@ -186,7 +212,7 @@ fn bind_notes_hooks<S: 'static>(dv: DiffView<S>, s: &S, pal: Pal, get: Get<S>, n
         })
         .marked_line(move |s: &S, f, side, line| (mg)(s).files().get(f).is_some_and(|file| mn.commented(s, file.path(), side, line)))
         .decorate_row(move |s: &S, meta: DiffRowMeta, row_el: El| {
-            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.get(meta.file).copied().unwrap_or(0.0), row_el)
+            decorate_notes_row::<S>(s, &pal, (get)(s), notes.as_ref(), meta, gutters.width(meta.file), row_el)
         })
 }
 

@@ -15,6 +15,16 @@ use std::rc::Rc;
 use rune::{El, col};
 use rune_kit::markdown::StreamSourceKey;
 
+mod syntax;
+
+use syntax::{
+    BlockKind, ListMarker, atx_heading_level, clean, fence_close, fence_open, is_diff_lang,
+    is_plain_list_start, is_plain_quote_start, is_table_delimiter, is_thematic_break, lang_range,
+    leading_indent, line_dir_and_rtl, list_child_bottom, list_marker, merge, nested_quote_bottom,
+    quote_child_bottom, scan_hints, seam_margin, setext_level, starts_with_html_block,
+    strip_blockquote_exact, strip_blockquote_prefix, table_margin,
+};
+
 use super::row_height::{FLAG_MATH, TextScan};
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -23,6 +33,32 @@ use crate::table_fmt::{StreamRole, TableCacheKey};
 
 /// Minimum settled prefix byte length before splitting pays for a dedicated memo boundary.
 const MIN_PREFIX_BYTES: usize = 64;
+/// Inline language-tag cap for `StreamSplit`, matching `Cursor::find`'s 8-language checkpoint cap.
+const MAX_SETTLED_LANGS: usize = 8;
+
+/// Formats `"{base}{suffix}"` onto a 160-byte stack buffer (falling back to `overflow` only for
+/// unusually long keys) so hot memo lookups and `.key(...)` calls avoid per-token heap allocations.
+#[inline]
+pub(crate) fn stack_suffixed_key<'a>(
+    buf: &'a mut [u8; 160],
+    overflow: &'a mut String,
+    base: &str,
+    suffix: &str,
+) -> &'a str {
+    let len = base.len().saturating_add(suffix.len());
+    if let Some(dst) = buf.get_mut(..len) {
+        dst[..base.len()].copy_from_slice(base.as_bytes());
+        dst[base.len()..].copy_from_slice(suffix.as_bytes());
+        if let Ok(s) = std::str::from_utf8(dst) {
+            return s;
+        }
+    }
+    overflow.clear();
+    overflow.reserve(len);
+    overflow.push_str(base);
+    overflow.push_str(suffix);
+    overflow.as_str()
+}
 
 /// Container owning an open fenced code block so closing fences and propagated bottom margins
 /// stay aligned for top-level, list-nested, and blockquote-nested code blocks.
@@ -38,18 +74,6 @@ enum ScanState {
     Normal,
     Unsupported,
     InFence { ch: u8, len: usize, lang: Option<(usize, usize)>, owner: FenceOwner },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BlockKind { Para, Heading(u8), Code, List, Quote, Rule, Table, Image }
-
-#[derive(Clone, Copy)]
-struct ListMarker<'a> {
-    col: usize,
-    after: &'a str,
-    kind: u8,
-    indented_code: bool,
-    can_interrupt_para: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -71,264 +95,22 @@ pub(crate) struct StreamSplit<'a> {
     pub(crate) seam_mt: f32,
     pub(crate) settled_fences: usize,
     pub(crate) settled_source_fences: usize,
-    pub(crate) settled_fence_langs: Vec<Option<&'a str>>,
+    pub(crate) settled_fence_langs: [Option<&'a str>; MAX_SETTLED_LANGS],
+    pub(crate) settled_langs_len: u8,
+    pub(crate) settled_langs_overflow: Vec<Option<&'a str>>,
     pub(crate) settled_hints: MarkdownHints,
     pub(crate) tail_hints: MarkdownHints,
     pub(crate) tail_dir: Option<rune::Direction>,
 }
 
-#[inline]
-fn table_margin() -> [f32; 2] {
-    if opencode_ui::readability::table_look() == opencode_ui::readability::TableLook::LegacyTray {
-        [12.0, 16.0]
-    } else {
-        [16.0, 16.0]
+impl<'a> StreamSplit<'a> {
+    #[inline]
+    pub(crate) fn settled_langs(&self) -> impl Iterator<Item = Option<&'a str>> + '_ {
+        self.settled_fence_langs[..usize::from(self.settled_langs_len)]
+            .iter()
+            .copied()
+            .chain(self.settled_langs_overflow.iter().copied())
     }
-}
-
-/// Top/bottom margins matching `rune-kit-core/src/markdown/style.rs:244-249` and
-/// `crates/opencode-ui/src/style.rs:438, 525`.
-#[inline]
-fn block_margins(kind: BlockKind, tbl: [f32; 2]) -> (f32, f32) {
-    match kind {
-        BlockKind::Para => (0.0, 12.0),
-        BlockKind::Heading(1) => (28.0, 12.0),
-        BlockKind::Heading(2) => (24.0, 10.0),
-        BlockKind::Heading(_) => (20.0, 8.0),
-        BlockKind::Code => (12.0, 24.0),
-        BlockKind::List => (8.0, 12.0),
-        BlockKind::Quote => (16.0, 16.0),
-        BlockKind::Rule => (20.0, 20.0),
-        BlockKind::Table => (tbl[0], tbl[1]),
-        BlockKind::Image => (24.0, 24.0),
-    }
-}
-
-/// Collapsed vertical margin at a top-level block seam, matching
-/// `rune-kit-core/src/markdown/render/blocks/stack.rs:235-241` and `render.rs:198-238`.
-#[inline]
-fn seam_margin(prev: BlockKind, prev_bottom: BlockKind, next: BlockKind, tbl: [f32; 2]) -> f32 {
-    let prev_mb = block_margins(prev, tbl).1.max(block_margins(prev_bottom, tbl).1);
-    let (next_mt, _) = block_margins(next, tbl);
-    match next {
-        BlockKind::Heading(_) | BlockKind::Rule | BlockKind::Image => next_mt.max(prev_mb),
-        _ if matches!(prev, BlockKind::Heading(_)) => prev_mb,
-        _ => next_mt.max(prev_mb),
-    }
-}
-
-fn leading_indent(line: &str) -> (usize, &str) {
-    let bytes = line.as_bytes();
-    let (mut cols, mut i) = (0usize, 0usize);
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' => { cols += 1; i += 1; }
-            b'\t' => { cols += 4 - (cols % 4); i += 1; }
-            _ => break,
-        }
-    }
-    (cols, &line[i..])
-}
-
-/// Matches `rune-kit-core/src/markdown/parser/tags.rs:43-47`: fence info tags split at both
-/// whitespace and commas (e.g. `diff,ignore` -> `"diff"`).
-fn fence_open(rest: &str) -> Option<(u8, usize, Option<&str>)> {
-    let b = rest.as_bytes();
-    let ch = *b.first()?;
-    if ch != b'`' && ch != b'~' { return None; }
-    let len = b.iter().take_while(|&&c| c == ch).count();
-    if len < 3 || (ch == b'`' && b[len..].contains(&b'`')) { return None; }
-    let lang = rest[len..].trim_start_matches([' ', '\t']).split(|c: char| c.is_whitespace() || c == ',').next().filter(|s| !s.is_empty());
-    Some((ch, len, lang))
-}
-
-fn fence_close(rest: &str, ch: u8, len: usize) -> bool {
-    let b = rest.as_bytes();
-    let run = b.iter().take_while(|&&c| c == ch).count();
-    run >= len && b[run..].iter().all(|&c| c == b' ' || c == b'\t')
-}
-
-fn is_diff_lang(lang: Option<&str>) -> bool {
-    lang.is_some_and(|l| l.eq_ignore_ascii_case("diff") || l.eq_ignore_ascii_case("patch"))
-}
-
-fn lang_range(line_start: usize, line: &str, lang: Option<&str>) -> Option<(usize, usize)> {
-    lang.map(|s| { let start = line_start + (s.as_ptr() as usize - line.as_ptr() as usize); (start, start + s.len()) })
-}
-
-fn atx_heading_level(rest: &str) -> Option<u8> {
-    let b = rest.as_bytes();
-    let hashes = b.iter().take_while(|&&c| c == b'#').count();
-    ((1..=6).contains(&hashes) && b.get(hashes).is_none_or(|&c| c == b' ' || c == b'\t')).then_some(hashes.min(4) as u8)
-}
-
-fn setext_level(rest: &str) -> Option<u8> {
-    let b = rest.trim_end_matches([' ', '\t']).as_bytes();
-    let ch = *b.first()?;
-    ((ch == b'=' || ch == b'-') && b.iter().all(|&c| c == ch)).then_some(if ch == b'=' { 1 } else { 2 })
-}
-
-fn is_thematic_break(rest: &str) -> bool {
-    let (mut marker, mut count) = (0u8, 0usize);
-    for &c in rest.as_bytes() {
-        match c {
-            b' ' | b'\t' => {}
-            b'-' | b'*' | b'_' => {
-                if marker == 0 { marker = c; } else if c != marker { return false; }
-                count += 1;
-            }
-            _ => return false,
-        }
-    }
-    count >= 3
-}
-
-/// CommonMark §5.2 list marker (matching `pulldown-cmark`'s paragraph-interruption rule: only
-/// non-empty unordered markers or `1.`/`1)` can interrupt an open paragraph).
-fn list_marker(line_indent: usize, rest: &str) -> Option<ListMarker<'_>> {
-    let b = rest.as_bytes();
-    let (marker_len, kind, ordered_one) = if let Some(&first) = b.first()
-        && matches!(first, b'-' | b'*' | b'+')
-        && b.get(1).is_none_or(|&c| c == b' ' || c == b'\t')
-    {
-        (1, first, true)
-    } else {
-        let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
-        if (1..=9).contains(&digits)
-            && let Some(&delim @ (b'.' | b')')) = b.get(digits)
-            && b.get(digits + 1).is_none_or(|&c| c == b' ' || c == b'\t')
-        {
-            (digits + 1, delim, digits == 1 && b[0] == b'1')
-        } else {
-            return None;
-        }
-    };
-    let (sp_cols, after) = leading_indent(&rest[marker_len..]);
-    let col = line_indent + marker_len + if after.is_empty() || sp_cols >= 5 { 1 } else { sp_cols };
-    Some(ListMarker { col, after, kind, indented_code: !after.is_empty() && sp_cols >= 5, can_interrupt_para: !after.is_empty() && ordered_one })
-}
-
-fn strip_blockquote_prefix(mut rest: &str) -> (usize, &str) {
-    let mut depth = 0usize;
-    loop {
-        let (sp, next) = leading_indent(rest);
-        let Some(after) = (sp <= 3).then(|| next.strip_prefix('>')).flatten() else { return (depth, rest); };
-        depth += 1;
-        rest = after.strip_prefix(' ').or_else(|| after.strip_prefix('\t')).unwrap_or(after);
-    }
-}
-
-fn strip_blockquote_exact(mut rest: &str, depth: usize) -> Option<&str> {
-    for _ in 0..depth {
-        let (sp, next) = leading_indent(rest);
-        let after = (sp <= 3).then(|| next.strip_prefix('>')).flatten()?;
-        rest = after.strip_prefix(' ').or_else(|| after.strip_prefix('\t')).unwrap_or(after);
-    }
-    Some(rest)
-}
-
-fn is_table_delimiter(rest: &str) -> bool {
-    let t = rest.trim_matches([' ', '\t']);
-    !t.is_empty() && t.contains('-') && t.contains('|') && t.bytes().all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
-}
-
-/// CommonMark §4.6 HTML block openers (including `<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[`, and
-/// container/raw tags that may span blank lines).
-fn starts_with_html_block(rest: &str) -> bool {
-    if !rest.starts_with('<') { return false; }
-    if rest.starts_with("<!") || rest.starts_with("<?") { return true; }
-    let b = rest.as_bytes();
-    const TAGS: &[&[u8]] = &[b"<pre", b"<script", b"<style", b"<textarea", b"<div", b"<table", b"<details"];
-    TAGS.iter().any(|tag| {
-        b.len() >= tag.len()
-            && b[..tag.len()].eq_ignore_ascii_case(tag)
-            && b.get(tag.len()).is_none_or(|&c| matches!(c, b' ' | b'\t' | b'>' | b'/'))
-    })
-}
-
-fn child_bottom_kind(inner: &str, next_is_table: bool) -> BlockKind {
-    if inner.starts_with("![") { BlockKind::Image }
-    else if is_thematic_break(inner) { BlockKind::Rule }
-    else if is_table_delimiter(inner) || next_is_table { BlockKind::Table }
-    else { BlockKind::Para }
-}
-
-fn list_child_bottom(after: &str, next: Option<&str>) -> Option<BlockKind> {
-    if starts_with_html_block(after) { return None; }
-    if after.starts_with('>') {
-        let (qi, qr) = leading_indent(strip_blockquote_prefix(after).1);
-        if qi >= 4 || fence_open(qr).is_some() || starts_with_html_block(qr) { return None; }
-        return Some(BlockKind::Quote);
-    }
-    let next_tbl = next.is_some_and(|l| { let (ni, nr) = leading_indent(l); ni <= 3 && is_table_delimiter(nr) });
-    Some(child_bottom_kind(after, next_tbl))
-}
-
-fn quote_child_bottom(rest: &str, next: Option<&str>, carry: Option<BlockKind>) -> BlockKind {
-    let inner = leading_indent(strip_blockquote_prefix(rest).1).1;
-    // Trailing empty `>` lines preserve the previous quoted block's bottom margin (e.g. 24 pt Code).
-    if inner.is_empty() { return carry.unwrap_or(BlockKind::Para); }
-    let next_tbl = next.is_some_and(|l| { let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1); ni <= 3 && is_table_delimiter(nr) });
-    child_bottom_kind(inner, next_tbl)
-}
-
-fn nested_quote_bottom(rest: &str, next: Option<&str>, carry: Option<BlockKind>) -> BlockKind {
-    let qb = quote_child_bottom(rest, next, carry);
-    if block_margins(qb, [16.0, 16.0]).1 > 16.0 { qb } else { BlockKind::Quote }
-}
-
-fn is_plain_container_head(s: &str) -> bool {
-    !s.is_empty() && !s.starts_with("![") && atx_heading_level(s).is_none()
-        && !is_thematic_break(s) && list_marker(0, s).is_none() && !starts_with_html_block(s)
-}
-
-fn is_plain_list_start(after: &str, next: Option<&str>) -> bool {
-    is_plain_container_head(after) && !after.starts_with('>') && fence_open(after).is_none()
-        && !next.is_some_and(|l| { let r = leading_indent(l).1; setext_level(r).is_some() || is_table_delimiter(r) })
-}
-
-fn is_plain_quote_start(inner_rest: &str, next: Option<&str>) -> bool {
-    is_plain_container_head(inner_rest)
-        && !next.is_some_and(|l| { let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1); ni <= 3 && setext_level(nr).is_some() })
-}
-
-fn scan_hints(s: &str) -> MarkdownHints {
-    let b = s.as_bytes();
-    let has_img = s.contains("![");
-    MarkdownHints {
-        has_pipe: b.contains(&b'|'),
-        has_img,
-        has_link: has_img || b.contains(&b'[') || s.contains("://") || s.contains("www."),
-        has_ses_raw: s.contains("session-raw:"),
-        has_fence: s.contains("```") || s.contains("~~~"),
-    }
-}
-
-/// First strong directional character on a prose line (matching Unicode UAX #9 P2/P3) plus whether
-/// the line contains any RTL strong character.
-fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
-    if s.is_ascii() {
-        return (s.bytes().any(|b| b.is_ascii_alphabetic()).then_some(rune::Direction::Ltr), false);
-    }
-    let (mut first, mut has_rtl) = (None, false);
-    for ch in s.chars() {
-        let cp = ch as u32;
-        if (0x0590..=0x08FF).contains(&cp) || (0xFB1D..=0xFEFC).contains(&cp) {
-            has_rtl = true;
-            if first.is_none() { first = Some(rune::Direction::Rtl); }
-        } else if ch.is_alphabetic() && first.is_none() {
-            first = Some(rune::Direction::Ltr);
-        }
-    }
-    (first, has_rtl)
-}
-
-fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
-    all.has_pipe |= add.has_pipe;
-    all.has_img |= add.has_img;
-    all.has_link |= add.has_link;
-    all.has_ses_raw |= add.has_ses_raw;
-    all.has_fence |= add.has_fence;
 }
 
 /// Byte offsets only: the transcript's String can move on every append. Never save
@@ -355,11 +137,6 @@ pub(in crate::timeline) struct Cursor {
     last_ink: usize,
 }
 
-fn clean(raw: &str) -> &str {
-    let line = raw.strip_suffix('\n').unwrap_or(raw);
-    line.strip_suffix('\r').unwrap_or(line)
-}
-
 impl Cursor {
     pub(in crate::timeline) fn heap_bytes(&self) -> usize {
         self.langs.capacity() * size_of::<Option<(usize, usize)>>()
@@ -375,7 +152,7 @@ impl Cursor {
             // More than eight distinct code languages? Finish this frame normally,
             // but stop growing the retained checkpoint.
             if scratch.is_none()
-                && (self.langs.len() >= 8
+                && (self.langs.len() >= MAX_SETTLED_LANGS
                     || !raw.ends_with('\n')
                     || (self.saw_blank && next.is_none_or(|s| !s.ends_with('\n'))))
             {
@@ -404,13 +181,33 @@ impl Cursor {
         }
         let scan = scratch.as_ref().unwrap_or(self);
         let cand = scan.candidate?;
-        if scan.last_ink <= cand.split || (cand.settled_has_rtl && cand.settled_fences > 0) { return None; }
+        if scan.last_ink <= cand.split || (cand.settled_has_rtl && cand.settled_fences > 0) {
+            return None;
+        }
+        let inline_len = cand.settled_langs_len.min(MAX_SETTLED_LANGS);
+        let mut settled_fence_langs = [None; MAX_SETTLED_LANGS];
+        for (dst, l) in settled_fence_langs
+            .iter_mut()
+            .zip(scan.langs[..inline_len].iter())
+        {
+            *dst = l.map(|(a, b)| &src[a..b]);
+        }
+        let settled_langs_overflow = if cand.settled_langs_len > MAX_SETTLED_LANGS {
+            scan.langs[MAX_SETTLED_LANGS..cand.settled_langs_len]
+                .iter()
+                .map(|l| l.map(|(a, b)| &src[a..b]))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(StreamSplit {
             split: cand.split,
             seam_mt: seam_margin(cand.prev_block, cand.prev_bottom, cand.next_block, table_margin()),
             settled_fences: cand.settled_fences,
             settled_source_fences: cand.settled_source_fences,
-            settled_fence_langs: scan.langs[..cand.settled_langs_len].iter().map(|l| l.map(|(a, b)| &src[a..b])).collect(),
+            settled_fence_langs,
+            settled_langs_len: inline_len as u8,
+            settled_langs_overflow,
             settled_hints: cand.settled_hints,
             tail_hints: scan.tail,
             tail_dir: cand.tail_dir,
@@ -717,7 +514,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     animate: bool, message: Option<&str>,
     prompt: Option<rune::Direction>, scan: Option<TextScan>, tips: &[(String, String)],
     stream_key: Option<StreamSourceKey>, style: &rune_kit::MarkdownStyle, bool_code_ov: bool,
-    row_max_w: f32, row_pl: f32, msg_rc: Option<&Rc<str>>,
+    row_max_w: f32, row_pl: f32, get_msg_rc: &impl Fn() -> Option<Rc<str>>,
     make_media: &impl Fn() -> Option<crate::images::markdown::MdMedia>,
 ) -> Option<El> {
     // Rune derives FenceId.offset from the start of the supplied document. Moving a
@@ -734,10 +531,10 @@ pub(super) fn try_render_split<S: TimelineHost>(
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
     if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
-        || info.settled_fence_langs.iter().any(|&lang| !S::code_block_actions(p, lang, "").is_empty()))
+        || info.settled_langs().any(|lang| !S::code_block_actions(p, lang, "").is_empty()))
     { return None; }
 
-    let copied = crate::copied::current(s);
+    let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
     let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten();
@@ -746,7 +543,8 @@ pub(super) fn try_render_split<S: TimelineHost>(
         (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
         h.finish()
     });
-    let prefix_key = format!("{row_key}-md-prefix");
+    let (mut prefix_key_buf, mut prefix_key_owned) = ([0u8; 160], String::new());
+    let prefix_key = stack_suffixed_key(&mut prefix_key_buf, &mut prefix_key_owned, row_key, "-md-prefix");
     let prefix_ver = {
         let mut h = DefaultHasher::new();
         (
@@ -772,13 +570,13 @@ pub(super) fn try_render_split<S: TimelineHost>(
         h.finish()
     };
 
-    let prefix_el = rune::memo(prefix_key.as_str(), prefix_ver, || {
+    let prefix_el = rune::memo(prefix_key, prefix_ver, || {
         let wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame.clone());
         crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-            p, settled, 0.0, false, animate, style.clone(), Vec::new(), copied.clone(), msg_rc.cloned(),
+            p, settled, 0.0, false, animate, style.clone(), Vec::new(), Rc::clone(&copied), get_msg_rc,
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
             SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0 },
-        ).key(prefix_key.clone())
+        ).key(prefix_key)
     });
 
     // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`
@@ -789,7 +587,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     });
     let tail_wrap = CodeWrap::of(s, row_key).with_overflow_frame(overflow_frame);
     let tail_el = crate::style::markdown_styled_wrap_split::<S, (&[std::ops::Range<usize>], rune_kit::Highlight)>(
-        p, tail, fade, true, animate, style.clone(), Vec::new(), copied, msg_rc.cloned(), make_media, tips,
+        p, tail, fade, true, animate, style.clone(), Vec::new(), copied, get_msg_rc, make_media, tips,
         info.tail_dir.or(prompt), None, tail_wrap, Some(info.tail_hints), tail_stream_key,
         SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences },
     ).key("md-tail");

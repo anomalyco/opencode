@@ -27,6 +27,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(unsafe_code))]
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+#[cfg(not(target_arch = "wasm32"))]
 mod codec;
 #[cfg(not(target_arch = "wasm32"))]
 mod fault_log;
@@ -37,9 +38,8 @@ mod place;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use codec::{decode_record, encode_record};
-pub use codec::hash_session;
 #[cfg(not(target_arch = "wasm32"))]
-use codec::decode_raw_fields;
+use codec::{decode_raw_fields, hash_session};
 
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
 pub const RECORD_BYTES: usize = 64;

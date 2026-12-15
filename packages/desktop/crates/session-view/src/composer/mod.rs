@@ -39,11 +39,11 @@ fn preview_origin(drawn: Option<([f32; 4], f32)>) -> &'static str {
     }
 }
 
-pub fn launch_queued(from: &str, target: String, tx: &mut Tx) {
+pub fn launch_queued(from: &str, target: String, landed: rune::Live<f32>, tx: &mut Tx) {
     if from == DICTATION_HEARD {
-        tx.read_presented_erased(from, move |_, drawn, tx| tx.launch(preview_origin(drawn), target));
+        tx.read_presented_erased(from, move |_, drawn, tx| tx.launch_gated(preview_origin(drawn), target, landed));
     } else {
-        tx.launch(from, target);
+        tx.launch_gated(from, target, landed);
     }
 }
 
@@ -319,6 +319,7 @@ pub trait ComposerHost: TimelineHost {
     fn composer_toolbar_trailing(&self, _p: &Pal, _scope: &str) -> Vec<El> {
         Vec::new()
     }
+    fn composer_before_editor(&self, _p: &Pal) -> Option<El> { None }
     fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).

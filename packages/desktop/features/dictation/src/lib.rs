@@ -40,7 +40,7 @@ use rune::machine::{Attempt, Seq};
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, WakeKey, Waker};
 
 use machine::{Effect, Event, Phase, Rec, step};
-pub use view::{status, toolbar};
+pub use view::{preview, status, toolbar};
 use watch::Backend;
 
 /// Who Hex says is recording.

@@ -43,24 +43,41 @@ fn project_list(host: &mut dyn ConnectHost, list: PickerList, fresh: Option<(u64
     if list == PickerList::Integrations {
         return false;
     }
-    let stored = {
+    let (stored, already_projected) = {
         let dir = projection_dir(host);
         let cat = host.picker_reads().catalog(list);
         let Some(stored) = cat.effective_list(&dir) else {
             return false;
         };
-        if cat.projected_cid == stored.content_id {
+        let already_projected = cat.projected_cid == stored.content_id;
+        if already_projected
+            && (list != PickerList::Config || host.has_config_content_id(stored.content_id))
+        {
             return false;
         }
-        stored.clone()
+        (stored.clone(), already_projected)
     };
+    if already_projected {
+        // Per-server picker state already matches `stored.content_id`, but process-global config
+        // options still belong to another server; resync them without re-projecting pickers.
+        if stored
+            .with_str(|raw| host.sync_config_options_str(stored.content_id, raw))
+            .is_none()
+        {
+            host.sync_config_options_str(stored.content_id, "[]");
+        }
+        return false;
+    }
     if let Some((fresh_cid, fresh_val)) = fresh
         && fresh_cid == stored.content_id
     {
         host.apply_picker_list(list, stored.content_id, fresh_val);
-    } else if !host.try_apply_cached_picker_list(list, stored.content_id) {
-        let materialized = stored.materialize();
-        host.apply_picker_list(list, stored.content_id, &materialized);
+    } else if !host.try_apply_cached_picker_list(list, stored.content_id)
+        && stored
+            .with_str(|raw| host.apply_picker_list_str(list, stored.content_id, raw))
+            .is_none()
+    {
+        host.apply_picker_list_str(list, stored.content_id, "[]");
     }
     host.picker_reads_mut().catalog_mut(list).projected_cid = stored.content_id;
     true
@@ -236,7 +253,10 @@ pub fn sync_active(host: &mut dyn ConnectHost, tx: &mut Tx) -> bool {
 /// Stamp-gated fast path for [`sync_active`]: returns `false` in O(1) with zero allocations
 /// whenever `stamp` matches the last verified sync state on `host.picker_reads()`.
 pub fn sync_active_stamped(host: &mut dyn ConnectHost, mut stamp: SyncActiveStamp, tx: &mut Tx) -> bool {
-    if host.picker_reads().last_sync.get() == Some(stamp) {
+    let config_cid = host.picker_reads().catalog(PickerList::Config).projected_cid;
+    if host.picker_reads().last_sync.get() == Some(stamp)
+        && (config_cid == 0 || host.has_config_content_id(config_cid))
+    {
         return false;
     }
     let changed = sync_active(host, tx);
@@ -263,7 +283,12 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
         let reads = host.picker_reads();
         let any_list = lists.iter().any(|&list| {
             let cat = reads.catalog(list);
-            cat.needs_ensure(dir_ref, force_retry) || cat.needs_project(dir_ref)
+            cat.needs_ensure(dir_ref, force_retry)
+                || cat.needs_project(dir_ref)
+                || (list == PickerList::Config
+                    && cat
+                        .effective_list(dir_ref)
+                        .is_some_and(|s| !host.has_config_content_id(s.content_id)))
         });
         let need_integrations = force_retry
             && !dir_ref.is_empty()
@@ -279,7 +304,11 @@ pub fn ensure_active(host: &mut dyn ConnectHost, lists: &[PickerList], force_ret
     for &list in lists {
         let (need_ensure, need_project) = {
             let cat = host.picker_reads().catalog(list);
-            (cat.needs_ensure(&dir, force_retry), cat.needs_project(&dir))
+            let need_config_sync = list == PickerList::Config
+                && cat
+                    .effective_list(&dir)
+                    .is_some_and(|s| !host.has_config_content_id(s.content_id));
+            (cat.needs_ensure(&dir, force_retry), cat.needs_project(&dir) || need_config_sync)
         };
         if !need_ensure && !need_project {
             continue;
@@ -363,10 +392,11 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     };
     let payload = stored_opt.map(|s| (s, canon.as_deref()));
     let connected = host.server_connected();
+    let clock = host.clock();
     let now = Instant::now();
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now, clock },
     );
     let landed = match &effects {
         Effects::None => false,

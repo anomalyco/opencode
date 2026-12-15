@@ -20,14 +20,10 @@ rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-wgpu = { version = "30", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq.workspace = true
 tar-zst = { path = "../../crates/tar-zst" }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 getrandom = "0.4"

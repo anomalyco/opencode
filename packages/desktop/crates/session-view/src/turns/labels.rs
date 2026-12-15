@@ -56,7 +56,7 @@ fn more_chip(p: &Pal, count: usize) -> El {
         "chip-more",
         crate::activity::whisper_tint(p),
         p.border,
-        text(format!("+{count}"))
+        rune::el::text_fmt(format_args!("+{count}"))
             .font(UI.lh(crate::activity::BADGE_H).features("\"tnum\""))
             .color(p.muted),
     )
@@ -289,7 +289,7 @@ fn build_activity_words(
                         .center_y()
                         .child(text("\u{00b7}").key("dot").px(6.0).font(UI).color(p.muted))
                         .child(
-                            text(format!("+{more}"))
+                            rune::el::text_fmt(format_args!("+{more}"))
                                 .key("count")
                                 .font(UI.features("\"tnum\""))
                                 .color(p.muted),

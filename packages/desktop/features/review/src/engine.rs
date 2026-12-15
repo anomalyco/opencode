@@ -3,7 +3,7 @@
 
 mod reads;
 
-use opencode_code_view::data::review::{ReviewFetchScope, fetch_live_file_text};
+use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_live_file_text};
 use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
 use rune::Tx;
@@ -29,7 +29,9 @@ pub fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
     match job {
         ReviewJob::ReadFolder { session_id, path, mode, generation, url } => {
             // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
-            let result = server.get_within(&url, std::time::Duration::from_secs(30)).map_err(|e| e.to_string());
+            let result = server
+                .get_json_within_with(&url, std::time::Duration::from_secs(30), ChangeList::read_json_bytes)
+                .map_err(|e| e.to_string());
             ReviewReply::FolderLoaded { session_id, path, mode, generation, result }
         }
     }

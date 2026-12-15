@@ -175,6 +175,9 @@ const FLAG_REVEALED: u8 = 1 << 2;
 const FLAG_STATUS_FAILED: u8 = 1 << 3;
 const FLAG_FIND_OPEN: u8 = 1 << 4;
 const FLAG_HAS_FIND_COUNTS: u8 = 1 << 5;
+const FLAG_MOUSE_MOTION: u8 = 1 << 6;
+const FLAG_MOUSE_SGR_PIXELS: u8 = 1 << 7;
+const MOUSE_FLAGS_MASK: u8 = FLAG_MOUSE_TRACKING | FLAG_MOUSE_MOTION | FLAG_MOUSE_SGR_PIXELS;
 
 /// Narrow structural outer-shell digest of a [`TerminalTab`]: captures ONLY state rendered
 /// outside the isolated `screen`, `scrollbar`, and `marks` [`RetainedRegion`]s.
@@ -234,6 +237,9 @@ pub(crate) struct TabRetained {
     pub(crate) ime_sync: Cell<ImeSyncState>,
     /// Whether the last outer render bypassed `RetainedRegion` for AccessKit screen-reader mode.
     pub(crate) a11y_active: Cell<bool>,
+    /// Last `(col, row, packed_button_and_mods)` forwarded to the PTY for UI-side same-cell move
+    /// deduplication (bypassed when SGR-pixel `?1016` reporting is active).
+    pub(crate) last_mouse_cell: Cell<Option<(u16, u16, u8)>>,
 }
 
 impl TabRetained {
@@ -267,6 +273,7 @@ impl TabRetained {
         self.last_marks_hash.set(0);
         self.ime_sync.set(ImeSyncState::Unsynced);
         self.a11y_active.set(false);
+        self.last_mouse_cell.set(None);
     }
 
     /// Records the structural state committed by an outer full rebuild of `tab`.
@@ -287,7 +294,16 @@ impl TabRetained {
         let _ = ime.step(event);
         self.ime_sync.set(ime);
         self.a11y_active.set(a11y_active);
+        let prev_mouse = self.last_outer.get().map_or(0, |s| s.flags & MOUSE_FLAGS_MASK);
         let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
+        if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
+            self.last_mouse_cell.set(None);
+            if (stamp.flags & FLAG_MOUSE_TRACKING) == 0
+                && tab.drag.get().reporting_button().is_some()
+            {
+                tab.drag.set(TextDrag::Idle);
+            }
+        }
         self.last_outer.set(Some(stamp));
         self.last_scrollbar.set(snap.scrollbar);
         if a11y_active || !self.marks.is_mounted() {
@@ -362,7 +378,7 @@ pub(crate) fn compute_outer_stamp(
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
-    let quote_corner = if matches!(tab.drag.get(), TextDrag::Idle) {
+    let quote_corner = if !tab.drag.get().is_selecting() {
         crate::grid::selection_corner(snap)
     } else {
         None
@@ -375,6 +391,12 @@ pub(crate) fn compute_outer_stamp(
     let mut flags = 0u8;
     if snap.mouse_tracking {
         flags |= FLAG_MOUSE_TRACKING;
+    }
+    if snap.mouse_motion {
+        flags |= FLAG_MOUSE_MOTION;
+    }
+    if snap.mouse_sgr_pixels {
+        flags |= FLAG_MOUSE_SGR_PIXELS;
     }
     if snap.cursor.password_input {
         flags |= FLAG_PASSWORD_INPUT;
@@ -423,7 +445,7 @@ pub(crate) fn compute_outer_stamp(
 pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
     let ime_pos = tab.retained.rendered_ime_pos();
     let a11y = tab.retained.a11y_active.get();
-    let drag_idle = matches!(tab.drag.get(), TextDrag::Idle);
+    let drag_idle = !tab.drag.get().is_selecting();
     let a11y_hover = if a11y {
         tab.hover.get()
     } else {

@@ -1,23 +1,20 @@
 //! Non-generic viewport pointer, drag, wheel, scrollbar, and quote handlers with thin `El`
 //! callback adapters.
 
-use std::cell::RefCell;
-use std::sync::{Arc, Weak};
-
 use opencode_ui::keymap::{logo_held, modifier_label};
 use rune::{
     Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Spring,
     TextStyle, Transition, Tx, WheelEvent, el, icon, row, text,
 };
 use opencode_ui::style::composer_fill;
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::OUTLINE_QUOTE;
 use terminal::{
     GhosttyKey, GridPoint, KeyInput, MouseBtn, MouseInput, MouseKind, ScrollOp, ScrollbarSnapshot,
-    SelectionOp, TerminalSnapshot,
+    SelectionOp,
 };
 
-use super::{PAD_X, PAD_Y, SCROLLBAR_W, edge};
+use super::{PAD_X, PAD_Y, SCROLLBAR_W, edge, hover_cache};
 use crate::mount::{EdgeScroll, TextDrag};
 use crate::{HoverLink, TerminalSurfaceHost, links, menu, ops, side_ops};
 
@@ -33,6 +30,10 @@ pub(super) struct ViewportInput {
     pub cols_cap: u16,
     pub rows_cap: u16,
     pub reports: bool,
+    /// True when any-event hover motion tracking (`?1003`) is active.
+    pub motion: bool,
+    /// True when SGR-pixel (`?1016`) reporting is active (sub-cell coordinates matter).
+    pub sgr_pixels: bool,
     /// Whether this viewport is rendered in narrow mobile view rather than a wide side/bottom pane.
     pub narrow: bool,
     /// Where the text starts in the handling element: the viewport's padding, or zero on the
@@ -48,6 +49,24 @@ impl ViewportInput {
 
 fn primary_link_mod(mods: rune::Mods) -> bool {
     if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl }
+}
+
+#[inline]
+fn pack_mouse_state(button: MouseBtn, shift: bool, ctrl: bool, alt: bool, cmd: bool) -> u8 {
+    let btn = match button {
+        MouseBtn::None => 0u8,
+        MouseBtn::Left => 1,
+        MouseBtn::Right => 2,
+        MouseBtn::Middle => 3,
+        MouseBtn::WheelUp => 4,
+        MouseBtn::WheelDown => 5,
+        MouseBtn::WheelLeft => 6,
+        MouseBtn::WheelRight => 7,
+    };
+    btn | (u8::from(shift) << 3)
+        | (u8::from(ctrl) << 4)
+        | (u8::from(alt) << 5)
+        | (u8::from(cmd) << 6)
 }
 
 fn handle_key(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, narrow: bool, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -146,25 +165,62 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 DragOutcome::LiveOnly
             }
         };
-        if input.reports && !mods.shift {
+        let active_report_btn = t.drag.get().reporting_button();
+        let report_drag = match d.phase {
+            Phase::Down => input.reports && !mods.shift,
+            Phase::Move | Phase::Up => active_report_btn.is_some(),
+        };
+        if report_drag {
             let kind = match d.phase {
                 Phase::Down => MouseKind::Press,
                 Phase::Move => MouseKind::Move,
                 Phase::Up => MouseKind::Release,
             };
-            let button = if button == PointerButton::Middle { MouseBtn::Middle } else { MouseBtn::Left };
-            t.session.send_mouse(MouseInput {
-                kind,
-                button,
-                x_px: lx,
-                y_px: ly,
-                shift: false,
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                cmd: logo_held(mods),
-            });
+            let button = match (d.phase, active_report_btn) {
+                (Phase::Move | Phase::Up, Some(btn)) => btn,
+                _ => match button {
+                    PointerButton::Middle => MouseBtn::Middle,
+                    PointerButton::Secondary => MouseBtn::Right,
+                    _ => MouseBtn::Left,
+                },
+            };
+            match d.phase {
+                Phase::Down | Phase::Move => t.drag.set(TextDrag::Reporting {
+                    button,
+                    x_bits: lx.to_bits(),
+                    y_bits: ly.to_bits(),
+                }),
+                Phase::Up => t.drag.set(TextDrag::Idle),
+            }
+            let cmd = logo_held(mods);
+            let key = (col, row, pack_mouse_state(button, mods.shift, mods.ctrl, mods.alt, cmd));
+            let skip = matches!(d.phase, Phase::Move)
+                && !input.sgr_pixels
+                && t.retained.last_mouse_cell.get() == Some(key);
+            if !skip {
+                if !input.sgr_pixels {
+                    let next_cell = match d.phase {
+                        Phase::Down | Phase::Move => Some(key),
+                        Phase::Up => Some((col, row, pack_mouse_state(MouseBtn::None, false, mods.ctrl, mods.alt, false))),
+                    };
+                    t.retained.last_mouse_cell.set(next_cell);
+                }
+                t.session.send_mouse(MouseInput {
+                    kind,
+                    button,
+                    x_px: lx,
+                    y_px: ly,
+                    shift: mods.shift,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    cmd,
+                });
+            }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
+            if t.drag.get().reporting_button().is_some() {
+                t.drag.set(TextDrag::Idle);
+            }
             local_outcome(needs_outer, blink_relit)
         } else {
             let mut follow_link = false;
@@ -213,14 +269,15 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
                 Phase::Up => {
-                    let extending = t.drag.get() == TextDrag::Extending;
+                    let prev_drag = t.drag.get();
+                    let extending = prev_drag == TextDrag::Extending;
                     t.drag.set(TextDrag::Idle);
                     t.edge_scroll.set(None);
                     // Ctrl+click (⌘-click on macOS) or Shift+click follows a link: the cell's OSC 8
                     // target, else an address (or a file reference with Ctrl/⌘) under the pointer.
                     // Shift routes web links to the system browser (`terminal-key-event.ts:44,51`).
                     let follow = !mods.alt && (primary_link_mod(mods) || mods.shift);
-                    if !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
+                    if prev_drag.is_selecting() && !extending && d.clicks == 1 && d.dx.hypot(d.dy) <= 3.0 && follow {
                         follow_link = true;
                     } else if t.retained.has_rendered_quote_corner()
                         || super::selection_corner(&t.session.peek()).is_some()
@@ -280,7 +337,7 @@ pub(crate) fn poll_edge_scroll(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) 
         for t in &ws.tabs {
             let Some(mut e) = t.edge_scroll.get() else { continue };
             let drag = t.drag.get();
-            if drag == TextDrag::Idle {
+            if !drag.is_selecting() {
                 t.edge_scroll.set(None);
                 continue;
             }
@@ -358,136 +415,19 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
-    let (lx, ly, _, _) = input.cell(p.x, p.y);
-    let forwarded = {
+    // Right-button press, drag, and release are forwarded through `handle_drag` (opted in via
+    // `.pointer_buttons([PointerButton::Middle, PointerButton::Secondary])`) while mouse reporting
+    // is active without Shift; suppress the context menu here so a short right-click neither
+    // duplicates mouse reports nor opens the menu.
+    let suppress_menu = {
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else { return };
-        // A program reading the mouse gets the right button (press and release together: the
-        // release isn't heard apart); otherwise the terminal's menu.
-        if t.session.peek().mouse_tracking && !tx.mods().shift {
-            for kind in [MouseKind::Press, MouseKind::Release] {
-                t.session.send_mouse(MouseInput {
-                    kind,
-                    button: MouseBtn::Right,
-                    x_px: lx,
-                    y_px: ly,
-                    shift: false,
-                    ctrl: false,
-                    alt: false,
-                    cmd: false,
-                });
-            }
-            true
-        } else {
-            false
-        }
+        (input.reports || t.session.peek().mouse_tracking) && !tx.mods().shift
     };
-    if forwarded {
+    if suppress_menu {
         tx.live_only();
     } else {
         menu::open(host, &input.ws_key, &input.tab_id, p.window(), tx);
     }
-}
-
-#[derive(Clone, Copy)]
-struct HoverKey<'a> {
-    ws_key: &'a str,
-    tab_id: &'a str,
-    content_gen: u64,
-    snap: &'a Arc<TerminalSnapshot>,
-    col: u16,
-    row: u16,
-}
-
-#[derive(Default)]
-struct HoverSpanEntry {
-    ws_key: String,
-    tab_id: String,
-    content_gen: u64,
-    snap: Weak<TerminalSnapshot>,
-    col: u16,
-    row: u16,
-    is_url: Option<bool>,
-    span: Option<Vec<(u16, u16, u16)>>,
-}
-
-impl HoverSpanEntry {
-    #[inline]
-    fn matches(&self, key: HoverKey<'_>) -> bool {
-        self.col == key.col
-            && self.row == key.row
-            && self.content_gen == key.content_gen
-            && std::ptr::eq(self.snap.as_ptr(), Arc::as_ptr(key.snap))
-            && self.snap.strong_count() > 0
-            && self.tab_id == key.tab_id
-            && self.ws_key == key.ws_key
-    }
-
-    fn reset(&mut self, key: HoverKey<'_>) {
-        self.ws_key.clear();
-        self.ws_key.push_str(key.ws_key);
-        if self.ws_key.capacity() > 128 && self.ws_key.len() <= 64 {
-            self.ws_key.shrink_to(64);
-        }
-        self.tab_id.clear();
-        self.tab_id.push_str(key.tab_id);
-        if self.tab_id.capacity() > 64 && self.tab_id.len() <= 32 {
-            self.tab_id.shrink_to(32);
-        }
-        self.content_gen = key.content_gen;
-        self.snap = Arc::downgrade(key.snap);
-        self.col = key.col;
-        self.row = key.row;
-        self.is_url = None;
-        self.span = None;
-    }
-}
-
-/// Bounded 2-slot LRU cache keyed by `(ws_key, tab_id, content_gen, snap, col, row)` so pointer
-/// motion within the same cell or across adjacent cells never re-scans unchanged link spans.
-#[derive(Default)]
-struct HoverSpanCache {
-    slots: [HoverSpanEntry; 2],
-    next_evict: usize,
-}
-
-impl HoverSpanCache {
-    fn find_or_alloc(&mut self, key: HoverKey<'_>, avoid_slot: Option<usize>) -> usize {
-        for (i, slot) in self.slots.iter().enumerate() {
-            if slot.matches(key) {
-                self.next_evict = i ^ 1;
-                return i;
-            }
-        }
-        let idx = match avoid_slot {
-            Some(avoid) => avoid ^ 1,
-            None => self.next_evict & 1,
-        };
-        self.next_evict = idx ^ 1;
-        self.slots[idx].reset(key);
-        idx
-    }
-
-    fn is_url_at(&mut self, key: HoverKey<'_>) -> bool {
-        let idx = self.find_or_alloc(key, None);
-        *self.slots[idx].is_url.get_or_insert_with(|| links::is_url_at(key.snap, key.col, key.row))
-    }
-
-    fn ensure_span(&mut self, key: HoverKey<'_>, avoid_slot: Option<usize>) -> usize {
-        let idx = self.find_or_alloc(key, avoid_slot);
-        let slot = &mut self.slots[idx];
-        if slot.span.is_none() {
-            let mut computed = links::span(key.snap, key.col, key.row);
-            if computed.capacity() > 8 && computed.len() <= 2 {
-                computed.shrink_to(4);
-            }
-            slot.span = Some(computed);
-        }
-        idx
-    }
-}
-
-thread_local! {
-    static HOVER_SPAN_CACHE: RefCell<HoverSpanCache> = RefCell::new(HoverSpanCache::default());
 }
 
 fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
@@ -498,7 +438,23 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
             return;
         };
+        if t.drag.get().reporting_button().is_some() {
+            tx.live_only();
+            return;
+        }
         if input.reports && !mods.shift {
+            if !input.motion {
+                tx.live_only();
+                return;
+            }
+            let key = (col, row, pack_mouse_state(MouseBtn::None, false, mods.ctrl, mods.alt, false));
+            if !input.sgr_pixels {
+                if t.retained.last_mouse_cell.get() == Some(key) {
+                    tx.live_only();
+                    return;
+                }
+                t.retained.last_mouse_cell.set(Some(key));
+            }
             t.session.send_mouse(MouseInput {
                 kind: MouseKind::Move,
                 button: MouseBtn::None,
@@ -523,18 +479,9 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
                 return;
             }
         }
-        let content_gen = t.session.generation();
         let snap = t.session.peek();
-        let now_key = HoverKey {
-            ws_key: &input.ws_key,
-            tab_id: &input.tab_id,
-            content_gen,
-            snap: &snap,
-            col,
-            row,
-        };
         let follow = !mods.alt
-            && (primary || (mods.shift && HOVER_SPAN_CACHE.with_borrow_mut(|cache| cache.is_url_at(now_key))));
+            && (primary || (mods.shift && hover_cache::is_url_at(&input.ws_key, &input.tab_id, &snap, col, row)));
         let next = HoverLink::at(col, row, follow);
         if next == prev_hover {
             tx.live_only();
@@ -545,26 +492,21 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             HoverLink::Plain { col: c, row: r } => (Some((c, r)), Some(false)),
             HoverLink::Followable { col: c, row: r } => (Some((c, r)), Some(true)),
         };
-        let drawn_same = HOVER_SPAN_CACHE.with_borrow_mut(|cache| match prev_cell {
+        let drawn_same = match prev_cell {
             Some((pc, pr)) if pc == col && pr == row => {
-                let idx = cache.ensure_span(now_key, None);
-                let empty = cache.slots[idx].span.as_deref().is_none_or(<[_]>::is_empty);
-                empty || was_follow == Some(follow)
+                hover_cache::span(&input.ws_key, &input.tab_id, &snap, col, row).is_empty()
+                    || was_follow == Some(follow)
             }
-            Some((pc, pr)) => {
-                // Probe previous cell first so it hits its existing cache slot before `now` fills the other.
-                let was_key = HoverKey { col: pc, row: pr, ..now_key };
-                let was_idx = cache.ensure_span(was_key, None);
-                let now_idx = cache.ensure_span(now_key, Some(was_idx));
-                let was = cache.slots[was_idx].span.as_deref().unwrap_or(&[]);
-                let now = cache.slots[now_idx].span.as_deref().unwrap_or(&[]);
-                now == was && (now.is_empty() || was_follow == Some(follow))
-            }
-            None => {
-                let now_idx = cache.ensure_span(now_key, None);
-                cache.slots[now_idx].span.as_deref().is_none_or(<[_]>::is_empty)
-            }
-        });
+            Some((pc, pr)) => hover_cache::spans_match_for_hover(
+                &input.ws_key,
+                &input.tab_id,
+                &snap,
+                (pc, pr),
+                (col, row),
+                was_follow == Some(follow),
+            ),
+            None => hover_cache::span(&input.ws_key, &input.tab_id, &snap, col, row).is_empty(),
+        };
         t.hover.set(next);
         if drawn_same {
             tx.live_only();
@@ -595,6 +537,7 @@ fn handle_hover_change(
             tx.live_only();
             return;
         };
+        t.retained.last_mouse_cell.set(None);
         let (pc, pr) = match t.hover.get() {
             HoverLink::None => {
                 tx.live_only();
@@ -602,15 +545,9 @@ fn handle_hover_change(
             }
             HoverLink::Plain { col, row } | HoverLink::Followable { col, row } => (col, row),
         };
-        let content_gen = t.session.generation();
         let snap = t.session.peek();
-        let had_link = !snap.mouse_tracking && {
-            let key = HoverKey { ws_key, tab_id, content_gen, snap: &snap, col: pc, row: pr };
-            HOVER_SPAN_CACHE.with_borrow_mut(|cache| {
-                let idx = cache.ensure_span(key, None);
-                cache.slots[idx].span.as_deref().is_some_and(|s| !s.is_empty())
-            })
-        };
+        let had_link = !snap.mouse_tracking
+            && !hover_cache::span(ws_key, tab_id, &snap, pc, pr).is_empty();
         t.hover.set(HoverLink::None);
         if !had_link {
             tx.live_only();
@@ -774,9 +711,7 @@ fn quote_toolbar_shell(p: &Pal, button: El) -> El {
         .center_y()
         .radius(8.0)
         .fill(composer_fill(p))
-        .box_shadow(Pal::ring_out(p.ring))
-        .shadow(2.0, 4.0, p.shadow_far)
-        .shadow(1.0, 2.0, p.shadow)
+        .elevate(p.raised)
         .transition(Transition::none())
         .motion(Spring::NONE)
         .opacity_motion(INSTANT)

@@ -143,7 +143,7 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     // `MenuScroll`: the thumb shows while the list scrolls (`search-list.tsx:311`).
     let scroll = opencode_ui::scroller::scroller("switcher-scroll")
         .bar(opencode_ui::scroller::Bar::MenuScroll)
-        .build::<H>(p, scroll_box(host, scroll_h), results);
+        .build::<H>(p, scroll_box(host, scroll_h, placeholder), results);
     let card = dlg::CompactCard { dialog: "switcher", label: placeholder, search: "switcher-search", divider: "switcher-divider" };
     dlg::compact_dialog_card(p, card, [w, header + scroll_h], search, None, scroll).modal(true, |s: &mut H| crate::close(s, true))
 }
@@ -170,11 +170,26 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
         let mut top = content_h + if bare { 4.0 } else { dlg::COMPACT_SECTION_H + dlg::COMPACT_ROW_GAP };
         if group == target_group {
             let size = end - i;
-            let mut skipped = (0usize, 0.0_f32);
-            for (n, e) in rows[i..end].iter().enumerate() {
+            let mut layout: Vec<(f32, bool, bool)> = Vec::with_capacity(size);
+            let mut visible_sessions: Vec<&str> = Vec::new();
+            let mut scan_top = top;
+            for e in &rows[i..end] {
                 let h = height(host, e, sq.as_ref(), &fulltext);
                 let lit = lit_key.as_deref() == Some(e.key.as_str());
-                if lit || (top < window.end && top + h > window.start) {
+                let visible = lit || (scan_top < window.end && scan_top + h > window.start);
+                if visible
+                    && let Action::Session(id) | Action::RemoteSession { id, .. } = &e.action
+                {
+                    visible_sessions.push(id.as_str());
+                }
+                layout.push((h, lit, visible));
+                scan_top += h + dlg::COMPACT_ROW_GAP;
+            }
+            let _marks_guard = (!visible_sessions.is_empty())
+                .then(|| crate::begin_marks_cache(host, &visible_sessions));
+            let mut skipped = (0usize, 0.0_f32);
+            for (n, (e, &(h, lit, visible))) in rows[i..end].iter().zip(&layout).enumerate() {
+                if visible {
                     if skipped.0 > 0 {
                         out = out.child(gap_for(group, n, skipped));
                         skipped = (0, 0.0);
@@ -183,7 +198,6 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
                 } else {
                     skipped = (skipped.0 + 1, skipped.1 + h);
                 }
-                top += h + dlg::COMPACT_ROW_GAP;
             }
             if skipped.0 > 0 {
                 out = out.child(gap_for(group, size, skipped));
@@ -262,12 +276,13 @@ fn finish_results(s: &dyn SwitcherHost, p: &Pal, mut results: El, is_empty: bool
     (results, content_h)
 }
 
-fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32) -> El {
+fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32, label: &'static str) -> El {
     // `search-list.css:63-92`, `search-list.tsx:141-163`: rows fade out over 24 past the
     // bottom edge and under the stuck section header, each linear, at full strength
     // once 15 are hidden.
     col()
         .role("listbox")
+        .label_static(label)
         .w_full()
         .h(scroll_h)
         .scroll_fade(rune::ScrollFade::strength(24.0).linear().below_sticky())

@@ -267,14 +267,14 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
 /// entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn claims_from_browser(ev: &KeyEvent) -> bool {
+pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
     TABLE
         .iter()
-        .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches(ev))
+        .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))
         .is_some_and(|e| e.claims_from_browser)
         || TABLE
             .iter()
-            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches(ev))
+            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches_tx(ev, tx))
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts

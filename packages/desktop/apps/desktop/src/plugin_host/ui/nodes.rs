@@ -406,9 +406,9 @@ impl FilterTarget {
             }
             Self::Review => {
                 let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
-                let all: Vec<String> = sr.map(|r| r.meta.iter().map(|m| m.path.clone()).collect()).unwrap_or_default();
+                let list = sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default();
                 let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
-                (crate::review::data::filter_review_files(&all, query), cur)
+                (list, cur)
             }
         }
     }
@@ -419,7 +419,7 @@ impl FilterTarget {
             Self::Review => {
                 if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
                     sr.show(path);
-                    sr.tree.reveal(path, tx);
+                    sr.reveal_in_tree(path, tx);
                 }
                 crate::review::request_missing_file_texts(app, sid);
             }

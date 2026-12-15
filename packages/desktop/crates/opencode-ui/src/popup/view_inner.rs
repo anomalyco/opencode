@@ -277,7 +277,7 @@ fn build_item_opt(
     let o = match &i.hint {
         // `ServerLabel`'s `gap-1`: 4 from the name.
         Some(hint) => o.after(
-            text(format!("· {hint}"))
+            rune::el::text_fmt(format_args!("· {hint}"))
                 .font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04))
                 .color(p.muted)
                 .ml(4.0 - MENU.gap),
@@ -563,4 +563,30 @@ pub(super) fn scrim_base(hover_passes: bool) -> El {
     } else {
         base
     }
+}
+
+#[inline(never)]
+pub(super) fn resolve_search_active(
+    menu: &Menu,
+    prev_entries: &[Entry],
+    prev_active: Option<usize>,
+) -> Option<usize> {
+    // Rows that changed since the menu last lit one light their first (`refresh`).
+    if menu.entries == prev_entries {
+        prev_active
+    } else {
+        menu.offered().first().copied()
+    }
+}
+
+#[inline(never)]
+pub(super) fn first_standard_sub<'a>(
+    menu: &'a Menu,
+    subs: &[SubOpen],
+) -> Option<(SubOpen, &'a Sub)> {
+    let o = *subs.first()?;
+    let Entry::Sub(sub) = menu.entries.get(o.at)? else {
+        return None;
+    };
+    Some((o, sub))
 }

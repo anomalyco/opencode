@@ -376,7 +376,7 @@ fn inspector_card(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
 fn missing_card(p: &Pal, plugin_id: &str) -> El {
     let head = header_row(
         p,
-        vec![text(format!("{} ({plugin_id})", t!("rune.plugins.inspector.title"))).font(TITLE).color(p.text)],
+        vec![rune::el::text_fmt(format_args!("{} ({plugin_id})", t!("rune.plugins.inspector.title"))).font(TITLE).color(p.text)],
         None,
     );
     let body = col()
@@ -422,7 +422,7 @@ fn header(p: &Pal, lp: &Plugin) -> El {
         p,
         vec![
             text(lp.manifest.name.clone()).font(TITLE).color(p.text),
-            text(format!("v{}", lp.manifest.version)).font(VERSION).color(p.muted),
+            rune::el::text_fmt(format_args!("v{}", lp.manifest.version)).font(VERSION).color(p.muted),
             status_pill,
         ],
         reload_btn,
@@ -476,7 +476,7 @@ fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
     let source_row = row()
         .key("plugin-inspector-source-row")
         .w_full().gap(6.0).center_y()
-        .child(text(format!("{}:", t!("rune.plugins.inspector.metrics.path"))).font(METRIC_LABEL).color(p.faint))
+        .child(rune::el::text_fmt(format_args!("{}:", t!("rune.plugins.inspector.metrics.path"))).font(METRIC_LABEL).color(p.faint))
         .child(text(lp.origin.describe()).font(MONO_SMALL).color(p.muted).truncate().shrink().min_w(0.0));
     col().key("plugin-inspector-metrics").w_full().px(16.0).py(10.0).gap(8.0).fill(p.bg_base).child(cards).child(source_row)
 }
@@ -582,10 +582,10 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
     };
     let mut meta = row().w_full().gap(8.0).center_y().child(text(tag).font(MONO_SMALL).color(tag_color));
     if let Some((file, ln)) = &line.at {
-        meta = meta.child(text(format!("{file}:{ln}")).font(MONO_SMALL).color(p.interactive));
+        meta = meta.child(rune::el::text_fmt(format_args!("{file}:{ln}")).font(MONO_SMALL).color(p.interactive));
     }
     if line.count > 1 {
-        meta = meta.child(text(format!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
+        meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
     let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
     col()

@@ -317,6 +317,28 @@ impl Server {
         answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
     }
 
+    /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
+    /// directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    pub fn get_json_with<T: Default>(
+        &self,
+        path: &str,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.get_json_within_with(path, Duration::from_secs(15), decode)
+    }
+
+    /// `GET path` of OpenCode's JSON, waiting out startup `503` responses with [`Self::get_ready`]'s
+    /// backoff (0.25, 0.5, 1, 2, and 4 s; 15 s timeout per attempt) and streaming raw response
+    /// bytes directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    /// Off the app's thread only.
+    pub fn get_ready_json_with<T: Default>(
+        &self,
+        path: &str,
+        mut decode: impl FnMut(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.ready(|| self.get_json_within_with(path, Duration::from_secs(15), &mut decode))
+    }
+
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,

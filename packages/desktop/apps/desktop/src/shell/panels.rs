@@ -109,18 +109,15 @@ impl PanelsHost for App {
         self.session_untracked(sid).map(|s| s.directory.as_str())
     }
 
-    fn session_project_id(&self, sid: &str) -> String {
-        match self.session_untracked(sid) {
-            Some(info) => self
-                .project_for_session(info)
-                .map(|p| p.id.clone())
-                .or_else(|| {
-                    (!info.project.is_empty() && info.project != "global")
-                        .then(|| info.project.as_str().to_owned())
-                })
-                .unwrap_or_default(),
-            None => String::new(),
-        }
+    fn session_project_id_str(&self, sid: &str) -> Option<&str> {
+        let info = self.session_untracked(sid)?;
+        self.project_for_session(info)
+            .map(|p| p.id.as_str())
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                (!info.project.is_empty() && info.project != "global")
+                    .then_some(info.project.as_str())
+            })
     }
 
     fn session_has_header(&self, sid: &str) -> bool {

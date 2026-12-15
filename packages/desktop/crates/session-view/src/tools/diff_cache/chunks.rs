@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 use rune_kit::diff::{FileDiff, Hunk, Line, LineKind};
-use rune_kit::syntax::{Highlight, Highlighter};
+use rune_kit::syntax::{Highlight, Highlighter, Paint, Syntax, SyntaxTheme};
 
 use super::GapSpan;
 
@@ -20,18 +20,200 @@ use super::GapSpan;
 const HUNK_CHUNK_LINES: usize = 128;
 const HUNK_CHUNK_MAX_BYTES: usize = 16 * 1024;
 
-/// Flat per-line syntax highlight slices for one bounded chunk of a hunk or gap, stored in
+const EXTRA_PAINT_BIT: u32 = 1 << 31;
+
+const SYNTAX_TABLE: [Syntax; 17] = [
+    Syntax::Keyword,
+    Syntax::String,
+    Syntax::Number,
+    Syntax::Comment,
+    Syntax::Type,
+    Syntax::Function,
+    Syntax::Property,
+    Syntax::Punctuation,
+    Syntax::Inserted,
+    Syntax::Deleted,
+    Syntax::Parameter,
+    Syntax::Heading,
+    Syntax::Link,
+    Syntax::Operator,
+    Syntax::Regex,
+    Syntax::Attribute,
+    Syntax::Variable,
+];
+
+const fn encode_syntax(kind: Syntax) -> Option<u32> {
+    Some(match kind {
+        Syntax::Keyword => 0,
+        Syntax::String => 1,
+        Syntax::Number => 2,
+        Syntax::Comment => 3,
+        Syntax::Type => 4,
+        Syntax::Function => 5,
+        Syntax::Property => 6,
+        Syntax::Punctuation => 7,
+        Syntax::Inserted => 8,
+        Syntax::Deleted => 9,
+        Syntax::Parameter => 10,
+        Syntax::Heading => 11,
+        Syntax::Link => 12,
+        Syntax::Operator => 13,
+        Syntax::Regex => 14,
+        Syntax::Attribute => 15,
+        Syntax::Variable => 16,
+        _ => return None,
+    })
+}
+
+fn paint_bit_eq(a: Paint, b: Paint) -> bool {
+    match (a, b) {
+        (Paint::Kind(x), Paint::Kind(y)) => x == y,
+        (Paint::Color(x), Paint::Color(y)) => {
+            [x.r, x.g, x.b, x.a].map(f32::to_bits) == [y.r, y.g, y.b, y.a].map(f32::to_bits)
+        }
+        _ => false,
+    }
+}
+
+fn encode_paint(paint: Paint, extra: &mut Vec<Paint>) -> u32 {
+    if let Paint::Kind(k) = paint
+        && let Some(tag) = encode_syntax(k)
+    {
+        return tag;
+    }
+    if let Some(pos) = extra.iter().position(|&p| paint_bit_eq(p, paint)) {
+        return EXTRA_PAINT_BIT | (pos as u32);
+    }
+    debug_assert!(extra.len() < EXTRA_PAINT_BIT as usize);
+    let idx = extra.len() as u32;
+    extra.push(paint);
+    EXTRA_PAINT_BIT | idx
+}
+
+#[inline]
+fn decode_paint(tag: u32, extra: &[Paint]) -> Paint {
+    if tag & EXTRA_PAINT_BIT != 0 {
+        extra
+            .get((tag & !EXTRA_PAINT_BIT) as usize)
+            .copied()
+            .unwrap_or(Paint::Kind(Syntax::Variable))
+    } else {
+        Paint::Kind(
+            SYNTAX_TABLE
+                .get(tag as usize)
+                .copied()
+                .unwrap_or(Syntax::Variable),
+        )
+    }
+}
+
+/// Compact token highlight inside a [`PreparedChunk`]: line-relative UTF-8 byte start and length
+/// (`u16`, covering every line inside `HUNK_CHUNK_MAX_BYTES = 16 KiB`) plus a tagged [`Paint`]
+/// (`8 B` vs `40 B` for `(Range<usize>, Paint)` on 64-bit, `-80%`).
+///
+/// High bit unset encodes a built-in [`Syntax`] discriminant via [`SYNTAX_TABLE`]; high bit set
+/// indexes `PreparedChunk::extra` so custom linear-sRGB `Paint::Color` values and any future
+/// `#[non_exhaustive]` `Syntax` variants preserve exact bit equality losslessly.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PackedDiffSpan {
+    start: u16,
+    len: u16,
+    paint: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<PackedDiffSpan>() == 8);
+
+/// Cold CSR fallback for lines exceeding `u16::MAX` bytes (unreachable under the current
+/// `16 KiB` chunk cap, guaranteeing zero panic or truncation if the cap is ever raised).
+struct WideChunk {
+    starts: Box<[u32]>,
+    highlights: Box<[Highlight]>,
+}
+
+/// Borrowed view of one diff line's syntax highlights from a [`PreparedChunk`], iterating directly
+/// over compact 8-byte [`PackedDiffSpan`]s without allocating an intermediate `Vec<Highlight>`.
+#[derive(Clone, Copy)]
+pub(in super::super) struct DiffLineHighlights<'a> {
+    spans: &'a [PackedDiffSpan],
+    extra: &'a [Paint],
+    wide: &'a [Highlight],
+}
+
+impl<'a> DiffLineHighlights<'a> {
+    pub(in super::super) const EMPTY: Self = Self {
+        spans: &[],
+        extra: &[],
+        wide: &[],
+    };
+
+    #[inline]
+    pub(in super::super) fn len(self) -> usize {
+        if self.wide.is_empty() {
+            self.spans.len()
+        } else {
+            self.wide.len()
+        }
+    }
+
+    #[inline]
+    pub(in super::super) fn is_empty(self) -> bool {
+        self.spans.is_empty() && self.wide.is_empty()
+    }
+
+    #[inline]
+    pub(in super::super) fn iter(self) -> impl Iterator<Item = (usize, usize, Paint)> + 'a {
+        let extra = self.extra;
+        let packed = self.spans.iter().map(move |s| {
+            let start = s.start as usize;
+            let end = start + s.len as usize;
+            (start, end, decode_paint(s.paint, extra))
+        });
+        let wide = self.wide.iter().map(|(r, p)| (r.start, r.end, *p));
+        packed.chain(wide)
+    }
+
+    /// Converts this line's highlights directly into themed [`rune::Span`]s without allocating an
+    /// intermediate `Vec<Highlight>`, matching `SyntaxTheme::spans(highlights, 0)` (color plus
+    /// per-kind font weight overrides).
+    pub(in super::super) fn to_spans(self, theme: &SyntaxTheme) -> Vec<rune::Span> {
+        rune::text::record_spans_converted(self.len());
+        let mut out = Vec::with_capacity(self.len());
+        for (start, end, paint) in self.iter() {
+            if u32::try_from(start).is_err() || u32::try_from(end).is_err() {
+                break;
+            }
+            let mut sp = rune::Span::new(start, end);
+            sp.color = Some(theme.paint(paint));
+            if let Paint::Kind(k) = paint {
+                sp.weight = theme.weight(k);
+            }
+            out.push(sp);
+        }
+        out
+    }
+}
+
+/// Compact CSR per-line syntax highlight slices for one bounded chunk of a hunk or gap, stored in
 /// original line UTF-8 byte offsets (before tab expansion) and resolved to theme colours per view.
+///
+/// `starts` holds `line_count + 1` CSR offsets (`4 B`/line) into 8-byte `spans` (`PackedDiffSpan`);
+/// `extra` deduplicates any custom `Paint::Color` or unknown `Syntax` values; `wide` stays `None`
+/// for all chunks under `u16::MAX` bytes per line.
 pub(super) struct PreparedChunk {
-    line_highlights: Box<[Highlight]>,
-    line_token_ranges: Box<[Range<usize>]>,
+    starts: Box<[u32]>,
+    spans: Box<[PackedDiffSpan]>,
+    extra: Box<[Paint]>,
+    wide: Option<Box<WideChunk>>,
 }
 
 impl PreparedChunk {
     fn empty() -> Self {
         Self {
-            line_highlights: Box::default(),
-            line_token_ranges: Box::default(),
+            starts: Box::default(),
+            spans: Box::default(),
+            extra: Box::default(),
+            wide: None,
         }
     }
 
@@ -175,22 +357,56 @@ impl PreparedChunk {
         slice_single_side_tokens(&starts, &lens, &tokens)
     }
 
-    pub(super) fn line_highlights(&self, local_li: usize) -> &[Highlight] {
-        self.line_token_ranges
-            .get(local_li)
-            .and_then(|r| self.line_highlights.get(r.clone()))
-            .unwrap_or(&[])
+    #[inline]
+    pub(super) fn line_highlights(&self, local_li: usize) -> DiffLineHighlights<'_> {
+        if let Some(wide) = &self.wide {
+            let (Some(&a), Some(&b)) = (wide.starts.get(local_li), wide.starts.get(local_li + 1))
+            else {
+                return DiffLineHighlights::EMPTY;
+            };
+            return DiffLineHighlights {
+                spans: &[],
+                extra: &[],
+                wide: wide.highlights.get(a as usize..b as usize).unwrap_or(&[]),
+            };
+        }
+        let (Some(&a), Some(&b)) = (self.starts.get(local_li), self.starts.get(local_li + 1))
+        else {
+            return DiffLineHighlights::EMPTY;
+        };
+        DiffLineHighlights {
+            spans: self.spans.get(a as usize..b as usize).unwrap_or(&[]),
+            extra: &self.extra,
+            wide: &[],
+        }
     }
 
     pub(super) fn heap_bytes(&self) -> usize {
-        self.line_highlights
+        let mut bytes = self
+            .starts
             .len()
-            .saturating_mul(std::mem::size_of::<Highlight>())
+            .saturating_mul(std::mem::size_of::<u32>())
             .saturating_add(
-                self.line_token_ranges
+                self.spans
                     .len()
-                    .saturating_mul(std::mem::size_of::<Range<usize>>()),
+                    .saturating_mul(std::mem::size_of::<PackedDiffSpan>()),
             )
+            .saturating_add(
+                self.extra
+                    .len()
+                    .saturating_mul(std::mem::size_of::<Paint>()),
+            );
+        if let Some(wide) = &self.wide {
+            bytes = bytes
+                .saturating_add(std::mem::size_of::<WideChunk>())
+                .saturating_add(wide.starts.len().saturating_mul(std::mem::size_of::<u32>()))
+                .saturating_add(
+                    wide.highlights
+                        .len()
+                        .saturating_mul(std::mem::size_of::<Highlight>()),
+                );
+        }
+        bytes
     }
 }
 
@@ -289,21 +505,22 @@ impl PreparedHunk {
     }
 }
 
-/// Slices strictly forward, non-overlapping chunk syntax tokens into per-line relative ranges
-/// in a single linear pass (`O(lines + tokens)`).
+/// Slices strictly forward, non-overlapping chunk syntax tokens into compact 8-byte CSR
+/// [`PackedDiffSpan`]s in a single linear pass (`O(lines + tokens)`).
 fn slice_tokens_by_line(
     lines: &[Line],
     starts: &[usize],
     old_tokens: &[Highlight],
     new_tokens: &[Highlight],
 ) -> PreparedChunk {
-    let mut line_highlights = Vec::with_capacity(old_tokens.len().max(new_tokens.len()));
-    let mut line_token_ranges = Vec::with_capacity(lines.len());
+    let mut csr_starts = Vec::with_capacity(lines.len().saturating_add(1));
+    let mut spans = Vec::with_capacity(old_tokens.len().max(new_tokens.len()));
+    let mut extra = Vec::new();
     let mut old_cursor = 0usize;
     let mut new_cursor = 0usize;
 
     for (l, &at) in lines.iter().zip(starts.iter()) {
-        let tok_start = line_highlights.len();
+        csr_starts.push(u32::try_from(spans.len()).unwrap_or(u32::MAX));
         let end = at + l.text.len();
         if at < end {
             let (tokens, cursor) = if l.kind == LineKind::Removed {
@@ -323,7 +540,14 @@ fn slice_tokens_by_line(
                 let s = r.start.max(at) - at;
                 let e = r.end.min(end) - at;
                 if s < e {
-                    line_highlights.push((s..e, *paint));
+                    let (Ok(start), Ok(len)) = (u16::try_from(s), u16::try_from(e - s)) else {
+                        return slice_tokens_by_line_wide(lines, starts, old_tokens, new_tokens);
+                    };
+                    spans.push(PackedDiffSpan {
+                        start,
+                        len,
+                        paint: encode_paint(*paint, &mut extra),
+                    });
                 }
                 if r.end <= end {
                     *cursor = idx + 1;
@@ -331,28 +555,88 @@ fn slice_tokens_by_line(
                 idx += 1;
             }
         }
-        line_token_ranges.push(tok_start..line_highlights.len());
     }
+    csr_starts.push(u32::try_from(spans.len()).unwrap_or(u32::MAX));
 
     PreparedChunk {
-        line_highlights: line_highlights.into_boxed_slice(),
-        line_token_ranges: line_token_ranges.into_boxed_slice(),
+        starts: csr_starts.into_boxed_slice(),
+        spans: spans.into_boxed_slice(),
+        extra: extra.into_boxed_slice(),
+        wide: None,
     }
 }
 
-/// Slices strictly forward, non-overlapping tokens for one joined unchanged gap chunk into
-/// per-line relative ranges in a single linear pass (`O(lines + tokens)`).
+/// Cold fallback for [`slice_tokens_by_line`] when any single line exceeds `u16::MAX` bytes.
+#[cold]
+#[inline(never)]
+fn slice_tokens_by_line_wide(
+    lines: &[Line],
+    starts: &[usize],
+    old_tokens: &[Highlight],
+    new_tokens: &[Highlight],
+) -> PreparedChunk {
+    let mut csr_starts = Vec::with_capacity(lines.len().saturating_add(1));
+    let mut highlights = Vec::with_capacity(old_tokens.len().max(new_tokens.len()));
+    let mut old_cursor = 0usize;
+    let mut new_cursor = 0usize;
+
+    for (l, &at) in lines.iter().zip(starts.iter()) {
+        csr_starts.push(u32::try_from(highlights.len()).unwrap_or(u32::MAX));
+        let end = at + l.text.len();
+        if at < end {
+            let (tokens, cursor) = if l.kind == LineKind::Removed {
+                (old_tokens, &mut old_cursor)
+            } else {
+                (new_tokens, &mut new_cursor)
+            };
+            while *cursor < tokens.len() && tokens[*cursor].0.end <= at {
+                *cursor += 1;
+            }
+            let mut idx = *cursor;
+            while idx < tokens.len() {
+                let (r, paint) = &tokens[idx];
+                if r.start >= end {
+                    break;
+                }
+                let s = r.start.max(at) - at;
+                let e = r.end.min(end) - at;
+                if s < e {
+                    highlights.push((s..e, *paint));
+                }
+                if r.end <= end {
+                    *cursor = idx + 1;
+                }
+                idx += 1;
+            }
+        }
+    }
+    csr_starts.push(u32::try_from(highlights.len()).unwrap_or(u32::MAX));
+
+    PreparedChunk {
+        starts: Box::default(),
+        spans: Box::default(),
+        extra: Box::default(),
+        wide: Some(Box::new(WideChunk {
+            starts: csr_starts.into_boxed_slice(),
+            highlights: highlights.into_boxed_slice(),
+        })),
+    }
+}
+
+/// Slices strictly forward, non-overlapping tokens for one joined unchanged gap chunk into compact
+/// 8-byte CSR [`PackedDiffSpan`]s in a single linear pass (`O(lines + tokens)`).
 fn slice_single_side_tokens(
     starts: &[usize],
     lens: &[usize],
     tokens: &[Highlight],
 ) -> PreparedChunk {
-    let mut line_highlights = Vec::with_capacity(tokens.len());
-    let mut line_token_ranges = Vec::with_capacity(starts.len());
+    let mut csr_starts = Vec::with_capacity(starts.len().saturating_add(1));
+    let mut spans = Vec::with_capacity(tokens.len());
+    let mut extra = Vec::new();
     let mut cursor = 0usize;
 
     for (&at, &len) in starts.iter().zip(lens.iter()) {
-        let tok_start = line_highlights.len();
+        csr_starts.push(u32::try_from(spans.len()).unwrap_or(u32::MAX));
         let end = at + len;
         if at < end {
             while cursor < tokens.len() && tokens[cursor].0.end <= at {
@@ -367,7 +651,14 @@ fn slice_single_side_tokens(
                 let s = r.start.max(at) - at;
                 let e = r.end.min(end) - at;
                 if s < e {
-                    line_highlights.push((s..e, *paint));
+                    let (Ok(start), Ok(span_len)) = (u16::try_from(s), u16::try_from(e - s)) else {
+                        return slice_single_side_tokens_wide(starts, lens, tokens);
+                    };
+                    spans.push(PackedDiffSpan {
+                        start,
+                        len: span_len,
+                        paint: encode_paint(*paint, &mut extra),
+                    });
                 }
                 if r.end <= end {
                     cursor = idx + 1;
@@ -375,11 +666,63 @@ fn slice_single_side_tokens(
                 idx += 1;
             }
         }
-        line_token_ranges.push(tok_start..line_highlights.len());
     }
+    csr_starts.push(u32::try_from(spans.len()).unwrap_or(u32::MAX));
 
     PreparedChunk {
-        line_highlights: line_highlights.into_boxed_slice(),
-        line_token_ranges: line_token_ranges.into_boxed_slice(),
+        starts: csr_starts.into_boxed_slice(),
+        spans: spans.into_boxed_slice(),
+        extra: extra.into_boxed_slice(),
+        wide: None,
+    }
+}
+
+/// Cold fallback for [`slice_single_side_tokens`] when any single line exceeds `u16::MAX` bytes.
+#[cold]
+#[inline(never)]
+fn slice_single_side_tokens_wide(
+    starts: &[usize],
+    lens: &[usize],
+    tokens: &[Highlight],
+) -> PreparedChunk {
+    let mut csr_starts = Vec::with_capacity(starts.len().saturating_add(1));
+    let mut highlights = Vec::with_capacity(tokens.len());
+    let mut cursor = 0usize;
+
+    for (&at, &len) in starts.iter().zip(lens.iter()) {
+        csr_starts.push(u32::try_from(highlights.len()).unwrap_or(u32::MAX));
+        let end = at + len;
+        if at < end {
+            while cursor < tokens.len() && tokens[cursor].0.end <= at {
+                cursor += 1;
+            }
+            let mut idx = cursor;
+            while idx < tokens.len() {
+                let (r, paint) = &tokens[idx];
+                if r.start >= end {
+                    break;
+                }
+                let s = r.start.max(at) - at;
+                let e = r.end.min(end) - at;
+                if s < e {
+                    highlights.push((s..e, *paint));
+                }
+                if r.end <= end {
+                    cursor = idx + 1;
+                }
+                idx += 1;
+            }
+        }
+    }
+    csr_starts.push(u32::try_from(highlights.len()).unwrap_or(u32::MAX));
+
+    PreparedChunk {
+        starts: Box::default(),
+        spans: Box::default(),
+        extra: Box::default(),
+        wide: Some(Box::new(WideChunk {
+            starts: csr_starts.into_boxed_slice(),
+            highlights: highlights.into_boxed_slice(),
+        })),
     }
 }

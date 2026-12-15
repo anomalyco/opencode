@@ -679,6 +679,9 @@ pub(super) fn sweep_current_server(
             let _ = s.trim_sessions_on_active_sweep(parked_zero_tab);
         }
     }
+    if mode.is_rest_or_maintenance() {
+        soak::prune_server_worktree_and_branches(s, &active_server, is_initial, &acc.keep_servers);
+    }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);
 }

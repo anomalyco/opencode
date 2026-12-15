@@ -184,8 +184,11 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
             tx.live_only();
             true
         })
+        // Both key-down and key-up precheck `claims_app_shortcut` here because only this detached
+        // key handler's `tx` carries the real `key_base`/`physical_key` for layout-aware shortcut
+        // matching before forwarding; the parent `update_if` `Tx` lacks the original event context.
         .on_key(move |_: &mut App, ev: &rune::KeyEvent, tx| {
-            if crate::surfaces::browser::claims_app_shortcut(ev) {
+            if crate::surfaces::browser::claims_app_shortcut(ev, tx) {
                 return false;
             }
             if ev.key == rune::Key::Command('v') && !ev.mods.shift && !ev.mods.alt {
@@ -196,20 +199,22 @@ fn aux_embed_surface(app: &App, embed_id: &str, tab_id: u64, parent: rune::AppHa
                 });
             } else {
                 let ev = ev.clone();
-                on_parent(&p_key_down, move |host| {
-                    let _ = host.embed_key(tab_id, &ev, true);
+                p_key_down.update_if(move |parent_app: &mut App, tx| {
+                    let _ = parent_app.workspace_panes.browser.host.embed_key(tab_id, &ev, true, tx);
+                    false
                 });
             }
             tx.live_only();
             true
         })
         .on_key_up(move |_: &mut App, ev: &rune::KeyEvent, tx| {
-            if crate::surfaces::browser::claims_app_shortcut(ev) {
+            if crate::surfaces::browser::claims_app_shortcut(ev, tx) {
                 return false;
             }
             let ev = ev.clone();
-            on_parent(&p_key_up, move |host| {
-                let _ = host.embed_key(tab_id, &ev, false);
+            p_key_up.update_if(move |parent_app: &mut App, tx| {
+                let _ = parent_app.workspace_panes.browser.host.embed_key(tab_id, &ev, false, tx);
+                false
             });
             tx.live_only();
             true

@@ -4,8 +4,6 @@
 //! never count: each is a row of its own (anomalyco/opencode#64017). Every count comes from the
 //! steps' parts, never from the rows drawn (`timeline/facts.ts`' `summarize`, #65012).
 
-use std::collections::HashSet;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::events::{self, Event, Kind, Verb};
@@ -156,12 +154,12 @@ const PRIORITY: [Mode; 4] = [Mode::Edit, Mode::Run, Mode::Tool, Mode::Explore];
 #[derive(Default)]
 struct Counts<'s> {
     files: Vec<&'s str>,
-    seen_files: HashSet<&'s str>,
-    reads: HashSet<&'s str>,
-    direct_namespaces: Vec<String>,
-    seen_namespaces: HashSet<String>,
+    seen_files: FxHashSet<&'s str>,
+    reads: FxHashSet<&'s str>,
+    direct_namespaces: Vec<&'s str>,
+    seen_namespaces: FxHashSet<&'s str>,
     used: Vec<&'s str>,
-    seen_used: HashSet<&'s str>,
+    seen_used: FxHashSet<&'s str>,
     searches: u32,
     web_searches: u32,
     pages: u32,
@@ -225,8 +223,8 @@ impl<'s> Counts<'s> {
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
                     bump(&mut self.model_calls, 1);
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
-                    if self.seen_namespaces.insert(ns.to_owned()) {
-                        self.direct_namespaces.push(ns.to_owned());
+                    if self.seen_namespaces.insert(ns) {
+                        self.direct_namespaces.push(ns);
                     }
                 } else {
                     let title = crate::turns::tool_title(name);
@@ -348,6 +346,9 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         if rule.layout == Layout::Event {
             continue;
         }
+        if rule.name == "shell" && !sum.from_execute() && !rules::shell_started(t.status, sum) {
+            continue;
+        }
         if script_steps && rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
@@ -462,8 +463,12 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let launched_clauses = buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone()));
     let other_clauses: Vec<Clause> = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched_clauses).collect();
     let others = other_clauses.iter().map(|c| c.text.clone()).collect();
-    let chips = if mode == Mode::Tool { counts.direct_namespaces.clone() } else { Vec::new() };
-    let other_chips = if mode != Mode::Tool { counts.direct_namespaces } else { Vec::new() };
+    let direct_namespaces: Vec<String> = counts.direct_namespaces.into_iter().map(str::to_owned).collect();
+    let (chips, other_chips) = if mode == Mode::Tool {
+        (direct_namespaces, Vec::new())
+    } else {
+        (Vec::new(), direct_namespaces)
+    };
     let other_chips_verb = (!other_chips.is_empty()).then(|| t!("ui.timeline.activity.usedOther").to_owned());
     // Build self-verbed priority-ordered train cars: Edit -> Run -> Tool -> Explore -> Shells.
     // Crucially, Explore keeps "Read 2 files, 1 search" (or "Explored 1 search" when 0 reads)

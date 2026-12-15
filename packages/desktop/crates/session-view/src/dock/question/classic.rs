@@ -310,7 +310,7 @@ fn card(p: &Pal, picked: bool, ring: bool, keyboard: bool) -> El {
     let c = row().w_full().gap(8.0).radius(6.0).fill(p.bg_base).motion(Spring::NONE).hover_motion(crate::style::INSTANT, crate::style::INSTANT);
     let c = if picked {
         let [far, near, edge_ring, edge] = p.raised;
-        c.box_shadow(edge).box_shadow(edge_ring).box_shadow(near).box_shadow(far)
+        c.box_shadow(far).box_shadow(near).box_shadow(edge_ring).box_shadow(edge)
     } else {
         c.hover(p.layer1).box_shadow(Shadow { spread: 0.5, color: p.border, inset: true, ..Shadow::default() })
     };
@@ -391,7 +391,7 @@ fn compact_progress_row(p: &Pal, tab: usize, total: usize, show_counter: bool, p
     let counter = show_counter.then(|| {
         row().key("q-progress-count").min_w(compact_counter_w(total)).h(20.0).center()
             .help(opencode_i18n::t!("session.question.progress", current = tab + 1, total = total)).help_above()
-            .child(text(format!("{} / {}", tab + 1, total)).dir(rune::Direction::Ltr).font(COUNTER).color(p.muted))
+            .child(rune::el::text_fmt(format_args!("{} / {}", tab + 1, total)).dir(rune::Direction::Ltr).font(COUNTER).color(p.muted))
     });
     row().key("q-progress").gap(2.0).center_y().hit().child(prev).children(counter).child(next)
 }
