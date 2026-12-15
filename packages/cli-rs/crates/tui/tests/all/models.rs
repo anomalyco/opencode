@@ -598,6 +598,72 @@ fn a_session_switched_to_a_hidden_agent_reports_it_as_current_without_listing_it
 }
 
 #[test]
+fn switching_to_an_agent_without_a_session_choice_keeps_the_session_model() {
+    use opencode_api::memory::{Memory, Route as MemoryRoute};
+    let dir = "/project";
+    let location = json!({ "directory": dir, "project": { "id": "p", "directory": dir, "canonical": dir } });
+    let list = |data: Value| json!({ "location": location, "data": data });
+    let session = json!({
+        "id": "ses_first", "title": "First", "agent": "plan", "projectID": "p", "cost": 0,
+        "model": { "providerID": "demo", "id": "fable", "variant": "high" },
+        "tokens": { "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        "time": { "created": 1, "updated": 1 }, "location": { "directory": dir },
+    });
+    let fable = support::merge(
+        support::model("demo", "fable", "Fable"),
+        json!({ "variants": [{ "id": "low" }, { "id": "high" }] }),
+    );
+    let explore = support::merge(
+        support::agent("explore", "primary", false),
+        json!({ "model": { "providerID": "demo", "id": "haiku" } }),
+    );
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/location", 200, &location),
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [session], "cursor": {} })),
+        MemoryRoute::json(
+            "GET",
+            "/api/agent",
+            200,
+            &list(json!([
+                support::agent("plan", "primary", false),
+                support::agent("build", "primary", false),
+                explore
+            ])),
+        ),
+        MemoryRoute::json("GET", "/api/provider", 200, &list(json!([{ "id": "demo", "name": "Demo" }]))),
+        MemoryRoute::json(
+            "GET",
+            "/api/model",
+            200,
+            &list(json!([fable, support::model("demo", "opus", "Opus"), support::model("demo", "haiku", "Haiku")])),
+        ),
+    ];
+    routes.extend(support::session_routes(&session));
+    let deps = Deps {
+        directory: dir.into(),
+        route: Route::Home,
+        events: true,
+        ..support::deps(Arc::new(Memory::new(routes)))
+    };
+    let h = support::mount(100, 30, deps);
+    h.wait("the catalogs load", || h.tui.local.catalog_ready() && h.tui.local.agents().len() == 3);
+    let selected = || h.tui.local.selection().map(|selection| (selection.model.model_id, selection.variant));
+    let fable = Some(("fable".to_owned(), Some("high".to_owned())));
+    // A pick for a new session on the home route must not leak into existing sessions.
+    h.tui.local.set_agent("build");
+    h.tui.local.set(&Model::new("demo", "opus"), true);
+    h.tui.local.set_agent("explore");
+    h.tui.local.set(&Model::new("demo", "opus"), false);
+    h.tui.navigate(support::session_route("ses_first"));
+    h.wait("the session loads", || h.tui.local.agent().is_some_and(|agent| agent.id.0 == "plan"));
+    assert_eq!(selected(), fable);
+    h.tui.local.set_agent("build");
+    assert_eq!(selected(), fable);
+    h.tui.local.set_agent("explore");
+    assert_eq!(h.tui.local.current().map(|model| model.model_id).as_deref(), Some("haiku"));
+}
+
+#[test]
 fn leader_a_switches_the_agent() {
     let h = mount();
     h.app.press("ctrl+x");
