@@ -129,7 +129,10 @@ export const layer = Layer.effect(
                           result.content
                             .flatMap((part) => (part.type === "text" ? [part.text] : []))
                             .join("\n")
-                            .trim() || "MCP tool returned an error",
+                            .trim() ||
+                          (result.structured == null
+                            ? "MCP tool returned an error"
+                            : JSON.stringify(result.structured)),
                       })
                     const content = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
                     const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")

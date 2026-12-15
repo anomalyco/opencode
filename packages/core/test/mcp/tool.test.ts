@@ -59,6 +59,10 @@ describe("MCP tools", () => {
         status: "error",
         error: { message: "search index unavailable" },
       })
+      expect(yield* result({ isError: true, content: [], structuredContent: { code: "CONFLICT" } })).toMatchObject({
+        status: "error",
+        error: { message: '{"code":"CONFLICT"}' },
+      })
       expect(
         yield* result({
           content: [text("rendered chart"), { type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
