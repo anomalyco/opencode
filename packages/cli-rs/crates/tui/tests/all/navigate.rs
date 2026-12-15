@@ -316,6 +316,17 @@ fn a_jump_to_the_end_of_a_page_fills_the_view_below_it() {
     assert_eq!(Nav::row(&screen, "Question 51"), Some(TOP + 1), "{screen}");
 }
 
+/// A Timeline whose older prompts fail to list toasts the error and keeps the loaded prompts (TS #71385).
+#[test]
+fn a_failed_timeline_listing_keeps_the_loaded_prompts() {
+    let h = open_until(turns(150), Info::default(), "Answer 150 three.", 25);
+    h.failing.store(true, Ordering::SeqCst);
+    h.dispatch("session.timeline");
+    let screen = h.wait_for("the read failed");
+    assert!(screen.contains("Search timeline") && screen.contains("Question 145"), "{screen}");
+    assert!(!screen.contains("Loading session history…"), "{screen}");
+}
+
 #[test]
 fn message_navigation_aligns_messages_with_the_top() {
     let mut messages = turns(30);

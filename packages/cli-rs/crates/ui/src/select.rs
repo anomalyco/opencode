@@ -285,6 +285,9 @@ pub struct SelectProps<T> {
     pub section_navigation: bool,
     /// Content before the footer's secondary actions.
     pub footer: Option<AnyWidget>,
+    /// No footer while `footer` is hidden and no action shows, as for TS `footer={shown ? … : undefined}`. Call
+    /// [`Select::refresh_footer`] after showing or hiding it.
+    pub collapse_footer: bool,
 }
 
 impl<T: Clone + 'static> SelectProps<T> {
@@ -325,6 +328,7 @@ impl<T: Clone + 'static> SelectProps<T> {
             focus_current: true,
             section_navigation: false,
             footer: None,
+            collapse_footer: false,
         }
     }
 }
@@ -1565,7 +1569,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         self.0.footer_key.replace(Some(key));
         slot.clear();
         // Without actions or content there is no footer, so the list ends one blank row above the dialog edge.
-        let shown = !items.is_empty() || props.footer.is_some();
+        let shown = !items.is_empty()
+            || props.footer.as_ref().is_some_and(|footer| !props.collapse_footer || footer.is_visible());
         slot.visible(shown);
         if !shown {
             return;

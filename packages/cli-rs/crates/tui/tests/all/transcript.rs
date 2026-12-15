@@ -921,3 +921,30 @@ fn source_mode_keeps_inline_math_as_typed() {
         assert!(screen.contains(shown), "{shown:?}\n{screen}");
     }
 }
+
+/// The Timeline opens at once with the loaded prompts while the server lists the older ones, then takes them in,
+/// keeping the filter (TS #71385).
+#[test]
+fn the_timeline_opens_while_older_prompts_list() {
+    let messages: Vec<Value> = (0..150)
+        .map(|at| {
+            let text = if at < 20 { format!("Ancient {at:03}") } else { format!("Prompt {at:03}") };
+            user(&format!("msg_{at:03}"), 1000 + at, &text)
+        })
+        .collect();
+    let h = open(100, 30, "ses_t", messages, Info::default());
+    h.wait_for("Prompt 149");
+    let before = h.older.load(Ordering::SeqCst);
+    h.dispatch("session.timeline");
+    let screen = h.wait_for_all(&["Search timeline", "Loading session history…"]);
+    assert!(screen.contains("Prompt 148") && !screen.contains("Ancient"), "{screen}");
+    assert!(h.app.wait_until(WAIT, || h.older.load(Ordering::SeqCst) > before), "the listing never started");
+    h.app.type_text("Ancient 00");
+    let screen = h.wait_for("No matches yet…");
+    assert!(!screen.contains("No results found"), "{screen}");
+    h.gate.add_permits(10);
+    let screen = h.wait_for("Ancient 003");
+    assert!(!screen.contains("No matches yet…") && !screen.contains("Loading session history…"), "{screen}");
+    h.app.type_text("x");
+    h.wait_for("No results found");
+}
