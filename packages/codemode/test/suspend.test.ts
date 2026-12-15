@@ -515,6 +515,13 @@ describe("idempotent and durable tools", () => {
     // Detaching to suspend does not fire tool.after with interrupted.
     expect(events).toEqual(["before read rr:0"])
 
+    // This wire shape is part of RUN_STATE_VERSION in packages/core/src/codemode/tool.ts.
+    expect(suspended.state.header.metadata).toEqual({
+      maxToolCalls: null,
+      calls: [{ name: "read", key: "rr:0" }],
+      before: ["rr:0"],
+    })
+
     read.reset()
     const resumed = background(
       CodeMode.make({ tools: { read: read.tool }, hooks }).resume(CodeMode.toBytes(suspended.state)),

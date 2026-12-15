@@ -6,6 +6,7 @@ import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
+import { replayIdentity } from "@opencode/core/tool/runtime"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
 import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect"
@@ -142,6 +143,8 @@ describe("MCP tools", () => {
       const listed = yield* tools.list()
       const codemode = (namespace: string, name: string) =>
         listed.find((tool) => tool.options?.namespace === namespace && tool.name === name)?.options?.codemode
+      const echo = listed.find((tool) => tool.options?.namespace === "fixture" && tool.name === "echo")
+      expect(echo && replayIdentity(echo)).toEqual({ server: "fixture", namespace: "fixture", tool: "echo" })
       expect(codemode("fixture", "echo")).toEqual({ idempotent: true })
       expect(codemode("fixture", "typed")).toEqual({ idempotent: true })
       expect(codemode("fixture", "result")).toBe(true)

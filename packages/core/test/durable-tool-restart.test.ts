@@ -11,6 +11,7 @@ import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -1102,15 +1103,13 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  // The server saves its snapshot under the build's real version. The job that resumes it runs outside the session's
-  // Location services, so it must still see that version instead of taking the snapshot for another build's.
-  it.live("resumes a script whose snapshot was saved under a real build version", () =>
+  it.live("resumes a suspended script after an OpenCode update with the same engine build", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, calls } = yield* bootScript(built, gate, undefined, "local")
+      const { tool, session, calls } = yield* bootScript(built, gate, undefined, "1.0.0")
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool, "local")
+      const { app, sessions } = yield* bootNext(built, session, tool, "2.0.0")
       yield* Deferred.succeed(gate, undefined)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
@@ -1402,13 +1401,21 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  it.live("discards a snapshot from another build and reports the script interrupted once", () =>
+  it.live("discards an incompatible run state schema and reports the script interrupted once", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
-      const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, "1.0.0")
+      const { tool, session, calls, store } = yield* bootScript(built, gate)
       const runID = calls[0]!.runID
-      const { app, sessions } = yield* bootNext(built, session, tool, "2.0.0")
+      const saved = Option.getOrThrow(yield* store.read(runID))
+      // Only the cancellation records are still readable by this server.
+      const state = Schema.decodeUnknownSync(Schema.Struct({ durable: Schema.Json }))(saved.header.state)
+      yield* store.write(
+        runID,
+        { ...saved.header, fingerprint: `2:${CodeModeRepl.currentBuildId()}`, state },
+        saved.bytes,
+      )
+      const { app, sessions } = yield* bootNext(built, session, tool)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
 
       yield* waitFor(() => Effect.map(codeModeNotices(sessions, session.id), (notices) => notices.length > 0))
@@ -1419,8 +1426,6 @@ describe("Code Mode scripts across a graceful restart", () => {
         text: expect.stringContaining("Interrupted by server restart."),
         metadata: { jobID: runID, state: "cancelled" },
       })
-      // The build that saved it cannot resume it, so its snapshot is discarded through the cancel and the saved work
-      // is never reconnected.
       expect(Option.isNone(yield* store.read(runID))).toBe(true)
       expect(tool.waits).toHaveLength(1)
       expect(tool.starts).toEqual(["work-1"])
