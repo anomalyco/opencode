@@ -1,6 +1,6 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, lte, or } from "drizzle-orm"
+import { and, asc, eq, inArray, lte, or } from "drizzle-orm"
 import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -451,6 +451,35 @@ const listRows = (db: DatabaseService, sessionID: SessionSchema.ID) =>
 
 export const list = Effect.fn("SessionInbox.list")(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
   return (yield* SessionBlob.hydrateInbox(db, yield* listRows(db, sessionID))).map(fromRow)
+})
+
+/** Promotable inbox rows across Sessions, oldest first by admission order. */
+export const listPromotable = Effect.fn("SessionInbox.listPromotable")(function* (
+  db: DatabaseService,
+  sessionIDs: ReadonlyArray<SessionSchema.ID>,
+) {
+  if (sessionIDs.length === 0) return []
+  const rows = yield* db
+    .select({
+      sessionID: SessionInboxTable.session_id,
+      type: SessionInboxTable.type,
+      delivery: SessionInboxTable.delivery,
+    })
+    .from(SessionInboxTable)
+    .where(
+      and(
+        inArray(SessionInboxTable.session_id, sessionIDs),
+        inArray(SessionInboxTable.type, ["user", "synthetic"]),
+      ),
+    )
+    .orderBy(asc(SessionInboxTable.enqueued_seq))
+    .all()
+    .pipe(Effect.orDie)
+  return rows.flatMap((row) => {
+    if (row.type !== "user" && row.type !== "synthetic") return []
+    if (row.delivery !== "steer" && row.delivery !== "queue") return []
+    return [{ sessionID: row.sessionID, type: row.type, delivery: row.delivery }]
+  })
 })
 
 /** {@link list} for clients that fetch media themselves: files stored in `blob` stay `media:` refs. */
