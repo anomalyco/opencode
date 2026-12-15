@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
@@ -192,6 +192,7 @@ async function renderSessionTabs(
 
   await wait(() => client.connection.status() === "connected")
   return {
+    renderer: app.renderer,
     tabs,
     terminals,
     route,
@@ -358,6 +359,58 @@ test("loads location metadata when an open session moves", async () => {
     await wait(() => setup.data.session.get("first")?.location.directory === destination)
     await wait(() => setup.locations.includes(destination))
     await wait(() => setup.vcsLocations.includes(destination))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("program status follows only tabs visited in this terminal until they close", async () => {
+  const setup = await renderSessionTabs("root", {
+    home: true,
+    persisted: ["root", "other"],
+    sessionParents: { child: "root" },
+  })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await wait(() => setup.data.session.get("child") !== undefined)
+    setup.emit(admitted("root", "msg_1"))
+    await wait(() => setup.tabs.status("root").busy)
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "working" }))
+
+    setup.tabs.select("root")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "root" }))
+    setup.tabs.select("other")
+    setup.emit({
+      id: "evt_permission",
+      created: 2,
+      type: "permission.asked",
+      data: { id: "per_command", sessionID: "child", action: "shell", resources: ["bun run test"] },
+    })
+    await wait(() => setup.tabs.status("root").attention === "permission")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "blocked", id: "root", kind: "permission" }))
+
+    setup.tabs.close("root")
+    await setup.flush()
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "root" })
+    report.mockClear()
+    setup.tabs.open("root")
+    await setup.flush()
+    expect(setup.tabs.status("root").attention).toBe("permission")
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "blocked" }))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("program status follows the current session without tabs", async () => {
+  const setup = await renderSessionTabs("active", { tabsEnabled: false })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    setup.emit(admitted("active", "msg_1"))
+    await wait(() => setup.tabs.status("active").busy)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "active" }))
+    setup.route.navigate({ type: "home" })
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "active" })
   } finally {
     await setup.destroy()
   }

@@ -188,12 +188,21 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       }
     }
 
+    // The tab strip is shared between terminals. Only keep visits while the tab stays open here.
+    const programSessions = createMemo<Set<string>>((previous) => {
+      const viewed = current()
+      const tabs = enabled() ? state().tabs : []
+      const ids = new Set<string>()
+      tabs.forEach((tab) => {
+        if (tab.sessionID === viewed || previous?.has(tab.sessionID)) ids.add(tab.sessionID)
+      })
+      if (viewed) ids.add(viewed)
+      return ids
+    })
     createProgramStatus({
       renderer,
       sessions: () => {
-        const viewed = route.data.type === "session" ? current() : undefined
-        const tabs = enabled() ? state().tabs.map((tab) => tab.sessionID) : []
-        return Array.from(new Set(viewed ? [...tabs, viewed] : tabs)).flatMap((sessionID): PendingSession[] => {
+        return Array.from(programSessions()).flatMap((sessionID): PendingSession[] => {
           const session = status(sessionID)
           if (session.attention)
             return [

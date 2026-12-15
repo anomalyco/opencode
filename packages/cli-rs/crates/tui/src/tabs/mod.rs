@@ -100,6 +100,8 @@ pub struct Tabs {
     routed: RefCell<Option<String>>,
     /// Where the viewed session's tab last sat (`currentTab`), kept by [`track`].
     viewed: RefCell<Option<(String, usize)>>,
+    /// OSC 7501 belongs to this terminal, even when the tab strip is shared.
+    pub(crate) program_sessions: RefCell<HashSet<String>>,
     focused: Cell<Option<bool>>,
     acknowledged: RefCell<HashMap<String, f64>>,
     retry: Cell<Option<opentui::prelude::TimerId>>,
