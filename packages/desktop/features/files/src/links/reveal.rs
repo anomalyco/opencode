@@ -28,6 +28,7 @@ pub(super) fn reveal_reply_file(host: &mut dyn FilesHost, sid: &str, href: &str)
             classified = phys_link;
         }
     }
+    let classified = super::local_symlink_link(host, sid, classified);
     match classified {
         Link::Inside { path, .. } => {
             if !host.can_reveal_outside() {

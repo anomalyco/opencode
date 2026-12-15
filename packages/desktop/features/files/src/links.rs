@@ -154,6 +154,48 @@ pub fn link_directory(host: &dyn FilesHost, sid: &str) -> String {
         .to_owned()
 }
 
+/// Opens a link inside the session folder through its canonical absolute path when it follows a
+/// local symlink out of the workspace's physical root (for example `xy-service/...` in a repo
+/// that links a sibling checkout). The server confines relative reads to the location's real
+/// root, so the symlinked spelling returns 404; an absolute path is read from its own folder, as
+/// any other outside link is.
+fn local_symlink_link(host: &dyn FilesHost, sid: &str, link: Link) -> Link {
+    let Link::Inside { path, lines, heading } = link else {
+        return link;
+    };
+    match local_escaped_symlink_target(host, sid, &path) {
+        Some(path) => Link::Outside { path, lines, heading },
+        None => Link::Inside { path, lines, heading },
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn local_escaped_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+    let _ = (host, sid, path);
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_escaped_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+    if path.is_empty() || crate::data::is_virtual(path) || browser_policy::is_raw_unc_href(path) {
+        return None;
+    }
+    let server = host.live_server()?;
+    if !server.is_local() {
+        return None;
+    }
+    let dir = link_directory(host, sid);
+    if dir.is_empty() {
+        return None;
+    }
+    let root = host
+        .session_physical_directory(sid)
+        .or_else(|| browser_policy::resolve_local_root(&dir).ok().map(|v| v.path))?;
+    let candidate = opencode_kit::path::absolute(&dir, path);
+    let verified = browser_policy::verify_local_regular_file(&candidate).ok()?;
+    (verified.is_file && !opencode_kit::path::contains(&root, &verified.path)).then_some(verified.path)
+}
+
 /// What a left click on a file link in the timeline does (Settings › Timeline › Open file links
 /// in, Rune's own: official always opens the viewer, `gui-plugins/src/file/renderer.tsx`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -276,6 +318,7 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
             classified = phys_link;
         }
     }
+    let classified = local_symlink_link(host, sid, classified);
     match classified {
         Link::Web(url) => {
             let m = tx.mods();
