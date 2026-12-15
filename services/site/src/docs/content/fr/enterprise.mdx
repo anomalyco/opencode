@@ -256,6 +256,8 @@ Permettez aux utilisateurs de se connecter une seule fois avec le fournisseur d�
 
 Distribuez-la comme toute autre configuration : dans le fichier de configuration système ou via MDM (consultez [Déploiement](#deploy)), ou dans le champ `config` de votre manifeste (consultez [Servir la configuration depuis votre domaine](#serve-config-from-your-domain)).
 
+Azure et Vertex n’ont pas besoin d’identité ; consultez [Azure](/providers#azure) et [Vertex](/providers#vertex). Vous pouvez tout de même en indiquer une sur ces fournisseurs.
+
 ### Connexion
 
 - Dans `/connect`, chaque fournisseur qui utilise l’identité propose uniquement **Sign in with Acme SSO**. Un serveur MCP distant qui l’utilise propose la même connexion dans `/mcps`.
@@ -369,10 +371,10 @@ Définissez `JWT_ISSUER` sur le proxy avec le même émetteur. Créez ensuite un
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Après la connexion, OpenCode ne répertorie que les modèles des équipes de la personne. Une requête vers un autre modèle échoue avec `team_model_access_denied` de LiteLLM.
+- Après la connexion, OpenCode répertorie les modèles de l’équipe de la personne. Pour une personne membre de plusieurs équipes, LiteLLM ne répertorie que les modèles d’une seule équipe, mais les requêtes peuvent utiliser les modèles de n’importe laquelle de ses équipes. Une requête vers un modèle qu’aucune de ses équipes ne possède échoue avec `team_model_access_denied` de LiteLLM.
 - LiteLLM crée l’utilisateur lors de la première utilisation et comptabilise les dépenses pour l’utilisateur et l’équipe.
 - Attribuez une équipe à chaque groupe qui se connecte. Si aucun des groupes d’une personne ne correspond à une équipe, LiteLLM répertorie tous les modèles, mais refuse toutes les requêtes qui leur sont adressées.
 

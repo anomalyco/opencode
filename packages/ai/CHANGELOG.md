@@ -10,11 +10,15 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
+- **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
+- **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.
+- **Bedrock Converse:** user messages and tool results now accept inline video and `s3://` video URLs.
 - **Promise and Effect entry points:** `@opencode/ai` returns Promises and `AsyncIterable`s with no Effect types in its public surface. `@opencode/ai/effect` exposes the same `ai` namespaces, method names, provider functions, model records, and error types using `Effect`, `Stream`, and `Duration.Input` time options. Extraction and realtime voice live in `@opencode/ai/experimental` (Effect-only).
 - **Client lifecycle:** `AI.make({ fetch, middleware, webSocket })` creates an isolated Promise client that can be closed with `dispose()` or `await using`.
 - **Providers and modalities:** `@opencode/ai/providers` exports 38 provider functions covering 31 language, 16 image, 13 embedding, 11 decision, 9 speech, 8 transcription, and 7 video providers. `openai`, `anthropic`, and `opencode` bundle their models.dev chat catalogs so `model(id)` uses catalog APIs, limits, costs, and capabilities.
 - **Google Interactions images:** select `{ api: "interactions-images" }` on `google()`, `googleVertex()`, or `opencode()` (or import `@opencode/ai/providers/google/interactions-images` or `@opencode/ai/providers/google-vertex/interactions-images`) for background-polled image generation (`generate`, `stream`, `start`, `status`, `result`, `cancel`) and stateful edits via `native.previous_interaction_id`.
-- **New media providers:** added DeepInfra images (`@opencode/ai/providers/deepinfra/images`), xAI speech (`@opencode/ai/providers/xai/speech`), and OpenCode speech (`@opencode/ai/providers/opencode/speech`).
+- **New media providers:** added DeepInfra images (`@opencode/ai/providers/deepinfra/images`), xAI speech (`@opencode/ai/providers/xai/speech`), and OpenCode speech (`@opencode/ai/providers/opencode/speech`), which sends `language` to OpenCode's inference.
 - **Pooled WebSockets for OpenAI Responses:** stream over one open socket per session via `{ webSocket: { session } }`, with `AI.make({ webSocket: true })`, configurable `WebSocket.pool({ rotateAfter, closeIdleAfter, fallback, onEvent, onHandshake, onSend, onReceive })`, and Effect `WebSocket.layer(...)` / `WebSocket.pool(...)`. Pools rotate sockets before OpenAI's 60-minute limit (55 minutes by default), close idle sockets when `closeIdleAfter` is set, enforce a 16 MiB incoming frame limit, and fall back to HTTP on connection failures or close code 1009.
 - **Async tools on OpenAI Responses:** tools marked `async: true` send as async function tools on Responses models with `capabilities.tools.async` (including the GPT-6 family in the bundled catalog). Returning `Message.tool({ id, name, result, running: true })` lets the model continue while a later request supplies the final result under the same call ID; other protocols fold the final result into the running slot.
 - **Audio input on OpenAI Responses:** inline audio parts are sent as `input_audio` data URLs, and `audio/pcm` parts include `format: { type: "audio/pcm", sample_rate }` from `media.info.sampleRate`.
@@ -46,6 +50,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
+- Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.
 - **Aborting queued media generations:** `generate` and `stream` now issue a best-effort upstream `cancel` (bounded at 5s and never masking the abort) when interrupted or aborted while a queued job is still running.
 - **Array-wrapped Google error bodies:** unwrapped one-element array error envelopes (`[{"error": {...}}]`) returned by Google/Vertex endpoints such as `:streamRawPredict` so `AIError` preserves the provider's `message` and `code`.
@@ -61,6 +67,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Media usage, uploads, and queued jobs:** included thinking tokens, cache reads, tool-use prompt tokens, and native fields in Gemini media usage, ignored empty and negative speech usage headers, forwarded body and `http.query` parameters on media prepare uploads, and preserved job IDs when OpenRouter video or AssemblyAI transcription returns an unknown start status.
 - **Venice, Cohere, and Mistral:** forwarded `promptCacheKey` and preserved `toolChoice.disableParallelToolUse` in Venice Chat, failed Cohere Chat streams with `AIError` (`Provider`) on `ERROR` and `TIMEOUT` finish reasons, and serialized `undefined` tool-call inputs as `{}` in Mistral Chat and Cohere Chat.
 - **Amazon Bedrock and Cloudflare AI Gateway:** treated `apiKey: null` like an omitted key in `amazonBedrock()`, and kept Workers AI compatibility settings when creating `workers-ai/*` models via `@opencode/ai/providers/cloudflare-ai-gateway`.
+- **`apiKey: false` on Azure and Google Vertex:** Azure keeps the caller's `authorization` header instead of removing it, and Google Vertex no longer throws, uses no Express Mode key or Application Default Credentials, and serves Chat, Responses, Messages and Mistral, so a bearer token in `headers` authenticates every API.
 
 ### Security
 

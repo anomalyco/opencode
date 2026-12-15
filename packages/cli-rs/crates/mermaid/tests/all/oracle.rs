@@ -1,7 +1,7 @@
 use opencode_mermaid::{Palette, Rendered, render};
 use opencode_plugin::node::Reader;
 use opencode_plugin_abi::Rgba;
-use opencode_ui::theme::{Catalog, ThemeMode};
+use opencode_tui_ui::theme::{Catalog, ThemeMode};
 
 const CORPUS: &str = include_str!("../../../../parity/fixtures/P.3/corpus.json");
 

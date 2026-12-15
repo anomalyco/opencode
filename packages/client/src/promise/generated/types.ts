@@ -49,7 +49,12 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiBundle = { code: string; revision: string; options: { [x: string]: JsonValue } }
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+}
 
 export type SessionID = string
 
@@ -2076,15 +2081,6 @@ export type ModelsDevRefreshed = {
   data: {}
 }
 
-export type ExperimentalModelsDevKilled = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "experimental.models-dev.killed"
-  location?: LocationRef
-  data: { killed: Array<string> }
-}
-
 export type CredentialUpdated = {
   id: EventID
   created: number
@@ -3109,6 +3105,7 @@ export type ConfigEntry =
           model_promotions?: boolean
           model_speeds?: boolean
           full_codemode?: boolean
+          codemode_wait?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
@@ -3120,16 +3117,16 @@ export type ConfigEntry =
           session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
+          bifrost?: boolean
+          identity_status?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
-          go_onboarding?: boolean
-          desktop_go_onboarding_kill?: boolean
           video_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
           part_rows?: boolean
           image_generate?:
             | boolean
@@ -3437,6 +3434,7 @@ export type IntegrationInfo = {
   metadata?: { [x: string]: any }
   methods: Array<IntegrationMethod>
   connections: Array<ConnectionInfo>
+  experimental?: { status?: ConnectionStatus }
 }
 
 export type SessionEventDurable =
@@ -3493,7 +3491,6 @@ export type SessionEventDurable =
 export type V2Event =
   | LocationShutdown
   | ModelsDevRefreshed
-  | ExperimentalModelsDevKilled
   | CredentialUpdated
   | CredentialSwitched
   | IntegrationUpdated
@@ -4214,7 +4211,25 @@ export type SessionInboxUpdateInput = {
 
 export type SessionInboxUpdateOutput = void
 
-export type SessionGenerateInput = { readonly sessionID: string; readonly prompt: string }
+export type SessionGenerateInput = {
+  readonly sessionID: string
+  readonly prompt: string
+  readonly files?:
+    | ReadonlyArray<{
+        readonly uri: string
+        readonly source?: { readonly type: "inline" } | { readonly type: "uri"; readonly uri: string }
+        readonly name?: string
+        readonly description?: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+  readonly skills?:
+    | ReadonlyArray<{
+        readonly id: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+}
 
 export type SessionGenerateOutput = SessionGenerateResponse["data"]
 
@@ -5124,7 +5139,6 @@ export type EventSubscribeInput = {
     | ReadonlyArray<
         | "location.shutdown"
         | "models-dev.refreshed"
-        | "experimental.models-dev.killed"
         | "credential.updated"
         | "credential.switched"
         | "integration.updated"

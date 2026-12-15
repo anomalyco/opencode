@@ -668,8 +668,8 @@
             }
           }
         },
-        "description": "Read an active plugin's prebuilt CommonJS `./gui-experimental` bundle. Desktop app windows run its default export; the desktop app's main process runs its `main` export. Fails with not found when no active plugin has the id or the plugin exports no `./gui-experimental`.",
-        "summary": "Read plugin GUI bundle"
+        "description": "Read an active plugin's Psychoscript `./gui-experimental` manifest descriptor (`directory`, `manifest`, `revision`, and `options`). Fails with not found when no active plugin has the id or the plugin exports no supported `./gui-experimental` manifest.",
+        "summary": "Read plugin GUI manifest"
       }
     },
     "/api/plugin/check": {
@@ -4071,6 +4071,16 @@
               }
             }
           },
+          "502": {
+            "description": "SkillLoadError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillLoadErrorEncoded"
+                }
+              }
+            }
+          },
           "503": {
             "description": "ServiceUnavailableError",
             "content": {
@@ -4092,6 +4102,18 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.FileAttachment"
+                    }
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PromptInput.SkillAttachment"
+                    }
                   }
                 },
                 "required": ["prompt"],
@@ -11285,7 +11307,6 @@
                   "enum": [
                     "location.shutdown",
                     "models-dev.refreshed",
-                    "experimental.models-dev.killed",
                     "credential.updated",
                     "credential.switched",
                     "integration.updated",
@@ -11401,7 +11422,6 @@
                         "enum": [
                           "location.shutdown",
                           "models-dev.refreshed",
-                          "experimental.models-dev.killed",
                           "credential.updated",
                           "credential.switched",
                           "integration.updated",
@@ -21632,6 +21652,9 @@
               "full_codemode": {
                 "type": "boolean"
               },
+              "codemode_wait": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -21665,6 +21688,12 @@
               "portkey": {
                 "type": "boolean"
               },
+              "bifrost": {
+                "type": "boolean"
+              },
+              "identity_status": {
+                "type": "boolean"
+              },
               "browser_stream_tunnel": {
                 "type": "boolean"
               },
@@ -21678,12 +21707,6 @@
                 "type": "boolean"
               },
               "env_secrets": {
-                "type": "boolean"
-              },
-              "go_onboarding": {
-                "type": "boolean"
-              },
-              "desktop_go_onboarding_kill": {
                 "type": "boolean"
               },
               "video_generate": {
@@ -21719,6 +21742,11 @@
                             "additionalProperties": false
                           }
                         ]
+                      },
+                      "duration": {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
                       }
                     },
                     "additionalProperties": false
@@ -25257,6 +25285,15 @@
             "items": {
               "$ref": "#/components/schemas/Connection.Info"
             }
+          },
+          "experimental": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "$ref": "#/components/schemas/Connection.Status"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": ["id", "name", "methods", "connections"],
@@ -27490,7 +27527,10 @@
       "Plugin.GuiBundle": {
         "type": "object",
         "properties": {
-          "code": {
+          "directory": {
+            "type": "string"
+          },
+          "manifest": {
             "type": "string"
           },
           "revision": {
@@ -27500,7 +27540,7 @@
             "type": "object"
           }
         },
-        "required": ["code", "revision", "options"],
+        "required": ["directory", "manifest", "revision", "options"],
         "additionalProperties": false
       },
       "Plugin.ID": {
@@ -31921,9 +31961,6 @@
             "$ref": "#/components/schemas/models-dev.refreshed"
           },
           {
-            "$ref": "#/components/schemas/experimental.models-dev.killed"
-          },
-          {
             "$ref": "#/components/schemas/credential.updated"
           },
           {
@@ -33111,42 +33148,6 @@
               }
             },
             "required": ["id", "server", "name", "eventId", "timestamp", "data", "cursor"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "created", "type", "data"],
-        "additionalProperties": false
-      },
-      "experimental.models-dev.killed": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Event.ID"
-          },
-          "created": {
-            "type": "number"
-          },
-          "metadata": {
-            "type": "object"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["experimental.models-dev.killed"]
-          },
-          "location": {
-            "$ref": "#/components/schemas/Location.Ref"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "killed": {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": ["killed"],
             "additionalProperties": false
           }
         },

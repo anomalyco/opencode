@@ -22,7 +22,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v7:catalog"
+const cacheKey = "models-dev:v8:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -169,7 +169,6 @@ interface MockState {
   body: string
   status: number
   etag?: string
-  killed?: string
   calls: Array<{ url: string; userAgent: string | null; ifNoneMatch?: string }>
 }
 
@@ -192,10 +191,7 @@ const makeMockClient = (state: Ref.Ref<MockState>) =>
         request,
         new Response(s.status === 304 ? null : s.body, {
           status: s.status,
-          headers: {
-            ...(s.etag ? { etag: s.etag } : {}),
-            ...(s.killed === undefined ? {} : { "x-opencode-killed": s.killed }),
-          },
+          headers: s.etag ? { etag: s.etag } : {},
         }),
       )
     }),
@@ -256,8 +252,7 @@ const provided = <A, E>(
   state: Ref.Ref<MockState>,
   cache: MockCache,
   eff: Effect.Effect<A, E, ModelsDev.Service | Bus.Service | Scope.Scope>,
-  options: ModelsDev.Options = { fetch: false },
-) => eff.pipe(Effect.provide(buildLayer(state, cache, options)))
+) => eff.pipe(Effect.provide(buildLayer(state, cache)))
 
 const initialState: MockState = {
   body: JSON.stringify(fixture),
@@ -498,15 +493,21 @@ describe("ModelsDev Service", () => {
         JSON.stringify({
           openai: { id: "openai", name: "OpenAI", env: ["OPENAI_API_KEY"], models: { "gpt-6": sourceModel("gpt-6") } },
           "openai-codex": list("openai-codex", {
-            "gpt-6": sourceModel("gpt-6", { experimental: { modes: { fast: {} } } }),
+            "gpt-6": sourceModel("gpt-6", {
+              modalities: { input: ["text", "audio/wav", "audio/mpeg"], output: ["text"] },
+              experimental: { modes: { fast: {} } },
+            }),
           }),
-          "openai-chatgpt": list("openai-chatgpt", { "gpt-5.5": sourceModel("gpt-5.5") }),
+          "openai-chatgpt": list("openai-chatgpt", { "gpt-6": sourceModel("gpt-6") }),
         }),
       )
       expect(snapshots.map((item) => item.info.id)).toEqual([Provider.ID.openai])
       expect(snapshots[0]?.subscriptions).toEqual({
-        "openai-codex": ["gpt-6", "gpt-6-fast"],
-        "openai-chatgpt": ["gpt-5.5"],
+        "openai-codex": [
+          { id: "gpt-6", modalities: { input: ["text", "audio"], output: ["text"] } },
+          { id: "gpt-6-fast", modalities: { input: ["text", "audio"], output: ["text"] } },
+        ],
+        "openai-chatgpt": [{ id: "gpt-6", modalities: { input: ["text"], output: ["text"] } }],
       })
     }),
   )
@@ -1724,120 +1725,6 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("reads the keys a successful response kills and caches them", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding, other" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          return yield* svc.killed()
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding", "other"]))
-      expect(cache.values.get("models-dev:v1:killed")).toBe(JSON.stringify(["desktop-go-onboarding", "other"]))
-    }),
-  )
-
-  it.live("honours a cached kill before the first fetch after a restart", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      cache.values.set("models-dev:v1:killed", JSON.stringify(["desktop-go-onboarding"]))
-      const state = yield* Ref.make(initialState)
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.flatMap(ModelsDev.Service, (svc) => svc.killed()),
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
-      expect((yield* Ref.get(state)).calls).toEqual([])
-    }),
-  )
-
-  it.live("keeps the last kill when a refresh fails", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          yield* Ref.update(state, (s) => ({ ...s, status: 500 }))
-          yield* svc.refresh(true)
-          return yield* svc.killed()
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual(new Set(["desktop-go-onboarding"]))
-    }),
-  )
-
-  it.live("clears the kill when a later response omits the header, telling clients to resync", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      const state = yield* Ref.make<MockState>({ ...initialState, killed: "desktop-go-onboarding" })
-      const killed = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh(true)
-          const bus = yield* Bus.Service
-          const event = yield* bus.subscribe(ModelsDev.Event.Killed).pipe(
-            Stream.take(1),
-            Stream.runCollect,
-            Effect.forkScoped,
-          )
-          yield* Effect.yieldNow
-          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
-          yield* svc.refresh(true)
-          const events = yield* Fiber.join(event)
-          return { killed: yield* svc.killed(), received: events.length, payload: events[0]?.data.killed }
-        }),
-        { fetch: true },
-      )
-      expect(killed).toEqual({ killed: new Set(), received: 1, payload: [] })
-    }),
-  )
-
-  it.live("reads the kill switch from a 304 revalidation and clears it when the header goes away", () =>
-    Effect.gen(function* () {
-      const cache = makeCache()
-      writeCache(cache, fixture)
-      const entry = cache.values.get(cacheKey) as { updatedAt: number }
-      cache.values.set(cacheKey, { ...entry, updatedAt: Date.now() - 10 * 60 * 1000, etag: 'W/"v1"' })
-      const state = yield* Ref.make<MockState>({
-        ...initialState,
-        status: 304,
-        killed: "desktop-go-onboarding",
-        etag: 'W/"v1"',
-      })
-      const result = yield* provided(
-        state,
-        cache,
-        Effect.gen(function* () {
-          const svc = yield* ModelsDev.Service
-          yield* svc.refresh()
-          const withHeader = yield* svc.killed()
-          const meta = cache.values.get(metaKey) as { updatedAt: number }
-          cache.values.set(metaKey, { ...meta, updatedAt: Date.now() - 10 * 60 * 1000 })
-          yield* Ref.update(state, (s) => ({ ...s, killed: undefined }))
-          yield* svc.refresh()
-          return { withHeader, withoutHeader: yield* svc.killed() }
-        }),
-      )
-      expect(result.withHeader).toEqual(new Set(["desktop-go-onboarding"]))
-      expect(result.withoutHeader).toEqual(new Set())
-      expect((yield* Ref.get(state)).calls.map((call) => call.ifNoneMatch)).toEqual(['W/"v1"', 'W/"v1"'])
-    }),
-  )
-
   it.live("frees and ignores catalogs cached under earlier keys", () =>
     Effect.gen(function* () {
       const cache = makeCache()
@@ -2046,7 +1933,7 @@ describe("ModelsDev Service", () => {
       }).pipe(Effect.provide(buildLayer(state, cache)))
     }),
   )
-  it.live("caches gzipped compiled snapshot under v7 without writing v6 keys and is smaller than raw JSON", () =>
+  it.live("caches gzipped compiled snapshot under v8 and evicts ID-only subscription catalogs", () =>
     Effect.gen(function* () {
       const repeated = {
         acme: {
@@ -2058,6 +1945,8 @@ describe("ModelsDev Service", () => {
       }
       const raw = JSON.stringify(repeated)
       const cache = makeCache()
+      cache.values.set("models-dev:v7:catalog", {})
+      cache.values.set("models-dev:v7:catalog:meta", {})
       const state = yield* Ref.make({ ...initialState, body: raw })
       yield* provided(
         state,
@@ -2076,8 +1965,8 @@ describe("ModelsDev Service", () => {
       expect(entry.version).toBe("unknown")
       expect(entry.digest).toBe(bodyDigest(raw))
       expect(JSON.stringify(entry).length).toBeLessThan(raw.length / 2)
-      expect(cache.values.has("models-dev:v6:catalog")).toBe(false)
-      expect(cache.values.has("models-dev:v6:catalog:meta")).toBe(false)
+      expect(cache.values.has("models-dev:v7:catalog")).toBe(false)
+      expect(cache.values.has("models-dev:v7:catalog:meta")).toBe(false)
 
       const coldState = yield* Ref.make({ ...initialState, body: "{}" })
       const cold = yield* provided(
@@ -2090,7 +1979,7 @@ describe("ModelsDev Service", () => {
     }),
   )
 
-  it.live("evicts v7 entries with a mismatched app version and refetches without ETag", () =>
+  it.live("evicts entries with a mismatched app version and refetches without ETag", () =>
     Effect.gen(function* () {
       const compiled = yield* Effect.promise(() => compileModelsSnapshot(JSON.stringify(fixture)))
       const digest = bodyDigest(JSON.stringify(fixture))

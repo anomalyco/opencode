@@ -22,7 +22,7 @@ import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
-import { startedHint } from "../wait-guidance.js"
+import { startedHint, waitOffered } from "../wait-guidance.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
@@ -373,6 +373,7 @@ export const Plugin = {
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
                 })
               const aspect = input.aspect
+              const duration = input.duration ?? configuredDuration(yield* config.entries(), model)
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               const base = target ? FileAccess.parent(target) : undefined
               const sibling =
@@ -420,7 +421,7 @@ export const Plugin = {
                   start,
                   end,
                   references,
-                  duration: input.duration,
+                  duration,
                   aspect,
                   resolution: input.resolution,
                   sound: input.sound,
@@ -463,7 +464,7 @@ export const Plugin = {
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
-                  startedHint(flags.current().full_codemode.enabled),
+                  startedHint(waitOffered(flags)),
                 ].join("\n"),
                 metadata: { path: file, model: ref, jobID: id },
               }
@@ -534,6 +535,15 @@ function videoGenerate(entries: readonly Entry[]) {
 function configuredModel(entries: readonly Entry[]) {
   const value = videoGenerate(entries)
   return typeof value === "object" ? value.model : undefined
+}
+
+// The default length only goes with the configured model, so a fallback or agent-picked model with a shorter limit
+// never gets a duration it would reject.
+function configuredDuration(entries: readonly Entry[], model: { providerID: string; id: string }) {
+  const value = videoGenerate(entries)
+  if (typeof value !== "object" || value.model === undefined) return undefined
+  if (value.model.providerID !== model.providerID || value.model.model !== model.id) return undefined
+  return value.duration
 }
 
 function urlType(url: string) {

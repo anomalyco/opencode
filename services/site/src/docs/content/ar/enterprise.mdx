@@ -281,6 +281,9 @@ opencode auth login https://ai.company.example
 قدّمه مثل أي إعداد آخر: في ملف إعدادات النظام أو باستخدام MDM (راجع [النشر](#deploy))، أو في `config`
 ضمن بيانك (راجع [تقديم الإعدادات من نطاقك](#serve-config-from-your-domain)).
 
+لا يحتاج Azure وVertex إلى هوية؛ راجع [Azure](/providers#azure) و[Vertex](/providers#vertex). ويظل بإمكانك
+تسمية هوية فيهما.
+
 ### تسجيل الدخول
 
 - في `/connect`، لا يقدّم كل مزوّد يستخدم الهوية إلا **Sign in with Acme SSO**. ويقدّم خادم MCP البعيد الذي
@@ -414,11 +417,11 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- بعد تسجيل الدخول، لا يسرد OpenCode إلا نماذج فرق الشخص. ويفشل طلب نموذج آخر برسالة LiteLLM
-  `team_model_access_denied`.
+- بعد تسجيل الدخول، يسرد OpenCode نماذج فريق الشخص. وإذا كان الشخص في عدة فرق، يسرد LiteLLM نماذج فريق واحد منها، لكن
+  يمكن للطلبات استخدام نماذج أي من فرقه. ويفشل طلب نموذج لا يملكه أي من فرقه برسالة LiteLLM `team_model_access_denied`.
 - ينشئ LiteLLM المستخدم عند أول استخدام ويحسب الإنفاق للمستخدم والفريق.
 - امنح كل مجموعة تسجّل الدخول فريقًا. عندما لا تطابق أي من مجموعات الشخص فريقًا، يسرد LiteLLM كل النماذج لكنه
   يرفض الطلبات إليها جميعًا.

@@ -45,6 +45,8 @@ type PersistedState = {
 export type ScrollAnchor = {
   target: AnchorTarget
   screenY: number
+  /** Whether a message jump had blank rows below the transcript. */
+  slack?: boolean
 }
 
 const empty = (): TabsState => ({ tabs: [], unread: {} })
@@ -71,6 +73,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     // Keyed reconcile keeps tab object identity across reorders, so strip rows move instead of
     // mutating in place, which per-row animations and drag state depend on.
     const [store, updateStore] = storage.store<PersistedState>("tabs", {
+      perServer: true,
       initial: {
         global: empty(),
         cwd: {},

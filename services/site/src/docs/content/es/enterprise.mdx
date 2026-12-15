@@ -282,6 +282,9 @@ remotos que indiquen la identidad envían su token con cada solicitud y tu gatew
 Distribúyela como cualquier otra configuración: en el archivo de configuración del sistema o con MDM (consulta [Desplegar](#deploy)), o en
 el `config` de tu manifiesto (consulta [Servir la configuración desde tu dominio](#serve-config-from-your-domain)).
 
+Azure y Vertex no necesitan una identidad; consulta [Azure](/providers#azure) y [Vertex](/providers#vertex). Aun así,
+puedes indicar una en ellos.
+
 ### Iniciar sesión
 
 - En `/connect`, cada proveedor que usa la identidad ofrece únicamente **Sign in with Acme SSO**. Un servidor MCP remoto que
@@ -415,11 +418,12 @@ ID del equipo y los modelos que pueda usar ese grupo:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Después de iniciar sesión, OpenCode solo muestra los modelos de los equipos de la persona. Las solicitudes para otro modelo fallan con
-  `team_model_access_denied` de LiteLLM.
+- Después de iniciar sesión, OpenCode muestra los modelos del equipo de la persona. Si alguien está en varios equipos,
+  LiteLLM muestra los modelos de uno solo, pero las solicitudes pueden usar los modelos de cualquiera de sus equipos.
+  Las solicitudes para un modelo que no tiene ninguno de sus equipos fallan con `team_model_access_denied` de LiteLLM.
 - LiteLLM crea el usuario en el primer uso y contabiliza el gasto del usuario y del equipo.
 - Asigna un equipo a cada grupo que inicie sesión. Cuando ninguno de los grupos de una persona coincida con un equipo, LiteLLM muestra todos los modelos, pero
   rechaza las solicitudes para todos ellos.

@@ -138,6 +138,8 @@ export const signIn = (input: {
   readonly id: string
   readonly identity: ConfigIdentity.Oidc
   readonly fetch: typeof globalThis.fetch
+  /** Whether the integration reports that it needs a sign-in while nobody is signed in to the identity. */
+  readonly required?: boolean
 }): Integration.OAuthImplementation => {
   const identity = input.identity
   const oidc = Effect.promise(() => import("./identity/oidc.js"))
@@ -151,6 +153,7 @@ export const signIn = (input: {
     identity: {
       integrationID: integrationID(input.id),
       name: identity.name,
+      ...(input.required ? { required: { status: "needs_auth", message: `Sign in with ${identity.name}` } } : {}),
       // A sign-in that can't be used shows as needing a new one, which replaces it.
       status: (credential) => {
         if (credential.type !== "oauth" || !owns(identity, credential))

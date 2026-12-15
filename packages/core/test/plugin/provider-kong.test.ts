@@ -179,6 +179,21 @@ const chatResponse = Effect.fn(function* (response: Response) {
 })
 
 describe("KongPlugin", () => {
+  // Discovery can't reach the gateway, as for one that is down or a proxy before its sign-in, so the provider has no
+  // name of its own yet.
+  it.effect("names the provider config lists after its integration before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        yield* configure({ kong: { settings: { baseURL: "http://127.0.0.1:9/openai" } } })
+        yield* install({ config: true })
+        expect((yield* providers.available()).find((provider) => provider.id === providerID)?.name).toBe(
+          "Kong AI Gateway",
+        )
+      }),
+    ),
+  )
+
   it.effect("is registered", () =>
     Effect.sync(() => expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.kong")),
   )
@@ -415,6 +430,53 @@ describe("KongPlugin", () => {
         expect(kong.state.requests[0]?.headers.get("x-team")).toBe("payments")
         // Chat sends the configured key as a bearer token, which goes in the apikey header too.
         expect((yield* chatRequest({ authorization: "Bearer config-key" })).get("apikey")).toBe("config-key")
+      }),
+    ),
+  )
+
+  it.effect("keeps sending the key as a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        // A `providers.kong` written by hand before Kong was built in, for a route that takes a bearer token.
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+            models: { "gpt-test": {} },
+          },
+        })
+        yield* install({ config: true })
+        yield* model("gpt-test")
+
+        const configured = yield* chatRequest({ authorization: "Bearer config-key" })
+        expect(configured.get("authorization")).toBe("Bearer config-key")
+        expect(configured.has("apikey")).toBe(false)
+
+        // So does a key saved in /connect, which offered "Manually enter API Key" for such a provider.
+        yield* connect("saved-key")
+        const saved = yield* chatRequest({ authorization: "Bearer saved-key" })
+        expect(saved.get("authorization")).toBe("Bearer saved-key")
+        expect(saved.has("apikey")).toBe(false)
+      }),
+    ),
+  )
+
+  it.effect("discovers with a bearer token for a provider written with its own package", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const kong = yield* gateway
+        kong.state.key = { header: "authorization", value: "Bearer config-key" }
+        yield* configure({
+          kong: {
+            package: "@opencode/ai/providers/openai-compatible",
+            settings: { baseURL: kong.route, apiKey: "config-key" },
+          },
+        })
+        yield* install({ config: true })
+
+        expect(yield* model("house-model")).toBeDefined()
+        expect(kong.state.requests[0]?.headers.has("apikey")).toBe(false)
       }),
     ),
   )

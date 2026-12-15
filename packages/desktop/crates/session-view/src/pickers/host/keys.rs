@@ -1,0 +1,128 @@
+//! Keyboard navigation for pickers and the model effort flyout.
+
+use rune::{Key, KeyEvent, Tx};
+
+use super::PickerHost;
+use crate::pickers::{ADD_PROJECT_KEY, EffortFlyout, Kind, ModelHover, hover, menu, presets, workspace};
+use crate::popover::{Nav, cycle, nav_tx};
+
+pub(super) fn picker_keys<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if let Some(open) = s.pickers().open() {
+        if open == Kind::Model && s.picker_uses_presets() {
+            return presets::keys::handle(s, ev, tx);
+        }
+        if open == Kind::Model && workspace::header_menu_key(s, ev, tx) { return true; }
+        if open == Kind::Model && flyout_key(s, ev, tx) { return true; }
+        let is_space = matches!(&ev.key, Key::Text(t) if t == " ") && ev.mods == Default::default();
+        match nav_tx(ev, tx) {
+            Some(Nav::Close) => s.close_picker_with(menu::CloseReason::Escape, tx),
+            // In the model dialog Tab moves on to Connect and Manage, as Desktop's does.
+            Some(Nav::Leave) if open == Kind::Model => return false,
+            Some(Nav::Leave) => s.close_picker_with(menu::CloseReason::Tab, tx),
+            Some(Nav::Step(step)) => {
+                if s.pickers().search.is_composing() { return false; }
+                let items = s.picker_items();
+                if !items.is_empty() {
+                    if open == Kind::Model {
+                        let active = s.picker_active();
+                        let at = items.iter().position(|i| Some(&i.key) == active.as_ref());
+                        let key = items[cycle(items.len(), at, step)].key.clone();
+                        s.flyout_event(hover::machine::Event::Highlight { id: &key, option: None }, tx);
+                        s.pickers_mut().hover.navigated = true;
+                        tx.scroll_into_view_in("picker-scroll", format!("option-{key}"));
+                        s.pickers_mut().activate(key);
+                    } else {
+                        let keys: Vec<String> = items.iter().map(|i| i.key.clone()).collect();
+                        let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Step { step, items: &keys });
+                        s.apply_menu_effect(eff, tx);
+                    }
+                }
+            }
+            Some(Nav::Choose) if s.pickers().search.preedit().is_none() => {
+                if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
+            }
+            Some(Nav::Choose) => {}
+            None if is_space && open != Kind::Model => {
+                if let Some(key) = s.picker_active() { s.choose_picker_tx(&key, tx); }
+            }
+            None if matches!(ev.key, Key::Home | Key::End) && ev.mods == Default::default() && open != Kind::Model => {
+                let keys: Vec<String> = s.picker_items().iter().map(|i| i.key.clone()).collect();
+                let eff = menu::step(&mut s.pickers_mut().menu, menu::Event::Jump { last: ev.key == Key::End, items: &keys });
+                s.apply_menu_effect(eff, tx);
+            }
+            None if crate::keymap::Bind::Favorite.matches_tx(ev, tx) && open == Kind::Model => {
+                if let Some(key) = s.picker_active() { s.toggle_favorite(&key, false); }
+                s.model_list_keyed();
+            }
+            // As in Desktop's list: ← → change the lit model's effort, or while searching edit
+            // the query until the arrows have moved through the results (`select-dialog.tsx:897-908`).
+            None if matches!(ev.key, Key::Left | Key::Right) && ev.mods == Default::default()
+                && open == Kind::Model && (s.pickers().search.text.is_empty() || s.pickers().hover.navigated) => {
+                let Some(key) = s.picker_active() else { return false };
+                // Right to left, ← is forward (`select-dialog.tsx:904`).
+                let step = match (ev.key == Key::Right, opencode_i18n::direction()) {
+                    (true, opencode_i18n::Direction::Ltr) | (false, opencode_i18n::Direction::Rtl) => 1,
+                    (false, opencode_i18n::Direction::Ltr) | (true, opencode_i18n::Direction::Rtl) => -1,
+                };
+                if step < 0 {
+                    if s.step_effort(&key, step) {
+                        s.model_list_keyed();
+                        return true;
+                    }
+                    return false;
+                }
+                s.flyout_event(hover::machine::Event::Highlight { id: &key, option: Some(0) }, tx);
+            }
+            // Add project (`project.open`, which Desktop binds while its location dialog shows).
+            None if open == Kind::Project && crate::keymap::Bind::OpenProject.matches_tx(ev, tx) => s.picker_choose_project(ADD_PROJECT_KEY, tx),
+            None => return open != Kind::Model,
+        }
+        return true;
+    }
+    // A focused trigger opens its list on the arrows too, as Kobalte's `MenuTrigger.onKeyDown`
+    // does (`ArrowDown` focuses the first row, `ArrowUp` the last).
+    let toolbar_focus = [Kind::Agent, Kind::Model, Kind::Effort, Kind::Speed].into_iter().find(|k| tx.focused() == Some(k.key()));
+    if matches!(ev.key, Key::Down | Key::Up) && ev.mods == Default::default()
+        && let Some(kind) = toolbar_focus {
+        let entry = if ev.key == Key::Up { menu::EntryFocus::Last } else { menu::EntryFocus::First };
+        s.open_picker_with(kind, menu::Gesture::Keyboard(entry), tx);
+        return true;
+    }
+    use crate::keymap::Bind;
+    if Bind::Model.matches_tx(ev, tx) { s.open_picker_with(Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx); return true; }
+    let cycle = match () {
+        _ if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, false)),
+        _ if Bind::AgentBack.matches_tx(ev, tx) && s.picker_agent_enabled() => Some((Kind::Agent, true)),
+        _ if Bind::Variant.matches_tx(ev, tx) && s.has_effort() => Some((Kind::Effort, false)),
+        _ => None,
+    };
+    if let Some((kind, backwards)) = cycle {
+        s.cycle_picker(kind, backwards, tx);
+        return true;
+    }
+    false
+}
+
+fn flyout_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(index) = s.pickers().hover.option() else { return false };
+    let Some(id) = s.pickers().hover.flyout_model().map(str::to_owned) else { return false };
+    let Some(model) = s.pickers().catalog.models.iter().find(|m| m.key.as_ref() == id) else { return false };
+    let count = model.variants.len() + 2;
+    let backward = if opencode_i18n::direction() == opencode_i18n::Direction::Ltr { Key::Left } else { Key::Right };
+    let option = match &ev.key {
+        Key::Down => Some((index + 1) % count),
+        Key::Up => Some((index + count - 1) % count),
+        key if *key == backward || *key == Key::Escape => None,
+        Key::Enter => {
+            if index == count - 1 { s.toggle_favorite(&id, false); s.model_flyout_dismissed(tx); }
+            else {
+                let effort = index.checked_sub(1).and_then(|i| model.variants.get(i)).cloned().unwrap_or_default();
+                s.choose_effort(&id, &effort, tx);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    s.flyout_event(hover::machine::Event::Highlight { id: &id, option }, tx);
+    true
+}

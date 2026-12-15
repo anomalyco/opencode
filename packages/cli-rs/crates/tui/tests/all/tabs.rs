@@ -243,6 +243,37 @@ fn a_background_tab_reads_its_pending_permission() {
     assert!(waiting, "{}", h.app.text());
 }
 
+// An explicit server's layout is `tabs-<key>.json`: the local layout stays out of it and unchanged, though both name
+// the same sessions (#70890).
+#[test]
+fn an_explicit_server_keeps_its_own_tabs() {
+    let home = opencode_util::temp::tempdir().unwrap();
+    let paths = support::home_paths(home.path());
+    let storage = paths.state.join(CHANNEL).join("tui");
+    std::fs::create_dir_all(&storage).unwrap();
+    let mut local = json!({ "cwd": {} });
+    local["cwd"][cwd()] = json!({ "tabs": [{ "sessionID": "ses_b" }] });
+    std::fs::write(storage.join("tabs.json"), local.to_string()).unwrap();
+    let deps = Deps {
+        config: support::config(support::decode(r#"{ "animations": false }"#)),
+        roots: support::roots(paths, CHANNEL),
+        events: true,
+        ..support::deps(Arc::new(Memory::new(routes())))
+    };
+    let args = opencode_tui::Args { storage_key: Some("remote".into()), ..opencode_tui::Args::default() };
+    let h = support::mount_on(opentui::testing::TestApp::new(100, 30), deps, args);
+    let read = |name: &str| -> Value {
+        let text = std::fs::read_to_string(storage.join(name)).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    };
+    let remote = json!([{ "sessionID": "ses_a", "title": "Fix the parser" }]);
+    let written = h.app.wait_until(WAIT, || read("tabs-remote.json")["cwd"][cwd()]["tabs"] == remote);
+    assert!(written, "{}", read("tabs-remote.json"));
+    let ids: Vec<String> = h.tui.tabs.tabs(&h.tui).iter().map(|tab| tab.session_id.clone()).collect();
+    assert_eq!(ids, ["ses_a"]);
+    assert_eq!(read("tabs.json"), local);
+}
+
 #[test]
 fn closing_a_session_whose_tab_another_tui_closed_selects_its_former_neighbour() {
     let home = opencode_util::temp::tempdir().unwrap();
@@ -459,14 +490,14 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
         assert!((busy.saturating_sub(1)..=busy + 2).contains(&idle.frames), "{name}: idle loop, {idle:?}");
         assert!(idle.wakeups <= idle.frames + rest.wakeups, "{name}: idle loop, {idle:?}, at rest {rest:?}");
         if busy > 0 {
-            let frames = opencode_ui::motion::SPINNER_FRAMES;
+            let frames = opencode_tui_ui::motion::SPINNER_FRAMES;
             let glyph = || {
                 let text = h.app.text();
                 let glyph = text.chars().find(|glyph| ('⠁'..='⣿').contains(glyph));
                 glyph.and_then(|glyph| frames.iter().position(|frame| frame.starts_with(glyph)))
             };
             let first = glyph().unwrap_or_else(|| panic!("{name}: no spinner"));
-            h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 5);
+            h.app.advance(opencode_tui_ui::motion::SPINNER_INTERVAL * 5);
             assert_eq!(glyph(), Some((first + 5) % frames.len()), "{name}: a late frame");
             if name.contains("rail") {
                 // Only the setting switches the rail and the strip; each starts its spinner again when shown.
@@ -478,7 +509,7 @@ fn a_busy_tab_paints_on_its_own_and_stops_when_idle() {
                 };
                 layout("horizontal");
                 h.app.render();
-                h.app.advance(opencode_ui::motion::SPINNER_INTERVAL * 3);
+                h.app.advance(opencode_tui_ui::motion::SPINNER_INTERVAL * 3);
                 assert_eq!(glyph(), Some(3), "{name}: the strip");
                 layout("vertical");
                 assert_eq!(glyph(), Some(0), "{name}: the rail shown again");

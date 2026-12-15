@@ -1,54 +1,36 @@
 import { describe, expect, test } from "bun:test"
-import { balanceTwins, goFirst } from "./go-models.js"
+import { firstAllowedGoModel } from "./go-models.js"
 
-const zen = (modelID: string, free = false) => ({ providerID: "opencode", modelID, free })
-const go = (modelID: string) => ({ providerID: "opencode-go", modelID, free: false })
-const ref = (item: { providerID: string; modelID: string }) => item
+const ref = (item: { providerID: string; modelID: string; status?: string }) => item
 
-describe("balanceTwins", () => {
-  test("marks the paid OpenCode copy of a model Go also serves", () => {
-    expect(balanceTwins([zen("deepseek-v4.1-flash"), zen("claude-sonnet-5"), go("deepseek-v4.1-flash")])).toEqual(
-      new Set(["deepseek-v4.1-flash"]),
-    )
-  })
-
-  test("marks nothing without Go models", () => {
-    expect(
-      balanceTwins([
-        zen("deepseek-v4.1-flash"),
-        { providerID: "deepseek", modelID: "deepseek-v4.1-flash", free: false },
-      ]).size,
-    ).toBe(0)
-  })
-
-  test("leaves free models out", () => {
-    expect(balanceTwins([zen("glm-5.3", true), go("glm-5.3")]).size).toBe(0)
-  })
-})
-
-describe("goFirst", () => {
-  test("moves the Go copy directly ahead of the OpenCode copy", () => {
-    const items = [
-      { providerID: "openai", modelID: "gpt-6" },
-      { providerID: "opencode", modelID: "kimi-k3" },
-      { providerID: "anthropic", modelID: "claude-sonnet-5" },
+describe("firstAllowedGoModel", () => {
+  test("skips a model that needs Global regions and returns the next Go model", () => {
+    const models = [
+      { providerID: "opencode-go", modelID: "deepseek-v4-pro" },
+      { providerID: "opencode", modelID: "big-pickle" },
       { providerID: "opencode-go", modelID: "kimi-k3" },
     ]
 
-    expect(goFirst(items, ref).map((item) => `${item.providerID}:${item.modelID}`)).toEqual([
-      "openai:gpt-6",
-      "opencode-go:kimi-k3",
-      "opencode:kimi-k3",
-      "anthropic:claude-sonnet-5",
-    ])
+    expect(firstAllowedGoModel(models, ref)).toBe(models[2]!)
   })
 
-  test("keeps the order when no model is listed twice", () => {
-    const items = [
-      { providerID: "opencode", modelID: "kimi-k3" },
-      { providerID: "opencode-go", modelID: "glm-5.3" },
+  test("skips deprecated models", () => {
+    const models = [
+      { providerID: "opencode-go", modelID: "old-go", status: "deprecated" },
+      { providerID: "opencode-go", modelID: "new-go", status: "active" },
     ]
 
-    expect(goFirst(items, ref)).toEqual(items)
+    expect(firstAllowedGoModel(models, ref)).toBe(models[1]!)
+  })
+
+  test("returns nothing when every Go model needs Global regions", () => {
+    const models = [
+      { providerID: "opencode-go", modelID: "deepseek-v4-pro" },
+      { providerID: "opencode-go", modelID: "deepseek-v4-flash" },
+      { providerID: "opencode", modelID: "big-pickle" },
+    ]
+
+    expect(firstAllowedGoModel(models, ref)).toBeUndefined()
+    expect(firstAllowedGoModel([{ providerID: "anthropic", modelID: "claude-sonnet-5" }], ref)).toBeUndefined()
   })
 })

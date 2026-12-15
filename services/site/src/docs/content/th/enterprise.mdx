@@ -283,6 +283,9 @@ manifest นี้ส่ง OpenCode ผ่านเกตเวย์ภาย�
 (ดู [การนำไปใช้](#deploy)) หรือใส่ใน `config` ของ manifest
 (ดู [ให้บริการการกำหนดค่าจากโดเมนของคุณ](#serve-config-from-your-domain))
 
+Azure และ Vertex ไม่ต้องใช้ข้อมูลประจำตัว (ดู [Azure](/providers#azure) และ [Vertex](/providers#vertex))
+แต่คุณยังระบุข้อมูลประจำตัวให้ผู้ให้บริการทั้งสองได้
+
 ### การลงชื่อเข้าใช้
 
 - ใน `/connect` ผู้ให้บริการแต่ละรายที่ใช้ข้อมูลประจำตัวนี้จะแสดงเฉพาะ **Sign in with Acme SSO** ส่วนเซิร์ฟเวอร์ MCP
@@ -416,10 +419,11 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- หลังลงชื่อเข้าใช้ OpenCode จะแสดงเฉพาะโมเดลของทีมที่บุคคลนั้นสังกัด คำขอสำหรับโมเดลอื่นจะล้มเหลวด้วย
+- หลังลงชื่อเข้าใช้ OpenCode จะแสดงโมเดลของทีมที่บุคคลนั้นสังกัด หากบุคคลนั้นอยู่หลายทีม LiteLLM จะแสดงโมเดลของทีมเดียว
+  แต่คำขอสามารถใช้โมเดลของทีมใดก็ได้ที่บุคคลนั้นสังกัด คำขอสำหรับโมเดลที่ไม่อยู่ในทีมใดของบุคคลนั้นจะล้มเหลวด้วย
   `team_model_access_denied` ของ LiteLLM
 - LiteLLM สร้างผู้ใช้เมื่อใช้งานครั้งแรกและนับการใช้จ่ายของผู้ใช้กับทีม
 - กำหนดทีมให้ทุกกลุ่มที่ลงชื่อเข้าใช้ หากไม่มีกลุ่มใดของบุคคลตรงกับทีม LiteLLM จะแสดงทุกโมเดลแต่ปฏิเสธคำขอทั้งหมด

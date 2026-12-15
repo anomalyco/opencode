@@ -291,6 +291,9 @@ Dostarcz ją tak jak każdą inną konfigurację: w systemowym pliku konfiguracj
 [Wdrażanie](#deploy)), albo w `config` manifestu (zobacz
 [Udostępnianie konfiguracji z własnej domeny](#serve-config-from-your-domain)).
 
+Azure i Vertex nie wymagają tożsamości; zobacz [Azure](/providers#azure) i [Vertex](/providers#vertex).
+Nadal możesz wskazać tożsamość w każdym z nich.
+
 ### Logowanie
 
 - W `/connect` każdy dostawca używający tożsamości oferuje wyłącznie **Sign in with Acme SSO**. Zdalny serwer MCP,
@@ -427,11 +430,12 @@ używając nazwy grupy jako identyfikatora zespołu i przypisując modele, z kt�
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Po zalogowaniu OpenCode wyświetla tylko modele zespołów danej osoby. Żądanie innego modelu kończy się błędem LiteLLM
-  `team_model_access_denied`.
+- Po zalogowaniu OpenCode wyświetla modele zespołu danej osoby. Gdy osoba należy do kilku zespołów, LiteLLM wyświetla
+  modele tylko jednego z nich, ale żądania mogą korzystać z modeli dowolnego z jej zespołów. Żądanie modelu, którego nie
+  ma żaden z jej zespołów, kończy się błędem LiteLLM `team_model_access_denied`.
 - LiteLLM tworzy użytkownika przy pierwszym użyciu i zlicza wydatki użytkownika oraz zespołu.
 - Przydziel zespół każdej logującej się grupie. Gdy żadna z grup danej osoby nie odpowiada zespołowi, LiteLLM wyświetla
   wszystkie modele, ale odrzuca żądania do każdego z nich.

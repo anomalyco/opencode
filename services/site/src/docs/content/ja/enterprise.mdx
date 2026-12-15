@@ -256,6 +256,8 @@ API キーを貼り付ける代わりに、会社の ID プロバイダーを使
 
 他の設定と同様に、システム設定ファイルまたは MDM（[配信](#deploy)を参照）で配信するか、マニフェストの `config`（[自社ドメインから設定を配信する](#serve-config-from-your-domain)を参照）で配信します。
 
+Azure と Vertex では ID は必要ありません（[Azure](/providers#azure) と [Vertex](/providers#vertex) を参照）。ただし、これらに ID を指定することもできます。
+
 ### サインイン
 
 - `/connect` では、その ID を使用する各プロバイダーに **Sign in with Acme SSO** だけが表示されます。その ID を使うリモート MCP サーバーにも、`/mcps` で同じサインインが表示されます。
@@ -369,10 +371,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- サインイン後、OpenCode にはそのユーザーが所属するチームのモデルだけが表示されます。別のモデルへのリクエストは LiteLLM の `team_model_access_denied` で失敗します。
+- サインイン後、OpenCode にはそのユーザーのチームのモデルが表示されます。複数のチームに所属するユーザーの場合、LiteLLM が一覧表示するのは 1 つのチームのモデルだけですが、リクエストではどの所属チームのモデルも使えます。どの所属チームにもないモデルへのリクエストは LiteLLM の `team_model_access_denied` で失敗します。
 - LiteLLM は初回使用時にユーザーを作成し、そのユーザーとチームの支出を集計します。
 - サインインするすべてのグループにチームを用意してください。ユーザーのグループがどのチームにも一致しない場合、LiteLLM はすべてのモデルを一覧表示しますが、すべてのリクエストを拒否します。
 

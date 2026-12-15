@@ -256,6 +256,8 @@ OpenCode 只保存一次凭据，不会再次运行该命令。密钥过期后�
 
 像其他配置一样交付它：放在系统配置文件中或通过 MDM 部署（参阅[部署](#deploy)），也可以放在清单的 `config` 中（参阅[从你的域名提供配置](#serve-config-from-your-domain)）。
 
+Azure 和 Vertex 不需要身份；请参阅 [Azure](/providers#azure) 和 [Vertex](/providers#vertex)。你仍然可以为它们指定身份。
+
 ### 登录
 
 - 在 `/connect` 中，每个使用该身份的提供商只会提供 **Sign in with Acme SSO**。使用该身份的远程 MCP 服务器会在 `/mcps` 中提供相同的登录方式。
@@ -369,10 +371,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- 登录后，OpenCode 只会列出该成员所属团队的模型。请求其他模型会失败并返回 LiteLLM 的 `team_model_access_denied`。
+- 登录后，OpenCode 会列出该成员所属团队的模型。如果成员属于多个团队，LiteLLM 只会列出其中一个团队的模型，但请求可以使用其任一团队的模型。请求其所有团队都没有的模型会失败并返回 LiteLLM 的 `team_model_access_denied`。
 - LiteLLM 会在首次使用时创建用户，并统计该用户和团队的支出。
 - 为每个可登录的组分配一个团队。如果成员所属的组均不匹配任何团队，LiteLLM 会列出所有模型，但拒绝对所有模型的请求。
 
