@@ -1,7 +1,7 @@
 import { SubagentTool } from "@opencode/core/tool/plugin/subagent"
 import { describe, expect } from "bun:test"
 import path from "path"
-import { AI, AIError } from "@opencode/ai/effect"
+import { AI, AIError, StreamEvent } from "@opencode/ai/effect"
 import type { LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
@@ -37,11 +37,12 @@ import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { VideoID } from "@opencode/schema/generate"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Ref, Result, Schema, Stream } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Ref, Result, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -71,6 +72,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       CodeModeAgents.node,
       CodeModeRepl.node,
       Config.node,
+      Database.node,
       Environment.node,
       FileAccess.node,
       Flag.node,
@@ -82,6 +84,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Session.node,
       Skill.node,
       Bus.node,
+      SessionStore.node,
       SubagentJob.node,
       Tool.node,
     ],
@@ -130,12 +133,22 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
     queues.get(request.model.id)?.shift() ?? TestLLM.text("unexpected request", "unexpected")
 }
 
-const harness = Effect.fnUntraced(function* (depth?: number) {
+const harness = Effect.fnUntraced(function* (
+  options?: number | { readonly depth?: number; readonly join?: boolean; readonly fullCodemode?: boolean },
+) {
+  const opts = typeof options === "number" ? { depth: options } : (options ?? {})
   const dir = yield* tmpdirScoped()
   yield* Effect.promise(() =>
     Bun.write(
       path.join(dir.path, "opencode.json"),
-      JSON.stringify({ experimental: { codemode_agents: true, subagent_depth: depth } }),
+      JSON.stringify({
+        experimental: {
+          codemode_agents: true,
+          subagent_depth: opts.depth,
+          ...(opts.join === true ? { subagent_join: true } : {}),
+          ...(opts.fullCodemode === undefined ? {} : { full_codemode: opts.fullCodemode }),
+        },
+      }),
     ),
   )
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
@@ -212,6 +225,170 @@ const harness = Effect.fnUntraced(function* (depth?: number) {
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
 const text = (request: LLMRequest) => JSON.stringify(request.messages)
+
+type Harness = Effect.Success<ReturnType<typeof harness>>
+
+type BackgroundKind = "shell" | "codemode" | "image" | "video" | "subagent"
+
+type BackgroundJob = {
+  readonly id: string
+  readonly sessionID: Session.ID
+  readonly notificationID: SessionMessage.ID
+  readonly release: Deferred.Deferred<void>
+  readonly persistent: boolean
+  readonly kind: BackgroundKind
+  readonly command: string
+}
+
+const registerBackgroundTools = (h: Harness) =>
+  Effect.gen(function* () {
+    const started = yield* Queue.unbounded<BackgroundJob>()
+    const ready = yield* Deferred.make<void>()
+    const checkpoint = yield* Deferred.make<void>()
+    let count = 0
+    yield* Tool.Service.use((registry) =>
+      registry.transform((editor) => {
+        editor.add({
+          name: "bg_job",
+          description: "Starts a test background job",
+          options: { codemode: false },
+          input: Schema.Struct({
+            kind: Schema.Literals(["shell", "codemode", "image", "video", "subagent"]),
+            persistent: Schema.optionalKey(Schema.Boolean),
+            command: Schema.optionalKey(Schema.String),
+          }),
+          execute: (input, context) =>
+            Effect.gen(function* () {
+              const command = input.command ?? "sleep 60"
+              const persistent = input.kind === "shell" && input.persistent === true
+              const nested =
+                input.kind === "subagent"
+                  ? yield* h.sessions.create({
+                      parentID: context.sessionID,
+                      title: "nested test",
+                      agent: Agent.ID.make("reviewer"),
+                    })
+                  : undefined
+              const serial = nested ? 0 : ++count
+              const id =
+                nested?.id ??
+                (input.kind === "video"
+                  ? `video_${"0".repeat(12)}${String(serial).padStart(14, "0")}`
+                  : `${input.kind}_${serial}`)
+              const notificationID = SessionMessage.ID.create()
+              const sessionID = context.sessionID
+              const recovery: Job.Recovery =
+                input.kind === "shell"
+                  ? {
+                      kind: "shell",
+                      sessionID,
+                      shellID: id,
+                      command,
+                      ...(persistent ? { persistent: true } : {}),
+                    }
+                  : input.kind === "codemode"
+                    ? { kind: "codemode", sessionID, jobID: id }
+                    : input.kind === "image"
+                      ? { kind: "image", sessionID, path: "/tmp/out.png", model: "test/image" }
+                      : input.kind === "video"
+                        ? { kind: "video", sessionID, path: "/tmp/out.mp4", videoID: VideoID.make(id) }
+                        : {
+                            kind: "subagent",
+                            parentSessionID: sessionID,
+                            childSessionID: nested!.id,
+                            agent: "reviewer",
+                            description: "nested test",
+                          }
+              const release = yield* Deferred.make<void>()
+              yield* h.jobs.start({
+                id,
+                type: input.kind,
+                title: command,
+                metadata: { sessionID },
+                notificationID,
+                recovery,
+                background: true,
+                run: Deferred.await(release).pipe(Effect.as("done")),
+              })
+              Queue.offerUnsafe(started, {
+                id,
+                sessionID,
+                notificationID,
+                release,
+                persistent,
+                kind: input.kind,
+                command,
+              })
+              yield* Deferred.succeed(ready, undefined).pipe(Effect.ignore)
+              return { content: `Started background ${input.kind}: ${id}` }
+            }).pipe(Effect.orDie),
+        })
+        editor.add({
+          name: "wait_bg",
+          description: "Waits until a background job has started",
+          input: Schema.Struct({}),
+          execute: () => Deferred.await(ready).pipe(Effect.as({ content: "started" }), Effect.orDie),
+        })
+        editor.add({
+          name: "wait_checkpoint",
+          description: "Waits for the test to release the checkpoint",
+          input: Schema.Struct({}),
+          execute: () => Deferred.await(checkpoint).pipe(Effect.as({ content: "checkpoint" }), Effect.orDie),
+        })
+      }),
+    ).pipe(Effect.provide(h.locations.get(h.location)))
+    return { started, checkpoint }
+  })
+
+const finishBackground = (h: Harness, job: BackgroundJob) =>
+  Effect.gen(function* () {
+    yield* Deferred.succeed(job.release, undefined)
+    yield* h.jobs.wait({ id: job.id })
+    yield* h.sessions.synthetic({
+      id: job.notificationID,
+      sessionID: job.sessionID,
+      text: `Background ${job.kind} finished: ${job.command}`,
+      description: job.command,
+      // Shell and Code Mode notices tell open workers not to resume (the worker itself waits); image, video and
+      // subagent notices resume like production.
+      ...(job.kind !== "subagent" &&
+      job.kind !== "image" &&
+      job.kind !== "video" &&
+      CodeModeAgents.isOpenWorker(job.sessionID)
+        ? { resume: false }
+        : {}),
+      metadata: {
+        source: job.kind === "subagent" ? "subagent" : job.kind === "codemode" ? "codemode" : "shell",
+      },
+    })
+    yield* h.jobs.completeBackground(job.notificationID)
+  })
+
+const assertStillRunning = (fiber: Parameters<typeof Fiber.await>[0]) =>
+  Effect.raceFirst(Fiber.await(fiber).pipe(Effect.as(true)), Effect.sleep("50 millis").pipe(Effect.as(false))).pipe(
+    Effect.flatMap((early) => Effect.sync(() => expect(early).toBe(false))),
+  )
+
+const addSubagent = (h: Harness, id: string) =>
+  Agent.Service.use((agents) =>
+    agents.transform((editor) => {
+      editor.update(Agent.ID.make(id), (agent) => {
+        agent.mode = "subagent"
+        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+      })
+    }),
+  ).pipe(Effect.provide(h.locations.get(h.location)))
+
+const withTimeout = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.raceFirst(effect.pipe(Effect.map((value) => ({ done: true as const, value }))), Effect.sleep("2 seconds").pipe(Effect.as({ done: false as const })))
+
+const narrationThenTool = (narration: string, textID: string, callID: string, name: string, input: unknown) =>
+  TestLLM.toolCalls(
+    StreamEvent.textStart({ id: textID }),
+    StreamEvent.textDelta({ id: textID, text: narration }),
+    StreamEvent.textEnd({ id: textID }),
+    StreamEvent.toolCall({ id: callID, name, input }),
+  )
 
 describe("agent()", () => {
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
@@ -910,5 +1087,477 @@ describe("agent.start() worker handles", () => {
       const msg = "structured_output must be called directly, not inside execute."
       expect(JSON.parse((res.output as { output: string }).output)).toEqual([msg, msg])
     }),
+  )
+})
+
+describe("subagent_join", () => {
+  for (const kind of ["shell", "codemode", "image", "video", "subagent"] as const) {
+    e2e.live(`agent() joins owned ${kind} work and returns every turn's final message`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join: true, fullCodemode: false })
+        const bg = yield* registerBackgroundTools(h)
+        const runFiber = yield* Effect.forkChild(
+          h.run(`return await agent("Do work", { agent: "reviewer" })`, {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind }),
+              TestLLM.text("Turn 1 done", "turn-1"),
+              TestLLM.text("Turn 2 done", "turn-2"),
+            ],
+          }),
+        )
+        const job = yield* Queue.take(bg.started)
+        yield* h.sessions.wait(job.sessionID)
+        yield* assertStillRunning(runFiber)
+        yield* finishBackground(h, job)
+        expect(yield* Fiber.join(runFiber)).toBe("Turn 1 done\n\nTurn 2 done")
+      }),
+    )
+  }
+
+  e2e.live("agent() does not join a persistent shell and stops it on close", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const result = yield* h.run(`return await agent("Start server", { agent: "reviewer" })`, {
+        reviewer: [
+          TestLLM.toolCall("call-bg", "bg_job", { kind: "shell", persistent: true }),
+          TestLLM.text("Server running", "server-running"),
+        ],
+      })
+      expect(result).toBe("Server running")
+      const job = yield* Queue.take(bg.started)
+      expect(job.persistent).toBe(true)
+      expect(yield* Deferred.isDone(job.release)).toBe(false)
+      expect(yield* h.jobs.backgroundJobs).toEqual([])
+    }),
+  )
+
+  e2e.live("agent() joins before checking structured_output or sending the reminder", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          `return await agent("Find bugs", { agent: "reviewer", schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
+          {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+              TestLLM.text("Working on it", "working"),
+              TestLLM.toolCall("call-out", "structured_output", { bugs: ["off by one"] }),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      const before = yield* h.llm.requests()
+      expect(before.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(
+        false,
+      )
+      yield* finishBackground(h, job)
+      expect(JSON.parse(yield* Fiber.join(runFiber))).toEqual({ bugs: ["off by one"] })
+      const after = yield* h.llm.requests()
+      expect(after.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(false)
+    }),
+  )
+
+  for (const kind of ["shell", "codemode"] as const) {
+    e2e.live(`worker.ask() drains a resume:false ${kind} notice and pins each ask's text cursor`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join: true, fullCodemode: false })
+        const bg = yield* registerBackgroundTools(h)
+        const runFiber = yield* Effect.forkChild(
+          h.run(
+            [
+              `const w = await agent.start({ agent: "reviewer" })`,
+              `const first = await w.ask("Start background")`,
+              `const second = await w.ask("Follow up")`,
+              `await w.close()`,
+              `return { id: w.id, first, second }`,
+            ].join("\n"),
+            {
+              reviewer: [
+                TestLLM.toolCall("call-bg", "bg_job", { kind }),
+                TestLLM.text("Worker turn 1", "worker-turn-1"),
+                TestLLM.text("Worker follow-up", "worker-turn-2"),
+                TestLLM.text("Worker second ask", "worker-ask-2"),
+              ],
+            },
+          ),
+        )
+        const job = yield* Queue.take(bg.started)
+        expect(CodeModeAgents.isOpenWorker(job.sessionID)).toBe(true)
+        yield* h.sessions.wait(job.sessionID)
+        yield* assertStillRunning(runFiber)
+        yield* finishBackground(h, job)
+        const parsed = JSON.parse(yield* Fiber.join(runFiber))
+        expect(parsed.first).toBe("Worker turn 1\n\nWorker follow-up")
+        expect(parsed.second).toBe("Worker second ask")
+        const childRequests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+        expect(text(childRequests[0]!)).toContain("Start background")
+        expect(text(childRequests[0]!)).not.toContain("wait for it before finishing")
+      }),
+    )
+  }
+
+  e2e.live("worker.ask() joins before structured reminder and does not scold a running shell", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          [
+            `const w = await agent.start({ agent: "reviewer" })`,
+            `const value = await w.ask("Return n", { schema: { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false } })`,
+            `await w.close()`,
+            `return value`,
+          ].join("\n"),
+          {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+              TestLLM.text("Working on it", "working"),
+              TestLLM.toolCall("call-out", "structured_output", { n: 1 }),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      const before = yield* h.llm.requests()
+      expect(before.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(
+        false,
+      )
+      yield* finishBackground(h, job)
+      expect(JSON.parse(yield* Fiber.join(runFiber))).toEqual({ n: 1 })
+      const after = yield* h.llm.requests()
+      expect(after.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(false)
+    }),
+  )
+
+  e2e.live("worker.stop() stops leftover background work so the next ask is clean", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          [
+            `const w = await agent.start({ agent: "reviewer" })`,
+            `const first = w.ask("Run background").then(() => "finished", (e) => e.message)`,
+            `await tools.wait_bg({})`,
+            `await tools.wait_checkpoint({})`,
+            `await w.stop()`,
+            `const jobs = await w.jobs()`,
+            `const next = await w.ask("Fresh")`,
+            `await w.close()`,
+            `return { first: await first, jobs, next }`,
+          ].join("\n"),
+          {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+              TestLLM.text("Holding turn", "holding"),
+              TestLLM.text("Fresh answer", "fresh"),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* Deferred.succeed(bg.checkpoint, undefined)
+      const parsed = JSON.parse(yield* Fiber.join(runFiber))
+      expect(parsed.first).toContain("was stopped")
+      expect(parsed.jobs).toEqual([])
+      expect(parsed.next).toBe("Fresh answer")
+      expect(yield* h.jobs.backgroundJobs).toEqual([])
+    }),
+  )
+
+  e2e.live("worker.stop() stops a persistent shell left by an earlier ask", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      yield* registerBackgroundTools(h)
+      const parsed = JSON.parse(
+        yield* h.run(
+          [
+            `const w = await agent.start({ agent: "reviewer" })`,
+            `const first = await w.ask("Start persistent")`,
+            `const before = (await w.jobs()).length`,
+            `await w.stop()`,
+            `const after = (await w.jobs()).length`,
+            `const next = await w.ask("Fresh")`,
+            `await w.close()`,
+            `return { first, before, after, next }`,
+          ].join("\n"),
+          {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell", persistent: true }),
+              TestLLM.text("Persistent started", "persistent-started"),
+              TestLLM.text("Fresh answer", "fresh"),
+            ],
+          },
+        ),
+      )
+      expect(parsed).toEqual({ first: "Persistent started", before: 1, after: 0, next: "Fresh answer" })
+      expect(yield* h.jobs.backgroundJobs).toEqual([])
+    }),
+  )
+
+  for (const join of [false, true]) {
+    e2e.live(`frame() wording keeps flag-off guidance and drops wait guidance with subagent_join=${join}`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join })
+        yield* h.run(`return await agent("Frame check", { agent: "reviewer" })`, {
+          reviewer: [TestLLM.text("ok", "frame-ok")],
+        })
+        const child = (yield* h.llm.requests()).find((request) => request.model.id === "reviewer")!
+        const prompt = text(child)
+        expect(prompt).toContain("Frame check")
+        if (join) {
+          expect(prompt).not.toContain("wait for it before finishing")
+          expect(prompt).not.toContain("Anything still running when the worker closes is stopped")
+        } else {
+          expect(prompt).toContain(
+            "wait for it before finishing instead of ending your turn early. Anything still running when the worker closes is stopped.",
+          )
+        }
+      }),
+    )
+  }
+
+  e2e.live("agent() omits intermediate narration that shares a step with a tool call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(`return await agent("Do work", { agent: "reviewer" })`, {
+          reviewer: [
+            narrationThenTool("Let me start a job...", "narr-1", "call-bg", "bg_job", { kind: "shell" }),
+            TestLLM.text("Turn 1 done", "turn-1"),
+            TestLLM.text("Turn 2 done", "turn-2"),
+          ],
+        }),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      yield* finishBackground(h, job)
+      const result = yield* Fiber.join(runFiber)
+      expect(result).toBe("Turn 1 done\n\nTurn 2 done")
+      expect(result).not.toContain("Let me start a job...")
+    }),
+  )
+
+  e2e.live("agent() fails immediately when Turn 1 errors while its background job is still running", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(`return await agent("Do work", { agent: "reviewer" }).then(() => "no error", (error) => error.message)`, {
+          reviewer: [
+            TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
+          ],
+        }),
+      )
+      const job = yield* Queue.take(bg.started)
+      const outcome = yield* withTimeout(Fiber.await(runFiber))
+      expect(outcome.done).toBe(true)
+      if (!outcome.done) return
+      expect(Exit.isSuccess(outcome.value)).toBe(true)
+      if (Exit.isSuccess(outcome.value)) expect(outcome.value.value).toContain("provider exploded")
+      expect(yield* Deferred.isDone(job.release)).toBe(false)
+    }),
+  )
+
+  e2e.live("worker.ask() propagates a failed background-woken Turn 2 instead of returning Turn 1 text", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          [
+            `const w = await agent.start({ agent: "reviewer" })`,
+            `const first = await w.ask("Start background").then((value) => ({ ok: true, value }), (error) => ({ ok: false, message: error.message, limit: error.limit }))`,
+            `await w.close()`,
+            `return first`,
+          ].join("\n"),
+          {
+            reviewer: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "image" }),
+              TestLLM.text("Worker turn 1", "worker-turn-1"),
+              TestLLM.failAfter(
+                new AIError({ reason: new AIError.QuotaExceeded({ message: "Quota exhausted", retryAfterMs: 1_000 }) }),
+              ),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      expect(CodeModeAgents.isOpenWorker(job.sessionID)).toBe(true)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      yield* finishBackground(h, job)
+      const parsed = JSON.parse(yield* Fiber.join(runFiber))
+      expect(parsed.ok).toBe(false)
+      expect(parsed.message).toContain("Quota exhausted")
+      expect(parsed.message).not.toContain("Worker turn 1")
+    }),
+  )
+
+  e2e.live("agent() propagates a failed background-woken turn after the schema reminder", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const schema =
+        '{ type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false }'
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          `return await agent("Find bugs", { agent: "reviewer", schema: ${schema} }).then((value) => ({ ok: true, value }), (error) => ({ ok: false, message: error.message, limit: error.limit }))`,
+          {
+            reviewer: [
+              TestLLM.text("I forgot", "forgot-1"),
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+              TestLLM.text("Reminder forgot", "forgot-2"),
+              TestLLM.failAfter(
+                new AIError({ reason: new AIError.QuotaExceeded({ message: "Quota exhausted", retryAfterMs: 1_000 }) }),
+              ),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      yield* finishBackground(h, job)
+      const parsed = JSON.parse(yield* Fiber.join(runFiber))
+      expect(parsed.ok).toBe(false)
+      expect(parsed.message).toContain("Quota exhausted")
+      expect(parsed.message).not.toContain("finished without returning a result")
+    }),
+  )
+
+  e2e.live("interrupting one agent() during Turn 2 rejects and closes only it while its sibling finishes", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      yield* addSubagent(h, "reviewerA")
+      yield* addSubagent(h, "reviewerB")
+      const turn2Started = yield* Deferred.make<void>()
+      const runFiber = yield* Effect.forkChild(
+        h.run(
+          [
+            `const settled = await Promise.allSettled([agent("A", { agent: "reviewerA" }), agent("B", { agent: "reviewerB" })])`,
+            `return { results: settled.map((result) => result.status === "fulfilled" ? { status: result.status, value: result.value } : { status: result.status, message: result.reason.message }) }`,
+          ].join("\n"),
+          {
+            reviewerA: [
+              TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+              TestLLM.text("A interim", "a-interim"),
+              Stream.fromEffect(Deferred.succeed(turn2Started, undefined).pipe(Effect.andThen(Effect.never))),
+            ],
+            reviewerB: [
+              TestLLM.toolCall("call-wait", "wait_checkpoint", {}),
+              TestLLM.text("B done", "b-done"),
+            ],
+          },
+        ),
+      )
+      const job = yield* Queue.take(bg.started)
+      const childA = job.sessionID
+      yield* h.sessions.wait(childA)
+      yield* finishBackground(h, job)
+      const started = yield* withTimeout(Deferred.await(turn2Started))
+      expect(started.done).toBe(true)
+      if (!started.done) return
+      yield* h.sessions.interrupt(childA)
+      yield* Deferred.succeed(bg.checkpoint, undefined)
+      const parsed = JSON.parse(yield* Fiber.join(runFiber))
+      expect(parsed.results[0].status).toBe("rejected")
+      expect(parsed.results[0].message).toContain("interrupted")
+      expect(parsed.results[1]).toEqual({ status: "fulfilled", value: "B done" })
+      const closedA = yield* h.sessions.get(childA)
+      expect(CodeModeAgents.isClosedWorker(childA, closedA.metadata)).toBe(true)
+    }),
+  )
+
+  e2e.live("retried agent() after a failed Turn 2 omits the earlier attempt's text", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const runFiber = yield* Effect.forkChild(
+        h.run(`return await agent("Do work", { agent: "reviewer", retries: 1 })`, {
+          reviewer: [
+            TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+            TestLLM.text("Attempt 1 interim", "attempt-1-interim"),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
+            TestLLM.text("Attempt 2 answer", "attempt-2-answer"),
+          ],
+        }),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* finishBackground(h, job)
+      const result = yield* Fiber.join(runFiber)
+      expect(result).toBe("Attempt 2 answer")
+      expect(result).not.toContain("Attempt 1 interim")
+    }),
+  )
+
+  e2e.live("retried agent() after a failed Turn 2 does not reuse the earlier attempt's structured_output", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      const bg = yield* registerBackgroundTools(h)
+      const schema =
+        '{ type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false }'
+      const runFiber = yield* Effect.forkChild(
+        h.run(`return await agent("Find bugs", { agent: "reviewer", retries: 1, schema: ${schema} })`, {
+          reviewer: [
+            TestLLM.toolCall("call-bg", "bg_job", { kind: "shell" }),
+            TestLLM.toolCall("call-out-1", "structured_output", { bugs: ["attempt-1"] }),
+            TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "provider exploded" }) })),
+            TestLLM.text("Attempt 2 forgot", "attempt-2-forgot"),
+            TestLLM.toolCall("call-out-2", "structured_output", { bugs: ["attempt-2"] }),
+          ],
+        }),
+      )
+      const job = yield* Queue.take(bg.started)
+      yield* h.sessions.wait(job.sessionID)
+      yield* assertStillRunning(runFiber)
+      yield* finishBackground(h, job)
+      expect(JSON.parse(yield* Fiber.join(runFiber))).toEqual({ bugs: ["attempt-2"] })
+      const requests = (yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")
+      expect(requests.some((request) => text(request).includes("You ended without calling structured_output"))).toBe(true)
+    }),
+  )
+
+  e2e.live(
+    "agent() completes more than 100 background notice rounds under subagent_join",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ join: true, fullCodemode: false })
+        const bg = yield* registerBackgroundTools(h)
+        const rounds = 105
+        const responses: Response[] = []
+        for (let round = 0; round < rounds; round++) {
+          responses.push(
+            TestLLM.toolCall(`call-bg-${round}`, "bg_job", { kind: "shell" }),
+            TestLLM.text(`round ${round}`, `round-${round}`),
+          )
+        }
+        responses.push(TestLLM.text("final", "final"))
+        const runFiber = yield* Effect.forkChild(
+          h.run(`return await agent("Do work", { agent: "reviewer" })`, { reviewer: responses }),
+        )
+        for (let round = 0; round < rounds; round++) {
+          const job = yield* Queue.take(bg.started)
+          yield* h.sessions.wait(job.sessionID)
+          yield* finishBackground(h, job)
+        }
+        const result = yield* Fiber.join(runFiber)
+        expect(result).toContain("round 104")
+        expect(result.endsWith("final")).toBe(true)
+      }),
+    60_000,
   )
 })

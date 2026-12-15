@@ -9,17 +9,21 @@ import { Instance } from "@opencode/core/instance/service"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Model } from "@opencode/core/model"
+import { Plugin } from "@opencode/core/plugin"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionContext } from "@opencode/core/session/context"
+import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -28,8 +32,10 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Tool } from "@opencode/core/tool"
+import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Context, DateTime, Effect, Exit, Layer, Schema, Scope } from "effect"
+import { Context, DateTime, Deferred, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { eq } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
 
@@ -60,6 +66,7 @@ describe("subagent_join held subagent restart recovery", () => {
     drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void>,
     drains: SessionID[] = [],
     flagOverrides = "subagent_join",
+    resumeScript?: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
   ) =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -95,13 +102,65 @@ describe("subagent_join held subagent restart recovery", () => {
             }).pipe(Effect.provideService(SessionInbox.Service, inbox)),
         }),
       )
+      // Minimal Location services so a seeded Code Mode call can resume in restart tests.
+      const resumeStub =
+        resumeScript === undefined ? undefined : () => Effect.succeed(Option.some(resumeScript))
+      const plugin = Layer.succeed(
+        Plugin.Service,
+        Plugin.Service.of({
+          activate: () => Effect.void,
+          list: () => Effect.succeed([]),
+          gui: () => Effect.succeed(undefined),
+          close: () => Effect.void,
+          awaitActivation: Effect.void,
+          hold: () => Effect.succeed(Effect.void),
+        }),
+      )
+      const sessionContext = Layer.succeed(
+        SessionContext.Service,
+        SessionContext.Service.of({
+          select: (id) =>
+            Effect.gen(function* () {
+              const session = yield* store.get(id)
+              if (session === undefined) return yield* Effect.die(new Error("missing session"))
+              // The restart test only reads the agent id and the resume callback from a selection.
+              // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+              return {
+                session,
+                agent: { id: session.agent ?? Agent.ID.make("build") },
+                instructions: [],
+                tools: {
+                  definitions: [],
+                  execute: () => Effect.die(new Error("unused")),
+                  ...(resumeStub === undefined ? {} : { resume: resumeStub }),
+                },
+              } as unknown as SessionContext.Selection
+            }),
+          load: () => Effect.die(new Error("unused")),
+          attachmentPaths: () => Effect.succeed(undefined),
+          resolveModel: () => Effect.die(new Error("unused")),
+          selectTitle: () => Effect.succeed(undefined),
+          // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+          request: undefined as never,
+        }),
+      )
+      const output = Layer.succeed(
+        ToolOutput.Service,
+        ToolOutput.Service.of({
+          transform: () => Effect.succeed({ dispose: Effect.void }),
+          reload: () => Effect.void,
+          truncate: (result) => Effect.succeed(result),
+          save: () => Effect.succeed("/tmp/unused"),
+          cleanup: () => Effect.void,
+        }),
+      )
       const locations = Layer.effect(
         LocationServiceMap.Service,
         makeLocationServiceMap(
           () =>
-            // The restart test only needs the Session runner and flag from the Location graph.
+            // The restart test only needs the Session runner, flag, and Code Mode resume stubs from the Location graph.
             // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            Layer.merge(runner, Flag.testLayer([], { overrides: flagOverrides })) as unknown as Layer.Layer<
+            Layer.mergeAll(runner, Flag.testLayer([], { overrides: flagOverrides }), plugin, sessionContext, output) as unknown as Layer.Layer<
               LocationServices,
               FileSystem.DirectoryNotFoundError
             >,
@@ -433,6 +492,71 @@ describe("subagent_join held subagent restart recovery", () => {
     }),
   )
 
+  it.effect(
+    "adopts a SubagentTool grandchild of a kept agent() child and registers its job before the resumed script waits",
+    () =>
+      Effect.gen(function* () {
+        const database = yield* Database.Service
+        const bus = yield* Bus.Service
+        const jobs = yield* Job.Service
+        const parent = sessionID("ses_restart_join_script_parent")
+        const child = sessionID("ses_restart_join_script_child")
+        const grandchild = sessionID("ses_restart_join_script_grandchild")
+        const runID = "cm_restart_join_script"
+        yield* seedSessions(database, [parent], { time_suspended: Date.now() })
+        yield* seedSessions(database, [child], {
+          parent_id: parent,
+          agent: "general",
+          metadata: {
+            [CodeModeAgents.METADATA_KEY]: {
+              childID: child,
+              structured: false,
+              kind: "agent",
+              runID,
+            },
+          },
+        })
+        yield* seedSessions(database, [grandchild], {
+          parent_id: child,
+          agent: "general",
+          time_suspended: Date.now(),
+        })
+        yield* seedRunningExecute(bus, parent, "call-execute", runID)
+        const notificationID = SessionMessage.ID.create()
+        yield* seedSubagentRow(database, {
+          parent: child,
+          child: grandchild,
+          notificationID,
+          status: "running",
+          description: "grandchild",
+          timeCreated: 2,
+        })
+        const scriptStarted = yield* Deferred.make<ReadonlyArray<string>>()
+        const release = yield* Deferred.make<void>()
+        const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
+          const pending = yield* jobs.unacknowledgedBackground
+          yield* Deferred.succeed(scriptStarted, pending.map((item) => item.id))
+          yield* Deferred.await(release)
+          return { content: [{ type: "text" as const, text: "resumed done" }] }
+        })
+        const drains: SessionID[] = []
+        const scope = yield* Scope.make()
+        yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        const context = yield* buildRestart(
+          scope,
+          ({ sessionID: id }) => (id === grandchild ? Effect.never : Effect.void),
+          drains,
+          "full_codemode,subagent_join",
+          resumeScript,
+        )
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        const started = yield* Deferred.await(scriptStarted).pipe(Effect.timeoutOption("3 seconds"))
+        expect(Option.isSome(started)).toBe(true)
+        if (Option.isSome(started)) expect(started.value).toContain(grandchild)
+        yield* Deferred.succeed(release, undefined)
+      }),
+  )
+
   it.effect("keeps a held ancestor waiting for a nested held grandchild without duplicating job rows", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -496,7 +620,9 @@ describe("subagent_join held subagent restart recovery", () => {
 function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<SessionID>,
-  values: Partial<Pick<typeof SessionTable.$inferInsert, "parent_id" | "title">> & { readonly agent?: string } = {},
+  values: Partial<Pick<typeof SessionTable.$inferInsert, "parent_id" | "title" | "metadata" | "time_suspended">> & {
+    readonly agent?: string
+  } = {},
 ) {
   const { agent, ...rest } = values
   return Effect.gen(function* () {
@@ -517,6 +643,8 @@ function seedSessions(
           title: rest.title ?? id,
           version: "test",
           ...(rest.parent_id ? { parent_id: rest.parent_id } : {}),
+          ...(rest.metadata ? { metadata: rest.metadata } : {}),
+          ...(rest.time_suspended === undefined ? {} : { time_suspended: rest.time_suspended }),
           ...(agent ? { agent: Agent.ID.make(agent) } : {}),
         })),
       )
@@ -551,6 +679,28 @@ function seedAssistant(
     .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
     .run()
     .pipe(Effect.orDie)
+}
+
+function seedRunningExecute(bus: Bus.Interface, sessionID: SessionID, callID: string, runID: string) {
+  return Effect.gen(function* () {
+    const assistantMessageID = SessionMessage.ID.create()
+    yield* bus.publish(SessionEvent.Step.Started, {
+      sessionID,
+      assistantMessageID,
+      agent: Agent.ID.make("build"),
+      model: { id: Model.ID.make("fake-model"), providerID: Provider.ID.make("fake") },
+      started: 0,
+    })
+    yield* bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id: callID, name: "execute" })
+    yield* bus.publish(SessionEvent.Tool.Called, {
+      sessionID,
+      assistantMessageID,
+      id: callID,
+      input: { code: "return 1" },
+      executed: false,
+    })
+    yield* bus.publish(SessionEvent.Tool.Durable, { sessionID, assistantMessageID, id: callID, data: { runID } })
+  })
 }
 
 function seedIdle(
