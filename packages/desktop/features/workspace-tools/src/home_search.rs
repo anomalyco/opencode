@@ -8,9 +8,9 @@
 use std::collections::HashMap;
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, Project, SessionInfo};
+use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
-use opencode_search::query::{Highlight, cycle, percent_encode};
+use opencode_search::query::{Highlight, cycle};
 use rune::machine::Attempt;
 use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
 
@@ -262,7 +262,7 @@ fn home_search_step(host: &mut dyn HomeSearchHost, event: Event<'_>, tx: &mut Tx
             Effect::Lookup { attempt, id } => {
                 let Some(server) = host.live_server() else { continue };
                 host.home_search_mut().lookup.request(id, move |id| {
-                    let found = server.get(&format!("/api/session/{}", percent_encode(&id))).ok().map(|v| model::parse_session(v.get("data").unwrap_or(&v)));
+                    let found = server.fetch_session(&id).ok();
                     // An archived session isn't one Home finds (`lookup`).
                     (attempt, found.filter(|s| !s.is_archived()))
                 });
