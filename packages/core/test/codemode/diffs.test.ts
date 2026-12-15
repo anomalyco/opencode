@@ -40,6 +40,24 @@ describe("CodeModeDiffs", () => {
     expect(CodeModeDiffs.changes("read", { path: "a.ts" }, patchResult(edit))).toEqual([])
   })
 
+  test("a write's result gives its overwrite diff and skips an unchanged overwrite", () => {
+    const overwrite = fileDiff("a.ts", "one\n", "two\n")
+    expect(
+      CodeModeDiffs.changes(
+        "write",
+        { path: "a.ts", content: "two\n" },
+        { output: "Wrote file successfully: a.ts", metadata: { files: [overwrite] } },
+      ),
+    ).toEqual([{ file: "a.ts", status: "modified", additions: 1, deletions: 1, patch: overwrite.patch }])
+    expect(
+      CodeModeDiffs.changes(
+        "write",
+        { path: "a.ts", content: "one\n" },
+        { output: "Wrote file successfully: a.ts", metadata: { files: [fileDiff("a.ts", "one\n", "one\n")] } },
+      ),
+    ).toEqual([])
+  })
+
   test("a Bun write reuses its permission diff, an append counts its lines, and a delete has no counts", async () => {
     const diffs = CodeModeDiffs.make()
     const target = { resource: "log.txt" } as Parameters<typeof CodeModeDiffs.written>[0]
