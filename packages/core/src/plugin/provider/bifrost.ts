@@ -387,7 +387,7 @@ export const BifrostPlugin = define({
           const context = positive(item.context_length) ?? positive(item.max_input_tokens)
           if (context) model.limit.context = context
           const input = positive(item.max_input_tokens)
-          if (input && model.limit.input !== undefined) model.limit.input = input
+          if (input) model.limit.input = input
           const output = positive(item.max_output_tokens)
           if (output) model.limit.output = output
           if (cost) model.cost = [cost]
