@@ -1,6 +1,6 @@
 export * as CodeModeAgents from "./agents.js"
 
-import { Extension, Host } from "@opencode/codemode"
+import { Extension, Host, SnapshotError } from "@opencode/codemode"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import {
@@ -138,9 +138,11 @@ export interface AgentInput {
 }
 
 /** What a durable agent() call keeps across a suspend: the child session its wait reconnects to. */
-export type AgentData = {
-  readonly childSessionID: string
-}
+export const AgentData = Schema.Struct({
+  childSessionID: Schema.String,
+})
+export type AgentData = typeof AgentData.Type
+const decodeAgentData = Schema.decodeUnknownOption(AgentData)
 
 /** Wraps each LLM turn a worker runs with rate-limit circuit breaking and retries. */
 export type TurnGate = <A>(effect: Effect.Effect<A, CallError>, retries?: number) => Effect.Effect<A, CallError>
@@ -287,17 +289,27 @@ export const extension = Extension.make({
         }),
       wait: (data, call) =>
         Effect.gen(function* () {
+          const decoded = decodeAgentData(data)
+          if (Option.isNone(decoded))
+            return yield* Effect.fail(
+              new SnapshotError("The saved agent() call cannot resume because its data does not match this build."),
+            )
           const input = yield* parseAgent(call.args)
           const run = yield* runState
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
-          return yield* implementation.agent.wait(data, input, execution).pipe(recordLimit(run), toError)
+          return yield* implementation.agent.wait(decoded.value, input, execution).pipe(recordLimit(run), toError)
         }),
       cancel: (data) =>
         Effect.gen(function* () {
+          const decoded = decodeAgentData(data)
+          if (Option.isNone(decoded))
+            return yield* Effect.fail(
+              new SnapshotError("The saved agent() call cannot resume because its data does not match this build."),
+            )
           const implementation = yield* requireImplementation
           const execution = yield* CodeModeExecution.Service
-          yield* implementation.agent.cancel(data, execution)
+          yield* implementation.agent.cancel(decoded.value, execution)
         }),
       properties: {
         start: Host.fn(

@@ -1,7 +1,7 @@
-import { Cause, Effect, Exit, Formatter, Schema } from "effect"
+import { Cause, Effect, Exit, Formatter, Option, Schema } from "effect"
 import type { DiagnosticKind } from "./codemode.js"
 import { ToolError, toolError } from "./tool-error.js"
-import { Host, HostFailure, type Json, type Run } from "psychoscript/effect"
+import { Host, HostFailure, SnapshotError, type Json, type Run } from "psychoscript/effect"
 import {
   decodeInput as decodeToolInput,
   decodeOutput as decodeToolOutput,
@@ -809,11 +809,13 @@ export const globals = <R>(
     }
   }
 
-  // A tool's own failure becomes a ToolError; interruption passes through.
-  const failure = <A>(effect: Effect.Effect<A, unknown, R>) =>
+  // A tool's own failure becomes a ToolError; interruption and a SnapshotError pass through.
+  const failure = <A>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<A, unknown, R> =>
     effect.pipe(
-      Effect.catchCause((cause) => {
+      Effect.catchCause((cause): Effect.Effect<never, unknown> => {
         if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+        const error = Option.getOrUndefined(Cause.findErrorOption(cause))
+        if (error instanceof SnapshotError) return Effect.fail(error)
         return Effect.fail(
           toolError(
             Cause.prettyErrors(cause)

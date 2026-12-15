@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { App } from "@opencode/core/app"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { CodeModeTool } from "@opencode/core/codemode/tool"
@@ -47,6 +48,7 @@ const context = {
 type Runner = {
   readonly executeTool?: Parameters<typeof CodeModeTool.create>[0]["executeTool"]
   readonly durable?: CodeModeTool.Durable
+  readonly agents?: CodeModeAgents.Interface
 }
 
 // A fresh inventory each time, so each execute tool runs its own runtime, as in a fresh process.
@@ -59,11 +61,17 @@ const executeTool = (
   const tools = Array.isArray(tool) ? tool : [tool]
   const created = CodeModeTool.create({
     inventory: { tools: new Map(tools.map((item) => [item.name, item])) },
-    mode: full ? { full: true, agents: false } : CodeModeTool.plain,
+    mode:
+      runner.agents === undefined
+        ? full
+          ? { full: true, agents: false }
+          : CodeModeTool.plain
+        : { full: false, agents: true },
     executeTool: (name, _tool, input, call) =>
       runner.executeTool?.(name, _tool, input, call) ?? Effect.die("no tool runner"),
     permission: allowAll,
     durable: runner.durable,
+    ...(runner.agents === undefined ? {} : { agents: runner.agents }),
     handoff,
   })
   const phases = durablePhases(created.execute)
@@ -105,6 +113,26 @@ const runExit = <A, E>(
 const startData = (data: unknown) =>
   Schema.decodeUnknownSync(Schema.Struct({ runID: Schema.String, failed: Schema.optionalKey(Schema.String) }))(data)
 
+type SnapshotRecord = { t?: string; f?: unknown[]; e?: unknown[]; [key: string]: unknown }
+
+// Replaces the data saved for a durable host call in a snapshot, as an older build would have written it.
+const rewriteHostData = (bytes: Uint8Array, rewrite: (record: SnapshotRecord) => SnapshotRecord, label?: string) => {
+  const snapshot = JSON.parse(new TextDecoder().decode(bytes)) as { records: Array<SnapshotRecord> }
+  const call = snapshot.records.find(
+    (record) =>
+      record.t === "HostCall" &&
+      Array.isArray(record.f) &&
+      record.f[0] === "started" &&
+      (label === undefined || record.f[4] === label),
+  )
+  if (call === undefined) throw new Error("no started durable host call in the snapshot")
+  const ref = call.f![1]
+  if (!Array.isArray(ref) || ref[0] !== "r" || typeof ref[1] !== "number")
+    throw new Error("the durable host call data is not a record")
+  snapshot.records[ref[1]] = rewrite(snapshot.records[ref[1]]!)
+  return new TextEncoder().encode(JSON.stringify(snapshot))
+}
+
 // A slow idempotent tool: its first call waits for good, and a call run again on resume answers.
 const slow = () => {
   const called = Promise.withResolvers<void>()
@@ -131,6 +159,7 @@ const shellWork = () => {
   const cancelled: Array<Schema.Json> = []
   let waited = Promise.withResolvers<void>()
   const durable: CodeModeTool.Durable = {
+    data: Schema.Struct({ id: Schema.Number }),
     start: (_name, _tool, input) =>
       Effect.sync(() => {
         const { value } = Schema.decodeUnknownSync(Value)(input)
@@ -410,6 +439,63 @@ describe("execute as a durable tool", () => {
     const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
     expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
     expect(shell.cancelled).toEqual([{ id: 12 }])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a snapshot whose agent() host data has an old shape is lost, interrupted, and removes its snapshot", async () => {
+    const store = CodeModeSnapshots.memory()
+    const waits: Array<CodeModeAgents.AgentData> = []
+    const cancels: Array<CodeModeAgents.AgentData> = []
+    const waiting = Promise.withResolvers<void>()
+    const implementation: CodeModeAgents.Implementation["agent"] = {
+      start: () => Effect.succeed({ childSessionID: "ses_child" }),
+      wait: (data) =>
+        Effect.suspend(() => {
+          waits.push(data)
+          if (waits.length > 1) return Effect.succeed("stale")
+          waiting.resolve()
+          return Effect.never
+        }),
+      cancel: (data) => Effect.sync(() => void cancels.push(data)),
+    }
+    const agents = (): CodeModeAgents.Interface => ({
+      register: () => Effect.void,
+      current: Effect.succeed({
+        agent: implementation,
+        start: () => Effect.die("agent.start is not used"),
+        llm: () => Effect.die("llm is not used"),
+      }),
+    })
+    const { phases } = executeTool([], { agents: agents() })
+    const data = startData(await run(phases.start({ code: 'return await agent("task")' }, context), store))
+    await waiting.promise
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    // An older AgentData called the child session field something else.
+    const bytes = rewriteHostData(saved.bytes, (record) => ({ ...record, e: ["childID", "ses_child"] }), "agent")
+    await run(store.write(data.runID, saved.header, bytes), store)
+    const exit = await runExit(executeTool([], { agents: agents() }).phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(waits).toHaveLength(1)
+    expect(cancels).toEqual([])
+    expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
+  })
+
+  test("a snapshot whose durable tool host data has an old shape is lost, cancels its work, and removes its snapshot", async () => {
+    const store = CodeModeSnapshots.memory()
+    const shell = shellWork()
+    const tool = registration("sh", durableTool)
+    const { phases } = executeTool(tool, { durable: shell.durable })
+    const data = startData(await run(phases.start({ code: "return await tools.sh({ value: 21 })" }, context), store))
+    await shell.waited()
+    expect(await run(CodeModeTool.suspend(data.runID), store)).toBe(true)
+    const saved = Option.getOrThrow(await run(store.read(data.runID), store))
+    // An older durable tool stored its id under another name.
+    const bytes = rewriteHostData(saved.bytes, (record) => ({ ...record, e: ["oldId", 21] }))
+    await run(store.write(data.runID, saved.header, bytes), store)
+    const exit = await runExit(executeTool(tool, { durable: shell.durable }).phases.wait(data, context), store)
+    expect(Exit.isFailure(exit) && Option.getOrUndefined(Exit.findErrorOption(exit))?.message).toContain("was lost")
+    expect(shell.cancelled).toEqual([{ id: 21 }])
     expect(Option.isNone(await run(store.read(data.runID), store))).toBe(true)
   })
 

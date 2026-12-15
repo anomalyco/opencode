@@ -102,6 +102,8 @@ export type Durable = {
   ) => Effect.Effect<Schema.Json, unknown>
   readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, unknown>
   readonly cancel: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<void, unknown>
+  /** Checks the JSON a call's `start` returned before a resumed `wait` or `cancel` trusts it. */
+  readonly data?: Schema.Decoder<Schema.Json>
 }
 
 // What a runtime needs from a durable tool call; each phase gets the call's context from the execute call.
@@ -109,6 +111,7 @@ type DurablePhases = {
   readonly start: (name: string, tool: Info, input: unknown, key: string) => Effect.Effect<Schema.Json, unknown>
   readonly wait: (name: string, tool: Info, data: Schema.Json, key: string) => Effect.Effect<unknown, unknown>
   readonly cancel: (name: string, tool: Info, data: Schema.Json) => Effect.Effect<void, unknown>
+  readonly data?: Schema.Decoder<Schema.Json>
 }
 
 /**
@@ -360,10 +363,11 @@ const RunData = Schema.Struct({
 type RunData = typeof RunData.Type
 
 /**
- * The format of the run state saved beside a snapshot. Bump it when a change to `RunState` or the calls it records means
- * an older saved run must not resume, even though it still decodes. The program bytes need no OpenCode version check:
- * psychoscript pins them to the engine build that wrote them and refuses another's with a `SnapshotError`, so a run
- * saved before an update resumes after it.
+ * The format of the run state saved beside a snapshot. Bump it when a change to `RunState`, to the data any durable host
+ * function stores in the program (such as `agent()`'s `AgentData` or a durable tool's start data), or to what the
+ * extensions expect on resume means an older saved run must not resume, even though it still decodes. The program bytes
+ * need no OpenCode version check: psychoscript pins them to the engine build that wrote them and refuses another's with a
+ * `SnapshotError`, so a run saved before an update resumes after it.
  */
 const RUN_STATE_FORMAT = "run-state/1"
 
@@ -637,6 +641,7 @@ const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
 
 // A durable tool's phases as nested calls of the execute call `context` runs under (already marked `codemode`).
 const nestedPhases = (durable: Durable, context: ToolContext) => ({
+  ...(durable.data === undefined ? {} : { data: durable.data }),
   start: (name: string, tool: Info, input: unknown) =>
     nestedCall(context.id, durable.start(name, tool, input, context)),
   wait: (name: string, tool: Info, data: Schema.Json) =>
@@ -748,6 +753,12 @@ export const create = (options: {
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
+          // A durable host function whose saved data does not match this build rejects the resume with a SnapshotError.
+          Effect.flatMap((outcome) =>
+            outcome.ok === false && outcome.error.message.startsWith("SnapshotError: ")
+              ? Effect.fail(new CodeMode.SnapshotError(outcome.error.message))
+              : Effect.succeed(outcome),
+          ),
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
             error instanceof CodeMode.SnapshotError
@@ -823,6 +834,7 @@ export const create = (options: {
               phases === undefined
                 ? undefined
                 : {
+                    ...(phases.data === undefined ? {} : { data: phases.data }),
                     // The call's output-file index, input and name are taken when it starts, and the data its start
                     // returned is added once it does, so a run that can't be resumed can cancel the work.
                     start: (name, tool, input, key) =>
@@ -1304,6 +1316,7 @@ export const check = (
   const context = { ...input.context, codemode: true }
   const nested = durable === undefined ? undefined : nestedPhases(durable, context)
   const phases: DurablePhases | undefined = nested && {
+    ...(nested.data === undefined ? {} : { data: nested.data }),
     start: nested.start,
     wait: (name, tool, data) => nested.wait(name, tool, data).pipe(Effect.map(resultValue)),
     cancel: nested.cancel,
@@ -1352,6 +1365,18 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
         ? Effect.fail(new globalThis.Error(`Durable tool "${name}" is not available in this runtime.`))
         : run(service.durable),
     )
+  // The data `start` saved in the program is untrusted after a resume: a shape this build does not know is lost.
+  const decodeData = (runner: DurablePhases, data: Schema.Json) => {
+    if (runner.data === undefined) return Effect.succeed(data)
+    const decoded = Schema.decodeUnknownOption(runner.data)(data)
+    return Option.isSome(decoded)
+      ? Effect.succeed(decoded.value)
+      : Effect.fail(
+          new CodeMode.SnapshotError(
+            `The pending durable call "${name}" cannot resume because its saved data does not match this build.`,
+          ),
+        )
+  }
   return Tool.make({
     description: child.description,
     input: child.inputSchema,
@@ -1365,8 +1390,14 @@ function adaptTool(inventory: Inventory, name: string, registration: Info): Tool
       durable !== undefined
         ? Tool.durable({
             start: (input, { key }) => phase((runner) => runner.start(name, registration, input, key)),
-            wait: (data, { key }) => phase((runner) => runner.wait(name, registration, data, key)),
-            cancel: (data) => phase((runner) => runner.cancel(name, registration, data)),
+            wait: (data, { key }) =>
+              phase((runner) =>
+                Effect.flatMap(decodeData(runner, data), (decoded) => runner.wait(name, registration, decoded, key)),
+              ),
+            cancel: (data) =>
+              phase((runner) =>
+                Effect.flatMap(decodeData(runner, data), (decoded) => runner.cancel(name, registration, decoded)),
+              ),
           })
         : idempotent
           ? Tool.idempotent(execute)
