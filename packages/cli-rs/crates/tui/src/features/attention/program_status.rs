@@ -1,5 +1,6 @@
 //! OSC 7501 publishes a root summary and records for pending sessions. Clear the root before releasing the terminal.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use indexmap::IndexMap;
@@ -67,17 +68,14 @@ pub fn clear(tui: &Tui) {
     send(&mut sent, ROOT, Record::clear(ROOT), |record| tui.app.set_program_status(record.status()));
 }
 
-/// The open tabs, then the viewed session, each once, that wait on the user or work.
+/// Only the viewed root and still-open tabs visited in this terminal contribute to OSC 7501.
 fn pending(tui: &Tui) -> Vec<Pending> {
     let viewed = match &*tui.route() {
         Route::Session { id } if id.0 != "dummy" => tui.tabs.current(tui),
         _ => None,
     };
-    let mut ids = tui.tabs.open_ids(tui);
-    ids.extend(viewed);
-    let mut seen = std::collections::HashSet::new();
-    ids.retain(|id| seen.insert(id.clone()));
-    ids.into_iter()
+    local_sessions(tui.tabs.open_ids(tui), viewed, &mut tui.tabs.program_sessions.borrow_mut())
+        .into_iter()
         .filter_map(|id| {
             let status = tui.tabs.status(tui, &id);
             let state = match status.attention {
@@ -94,6 +92,14 @@ fn pending(tui: &Tui) -> Vec<Pending> {
             Some(Pending { title: title(tui, &id), id, state })
         })
         .collect()
+}
+
+fn local_sessions(mut open: Vec<String>, viewed: Option<String>, visits: &mut HashSet<String>) -> Vec<String> {
+    let previous = std::mem::take(visits);
+    open.retain(|id| previous.contains(id) || Some(id) == viewed.as_ref());
+    open.extend(viewed);
+    open.retain(|id| visits.insert(id.clone()));
+    open
 }
 
 /// Prefer the stored session title; fall back to its timestamp.
@@ -212,6 +218,22 @@ fn clip(input: Option<&str>, bytes: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visits_are_local_and_expire_when_tabs_close() {
+        let mut visits = HashSet::new();
+        let mut sessions = |tabs: &[&str], viewed: Option<&str>| {
+            local_sessions(tabs.iter().map(|id| id.to_string()).collect(), viewed.map(str::to_owned), &mut visits)
+        };
+        let open = &["a", "b", "other"];
+        assert!(sessions(open, None).is_empty());
+        assert_eq!(sessions(open, Some("a")), ["a"]);
+        assert_eq!(sessions(open, Some("b")), ["a", "b"]);
+        assert_eq!(sessions(&["b"], None), ["b"]);
+        assert_eq!(sessions(open, None), ["b"]);
+        assert_eq!(sessions(&[], Some("a")), ["a"]);
+        assert!(sessions(&[], None).is_empty());
+    }
 
     fn working(id: &str, title: &str) -> Pending {
         Pending { id: id.to_owned(), title: Some(title.to_owned()), state: PendingState::Working }
