@@ -4210,7 +4210,7 @@ describe("ShellTool persistent shells", () => {
       sessionID,
     })
 
-  subagentJoinIt.live("drops a persistent shell's completion for a reported or settling subagent", () =>
+  subagentJoinIt.live("wakes a reported or settling subagent with a normal notice for a persistent shell", () =>
     withTempDir((tmp) => {
       reset()
       return withSession(tmp.path, (registry) =>
@@ -4241,24 +4241,45 @@ describe("ShellTool persistent shells", () => {
           const settling = yield* executePersistentShell(registry, settlingChild.id, "call-settling-child")
           const idleShellID = String(idle.metadata?.shellID)
           const settlingShellID = String(settling.metadata?.shellID)
+          const noticeOf = (inbox: ReadonlyArray<{ type: string; payload: unknown }>, shellID: string) =>
+            inbox.find(
+              (item) =>
+                item.type === "synthetic" &&
+                (item.payload as { metadata?: { shellID?: string } }).metadata?.shellID === shellID,
+            ) as { payload: { text: string; metadata: Record<string, unknown> } } | undefined
           yield* waitUntil(
-            Effect.all([jobs.get(idleShellID), jobs.get(settlingShellID)]).pipe(
-              Effect.map(([idleJob, settlingJob]) => idleJob === undefined && settlingJob === undefined),
+            Effect.all([
+              sessions.inbox(idleChild.id),
+              sessions.inbox(settlingChild.id),
+              jobs.get(idleShellID),
+              jobs.get(settlingShellID),
+            ]).pipe(
+              Effect.map(
+                ([idleInbox, settlingInbox, idleJob, settlingJob]) =>
+                  noticeOf(idleInbox, idleShellID) !== undefined &&
+                  noticeOf(settlingInbox, settlingShellID) !== undefined &&
+                  idleJob === undefined &&
+                  settlingJob === undefined,
+              ),
             ),
           )
 
-          expect(yield* sessions.inbox(idleChild.id)).toEqual([])
-          expect(yield* sessions.inbox(settlingChild.id)).toEqual([])
-          const shellNotices = (id: Session.ID) =>
-            sessions.context(id).pipe(
-              Effect.map((messages) =>
-                messages.filter(
-                  (message) => message.type === "synthetic" && message.metadata?.source === "shell",
-                ),
-              ),
+          for (const [child, shellID] of [
+            [idleChild, idleShellID],
+            [settlingChild, settlingShellID],
+          ] as const) {
+            const notice = noticeOf(yield* sessions.inbox(child.id), shellID)
+            expect(notice?.payload.text).toContain(
+              `<background-result kind="shell" id="${shellID}" state="completed" command="${helloCommand}">`,
             )
-          expect(yield* shellNotices(idleChild.id)).toEqual([])
-          expect(yield* shellNotices(settlingChild.id)).toEqual([])
+            expect(notice?.payload.text).toContain("hello")
+            expect(notice?.payload.metadata).toMatchObject({
+              source: "shell",
+              shellID,
+              state: "completed",
+            })
+            expect(notice?.payload.metadata).not.toHaveProperty("persistent")
+          }
           expect(
             (yield* jobs.pendingBackground).filter(
               (item) => item.id === idleShellID || item.id === settlingShellID,
@@ -4327,7 +4348,6 @@ describe("ShellTool persistent shells", () => {
                 source: "shell",
                 shellID: agentShellID,
                 state: "completed",
-                persistent: true,
               },
             },
           })
@@ -4337,7 +4357,6 @@ describe("ShellTool persistent shells", () => {
                 source: "shell",
                 shellID: automationShellID,
                 state: "completed",
-                persistent: true,
               },
             },
           })

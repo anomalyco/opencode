@@ -64,7 +64,7 @@ export interface Options {
 
 const DEFAULT_MAX_ATTEMPTS = 10
 
-type Notices = Pick<Session.Interface, "synthetic" | "get">
+type Notices = Pick<Session.Interface, "synthetic">
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
 const CodeModeRunData = Schema.Struct({ runID: Schema.String })
@@ -195,7 +195,6 @@ export const layer = (options?: Options) =>
               command: recovery.command,
               state,
               text,
-              persistent: ShellPersistent.isMarked(recovery),
             }),
           }
         }
@@ -1144,7 +1143,6 @@ export const layer = (options?: Options) =>
           // Hold notice wakes until every suspended session has counted its attempt, so a woken
           // child cannot settle mid-sweep and wake its parent past that budget.
           const notices: Notices = {
-            get: sessions.get,
             synthetic: (input) =>
               sessions.synthetic({ ...input, resume: false }).pipe(
                 Effect.tap(() => {

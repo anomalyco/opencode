@@ -3,7 +3,6 @@ export * as ShellTool from "./shell.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
-import { Automation } from "@opencode/schema/automation"
 import { ID } from "@opencode/schema/shell"
 import type { Shell as ShellSchema } from "@opencode/schema/shell"
 import { ShellPersistent } from "@opencode/schema/shell-persistent"
@@ -246,28 +245,9 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
   status: "running" as const,
 })
 
-// Whether a persistent shell's completion would wake a subagent that already reported.
-const reportedSubagent = (
-  sessions: Pick<Session.Interface, "get">,
-  jobs: Pick<Job.Interface, "get" | "currentGeneration">,
-  sessionID: SessionSchema.ID,
-) =>
-  Effect.gen(function* () {
-    const session = yield* sessions
-      .get(sessionID)
-      .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.succeed(undefined)))
-    if (!session || session.parentID === undefined) return false
-    // Automation runs and Code Mode agent() children report through their own path, never as a subagent.
-    if (Automation.isRunSession(sessionID) || CodeModeAgents.sessionMarker(sessionID, session.metadata) !== undefined)
-      return false
-    const job = yield* jobs.get(sessionID)
-    if (job?.type !== "subagent") return true
-    return (yield* jobs.currentGeneration(sessionID))?.running !== true
-  })
-
 // Tells the session how a background command ended, once its job settles.
 const notify = Effect.fnUntraced(function* (
-  sessions: Pick<Session.Interface, "synthetic" | "get">,
+  sessions: Pick<Session.Interface, "synthetic">,
   jobs: Job.Interface,
   input: {
     readonly sessionID: SessionSchema.ID
@@ -284,15 +264,11 @@ const notify = Effect.fnUntraced(function* (
   if (!info || info.status === "running") return
   // Worker teardown (`cancelSession`) cancels jobs without emitting cancel notices.
   if (input.worker && info.status === "cancelled" && !(yield* jobs.isCancelled(input.id))) return
-  const persistent = ShellPersistent.isMarked(info.metadata)
-  // A persistent shell finishing after its owning subagent already reported must not wake it for another turn.
-  const noWake = persistent && (yield* reportedSubagent(sessions, jobs, input.sessionID))
   // Teardown or `wait` already returning this result inline skips the notice.
   if (
     CodeModeAgents.isStopping(input.sessionID) ||
     (input.worker && !CodeModeAgents.isOpenWorker(input.sessionID)) ||
     (input.isClosed !== undefined && (yield* input.isClosed())) ||
-    noWake ||
     !(yield* jobs.deliver(input.id))
   ) {
     if (info.notificationID) yield* jobs.completeBackground(info.notificationID)
@@ -314,7 +290,6 @@ const notify = Effect.fnUntraced(function* (
         state: info.status,
         text,
         output,
-        persistent,
       }),
     })
     .pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
@@ -420,7 +395,7 @@ export const backgroundToolResult = (info: ShellSchema.Info, wait: boolean) => {
 export const reattach = Effect.fnUntraced(function* (input: {
   readonly shell: Shell.Interface
   readonly jobs: Job.Interface
-  readonly sessions: Pick<Session.Interface, "synthetic" | "get">
+  readonly sessions: Pick<Session.Interface, "synthetic">
   readonly sessionID: SessionSchema.ID
   readonly info: ShellSchema.Info
   // The job's existing durable row, if the previous server had backgrounded it.
