@@ -229,22 +229,21 @@ const withSubagent = (location: Location.Ref) =>
     ).pipe(Effect.provide(locations.get(location)))
   })
 
-test("subagent_join wording does not promise a report each time the child goes idle", () => {
+test("subagent_join wording simplifies idle wording while leaving flag-off unchanged", () => {
   const child = Session.ID.make("ses_wording_child")
   const joined = SubagentTool.backgroundResult(child, false, true)
   expect(joined.output).toContain(
-    'You will receive a <background-result kind="subagent"> message when the child and any non-persistent work it started finish, and again if later work wakes it.',
+    'The subagent is working in the background (sessionID: ses_wording_child). You will receive a <background-result kind="subagent"> message when it goes idle.',
   )
-  expect(joined.output).not.toContain("single <background-result")
-  expect(joined.output).not.toContain("when it goes idle")
+  expect(joined.output).not.toContain("later round of work")
   expect(SubagentTool.description(false, true)).toContain(
-    'you receive a `<background-result kind="subagent">` message when the child and any non-persistent work it started finish, and again if later work wakes it.',
+    'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
   )
   expect(SubagentTool.description(false, true)).not.toContain("each time the child goes idle")
 
   const legacy = SubagentTool.backgroundResult(child, false)
-  expect(legacy.output).toContain("when it goes idle")
-  expect(SubagentTool.description(false)).toContain("each time the child goes idle")
+  expect(legacy.output).toContain("when it goes idle, and again after each later round of work.")
+  expect(SubagentTool.description(false)).toContain("each time the child goes idle, including after later work.")
 })
 
 describe("SubagentTool", () => {
