@@ -308,6 +308,50 @@ describe("agent()", () => {
     }),
   )
 
+  e2e.live("keeps sibling agent() lanes running when one child is interrupted", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const release = yield* Deferred.make<void>()
+      const started = [yield* Deferred.make<void>(), yield* Deferred.make<void>(), yield* Deferred.make<void>()]
+      const held = (index: number) =>
+        Stream.fromEffect(
+          Deferred.succeed(started[index]!, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("lane done", "lane-done"))))
+      const running = yield* Effect.forkChild(
+        h.run(
+          [
+            `const lanes = await Promise.allSettled(["Lane 1", "Lane 2", "Lane 3"].map((label) => agent(label, { agent: "reviewer" })))`,
+            `return lanes.map((lane) => lane.status === "fulfilled" ? { status: lane.status, value: lane.value } : { status: lane.status, reason: lane.reason.message })`,
+          ].join("\n"),
+          { reviewer: [held(0), held(1), held(2)] },
+        ),
+      )
+
+      yield* Effect.forEach(started, Deferred.await, { discard: true })
+      const children = (yield* h.sessions.list({ parentID: h.parent.id })).data
+      expect(children).toHaveLength(3)
+      const target = children.find((child) => child.title === "Lane 1")
+      if (target === undefined) throw new Error("Lane 1 child was not created")
+      const active = yield* h.sessions.active
+      for (const child of children) expect(active.has(child.id)).toBe(true)
+
+      expect(yield* h.sessions.interrupt(target.id)).toBe(true)
+      yield* h.sessions.wait(target.id)
+      yield* Deferred.succeed(release, undefined)
+      const result = JSON.parse(yield* Fiber.join(running))
+      expect(result).toEqual([
+        { status: "rejected", reason: expect.stringContaining("interrupted") },
+        { status: "fulfilled", value: "lane done" },
+        { status: "fulfilled", value: "lane done" },
+      ])
+      expect(yield* h.sessions.active).toEqual(new Set())
+      for (const child of children) {
+        const settled = yield* h.sessions.get(child.id)
+        expect(CodeModeAgents.isClosedWorker(child.id, settled.metadata)).toBe(true)
+      }
+    }),
+  )
+
   e2e.live("without a schema returns the child's final text; calls started together all finish", () =>
     Effect.gen(function* () {
       const h = yield* harness(1)
