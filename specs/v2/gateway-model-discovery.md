@@ -169,9 +169,11 @@ Plain OpenAI format: IDs only, no limits or capabilities.
   by construction, so it never sends the provider's credential anywhere chat doesn't.
 - Without `path`, `openai` and `openrouter` use the baseURL's path plus `/models` (where OpenAI clients look), and
   `litellm` uses `/v1/model/info`.
-- Nothing else in the first version: auth and headers are chat's, models.dev always fills what the gateway doesn't
-  report, the refresh interval is fixed, and filtering is per-model `disabled: true`. The alternatives below and open
-  question 15 say why.
+- No `match` field. Details the gateway doesn't report always come from models.dev by model ID, as elsewhere in
+  OpenCode: the ID with or without a `provider/` prefix, plus the provider-name aliases. Your `models` config overrides
+  them.
+- Nothing else in the first version: auth and headers are chat's, the refresh interval is fixed, and filtering is
+  per-model `disabled: true`. The alternatives below say why.
 - `format` is the discriminator of a schema union, so a later format can add its own fields without touching the
   others.
 - No `discovery` means no discovery, unless a gateway plugin discovers by default (open question 8).
@@ -387,14 +389,8 @@ ProviderDiscovery.start(ctx, {
 11. **What `/connect` shows.** Options: nothing new; a status line on the provider ("12 models, updated 3 minutes ago",
     or the last error) with a "Refresh models" action; a list of discovered models to hide from there.
     Recommendation: the status line and refresh action. Hiding models stays in the model picker.
-12. **Matching aliases.** Bifrost's `gemini/...` is models.dev's `google`. Options: a shared alias table in Core; a
-    config field for aliases; aliases stay in plugins. Recommendation: a shared table, seeded from Bifrost's (the first
-    implementation has it).
+12. **Matching aliases.** Bifrost's `gemini/...` is models.dev's `google`. Options: a shared alias table in Core; aliases
+    stay in plugins. Recommendation: a shared table, seeded from Bifrost's (the first implementation has it).
 13. **Hooks outside a session.** Running provider-scoped `http.request` hooks on discovery requests, or a separate
     `discovery.request` hook.
 14. **Naming.** `discovery`, `catalog`, or `models: { from: ... }`. Recommendation: `discovery`, next to `identity`.
-15. **Choosing the metadata source (`match`).** Left out of the first version. A later `match` field could turn
-    models.dev off (`false`) for gateways whose aliases collide with unrelated models.dev IDs, or name which catalogs
-    to look in, in order. Options: no field, models.dev always fills gaps (current); `match: false`; `match` as a list of
-    catalogs; aliases in the same field (question 12). Recommendation: add it only when a gateway's IDs mislead the
-    lookup in practice.
