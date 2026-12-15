@@ -2022,6 +2022,7 @@ impl WebSocketPool {
             token,
             terminal: None,
             settled: false,
+            emitted: false,
             done: false,
         };
 
@@ -2110,6 +2111,7 @@ struct PooledExchangeState {
     token: u64,
     terminal: Option<TerminalKind>,
     settled: bool,
+    emitted: bool,
     done: bool,
 }
 
@@ -2261,7 +2263,10 @@ impl PooledExchangeStream {
     /// Handle one received frame synchronously on the duplex fast path without allocating a boxed future.
     fn process_duplex_frame(state: &mut PooledExchangeState, frame: String) -> Result<String> {
         match state.driver.observe(&state.create, &frame) {
-            Ok(ChannelObservation::Frame { frame }) => Ok(frame),
+            Ok(ChannelObservation::Frame { frame }) => {
+                state.emitted = true;
+                Ok(frame)
+            }
             Ok(ChannelObservation::Completed { frame, checkpoint }) => {
                 state.terminal = Some(TerminalKind::Completed);
                 state
@@ -2348,6 +2353,13 @@ impl Stream for PooledExchangeStream {
                                         return Poll::Ready(Some(Ok(out_frame)));
                                     }
                                     Err(err) => {
+                                        if let Some(reason) = rejected_fallback_reason(&state, &err)
+                                        {
+                                            this.phase = PooledStreamPhase::AsyncStep(Box::pin(
+                                                handle_rejected_fallback(*state, reason),
+                                            ));
+                                            continue;
+                                        }
                                         this.phase = PooledStreamPhase::AsyncStep(Box::pin(
                                             settle_and_yield_err(*state, err),
                                         ));
@@ -2357,19 +2369,9 @@ impl Stream for PooledExchangeStream {
                             }
                             Poll::Ready(Some(Err(err))) => {
                                 this.idle_armed = false;
-                                let is_1009_rejected = matches!(
-                                    err.reason(),
-                                    AiErrorReason::Network {
-                                        delivery: Some(NetworkDelivery::Rejected),
-                                        ..
-                                    }
-                                ) && err.code() == Some("1009");
-                                if is_1009_rejected
-                                    && state.pool.settings.fallback != WebSocketFallback::Never
-                                    && state.fallback.is_some()
-                                {
+                                if let Some(reason) = rejected_fallback_reason(&state, &err) {
                                     this.phase = PooledStreamPhase::AsyncStep(Box::pin(
-                                        handle_1009_fallback(*state),
+                                        handle_rejected_fallback(*state, reason),
                                     ));
                                     continue;
                                 }
@@ -2482,8 +2484,33 @@ async fn settle_and_yield_err(
     (Some(Err(err)), state)
 }
 
-async fn handle_1009_fallback(
+/// Why a rejected exchange should retry over HTTP instead of failing the step.
+fn rejected_fallback_reason(state: &PooledExchangeState, err: &AiError) -> Option<&'static str> {
+    if state.pool.settings.fallback == WebSocketFallback::Never || state.fallback.is_none() {
+        return None;
+    }
+    let AiErrorReason::Network {
+        delivery: Some(NetworkDelivery::Rejected),
+        recovery,
+        ..
+    } = err.reason()
+    else {
+        return None;
+    };
+    if err.code() == Some("1009") {
+        return Some("message-too-large");
+    }
+    // The provider asks for a full resend, but replaying over HTTP after a frame was
+    // already emitted would duplicate the response.
+    if !state.emitted && *recovery == Some(NetworkRecovery::RotateAndRetryFull) {
+        return Some("connection-limit");
+    }
+    None
+}
+
+async fn handle_rejected_fallback(
     mut state: PooledExchangeState,
+    reason: &'static str,
 ) -> (Option<Result<String>>, PooledExchangeState) {
     state.settle_async().await;
     if state.pool.settings.fallback == WebSocketFallback::Sticky {
@@ -2500,7 +2527,7 @@ async fn handle_1009_fallback(
     state.pool.emit(
         &state.owner.session,
         WebSocketEventType::Fallback,
-        &[("reason", "message-too-large")],
+        &[("reason", reason)],
     );
     let Some(fb_factory) = state.fallback.take() else {
         state.done = true;
@@ -2538,50 +2565,10 @@ async fn pooled_next_step(
     let raw_frame = match raw_result {
         Ok(frame) => frame,
         Err(err) => {
-            let is_1009_rejected = matches!(
-                err.reason(),
-                AiErrorReason::Network {
-                    delivery: Some(NetworkDelivery::Rejected),
-                    ..
-                }
-            ) && err.code() == Some("1009");
-            state.settle_async().await;
-            if is_1009_rejected
-                && state.pool.settings.fallback != WebSocketFallback::Never
-                && let Some(fb_factory) = state.fallback.take()
-            {
-                if state.pool.settings.fallback == WebSocketFallback::Sticky {
-                    let idle = state
-                        .owner
-                        .lifecycle
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .enter_http_fallback();
-                    if let Some(h) = idle {
-                        h.abort();
-                    }
-                }
-                state.pool.emit(
-                    &state.owner.session,
-                    WebSocketEventType::Fallback,
-                    &[("reason", "message-too-large")],
-                );
-                match fb_factory().await {
-                    Ok(mut fb_stream) => {
-                        let first = fb_stream.next().await;
-                        if first.is_none() {
-                            state.done = true;
-                        } else {
-                            state.fallback_stream = Some(fb_stream);
-                        }
-                        return (first, state);
-                    }
-                    Err(fb_err) => {
-                        state.done = true;
-                        return (Some(Err(fb_err)), state);
-                    }
-                }
+            if let Some(reason) = rejected_fallback_reason(&state, &err) {
+                return handle_rejected_fallback(state, reason).await;
             }
+            state.settle_async().await;
             state.done = true;
             return (
                 Some(Err(attach_http_if_missing(err, state.socket.http.as_ref()))),
@@ -2611,7 +2598,10 @@ async fn pooled_next_step(
     };
 
     match state.driver.observe(&state.create, &frame) {
-        Ok(ChannelObservation::Frame { frame }) => (Some(Ok(frame)), state),
+        Ok(ChannelObservation::Frame { frame }) => {
+            state.emitted = true;
+            (Some(Ok(frame)), state)
+        }
         Ok(ChannelObservation::Completed { frame, checkpoint }) => {
             state.terminal = Some(TerminalKind::Completed);
             state
@@ -2660,13 +2650,14 @@ async fn pooled_next_step(
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .stage_terminal(None);
+            let err = attach_body_if_missing(error, &frame);
+            let err = attach_http_if_missing(err, state.socket.http.as_ref());
+            if let Some(reason) = rejected_fallback_reason(&state, &err) {
+                return handle_rejected_fallback(state, reason).await;
+            }
             state.settle_async().await;
             state.done = true;
-            let err = attach_body_if_missing(error, &frame);
-            (
-                Some(Err(attach_http_if_missing(err, state.socket.http.as_ref()))),
-                state,
-            )
+            (Some(Err(err)), state)
         }
         Err(err) => {
             state.settle_async().await;
