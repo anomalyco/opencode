@@ -5,6 +5,9 @@
 //! so speculative rows never flash. Only the current query's failure is `Failed`; a request
 //! that doesn't answer in 15 s fails (`TYPEAHEAD_REQUEST_TIMEOUT_MS`).
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
 use rune::machine::Effects;
 use rustc_hash::FxHashMap;
 
@@ -12,6 +15,7 @@ use rustc_hash::FxHashMap;
 pub(crate) const DEBOUNCE: f64 = 0.1;
 /// `TYPEAHEAD_REQUEST_TIMEOUT_MS`.
 pub(crate) const TIMEOUT: f64 = 15.0;
+const MAX_IN_FLIGHT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Phase {
@@ -19,8 +23,8 @@ pub(crate) enum Phase {
     Failed,
     /// Waiting for typing to pause before asking for `query`.
     Debouncing { query: String, due: f64 },
-    /// Asked for `query`; it fails at `due`.
-    Loading { query: String, due: f64 },
+    /// Asked for `query` under monotonic `generation`; it fails at `due`.
+    Loading { query: String, due: f64, generation: u64 },
 }
 
 #[derive(Clone, Debug)]
@@ -32,11 +36,26 @@ pub(crate) struct Typeahead {
     pub stale: bool,
     /// The field's text, trimmed.
     input: String,
+    /// Monotonic counter bumped on open, close, and every request dispatch.
+    request_gen: u64,
+    /// Generation of the active open session; replies with older generations are rejected.
+    session_gen: u64,
+    /// Bounded FIFO stamping outgoing `(directory, query)` reads with their dispatch generation.
+    in_flight: RefCell<VecDeque<(String, String, u64)>>,
 }
 
 impl Default for Typeahead {
     fn default() -> Self {
-        Typeahead { phase: Phase::Ready, cache: FxHashMap::default(), shown: Vec::new(), stale: false, input: String::new() }
+        Typeahead {
+            phase: Phase::Ready,
+            cache: FxHashMap::default(),
+            shown: Vec::new(),
+            stale: false,
+            input: String::new(),
+            request_gen: 0,
+            session_gen: 0,
+            in_flight: RefCell::new(VecDeque::new()),
+        }
     }
 }
 
@@ -49,14 +68,16 @@ pub(crate) enum Event<'a> {
     /// The parent's opening list changed (`initial.synced`): an open picker on the empty query
     /// shows it, unless its own request for it is on the way.
     Synced(&'a [String]),
-    /// The server's branches for `query`; `None` when it failed.
-    Answered { query: &'a str, items: Option<Vec<String>> },
+    /// The server's branches for `query` stamped with `generation`; `None` when it failed.
+    Answered { query: &'a str, generation: u64, items: Option<Vec<String>> },
+    /// The popover closed: drop cached queries, shown rows, input text, and pending timers.
+    Closed,
 }
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Effect {
     WakeAt(f64),
-    Request(String),
+    Request { query: String, generation: u64 },
 }
 
 impl Typeahead {
@@ -68,10 +89,73 @@ impl Typeahead {
         self.phase == Phase::Failed
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.phase == Phase::Ready
+            && !self.stale
+            && self.cache.is_empty()
+            && self.cache.capacity() == 0
+            && self.shown.is_empty()
+            && self.shown.capacity() == 0
+            && self.input.is_empty()
+            && self.input.capacity() == 0
+    }
+
+    fn bump_gen(&mut self) -> u64 {
+        self.request_gen = self.request_gen.wrapping_add(1).max(1);
+        self.request_gen
+    }
+
+    fn reset_session(&mut self) {
+        self.phase = Phase::Ready;
+        self.cache = FxHashMap::default();
+        self.shown = Vec::new();
+        self.stale = false;
+        self.input = String::new();
+    }
+
+    pub(crate) fn next_revalidation_gen(&mut self) -> u64 {
+        self.bump_gen()
+    }
+
+    pub(crate) fn record_request(&self, directory: String, query: String, generation: u64) {
+        let mut q = self.in_flight.borrow_mut();
+        while q.len() >= MAX_IN_FLIGHT {
+            q.pop_front();
+        }
+        q.push_back((directory, query, generation));
+    }
+
+    pub(crate) fn take_reply_gen(&self, directory: &str, query: &str) -> u64 {
+        let mut q = self.in_flight.borrow_mut();
+        let popped = q
+            .iter()
+            .position(|(d, s, _)| d == directory && s == query)
+            .and_then(|pos| q.remove(pos))
+            .map(|(_, _, g)| g);
+        if q.is_empty() && q.capacity() > 0 {
+            *q = VecDeque::new();
+        }
+        popped.unwrap_or_else(|| match self.phase {
+            Phase::Loading { generation, .. } => generation,
+            _ => self.request_gen,
+        })
+    }
+
+    pub(crate) fn accepts_reply(&self, query: &str, generation: u64, has_items: bool) -> bool {
+        if generation < self.session_gen {
+            return false;
+        }
+        match &self.phase {
+            Phase::Loading { query: q, generation: want, .. } if q == query => generation == *want,
+            _ => has_items,
+        }
+    }
+
     pub fn step(&mut self, event: Event<'_>) -> Effects<Effect> {
         match event {
             Event::Opened { initial, failed, now } => {
-                *self = Typeahead::default();
+                self.reset_session();
+                self.session_gen = self.bump_gen();
                 match initial {
                     Some(_) if failed => {
                         self.phase = Phase::Failed;
@@ -138,12 +222,18 @@ impl Typeahead {
                 }
                 Effects::none()
             }
-            Event::Answered { query, items } => {
-                // Every answer fills the cache; only the pending query's settles the list.
+            Event::Answered { query, generation, items } => {
+                if generation < self.session_gen {
+                    return Effects::none();
+                }
+                if matches!(&self.phase, Phase::Loading { query: q, generation: want, .. } if q == query && *want != generation) {
+                    return Effects::none();
+                }
+                // Every current-session answer fills the cache; only the matching pending query settles the list.
                 if let Some(items) = &items {
                     self.cache.insert(query.to_owned(), items.clone());
                 }
-                if !matches!(&self.phase, Phase::Loading { query: q, .. } if q == query) {
+                if !matches!(&self.phase, Phase::Loading { query: q, generation: want, .. } if q == query && *want == generation) {
                     return Effects::none();
                 }
                 match items {
@@ -152,13 +242,19 @@ impl Typeahead {
                 }
                 Effects::none()
             }
+            Event::Closed => {
+                self.reset_session();
+                let _ = self.bump_gen();
+                Effects::none()
+            }
         }
     }
 
     fn load(&mut self, query: String, now: f64) -> Effects<Effect> {
         let due = now + TIMEOUT;
-        self.phase = Phase::Loading { query: query.clone(), due };
-        Effects::two(Effect::Request(query), Effect::WakeAt(due))
+        let generation = self.bump_gen();
+        self.phase = Phase::Loading { query: query.clone(), due, generation };
+        Effects::two(Effect::Request { query, generation }, Effect::WakeAt(due))
     }
 
     pub(crate) fn estimated_bytes(&self) -> usize {
@@ -181,6 +277,12 @@ impl Typeahead {
         }
         for item in &self.shown {
             total = total.saturating_add(item.capacity());
+        }
+        if let Ok(q) = self.in_flight.try_borrow() {
+            total = total.saturating_add(q.capacity().saturating_mul(size_of::<(String, String, u64)>()));
+            for (d, s, _) in q.iter() {
+                total = total.saturating_add(d.capacity()).saturating_add(s.capacity());
+            }
         }
         total
     }
