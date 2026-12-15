@@ -27,97 +27,51 @@ pub(crate) static RESTORE: Slot<Restore> = Slot::new();
 static KEPT_PLACES: Slot<places::Kept> = Slot::new();
 static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
 
-/// RAII guard for an off-UI `side` / `side.rest` job so dropped or panicking background
-/// spawns mark `aborted = seq` instead of silently leaving a stale committed stamp.
-struct SideWriteGuard {
-    seq: u64,
-    seq_arc: Arc<AtomicU64>,
-    committed: Arc<AtomicU64>,
-    aborted: Arc<AtomicU64>,
-    done: bool,
-}
-
+/// RAII guard for an off-UI `side` / `side.rest` job so dropped or panicking spawns mark `aborted = seq`.
+struct SideWriteGuard { seq: u64, seq_arc: Arc<AtomicU64>, committed: Arc<AtomicU64>, aborted: Arc<AtomicU64>, done: bool }
 impl SideWriteGuard {
     fn commit(mut self) { self.done = true; self.committed.store(self.seq, Ordering::Release); }
     fn superseded(mut self) { self.done = true; }
 }
-
 impl Drop for SideWriteGuard {
-    fn drop(&mut self) {
-        if !self.done && self.seq_arc.load(Ordering::Acquire) == self.seq { self.aborted.store(self.seq, Ordering::Release); }
-    }
+    fn drop(&mut self) { if !self.done && self.seq_arc.load(Ordering::Acquire) == self.seq { self.aborted.store(self.seq, Ordering::Release); } }
 }
 
 /// Per-key stamp, sequence, completion, and abort tracking for `"side"` or `"side.rest"`.
 #[derive(Default)]
-struct SideWriteTrack {
-    stamp: Cell<Option<(u64, u64)>>,
-    seq: Arc<AtomicU64>,
-    committed: Arc<AtomicU64>,
-    aborted: Arc<AtomicU64>,
-    commit_lock: Arc<Mutex<()>>,
-}
+struct SideWriteTrack { stamp: Cell<Option<(u64, u64)>>, seq: Arc<AtomicU64>, committed: Arc<AtomicU64>, aborted: Arc<AtomicU64>, commit_lock: Arc<Mutex<()>> }
 
 impl SideWriteTrack {
-    fn is_pending(&self) -> bool {
-        let seq = self.seq.load(Ordering::Acquire);
-        seq > 0 && self.committed.load(Ordering::Acquire) != seq
-    }
-
-    fn is_aborted(&self) -> bool {
-        let seq = self.seq.load(Ordering::Acquire);
-        seq > 0 && self.aborted.load(Ordering::Acquire) == seq
-    }
-
+    fn is_pending(&self) -> bool { let s = self.seq.load(Ordering::Acquire); s > 0 && self.committed.load(Ordering::Acquire) != s }
+    fn is_aborted(&self) -> bool { let s = self.seq.load(Ordering::Acquire); s > 0 && self.aborted.load(Ordering::Acquire) == s }
     fn next_seq(&self) -> u64 {
         loop {
             let cur = self.seq.load(Ordering::Acquire);
             let next = cur.wrapping_add(1).max(1);
-            if self.seq.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                return next;
-            }
+            if self.seq.compare_exchange_weak(cur, next, Ordering::AcqRel, Ordering::Acquire).is_ok() { return next; }
         }
     }
-
     fn write_sync(&self, ns: &str, key: &'static str, value: &Value) {
         let seq = self.next_seq();
         let _guard = self.commit_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         crate::storage::set_json(ns, key, value);
         self.committed.store(seq, Ordering::Release);
     }
-
-    /// Dispatches off-UI JSON serialization; returns `false` if the background spawn failed and
-    /// dropped the job immediately so the caller can fall back synchronously.
+    /// Dispatches off-UI JSON serialization; returns `false` if the background spawn failed.
     fn dispatch_async(&self, host: &App, ns: String, key: &'static str, snap: SideSnapshot) -> bool {
         let seq = self.next_seq();
-        let seq_arc = Arc::clone(&self.seq);
-        let committed = Arc::clone(&self.committed);
-        let aborted = Arc::clone(&self.aborted);
-        let commit_lock = Arc::clone(&self.commit_lock);
-        let guard = SideWriteGuard {
-            seq,
-            seq_arc: Arc::clone(&seq_arc),
-            committed,
-            aborted: Arc::clone(&aborted),
-            done: false,
-        };
+        let (seq_arc, committed, aborted, commit_lock) = (Arc::clone(&self.seq), Arc::clone(&self.committed), Arc::clone(&self.aborted), Arc::clone(&self.commit_lock));
+        let guard = SideWriteGuard { seq, seq_arc: Arc::clone(&seq_arc), committed, aborted: Arc::clone(&aborted), done: false };
         host.run_background(Box::new(move || {
-            if seq_arc.load(Ordering::Acquire) != seq {
-                guard.superseded();
-                return;
-            }
+            if seq_arc.load(Ordering::Acquire) != seq { guard.superseded(); return; }
             let text = snap.to_json_string();
             let _lock = commit_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if seq_arc.load(Ordering::Acquire) != seq {
-                guard.superseded();
-                return;
-            }
+            if seq_arc.load(Ordering::Acquire) != seq { guard.superseded(); return; }
             crate::storage::set(&ns, key, text);
             guard.commit();
         }));
         aborted.load(Ordering::Acquire) != seq
     }
-
     fn cancel(&self) -> bool {
         let had = self.seq.load(Ordering::Acquire) > 0;
         if had {
@@ -138,29 +92,61 @@ impl Drop for InPersistTickGuard { fn drop(&mut self) { IN_PERSIST_TICK.with(|c|
 
 struct RestoreAsyncGuard { in_flight: Arc<AtomicUsize>, outcome_gen: Arc<AtomicU64>, done: AtomicBool }
 impl RestoreAsyncGuard {
-    fn finish(&self) {
-        if !self.done.swap(true, Ordering::AcqRel) {
-            self.outcome_gen.fetch_add(1, Ordering::Release);
-            self.in_flight.fetch_sub(1, Ordering::Release);
+    fn finish(&self) { if !self.done.swap(true, Ordering::AcqRel) { self.outcome_gen.fetch_add(1, Ordering::Release); self.in_flight.fetch_sub(1, Ordering::Release); } }
+}
+impl Drop for RestoreAsyncGuard { fn drop(&mut self) { self.finish(); } }
+
+const RESTORE_SCROLL_SETTLE_SECS: f64 = 0.120;
+const RESTORE_SCROLL_MAX_WAIT_SECS: f64 = 5.0;
+/// Keyed trailing wake for non-urgent `restore.persist` deferred across active scroll/drag (`"rstr_scr"`).
+const RESTORE_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_7472_5f73_6372);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct UrgentPersistVer { route: u64, tabs: u64, checkout: u64, composer: u64, attach: u64, quote: u64, add_menu: u64, parked_drafts: u64 }
+fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
+    let sl = &s.kernel.slots;
+    UrgentPersistVer {
+        route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
+        composer: rune::Tracked::version(&s.composer).wrapping_add(sl.version(&crate::queue::QUEUE_OPS)),
+        attach: rune::Tracked::version(s.composer_ext.attach.queue_tracked()), quote: sl.version(&crate::quote::QUOTE),
+        add_menu: sl.version(&crate::add_menu::ADD_MENU), parked_drafts: sl.untracked(&RESTORE).parked_drafts_version(),
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 }, PendingCancel }
+enum ScrollDeferEvent { Poll { now: f64, defer: bool }, Flush { has_tx: bool } }
+enum ScrollDeferEffect { Run { cancel_wake: bool }, Skip, WakeAt(f64) }
+
+impl ScrollDefer {
+    fn step(&mut self, event: ScrollDeferEvent) -> ScrollDeferEffect {
+        match (*self, event) {
+            (Self::Idle, ScrollDeferEvent::Flush { .. } | ScrollDeferEvent::Poll { defer: false, .. }) => ScrollDeferEffect::Run { cancel_wake: false },
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: false }) => { *self = Self::PendingCancel; ScrollDeferEffect::Run { cancel_wake: false } }
+            (Self::Deferred { .. } | Self::PendingCancel, ScrollDeferEvent::Flush { has_tx: true } | ScrollDeferEvent::Poll { defer: false, .. }) => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: true } }
+            (cur, ScrollDeferEvent::Poll { now, defer: true }) if !now.is_finite() => { *self = Self::Idle; ScrollDeferEffect::Run { cancel_wake: !matches!(cur, Self::Idle) } }
+            (Self::Idle | Self::PendingCancel, ScrollDeferEvent::Poll { now, defer: true }) => { let due = now + RESTORE_SCROLL_SETTLE_SECS; *self = Self::Deferred { first: now, wake_armed: due }; ScrollDeferEffect::WakeAt(due) }
+            (Self::Deferred { first, wake_armed }, ScrollDeferEvent::Poll { now, defer: true }) => {
+                let (origin, hard_cap) = (first.min(now), first.min(now) + RESTORE_SCROLL_MAX_WAIT_SECS);
+                if now + 1e-4 >= hard_cap { *self = Self::Idle; return ScrollDeferEffect::Run { cancel_wake: true }; }
+                let next_due = (now + RESTORE_SCROLL_SETTLE_SECS).min(hard_cap);
+                if wake_armed > now + 1e-4 && wake_armed <= next_due + 1e-4 { *self = Self::Deferred { first: origin, wake_armed }; ScrollDeferEffect::Skip }
+                else { *self = Self::Deferred { first: origin, wake_armed: next_due }; ScrollDeferEffect::WakeAt(next_due) }
+            }
         }
     }
 }
-impl Drop for RestoreAsyncGuard { fn drop(&mut self) { self.finish(); } }
 
 #[derive(Clone, Copy)]
 struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_outcome_gen: u64, next_due_clock: f64, is_settings: bool }
 
 /// Per-window untracked caches (`Cell`/`Arc` — zero slot bumps) for native `SideState` stamping,
-/// off-UI `SideSnapshot` barriers, `preview_liveness`, and the clean-epoch `restore.persist` gate.
+/// off-UI `SideSnapshot` barriers, `preview_liveness`, scroll deferral, and the clean-epoch gate.
 #[derive(Default)]
 struct SidePersistCache {
-    hot: SideWriteTrack,
-    rest: SideWriteTrack,
-    preview_liveness: Cell<Option<[u64; 9]>>,
-    clean_tick: Cell<Option<CleanPersistTick>>,
-    prev_focused: Cell<bool>,
-    async_in_flight: Arc<AtomicUsize>,
-    async_outcome_gen: Arc<AtomicU64>,
+    hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, clean_tick: Cell<Option<CleanPersistTick>>,
+    scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, prev_focused: Cell<bool>,
+    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
 }
 
 impl SidePersistCache {
@@ -169,15 +155,23 @@ impl SidePersistCache {
         RestoreAsyncGuard { in_flight: Arc::clone(&self.async_in_flight), outcome_gen: Arc::clone(&self.async_outcome_gen), done: AtomicBool::new(false) }
     }
     #[inline]
-    fn has_async_work(&self, expected_gen: u64) -> bool {
-        self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen
+    fn has_async_work(&self, expected_gen: u64) -> bool { self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen }
+    fn step_scroll_defer(&self, event: ScrollDeferEvent, tx: Option<&mut Tx>) -> bool {
+        let mut st = self.scroll_defer.get();
+        let fx = st.step(event);
+        self.scroll_defer.set(st);
+        match fx {
+            ScrollDeferEffect::Run { cancel_wake } => { if cancel_wake && let Some(tx) = tx { tx.cancel_wake(RESTORE_SCROLL_WAKE_KEY); } true }
+            ScrollDeferEffect::Skip => false,
+            ScrollDeferEffect::WakeAt(due) => { if let Some(tx) = tx { tx.wake_at_key(RESTORE_SCROLL_WAKE_KEY, due); } false }
+        }
     }
     /// Cancels in-flight off-UI `side` / `side.rest` jobs and waits for active `storage::set`.
     fn cancel_async_writes(&self) -> (bool, bool) {
-        let (had_side, had_rest) = (self.hot.cancel(), self.rest.cancel());
-        self.preview_liveness.set(None);
-        self.clean_tick.set(None);
-        (had_side, had_rest)
+        let out = (self.hot.cancel(), self.rest.cancel());
+        self.preview_liveness.set(None); self.clean_tick.set(None);
+        let _ = self.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
+        out
     }
 }
 
@@ -295,6 +289,14 @@ impl RestoreHost for App {
         crate::plugin_host::tasks::run(Box::new(move || { let _guard = guard; job(); }));
     }
     fn route(&self) -> RestoreRoute { to_restore_route(&self.route) }
+    fn hash_route(&self, state: &mut dyn Hasher) {
+        let mut state = state;
+        match &*self.route {
+            Route::Home | Route::Automations => 0u8.hash(&mut state),
+            Route::Session { server, id } => (1u8, server, id.as_str()).hash(&mut state),
+            Route::Draft(id) => (2u8, id.as_str()).hash(&mut state),
+        }
+    }
     fn set_route(&mut self, route: RestoreRoute) { *self.route = from_restore_route(route); }
 
     fn tabs(&self) -> Vec<RestoreTab> {
@@ -338,6 +340,7 @@ impl RestoreHost for App {
         let idx = index.min(self.composer_ext.attach.files.len());
         self.composer_ext.attach.files.insert(idx, file);
     }
+    fn add_attach_file(&mut self, file: Attachment) -> bool { self.composer_ext.attach.add(file) }
     fn add_attach_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
     fn take_attach_files(&mut self) -> Vec<Attachment> { std::mem::take(&mut self.composer_ext.attach.files) }
     fn take_attach_paths(&mut self) -> Vec<PathAttachment> { std::mem::take(&mut self.composer_ext.attach.paths) }
@@ -509,15 +512,11 @@ impl persist::RestoreSideHost for App {
     fn as_restore_host_mut(&mut self) -> &mut dyn RestoreHost { self }
 
     fn persist_hot_side(&mut self, is_hot: &dyn Fn(&str) -> bool, sync: bool) -> bool {
-        if self.window.id.is_empty() {
-            return false;
-        }
+        if self.window.id.is_empty() { return false; }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         let stamp = side.stamp_hash_where(is_hot);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).hot;
-        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) {
-            return false;
-        }
+        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return false; }
         let ns = opencode_storage::window_namespace(&self.window.id);
         // Browser builds have no OS worker threads and `pagehide` cannot drain JSPI fibers, so
         // keep dirty writes synchronous on `wasm32` while unchanged ticks still short-circuit above.
@@ -535,21 +534,13 @@ impl persist::RestoreSideHost for App {
         true
     }
 
-    fn persist_rest_side(
-        &mut self,
-        is_rest: &dyn Fn(&str) -> bool,
-        sync: bool,
-    ) -> (Option<(u64, u64)>, bool) {
-        if self.window.id.is_empty() {
-            return (None, false);
-        }
+    fn persist_rest_side(&mut self, is_rest: &dyn Fn(&str) -> bool, sync: bool) -> (Option<(u64, u64)>, bool) {
+        if self.window.id.is_empty() { return (None, false); }
         let side = self.kernel.slots.untracked(&crate::panels::SIDE);
         let selected = self.select_side_rest_keys(side, is_rest);
         let stamp = side.stamp_hash_keys(&selected);
         let track = &self.kernel.slots.untracked(&SIDE_PERSIST).rest;
-        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) {
-            return (Some(stamp), false);
-        }
+        if !sync && !track.is_aborted() && track.stamp.get() == Some(stamp) { return (Some(stamp), false); }
         let ns = opencode_storage::window_namespace(&self.window.id);
         if sync || cfg!(target_arch = "wasm32") {
             let value = side.to_json_sorted_keys(&selected);
@@ -680,7 +671,7 @@ impl App {
     }
 
     pub(crate) fn show_draft(&mut self) -> bool {
-        let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.shown != draft_key(&self.route) && r.has_pending_draft_debounce() };
+        let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.has_pending_draft_debounce() && (r.shown != draft_key(&self.route) || r.pending_draft_server_differs(crate::servers::runtime::active(self))) };
         if flush { persist::flush_pending_active_draft(self); }
         let changed = show_draft(self);
         if changed { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
@@ -696,7 +687,9 @@ impl App {
         draft_document_of(self, k)
     }
     pub fn poll_restore(&mut self, now: bool) {
-        self.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None);
+        let c = self.kernel.slots.untracked(&SIDE_PERSIST);
+        c.clean_tick.set(None);
+        let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
         if !self.window.is_settings() { persist::poll_restore_side(self, now); }
     }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
@@ -733,6 +726,7 @@ impl App {
         self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed();
     }
     pub(crate) fn drop_shown_draft(&mut self) { self.kernel.slots.untracked(&RESTORE).reset_draft_debounce(); drop_shown_draft(self); self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); }
+    pub(crate) fn land_inline(&mut self, server: &ServerKey, key: Option<&str>, file: Attachment) -> bool { land_inline(self, server, key, file) }
     pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
     pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }
@@ -766,7 +760,10 @@ impl Feature<App> for RestoreFeature {
             let r = s.kernel.slots.untracked(&RESTORE);
             let focused = rune::Tracked::untracked(&s.window).focused;
             let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
-            if !changed && !blur_flush
+            // Compare urgent versions before the clean-tick shortcut so untracked parked-draft bumps are never swallowed.
+            let cur_urgent = urgent_persist_ver(s);
+            let urgent_changed = cache.last_urgent.get() != Some(cur_urgent);
+            if !changed && !blur_flush && !urgent_changed
                 && let Some(c) = cache.clean_tick.get()
                 && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
                 && c.tracked_epoch == rune::tracked::current_mutation_epoch()
@@ -774,11 +771,18 @@ impl Feature<App> for RestoreFeature {
                 && !cache.has_async_work(c.async_outcome_gen)
                 && !cache.hot.is_aborted() && !cache.rest.is_aborted()
                 && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
-            { return false; }
+            { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
+            let urgent_pending = urgent_changed || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce();
+            let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
+            let defer = !changed && !blur_flush && !urgent_pending && crate::tick::can_throttle(s) && crate::tick::is_scroll_or_drag_active()
+                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
+            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, defer }, Some(tx)) { return false; }
             let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
             if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
             { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }
+            let post_urgent = urgent_persist_ver(s);
             let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
+            cache.last_urgent.set(Some(post_urgent));
             let next_clean = (!changed && !cache.has_async_work(outcome_before))
                 .then(|| persist::clean_tick_next_due(&*s, now, is_settings)).flatten()
                 .map(|next_due_clock| CleanPersistTick { tracked_epoch: rune::tracked::current_mutation_epoch(), checkout_ver: s.checkout.version(), async_outcome_gen: outcome_before, next_due_clock, is_settings });

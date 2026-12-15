@@ -37,25 +37,30 @@ fn prompt_viewport<S: TimelineHost>(
     fold_user: bool,
     defer_badges: bool,
 ) -> f32 {
-    if fold_user
-        && defer_badges
-        && !crate::user_markdown::active_on(body)
+    if !fold_user {
+        return crate::fold::default_viewport();
+    }
+    let scan = crate::user_markdown::scan_str(body);
+    if defer_badges
+        && !scan.is_active()
         && (!opencode_kit::mention::user_mentions(id).is_empty() || body.contains("ses_"))
     {
         0.0 // deferred to `user_bubble` against badge-expanded `shown`
-    } else if fold_user && crate::fold::needs_viewport(body) {
-        crate::fold::viewport_for(s, session, body)
+    } else if crate::fold::needs_viewport_scan(scan, body.len()) {
+        crate::fold::viewport_for_scan(s, session, body, scan)
     } else {
         crate::fold::default_viewport()
     }
 }
 
-fn memo_prompt_fold<S: TimelineHost>(
+fn memo_prompt_fold_with<S: TimelineHost>(
     s: &S,
     ctx: &TimelineRowCtx,
     session: &str,
     id: &str,
-    body: &str,
+    len: usize,
+    scan: crate::user_markdown::UserMarkdownScan,
+    resolve_vp: impl FnOnce() -> f32,
 ) -> (MemoPromptFold, bool) {
     let expanded = s.expanded();
     let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
@@ -64,9 +69,9 @@ fn memo_prompt_fold<S: TimelineHost>(
     let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
     let fold_user = ctx.fold_user;
     let past = fold_user && open && crate::fold::is_past(session, id);
-    let needs_vp = fold_user && crate::fold::needs_viewport(body);
+    let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, len);
     let viewport = if needs_vp {
-        crate::fold::viewport_for(s, session, body)
+        resolve_vp()
     } else {
         crate::fold::default_viewport()
     };
@@ -99,9 +104,28 @@ fn can_memo_prompt<S: TimelineHost>(s: &S, id: &str, text: &str) -> bool {
         && !text.contains("ses_")
 }
 
-fn prompt_md_aux<S: TimelineHost>(s: &S, session: &str, row_key: &str, text: &str) -> (u64, bool) {
-    let md_aux = crate::user_markdown::memo_aux(s, session, row_key, text);
-    let has_math = md_aux != 0 && rune_kit::math::may_have_math(text);
+fn prompt_md_aux_prose<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    row_key: &str,
+    text: &model::ProseText,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> (u64, bool) {
+    let md_aux = crate::user_markdown::memo_aux_prose(s, session, row_key, text, scan);
+    let has_math = md_aux != 0 && scan.has_math();
+    super::hold_math_if(s, has_math);
+    (md_aux, has_math)
+}
+
+fn prompt_md_aux_scan<S: TimelineHost>(
+    s: &S,
+    session: &str,
+    row_key: &str,
+    text: &str,
+    scan: crate::user_markdown::UserMarkdownScan,
+) -> (u64, bool) {
+    let md_aux = crate::user_markdown::memo_aux_scan(s, session, row_key, text, scan);
+    let has_math = md_aux != 0 && scan.has_math();
     super::hold_math_if(s, has_math);
     (md_aux, has_math)
 }
@@ -132,9 +156,17 @@ impl RowSpec {
         {
             return None;
         }
-        let text_cow = text.as_cow();
-        let (pf, needs_vp) = memo_prompt_fold(s, ctx, &t.session, id, &text_cow);
-        let (md_aux, has_math) = prompt_md_aux(s, &t.session, &self.key, &text_cow);
+        let scan = crate::user_markdown::scan_prose(text);
+        let (pf, needs_vp) = memo_prompt_fold_with(
+            s,
+            ctx,
+            &t.session,
+            id,
+            text.len(),
+            scan,
+            || crate::fold::viewport_for_prose(s, &t.session, text, scan),
+        );
+        let (md_aux, has_math) = prompt_md_aux_prose(s, &t.session, &self.key, text, scan);
         let (turn, more) = if ctx.assistive {
             (turn_of(t, message), ctx.has_more_above)
         } else {
@@ -155,6 +187,7 @@ impl RowSpec {
             stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, message + 1, has_math, false, None, Box::new([]));
         }
         Some(self.memo_row_hashed(p, shell, ver_hash, || {
+            let text_cow = text.as_cow();
             let run = Place { above, below, top, fold: pf.fold };
             self.wrap_turn(s, turn, more, &text_cow, user_bubble(s, p, &t.session, id, &text_cow, run, 0.0, PromptPosition::Delivered, None))
         }))
@@ -177,8 +210,17 @@ impl RowSpec {
         if !can_memo_prompt(s, id, &label) {
             return None;
         }
-        let (pf, _) = memo_prompt_fold(s, ctx, &t.session, id, &label);
-        let (md_aux, _) = prompt_md_aux(s, &t.session, &self.key, &label);
+        let scan = crate::user_markdown::scan_str(&label);
+        let (pf, _) = memo_prompt_fold_with(
+            s,
+            ctx,
+            &t.session,
+            id,
+            label.len(),
+            scan,
+            || crate::fold::viewport_for_scan(s, &t.session, &label, scan),
+        );
+        let (md_aux, _) = prompt_md_aux_scan(s, &t.session, &self.key, &label, scan);
         let ver = (
             cx.base,
             id,

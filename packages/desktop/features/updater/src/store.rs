@@ -3,6 +3,7 @@
 //! `updates_dir()` so `failed_apply` crash-quarantine and 2-strike counters are synchronously
 //! durable before on-disk failure receipts are cleared.
 
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
@@ -20,6 +21,7 @@ pub const NAMESPACE: &str = "plugin.updater";
 const KEY_READY: &str = "ready";
 const KEY_ROLLOUT_BUCKET: &str = "rune.rolloutBucket";
 const KEY_LAST_SEQUENCE: &str = "rune.lastSequence";
+const KEY_SEQUENCES_BY_CHANNEL: &str = "rune.sequencesByChannel";
 const KEY_STAGED_BUNDLE: &str = "rune.stagedBundle";
 const KEY_INSTALLED_BUNDLE: &str = "rune.installedBundle";
 const KEY_INSTALLED_RELEASE: &str = "rune.installedRelease";
@@ -174,6 +176,9 @@ fn load_unlocked() -> Result<StoreData, UpdateError> {
         .filter(|&b| b < 100);
     let last_sequence = read_non_null(KEY_LAST_SEQUENCE)
         .and_then(|v| serde_json::from_value::<SequenceState>(v).ok());
+    let sequences_by_channel = read_non_null(KEY_SEQUENCES_BY_CHANNEL)
+        .and_then(|v| serde_json::from_value::<BTreeMap<String, SequenceState>>(v).ok())
+        .unwrap_or_default();
     let staged_bundle = read_non_null(KEY_STAGED_BUNDLE);
     let installed_bundle = read_non_null(KEY_INSTALLED_BUNDLE);
     let installed_release = read_non_null(KEY_INSTALLED_RELEASE).and_then(parse_installed_release);
@@ -184,6 +189,7 @@ fn load_unlocked() -> Result<StoreData, UpdateError> {
         rollout_bucket,
         installed_release,
         last_sequence,
+        sequences_by_channel,
         staged_bundle,
         installed_bundle,
         failed_apply,
@@ -213,6 +219,12 @@ fn save_unlocked(
         data.last_sequence
             .as_ref()
             .and_then(|s| serde_json::to_value(s).ok()),
+    );
+    sync_key(
+        KEY_SEQUENCES_BY_CHANNEL,
+        (!data.sequences_by_channel.is_empty())
+            .then(|| serde_json::to_value(&data.sequences_by_channel).ok())
+            .flatten(),
     );
     sync_key(
         KEY_STAGED_BUNDLE,

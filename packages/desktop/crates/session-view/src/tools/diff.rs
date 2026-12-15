@@ -19,9 +19,9 @@ use rustc_hash::FxHasher;
 mod band;
 mod keys;
 
-use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, push_expanded_color_spans};
+use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
-use super::diff_cache::{GapSpan, Item, PreparedDiff, file_gaps};
+use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PreparedDiff, file_gaps};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -176,7 +176,7 @@ impl Look {
 
     /// Line `l` with syntax `highlights` from its line's start (unkeyed root so callers attach a
     /// stack-formatted key or wrap in `rune::memo` without replacing an existing root key).
-    fn line_el(&self, l: &Line, highlights: &[Highlight], bottom_r: f32) -> El {
+    fn line_el(&self, l: &Line, highlights: DiffLineHighlights<'_>, bottom_r: f32) -> El {
         let p = &self.p;
         let (fill, ink, bar, number) = match l.kind {
             LineKind::Added if self.plain_add => (None, p.faint, None, l.new),
@@ -191,13 +191,9 @@ impl Look {
         };
         let (font, ch) = (self.font, self.ch);
         let code_txt = if word.is_none() && is_color_span_eligible(&self.theme, l.text.len(), highlights) {
-            let mut shown = String::with_capacity(l.text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(&l.text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(&l.text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
-            let mut spans = self.theme.spans(highlights, 0);
+            let mut spans = highlights.to_spans(&self.theme);
             if let Some(word) = word {
                 spans.extend(l.changes.iter().map(|r| Span::new(r.start, r.end).bg(word.0, 0.0).color(word.1)));
             }
@@ -233,17 +229,18 @@ impl Look {
         if bottom_r > 0.0 { line.corners([0.0, 0.0, bottom_r, bottom_r]) } else { line }
     }
 
-    fn context_line_el(&self, line_text: &str, number: Option<u32>, highlights: &[Highlight]) -> El {
+    fn context_line_el(
+        &self,
+        line_text: &str,
+        number: Option<u32>,
+        highlights: DiffLineHighlights<'_>,
+    ) -> El {
         let p = &self.p;
         let (font, ch) = (self.font, self.ch);
         let code_txt = if is_color_span_eligible(&self.theme, line_text.len(), highlights) {
-            let mut shown = String::with_capacity(line_text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(line_text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(line_text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
-            let spans = self.theme.spans(highlights, 0);
+            let spans = highlights.to_spans(&self.theme);
             let (shown, spans) = expand_tabs(line_text, spans);
             text(shown).font(font).color(p.syntax.parameter).spans(spans).span_radius(3.0).wrap_anywhere()
         };
@@ -460,8 +457,9 @@ pub(super) fn view<S: TimelineHost>(s: &S, p: &Pal, fd: Rc<FileDiff>, plain_add:
 }
 
 /// [`view`]'s rows and coalesced bands built by index, reused across view rebuilds via
-/// [`PreparedDiff`]. Single-row virtual keys borrow static ASCII keys without per-row heap
-/// allocation, while `rune::memo` IDs stay per-card scoped via `StackRowKey`.
+/// [`PreparedDiff`]. Virtual row and band keys emit directly from static ASCII tables or stack
+/// `StackRowKey` buffers without per-row heap allocation, while `rune::memo` IDs stay per-card
+/// scoped via `StackRowKey`.
 #[allow(clippy::too_many_arguments)]
 fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItems, entries: Rc<[DiffEntry]>, max_cols: usize, gap_prefix: Rc<str>, scope: u64, bottom_r: f32, out: El) -> El {
     let count = entries.len();
@@ -475,19 +473,24 @@ fn virtual_view<S: TimelineHost>(look: Look, fd: Rc<FileDiff>, rows: VirtualItem
     let keys_entries = Rc::clone(&entries);
     let heights_entries = Rc::clone(&entries);
     out.growth(rune::GrowthSpec::default())
-        .virtual_rows(
+        .virtual_rows_key_with(
             count,
             ROW,
-            move |_: &S, i| {
+            move |_: &S, i, emit| {
                 let items = keys_expanded.as_deref().unwrap_or_else(|| keys_prepared.items());
                 match keys_entries[i] {
                     DiffEntry::Single(idx) => {
                         let item = items[idx];
-                        super::diff_cache::static_virtual_row_key(&keys_prepared, item)
-                            .unwrap_or_else(|| Cow::Owned(StackRowKey::unscoped(item).as_str().to_owned()))
+                        if let Some(key) = super::diff_cache::static_virtual_row_key(&keys_prepared, item) {
+                            emit(&key);
+                        } else {
+                            let key = StackRowKey::unscoped(item);
+                            emit(key.as_str());
+                        }
                     }
                     DiffEntry::Band { start, len } => {
-                        Cow::Owned(StackRowKey::unscoped_band(items[start], len).as_str().to_owned())
+                        let key = StackRowKey::unscoped_band(items[start], len);
+                        emit(key.as_str());
                     }
                 }
             },

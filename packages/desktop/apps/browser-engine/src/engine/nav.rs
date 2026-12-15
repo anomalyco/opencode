@@ -294,7 +294,7 @@ impl EngineManager {
                     crate::menu_extras::start_copy_image(tab_id, t, &self.next_cdp_id, &url, frame_id, &self.out_tx);
                 }
                 Some(crate::menu::MenuFollowUp::CopyText { text }) => {
-                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text, cut_token: None });
+                    let _ = self.out_tx.send(EngineMsg::CopiedText { tab_id, text, cut_token: None, write_token: None });
                 }
                 Some(crate::menu::MenuFollowUp::CopySelection { cut }) => {
                     crate::selection::start_copy_selection(tab_id, t, cut, &self.out_tx);

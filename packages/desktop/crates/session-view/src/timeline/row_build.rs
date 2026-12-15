@@ -88,6 +88,125 @@ impl RowSpec {
         })
     }
 
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    fn memo_user_mentions_row<S: TimelineHost>(
+        &self,
+        s: &S,
+        p: &Pal,
+        t: &Transcript,
+        proj: &Projection,
+        ctx: &TimelineRowCtx,
+        cx: &RowMemoContext<'_>,
+        shell: Option<RowShell<'_>>,
+        cache: Option<CacheWrite>,
+        (message, layout): (usize, pending::PromptLayout),
+    ) -> Option<El> {
+        let pending::PromptLayout { above, below, top } = layout;
+        let Message::User { id, text, .. } = &t.messages[message] else {
+            return None;
+        };
+        if s.user_glow_at(id).is_some()
+            || s.user_menu_open_on(id)
+            || !model::user_comments(id).is_empty()
+        {
+            return None;
+        }
+        let scan = crate::user_markdown::scan_prose(text);
+        if ctx.fold_user && !scan.is_active() && text.may_have_session_id() {
+            // Badge expansion of `@session:ses_…` in plain bubbles defers viewport sizing into
+            // `user_bubble`; fall back to unmemoized so window-height changes stay exact.
+            return None;
+        }
+        let mentions_h = stamp_cache::user_mentions_hash(s, id, text);
+        let expanded = s.expanded();
+        let prompt_state = expanded.get_prefixed(crate::fold::KEY_PREFIX, id);
+        let prompt_present = prompt_state.is_some();
+        let open = prompt_state == Some(crate::disclosure::Disclosure::Open);
+        let shutting = matches!(prompt_state, Some(crate::disclosure::Disclosure::Shutting { .. }));
+        let fold_user = ctx.fold_user;
+        let past = fold_user && open && crate::fold::is_past(&t.session, id);
+        let needs_vp = fold_user && crate::fold::needs_viewport_scan(scan, text.len());
+        let viewport = if needs_vp {
+            crate::fold::viewport_for_prose(s, &t.session, text, scan)
+        } else {
+            crate::fold::default_viewport()
+        };
+        let fold = crate::fold::Fold { viewport, past };
+        let clearance = if fold_user && (open || shutting) {
+            crate::jump::prompt_clearance(s, &t.session).to_bits()
+        } else {
+            0
+        };
+        let quotes = expanded.stamp_parts("quote-open:", id, ":");
+        let fold_spring = (fold_user || prompt_present || quotes != 0)
+            .then_some([ctx.fold[1], ctx.fold_bounce_bits]);
+        let md_aux = crate::user_markdown::memo_aux_prose(s, &t.session, &self.key, text, scan);
+        let has_math = md_aux != 0 && scan.has_math();
+        hold_math_if(s, has_math);
+        let (turn, more) = if ctx.assistive {
+            (super::turn_of(t, message), ctx.has_more_above)
+        } else {
+            ((0, 0), false)
+        };
+        let ver = (
+            cx.base,
+            id.as_str(),
+            text,
+            mentions_h,
+            (
+                [above, below, ctx.smooth_timeline, ctx.assistive],
+                [past, fold_user, prompt_present, open, shutting, ctx.springing],
+            ),
+            (quotes, fold_spring),
+            [fold.viewport.to_bits(), top.to_bits(), clearance],
+            (s.user_status_version(id), md_aux),
+            (turn, more),
+        );
+        let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
+        if let Some(w) = cache
+            && !ctx.assistive
+            && !open
+            && !shutting
+            && !needs_vp
+        {
+            stamp_cache::store(
+                s,
+                t,
+                self,
+                proj,
+                ctx,
+                w,
+                ver_hash,
+                message + 1,
+                has_math,
+                false,
+                None,
+                Box::new([]),
+            );
+        }
+        Some(self.memo_row_hashed(p, shell, ver_hash, || {
+            let text_cow = text.as_cow();
+            let run = super::Place { above, below, top, fold };
+            self.wrap_turn(
+                s,
+                turn,
+                more,
+                &text_cow,
+                super::user_bubble(
+                    s,
+                    p,
+                    &t.session,
+                    id,
+                    &text_cow,
+                    run,
+                    0.0,
+                    super::PromptPosition::Delivered,
+                    None,
+                ),
+            )
+        }))
+    }
+
     pub fn build<S: TimelineHost>(&self, s: &S, p: &Pal, t: &Transcript, proj: &Projection, fade: f32, latest_copy: Option<usize>) -> El {
         let ctx = TimelineRowCtx::new(s, p, &t.session, Some(t), crate::style::sticky_top(), 0, fade, latest_copy);
         self.build_with(s, p, t, proj, &ctx, None, None)
@@ -125,7 +244,9 @@ impl RowSpec {
                 }
                 RowContent::User { message, above, below, top } => {
                     let layout = pending::PromptLayout { above: *above, below: *below, top: *top };
-                    if let Some(el) = self.memo_user_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout)) {
+                    if let Some(el) = self.memo_user_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout))
+                        .or_else(|| self.memo_user_mentions_row(s, p, t, proj, ctx, &cx, shell, cache, (*message, layout)))
+                    {
                         return el;
                     }
                 }
@@ -196,7 +317,11 @@ impl RowSpec {
                 }
                 RowContent::TurnDivider(run) => {
                     let ver = (cx.base, *run);
-                    return self.memo_row(p, shell, stamp_cache::TAG_TURN_DIVIDER, ver, || {
+                    let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_DIVIDER, ver);
+                    if let Some(w) = cache {
+                        stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, 0, false, false, None, Box::new([]));
+                    }
+                    return self.memo_row_hashed(p, shell, ver_hash, || {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });
                 }
@@ -213,6 +338,13 @@ impl RowSpec {
                     if let Message::Notice(n) = &t.messages[*message as usize]
                         && let Some(ver_hash) = notice_memo_ver(s, t, ctx, cx.base, n, meta)
                     {
+                        if let Some(w) = cache {
+                            let dep_end = (*message as usize)
+                                .max(alongside.map_or(0, |j| j as usize))
+                                .max(from.map_or(0, |j| j as usize))
+                                + 1;
+                            stamp_cache::store(s, t, self, proj, ctx, w, ver_hash, dep_end, false, false, None, Box::new([]));
+                        }
                         return self.memo_row_hashed(p, shell, ver_hash, || self.wrap(s, self.notice_el(s, p, t, n, meta)));
                     }
                 }

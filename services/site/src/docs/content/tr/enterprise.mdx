@@ -426,11 +426,13 @@ grubun kullanabileceği modelleri içeren bir LiteLLM ekibi oluşturun:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- Oturum açıldıktan sonra OpenCode yalnızca kişinin ekiplerine ait modelleri listeler. Başka bir modele yapılan istek
-  LiteLLM'in `team_model_access_denied` hatasıyla başarısız olur.
+- Oturum açıldıktan sonra OpenCode kişinin ekibine ait modelleri listeler. Birden fazla ekipte olan biri için LiteLLM
+  yalnızca bir ekibin modellerini listeler, ancak istekler kişinin herhangi bir ekibinin modellerini kullanabilir.
+  Kişinin hiçbir ekibinde olmayan bir modele yapılan istek LiteLLM'in `team_model_access_denied` hatasıyla başarısız
+  olur.
 - LiteLLM ilk kullanımda kullanıcıyı oluşturur ve kullanıcıyla ekibin harcamasını hesaplar.
 - Oturum açan her gruba bir ekip verin. Kişinin gruplarından hiçbiri bir ekiple eşleşmezse LiteLLM tüm modelleri
   listeler ancak hepsine yapılan istekleri reddeder.

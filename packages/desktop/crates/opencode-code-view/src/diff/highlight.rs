@@ -178,6 +178,17 @@ impl DiffSyntaxData {
         self.source_fingerprints.shrink_to_fit();
     }
 
+    /// Attaches one already-allocated `Side::New` `Arc<str>` to file `0` of a single-file
+    /// prepared diff (sharing the buffer with the main review `DiffSyntaxData` instead of
+    /// allocating a duplicate copy).
+    pub(crate) fn attach_prepared_single(&mut self, text: Arc<str>) {
+        let (hash, len) = source_fingerprint(&text);
+        self.source_fingerprints.clear();
+        self.source_fingerprints.push((0, hash, len));
+        self.source_fingerprints.shrink_to_fit();
+        self.attached.push((0, SharedLines::new(text)));
+    }
+
     pub(crate) fn prewarm(&mut self, files: &[FileDiff], only: Option<usize>) {
         let (doc_id, cid, epoch) = (self.doc.id(), self.content_id, settled_epoch());
         let (mut seen, mut pending, mut budget) = (Vec::new(), Vec::new(), 96usize);
@@ -446,7 +457,7 @@ impl DiffSyntax {
         Some(built)
     }
 
-    pub(crate) fn poll(&self, near: impl Fn(u32, u32) -> bool) -> bool {
+    pub(crate) fn poll(&self, mut near: impl FnMut(u32, u32) -> bool) -> bool {
         let mut g = self.0.borrow_mut();
         let (files, d) = &mut *g;
         if d.sync_web_syntax_gen() { return true; }
@@ -463,14 +474,19 @@ impl DiffSyntax {
                 let (lang, (b, e, full)) = (lang_for_path(file.path())?, side_bounds(file, d.attached_src(fi), side)?);
                 (full || e - b <= MAX_SPARSE_DIFF_LINES).then_some((lang, b, e))
             }) else { d.chunks.remove(&key); continue; };
-            let (first, last, skey) = (c * CHUNK_LINES + 1, (c + 1) * CHUNK_LINES, SessionKey::Diff { doc: doc_id, file: f, side });
+            let first = c * CHUNK_LINES + 1;
+            if first > end {
+                d.chunks.remove(&key);
+                continue;
+            }
+            let (last, skey) = (((c + 1) * CHUNK_LINES).min(end), SessionKey::Diff { doc: doc_id, file: f, side });
             let live = has_job_for(skey, cid);
             match try_refresh_chunk(skey, lang, cid, base, first, last, d.chunks.get(&key).map(Arc::as_ref)) {
                 RefreshOutcome::Chunk(fresh) if !fresh.is_pending() || live => { still |= fresh.is_pending(); changed |= replace_chunk(&mut d.chunks, key, fresh); }
-                RefreshOutcome::Chunk(fresh) if near(f, c) && worker_available() => { changed |= replace_chunk(&mut d.chunks, key, fresh); push_recover(&mut recover, (fi, side, lang, base, end, last.min(end))); still = true; }
+                RefreshOutcome::Chunk(fresh) if near(f, c) && worker_available() => { changed |= replace_chunk(&mut d.chunks, key, fresh); push_recover(&mut recover, (fi, side, lang, base, end, last)); still = true; }
                 RefreshOutcome::Busy => (busy, still) = (true, true),
                 RefreshOutcome::Evicted if live => still = true,
-                RefreshOutcome::Evicted if near(f, c) && worker_available() => { push_recover(&mut recover, (fi, side, lang, base, end, last.min(end))); still = true; }
+                RefreshOutcome::Evicted if near(f, c) && worker_available() => { push_recover(&mut recover, (fi, side, lang, base, end, last)); still = true; }
                 RefreshOutcome::Chunk(_) | RefreshOutcome::Evicted => { d.chunks.remove(&key); }
             }
         }
@@ -514,15 +530,20 @@ fn fetch_chunk(
     doc_id: u64, cid: u64, f: usize, file: &FileDiff, src: Option<&SharedLines>,
     lang: &'static str, side: Side, c: u32, fallback: Option<&Arc<HighlightChunk>>, prewarm: bool,
 ) -> (Arc<HighlightChunk>, Option<(u32, u32)>) {
-    let (first, last) = (c * CHUNK_LINES + 1, (c + 1) * CHUNK_LINES);
+    let (first, raw_last) = (c * CHUNK_LINES + 1, (c + 1) * CHUNK_LINES);
     match side_bounds(file, src, side) {
         None => (HighlightChunk::empty(CHUNK_LINES as usize, false), None),
-        Some((b, e, full)) if !full && e - b > MAX_SPARSE_DIFF_LINES => (HighlightChunk::from_source(Some(lang), &build_source(file, src, side, first, last), 1, last - first + 1), None),
+        Some((b, e, full)) if !full && e - b > MAX_SPARSE_DIFF_LINES => (
+            HighlightChunk::from_source(Some(lang), &build_source(file, src, side, first, raw_last), 1, raw_last - first + 1),
+            None,
+        ),
         Some((base, end, _)) => {
+            let last = raw_last.min(end);
             let (skey, make) = (SessionKey::Diff { doc: doc_id, file: f as u32, side }, || build_source(file, src, side, base, end));
             if prewarm {
                 let ch = prewarm_diff_chunk(skey, lang, cid, base, first, last, make);
-                (ch.clone(), ch.is_pending().then_some((base, last.min(end))))
+                let pend = ch.is_pending().then_some((base, last));
+                (ch, pend)
             } else {
                 (ui_chunk(ChunkQuery { key: skey, lang, content_id: cid, base_line: base, first, last, source_bytes_hint: src.map_or(0, |s| s.text.len()), fallback }, make), None)
             }
@@ -566,12 +587,31 @@ fn side_bounds(file: &FileDiff, full: Option<&SharedLines>, side: Side) -> Optio
     (end > 0 && base <= end).then_some((base, end, has_full))
 }
 
-fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u32, end: u32) -> Arc<String> {
-    // A capacity hint, so a large range doesn't regrow by doubling (too small only regrows; the
-    // worker copies the buffer to `Arc<str>`). The range times the attached text's (else the
-    // hunks') mean line length, never more than every byte its lines can come from plus their
-    // `\n`s (one long minified line skews the mean; gap lines without a text are only `\n`),
-    // nor `MAX_FULL_TEXT_BYTES`.
+fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u32, end: u32) -> Arc<str> {
+    // Zero-copy fast path: when highlighting the full `Side::New` text from line 1 and `full`
+    // holds an `Arc<str>` covering `1..=end` whose lines match every `Side::New` hunk line (no
+    // out-of-range hunks and no stale working-tree divergence), reuse it with zero allocations
+    // (chunk callers clamp `last` to `end` so any trailing `\n` is ignored).
+    if side == Side::New
+        && base == 1
+        && !file.expandable()
+        && let Some(src) = full
+        && end == src.len()
+        && file.hunks.iter().all(|hk| {
+            (hk.new_count == 0
+                || (hk.first_u64(Side::New) >= 1 && hk.end_u64(Side::New) <= u64::from(end) + 1))
+                && hk.lines.iter().all(|l| {
+                    l.number(Side::New)
+                        .is_none_or(|n| src.line(n) == Some(l.text.as_str()))
+                })
+        })
+    {
+        return Arc::clone(&src.text);
+    }
+    // A capacity hint, so a large range doesn't regrow by doubling (too small only regrows).
+    // The range times the attached text's (else the hunks') mean line length, never more than
+    // every byte its lines can come from plus their `\n`s (one long minified line skews the
+    // mean; gap lines without a text are only `\n`), nor `MAX_FULL_TEXT_BYTES`.
     let (hunk_bytes, hunk_lines) = file
         .hunks
         .iter()
@@ -587,11 +627,67 @@ fn build_source(file: &FileDiff, full: Option<&SharedLines>, side: Side, base: u
     let mean = lines.saturating_mul(bytes / count.max(1) + 1);
     let bound = hunk_bytes.saturating_add(full_bytes).saturating_add(lines);
     let mut buf = String::with_capacity(mean.min(bound).min(MAX_FULL_TEXT_BYTES));
-    for m in base..=end {
-        if m > base { buf.push('\n'); }
-        if let Some(line) = file_side_line(file, full, side, m) { buf.push_str(line); }
+    let hunks_ordered = file
+        .hunks
+        .windows(2)
+        .all(|w| w[0].end_u64(side) <= w[1].first_u64(side));
+    if hunks_ordered {
+        let mut hunk_idx = file
+            .hunks
+            .partition_point(|hk| hk.end_u64(side) <= u64::from(base));
+        let (mut go, mut gn) = hunk_idx
+            .checked_sub(1)
+            .and_then(|i| file.hunks.get(i))
+            .map_or((1, 1), |p| {
+                (p.end_u64(Side::Old) as u32, p.end_u64(Side::New) as u32)
+            });
+        let mut line_idx = 0usize;
+        for m in base..=end {
+            if m > base {
+                buf.push('\n');
+            }
+            let m64 = u64::from(m);
+            while let Some(hk) = file.hunks.get(hunk_idx)
+                && hk.end_u64(side) <= m64
+            {
+                go = hk.end_u64(Side::Old) as u32;
+                gn = hk.end_u64(Side::New) as u32;
+                hunk_idx += 1;
+                line_idx = 0;
+            }
+            let line = file.side_text_line(side, m).or_else(|| {
+                if let Some(hk) = file.hunks.get(hunk_idx)
+                    && hk.first_u64(side) <= m64
+                {
+                    while let Some(l) = hk.lines.get(line_idx) {
+                        match l.number(side).map(|ln| ln.cmp(&m)) {
+                            None | Some(std::cmp::Ordering::Less) => line_idx += 1,
+                            Some(std::cmp::Ordering::Equal) => {
+                                line_idx += 1;
+                                return Some(l.text.as_str());
+                            }
+                            Some(std::cmp::Ordering::Greater) => break,
+                        }
+                    }
+                }
+                let anchor = if side == Side::Old { go } else { gn };
+                full?.line(gn.saturating_add(m.checked_sub(anchor)?))
+            });
+            if let Some(line) = line {
+                buf.push_str(line);
+            }
+        }
+    } else {
+        for m in base..=end {
+            if m > base {
+                buf.push('\n');
+            }
+            if let Some(line) = file_side_line(file, full, side, m) {
+                buf.push_str(line);
+            }
+        }
     }
-    Arc::new(buf)
+    Arc::from(buf)
 }
 
 fn file_side_line<'a>(file: &'a FileDiff, full: Option<&'a SharedLines>, side: Side, n: u32) -> Option<&'a str> {

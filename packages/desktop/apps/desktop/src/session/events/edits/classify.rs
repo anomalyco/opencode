@@ -4,7 +4,13 @@
 /// assistant failure/error state, token usage, or compaction state (`Sessions.Changed` invariant).
 #[inline]
 pub(super) fn is_intra_step_delta_event(ty: &str) -> bool {
-    matches!(ty, "session.text.delta" | "session.reasoning.delta" | "session.tool.progress")
+    matches!(
+        ty,
+        "session.text.delta"
+            | "session.reasoning.delta"
+            | "session.step.streamed"
+            | "session.tool.progress"
+    )
 }
 
 /// True for SSE event types that add a `Message::User` turn boundary or settle an open tool,

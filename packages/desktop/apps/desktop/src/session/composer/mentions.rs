@@ -3,6 +3,7 @@
 pub use opencode_feature_mentions::*;
 
 use std::borrow::Cow;
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
@@ -19,6 +20,7 @@ static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
@@ -115,6 +117,27 @@ impl MentionsHost for App {
             tabs_version: rune::Tracked::version(&self.tabs),
             tabs_len: self.tabs.len(),
         }
+    }
+
+    fn context_stamp(&self) -> (u64, u64, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (side_id, side_ver) = crate::panels::structural_version(self);
+        let mut h = DefaultHasher::new();
+        (side_id, side_ver, self.kernel.slots.untracked(&crate::panels::SIDE).resolved_gen()).hash(&mut h);
+        if let Some(region) = self.resolve_side_region() {
+            (1u8, region.session_id.as_str(), region.active.as_deref(), region.strip.len()).hash(&mut h);
+            for entry in &region.strip {
+                entry.key.as_str().hash(&mut h);
+            }
+        } else {
+            0u8.hash(&mut h);
+        }
+        let attach = self.composer_ext.attach.queue_tracked();
+        (
+            h.finish().max(1),
+            rune::Tracked::id(attach) ^ rune::Tracked::version(attach).rotate_left(17),
+            rune::Tracked::id(&self.composer) ^ rune::Tracked::version(&self.composer).rotate_left(17),
+        )
     }
 
     fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> {
@@ -269,6 +292,11 @@ impl App {
         active(self)
     }
 
+    /// The popover's rows (`contextList`), shared without deep-cloning cached items.
+    pub fn mention_items_shared(&self) -> std::rc::Rc<[Item]> {
+        mention_items_shared(self)
+    }
+
     /// The popover's rows (`contextList`).
     pub fn mention_items(&self) -> Vec<Item> {
         mention_items(self)
@@ -359,7 +387,7 @@ impl Feature<App> for MentionsFeature {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod chip_stories {
     //! Timeline › Session chips (scene `session-chips`): a reply naming its subagent's session id
     //! as plain text and in inline code, one the server doesn't have, and the same id in a code

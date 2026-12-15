@@ -50,16 +50,16 @@ pub struct HistoryReply {
 /// Open-only dialog context carried inside [`State`] while the Jump to message dialog is open
 /// (`dialog-jump-to-message.tsx`, `jump-to-message.tsx`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct OpenDialog {
-    server: ServerKey,
-    session: String,
-    active: Option<String>,
+pub(crate) struct OpenDialog {
+    pub(crate) server: ServerKey,
+    pub(crate) session: String,
+    pub(crate) active: Option<String>,
     restore_composer: bool,
 }
 
 #[derive(Default)]
 pub struct JumpState {
-    machine: State<OpenDialog>,
+    pub(crate) machine: State<OpenDialog>,
     pub search: TextEdit,
 }
 

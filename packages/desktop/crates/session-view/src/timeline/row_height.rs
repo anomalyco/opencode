@@ -12,7 +12,7 @@ use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
     FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
+    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
 };
 
 /// Minimum column width (pt) below which cold estimation bails out rather than clamping upward.
@@ -231,15 +231,16 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         // `fold::is_past` only selects the click-to-collapse scroll anchor (`fold::toggle`),
         // never rendered height; `row_build` still keys its row memo on it.
         let (viewport, md_shape) = if fold_user || user_md {
-            let text_cow = text.as_cow();
-            let viewport = if fold_user && crate::fold::needs_viewport(&text_cow) {
-                crate::fold::viewport_for(s, &t.session, &text_cow)
+            let scan = crate::user_markdown::scan_prose(text);
+            let viewport = if fold_user && crate::fold::needs_viewport_scan(scan, text.len()) {
+                crate::fold::viewport_for_prose(s, &t.session, text, scan)
             } else {
                 crate::fold::default_viewport()
             };
-            let md_shape = (user_md && crate::user_markdown::has_markdown(&text_cow)).then(|| {
-                let math_v = if text.may_have_math() { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
-                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), s.diagrams().hidden_in(&text_cow), text.may_have_mermaid().then(rune_kit::mermaid::web_ready_generation), s.media_store().markdown.version(), math_v)
+            let md_shape = (user_md && scan.has_markdown()).then(|| {
+                let math_v = if scan.has_math() { record_math_read(); rune_kit::math::version(&r.key) } else { 0 };
+                let hidden = (scan.has_mermaid() && s.diagrams().is_open()).then(|| text.with_str(|b| s.diagrams().hidden_in(b))).flatten();
+                (super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key), hidden, scan.has_mermaid().then(rune_kit::mermaid::web_ready_generation), s.media_store().markdown.version(), math_v)
             });
             (viewport, md_shape)
         } else {
@@ -337,11 +338,11 @@ pub(super) fn settling_row<S: TimelineHost>(s: &S, session: &str) -> Option<Box<
 }
 
 pub(super) fn rest_trim(has_active: bool, full_rest: bool) {
-    text_scan::rest_trim(has_active, full_rest);
-    summary::rest_trim(has_active, full_rest);
+    text_scan::rest_trim(has_active, full_rest); summary::rest_trim(has_active, full_rest);
+    super::user_markdown::rest_trim(has_active, full_rest); crate::fold::rest_trim(has_active, full_rest);
 }
 pub(super) fn cache_bytes() -> usize {
-    text_scan::cache_bytes().saturating_add(summary::cache_bytes())
+    text_scan::cache_bytes().saturating_add(summary::cache_bytes()).saturating_add(super::user_markdown::cache_bytes()).saturating_add(crate::fold::cache_bytes())
 }
 
 fn has_unwrap_override<S: TimelineHost>(s: &S, row_key: &str) -> bool {
@@ -433,7 +434,6 @@ fn plain_visible_tenths(line: &str) -> usize {
 }
 
 fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f32> {
-    if text.is_empty() || (crate::user_markdown::enabled() && (text.len() > ESTIMATE_MAX_BYTES || crate::user_markdown::has_markdown(text))) { return None; }
     let slice = cap_utf8(text, ESTIMATE_MAX_BYTES).trim_end();
     // Narrow comment-card bubbles use a fixed 342 pt width (`parts.rs`, > `col_w * 0.82` when `col_w < 417.1`).
     if slice.is_empty() || slice.contains("ses_") || !opencode_kit::mention::user_mentions(id).is_empty()

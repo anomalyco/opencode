@@ -32,6 +32,14 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
 
+const promptErrors = {
+  "Session.AttachmentError": (error: Session.AttachmentError) =>
+    new InvalidRequestError({ message: error.message, field: "files" }),
+  "Session.SkillNotFoundError": (error: Session.SkillNotFoundError) =>
+    new InvalidRequestError({ message: `Skill not found: ${error.skill}`, field: "skills" }),
+  "Skill.LoadError": skillLoadFailed,
+}
+
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
 }
@@ -353,13 +361,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                     }),
                   ),
                 ),
-                Effect.catchTag("Session.AttachmentError", (error) =>
-                  Effect.fail(new InvalidRequestError({ message: error.message, field: "files" })),
-                ),
-                Effect.catchTag("Session.SkillNotFoundError", (error) =>
-                  Effect.fail(new InvalidRequestError({ message: `Skill not found: ${error.skill}`, field: "skills" })),
-                ),
-                Effect.catchTag("Skill.LoadError", skillLoadFailed),
+                Effect.catchTags(promptErrors),
                 locationErrors,
               ),
           }
@@ -662,15 +664,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.generate",
         Effect.fnUntraced(function* (ctx) {
-          const result = yield* session
-            .generate({ sessionID: ctx.params.sessionID, prompt: ctx.payload.prompt })
-            .pipe(
-              Effect.mapError((error) =>
-                error._tag === "Session.NotFoundError"
-                  ? missingSession(error)
-                  : new ServiceUnavailableError({ message: error.message, service: "session generation" }),
-              ),
-            )
+          const result = yield* Effect.catchTags(
+            session.generate({ sessionID: ctx.params.sessionID, ...ctx.payload }),
+            { "Session.NotFoundError": missingSession, ...promptErrors },
+            (error) => new ServiceUnavailableError({ message: error.message, service: "session generation" }),
+          )
           return { data: result }
         }),
       )

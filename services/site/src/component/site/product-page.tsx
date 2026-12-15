@@ -24,7 +24,9 @@ import { CardVideo, InstallTabs, ProductAction, useCardShrink } from "./products
 import { Still, stillSizes } from "./media"
 import { GitHubLink } from "./github-link"
 import { LogoIcon } from "./marks"
+import { productDownloads } from "~/lib/download-content"
 import { ProductDownload } from "./download-sections"
+import { InstallBox } from "./install-box"
 import { ProductHero } from "./product-hero"
 import { siteSettings } from "./settings"
 import { featureClip, pageMedia } from "./videos"
@@ -268,7 +270,9 @@ export function ProductPage(props: { slug: PageSlug }) {
         </ul>
       </Show>
 
-      <ProductDownload slug={props.slug} />
+      <Show when={productDetails[props.slug].installBox} fallback={<ProductDownload slug={props.slug} />}>
+        <InstallBox commands={productDownloads(props.slug, language.route).commands} copies={props.slug} />
+      </Show>
 
       <Companions />
 

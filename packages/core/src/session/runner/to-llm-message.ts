@@ -22,7 +22,7 @@ import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
-import type { FileAttachment } from "@opencode/schema/prompt"
+import type { FileAttachment, Prompt } from "@opencode/schema/prompt"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -72,6 +72,9 @@ export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
 const isMediaAttachment = (file: FileAttachment) =>
   imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
+
+export const canInline = (file: FileAttachment) =>
+  file.mime === "text/plain" || file.mime === "application/x-directory" || isMediaAttachment(file)
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   if (file.source.type !== "inline") return undefined
@@ -142,6 +145,12 @@ const attachmentContent = (
   if (saved !== undefined) return [storedFile(file, saved, false)]
   return []
 }
+
+export const userContent = (message: Prompt, paths?: AttachmentPaths) => [
+  ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
+  ...(message.text === "" ? [] : [TextPart.make(message.text)]),
+  ...userAttachmentContent(message.files ?? [], paths),
+]
 
 const userAttachmentContent = (files: readonly FileAttachment[], paths?: AttachmentPaths) => {
   const labelAllInline = files.some(
@@ -362,11 +371,7 @@ function toLLMMessage(
         }),
       ]
     case "user":
-      const content = [
-        ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [TextPart.make(skill.text)])),
-        ...(message.text === "" ? [] : [TextPart.make(message.text)]),
-        ...userAttachmentContent(message.files ?? [], paths),
-      ]
+      const content = userContent(message, paths)
       if (content.length === 0) return []
       return [
         Message.make({

@@ -27,6 +27,7 @@
 #![cfg_attr(not(target_arch = "wasm32"), allow(unsafe_code))]
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+#[cfg(not(target_arch = "wasm32"))]
 mod codec;
 #[cfg(not(target_arch = "wasm32"))]
 mod fault_log;
@@ -35,10 +36,10 @@ mod os;
 #[cfg(windows)]
 mod place;
 
-pub(crate) use codec::{decode_record, encode_record};
-pub use codec::hash_session;
 #[cfg(not(target_arch = "wasm32"))]
-use codec::decode_raw_fields;
+pub(crate) use codec::{decode_record, encode_record};
+#[cfg(not(target_arch = "wasm32"))]
+use codec::{decode_raw_fields, hash_session};
 
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
 pub const RECORD_BYTES: usize = 64;
@@ -181,6 +182,22 @@ pub fn poll_previous() -> PollPrevious { PollPrevious::Taken }
 pub fn peek_previous() -> Option<Previous> { None }
 #[cfg(target_arch = "wasm32")]
 pub fn poll_debug_drill() {}
+
+/// Lock-free bounded atomic increment: increments `counter` by 1 iff its value is below `limit`.
+#[cfg(not(target_arch = "wasm32"))]
+fn fetch_increment_below(counter: &std::sync::atomic::AtomicU32, limit: u32) -> bool {
+    use std::sync::atomic::Ordering;
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= limit {
+            return false;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
@@ -591,10 +608,7 @@ mod imp {
             if TERMINAL_RECORDED.load(Ordering::Acquire) || !PREV_LOADED.load(Ordering::Acquire) {
                 return;
             }
-            let ok = TENTATIVE_WRITES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_TENTATIVE_PANICS).then_some(n + 1)
-            });
-            if ok.is_err() {
+            if !super::fetch_increment_below(&TENTATIVE_WRITES, MAX_TENTATIVE_PANICS) {
                 return;
             }
         }

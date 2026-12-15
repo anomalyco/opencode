@@ -59,6 +59,7 @@ mod disabled {
 
     pub type SceneEntry = (&'static str, fn(&mut App));
 
+    pub(crate) fn playground_enabled() -> bool { false }
     pub fn playground() -> Playground<App> { Playground::<App>::new().enabled(false) }
     pub fn scenes() -> &'static [SceneEntry] { &[] }
     pub fn page(_s: &App, _p: &Pal, _st: Stage) -> El { col() }
@@ -66,6 +67,8 @@ mod disabled {
 
 #[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
 pub use disabled::{Stage, page, playground, scenes};
+#[cfg(all(target_arch = "wasm32", not(feature = "web-preview")))]
+pub(crate) use disabled::playground_enabled;
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 mod enabled {
@@ -173,15 +176,57 @@ mod enabled {
 
     // The playground.
 
-    /// Whether the storybook is enabled for this run (debug builds, headless tooling captures,
-    /// or the opt-in static browser playground `web-preview`).
-    fn playground_enabled() -> bool {
-        cfg!(debug_assertions) || crate::headless() || cfg!(all(target_arch = "wasm32", feature = "web-preview"))
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_playground_arg() -> bool {
+        std::env::args().any(|a| {
+            matches!(
+                a.as_str(),
+                "--playground" | "--plan" | "--list-stories" | "--stories" | "--story"
+            ) || a.starts_with("--playground=")
+                || a.starts_with("--plan=")
+                || a.starts_with("--list-stories=")
+                || a.starts_with("--story=")
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn has_playground_arg() -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn hidden_by_env() -> bool {
+        std::env::var_os("RUNE_PLAYGROUND").is_some_and(|v| v == "0")
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn hidden_by_env() -> bool {
+        false
+    }
+
+    /// Whether the storybook is enabled for this run: the opt-in static browser playground
+    /// (`web-preview`), an explicit playground/story CLI flag (`--playground`, `--plan`,
+    /// `--list-stories`, `--stories`, `--story`), or a windowed debug build without
+    /// `RUNE_PLAYGROUND=0`. Normal release windowed launches and headless captures without
+    /// playground/story flags skip collecting `STORY_LIST` and boxing storybook closures before
+    /// window creation.
+    pub(crate) fn playground_enabled() -> bool {
+        if cfg!(all(target_arch = "wasm32", feature = "web-preview")) {
+            return true;
+        }
+        if has_playground_arg() {
+            return true;
+        }
+        if crate::headless() {
+            return false;
+        }
+        cfg!(debug_assertions) && !hidden_by_env()
     }
 
     /// Whether this launch needs the collected scene/story tables (`--scene`, `--list-scenes`,
-    /// `--playground`, `--plan`, or an enabled storybook). Normal windowed release launches skip
-    /// allocating `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
+    /// `--list-stories`, `--playground`, `--plan`, `--stories`, `--story`, or an enabled
+    /// storybook). Normal windowed release launches and non-scene headless runs skip allocating
+    /// `STORY_LIST`, `SCENE_LIST`, and boxed storybook closures at boot.
     pub(crate) fn scenes_needed() -> bool {
         if playground_enabled() {
             return true;
@@ -189,10 +234,7 @@ mod enabled {
         #[cfg(not(target_arch = "wasm32"))]
         {
             std::env::args().any(|a| {
-                matches!(a.as_str(), "--scene" | "--list-scenes" | "--playground" | "--plan")
-                    || a.starts_with("--scene=")
-                    || a.starts_with("--playground=")
-                    || a.starts_with("--plan=")
+                matches!(a.as_str(), "--scene" | "--list-scenes") || a.starts_with("--scene=")
             })
         }
         #[cfg(target_arch = "wasm32")]
@@ -423,7 +465,7 @@ mod enabled {
         use serde_json::{Value, json};
 
         use super::super::fixture_ids::CHILD;
-        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Stage, Story, Trigger, frame, replay, sid, stage};
+        use super::{COMPOSER_STORY, QUEUED_TEXT, STEER_TEXT, Story, Trigger, frame, replay, sid, stage};
         use crate::knobs::{ACTIONS_TAIL, CAPSULE_FILL, CAPSULE_RADIUS, CAPSULE_RING, IMAGE_FLIGHT, ROW_GROWTH, WORKING};
         use crate::palette::Pal;
         use crate::turns::{self, Block};
@@ -475,8 +517,9 @@ mod enabled {
         }
 
         /// [`stage`] for a story that only plays.
+        #[cfg(feature = "stories")]
         pub(crate) fn watch(s: &mut App, view: fn(&App, &Pal) -> El) {
-            *s.fixture_run.stage = Some(Stage { view, watch: true });
+            *s.fixture_run.stage = Some(super::Stage { view, watch: true });
         }
 
         pub(crate) fn header_view(s: &App, p: &Pal) -> El {
@@ -502,6 +545,7 @@ mod enabled {
             frame(p, "story-history").h_full().max_h(680.0).child(super::super::shell::history::view(s, p))
         }
 
+        #[cfg(feature = "stories")]
         pub(crate) fn scroll_key(s: &App) -> String { format!("scroll-{}", sid(s)) }
 
         /// Plays a server event in the next poll.
@@ -658,14 +702,15 @@ mod enabled {
         }
 
         fn gradient((w, h): (u32, u32), a: [f32; 3], b: [f32; 3]) -> Vec<u8> {
-            let img = image::RgbaImage::from_fn(w, h, |x, y| {
-                let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
-                let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
-                image::Rgba([c(0), c(1), c(2), 255])
-            });
-            let mut out = std::io::Cursor::new(Vec::new());
-            img.write_to(&mut out, image::ImageFormat::Png).ok();
-            out.into_inner()
+            let mut rgba = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
+            for y in 0..h {
+                for x in 0..w {
+                    let t = (x as f32 / w as f32 * 0.7 + y as f32 / h as f32 * 0.3).clamp(0.0, 1.0);
+                    let c = |i: usize| ((a[i] + (b[i] - a[i]) * t) * 255.0) as u8;
+                    rgba.extend_from_slice(&[c(0), c(1), c(2), 255]);
+                }
+            }
+            rune::ClipboardImage::from_rgba(w, h, &rgba).map(|img| img.png().to_vec()).unwrap_or_default()
         }
 
         fn images_open(s: &mut App, tx: &mut Play<App>) {
@@ -697,7 +742,7 @@ mod enabled {
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub use enabled::{Stage, page, playground, scenes, stories};
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(crate) use enabled::scenes_needed;
+pub(crate) use enabled::{playground_enabled, scenes_needed};
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 #[allow(unused_imports)]
 pub(crate) use enabled::{COMPOSER_STORY_PATH, composer_view, frame, long_paste, sid, stage};
@@ -709,8 +754,7 @@ pub use enabled::native::STORY_LIST;
 #[allow(unused_imports)]
 pub(crate) use enabled::native::{
     ROW_KNOBS, add_picture_reply, deliver_queued, emit, header_view, last_tool_group_key,
-    opening_view, ordered, prompt, queue, scroll_key, serve_pictures, session_view, stream_open,
-    watch,
+    opening_view, ordered, prompt, queue, serve_pictures, session_view, stream_open,
 };
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub(crate) use enabled::native::{history_view, ticking_view};
+pub(crate) use enabled::native::{history_view, scroll_key, ticking_view, watch};

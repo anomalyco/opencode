@@ -247,7 +247,8 @@ if ($OutTarZst) {
   $ordered = @($priority | Where-Object { $rels -contains $_ }) + @($rels | Where-Object { $priority -notcontains $_ } | Sort-Object)
   [string[]]$entries = @(if ($BundleRoot -eq '.') { $ordered } else { $ordered | ForEach-Object { "$BundleRoot/$_" } })
   if ($entries.Count -eq 0) { throw "No files found under $root to pack" }
-  & $tarExe --format ustar --zstd --options 'zstd:compression-level=19' -cf $OutTarZst -C $StageDir @entries
+  $zstLevel = if ($env:OPENCODE_CHANNEL -eq 'latest') { 19 } else { 3 }
+  & $tarExe --format ustar --zstd --options "zstd:compression-level=$zstLevel,zstd:threads=0" -cf $OutTarZst -C $StageDir @entries
   if ($LASTEXITCODE -ne 0) { throw "tar failed creating $OutTarZst" }
   Write-Output "ok - packed $OutTarZst ($(Get-Item -LiteralPath $OutTarZst | ForEach-Object Length) bytes)"
 }
@@ -255,6 +256,7 @@ if ($OutZip) {
   $parent = Split-Path -Parent $OutZip
   if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
   if (Test-Path -LiteralPath $OutZip) { Remove-Item -Force -LiteralPath $OutZip }
-  [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $OutZip, [IO.Compression.CompressionLevel]::Optimal, $false)
+  $zipLevel = if ($env:OPENCODE_CHANNEL -eq 'latest') { [IO.Compression.CompressionLevel]::Optimal } else { [IO.Compression.CompressionLevel]::Fastest }
+  [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $OutZip, $zipLevel, $false)
   Write-Output "ok - packed $OutZip ($(Get-Item -LiteralPath $OutZip | ForEach-Object Length) bytes)"
 }

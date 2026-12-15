@@ -25,6 +25,12 @@ pub(crate) struct Clips {
     slots: ClipSlots<Clip>,
 }
 
+impl Clips {
+    pub(crate) fn slots_bytes(&self) -> usize {
+        self.slots.estimated_bytes()
+    }
+}
+
 struct Embed {
     end: usize,
     display_path: String,

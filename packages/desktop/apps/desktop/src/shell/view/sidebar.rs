@@ -11,7 +11,7 @@ use opencode_i18n::t;
 mod auto_sections;
 pub(crate) mod customized;
 mod dock;
-mod list_stamp;
+pub(crate) mod list_stamp;
 mod menu;
 mod peek_chrome;
 pub(crate) mod grouping;

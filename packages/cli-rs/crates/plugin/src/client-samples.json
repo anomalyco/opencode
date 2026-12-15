@@ -33,7 +33,7 @@
 "session.inbox.list":{"sessionID":"s0"},
 "session.inbox.cancel":{"sessionID":"s0","inboxID":"s0"},
 "session.inbox.update":{"sessionID":"s0","inboxID":"s0","delivery":"steer"},
-"session.generate":{"sessionID":"s0","prompt":"s0"},
+"session.generate":{"sessionID":"s0","prompt":"s0","files":[{"uri":"s2","source":{"type":"inline"},"name":"s2","description":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}],"skills":[{"id":"s2","mention":{"start":1.5,"end":1.5,"text":"s3"}}]},
 "session.interrupt":{"sessionID":"s0","resume":true},
 "session.background":{"sessionID":"s0"},
 "session.message.get":{"sessionID":"s0","messageID":"s0"},

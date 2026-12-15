@@ -32,47 +32,42 @@ fn extend_unique(order: &mut Vec<String>, items: impl IntoIterator<Item = String
 }
 
 impl App {
+    fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        !sessions.is_empty()
+            && rune::Tracked::untracked(&self.tabs)
+                .iter()
+                .filter(|t| t.kind == TabKind::Session && t.server == *here)
+                .any(|t| {
+                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
+                        &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
+                    })
+                })
+    }
+
     pub(crate) fn save_tabs(&mut self) {
         // Keep titles fresh for sessions outside the loaded list next launch without bumping
         // `Tracked::version(&self.tabs)` when nothing actually changed.
-        let here = crate::servers::runtime::active(self).clone();
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here_tab = rune::Tracked::untracked(&self.tabs)
-            .iter()
-            .any(|t| t.kind == TabKind::Session && t.server == here);
-        if has_here_tab && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            let any_stale = rune::Tracked::untracked(&self.tabs)
-                .iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                });
-            if any_stale {
-                for t in self
-                    .tabs
-                    .iter_mut()
-                    .filter(|t| t.kind == TabKind::Session && t.server == here)
-                {
-                    if let Some(&(title, dir)) = by_id.get(t.id.as_str()) {
-                        if t.title.as_str() != title {
-                            title.clone_into(&mut t.title);
-                        }
-                        if t.directory.as_str() != dir {
-                            dir.clone_into(&mut t.directory);
-                        }
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
+            let here = here.clone();
+            let sessions = rune::Tracked::untracked(&self.sessions);
+            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
+                    let title: &str = &s.title;
+                    let dir = s.directory.as_str();
+                    if t.title.as_str() != title {
+                        title.clone_into(&mut t.title);
+                    }
+                    if t.directory.as_str() != dir {
+                        dir.clone_into(&mut t.directory);
                     }
                 }
             }
         }
         if self.persists() {
             // The mixed list and what `tabs.info` keeps of each, as Desktop's window file has them.
-            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = rune::Tracked::untracked(&self.tabs)
+            let (mut list, info): (Vec<_>, serde_json::Map<String, Value>) = crate::session_menu::tabs_with_pending_deletes(self)
                 .iter()
                 .map(Tab::to_doc)
                 .fold((Vec::new(), serde_json::Map::new()), |(mut list, mut info), (tab, i)| {
@@ -92,26 +87,8 @@ impl App {
     /// changed is saved again, so a launch that can't reach the server still names its tabs (it was
     /// saved only when the tabs themselves changed).
     pub(crate) fn note_tab_titles(&mut self) {
-        let here = crate::servers::runtime::active(self).clone();
-        let tabs = rune::Tracked::untracked(&self.tabs);
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here = tabs.iter().any(|t| t.kind == TabKind::Session && t.server == here);
-        let stale = if has_here && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            tabs.iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                })
-        } else {
-            false
-        };
-        if stale {
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
             self.save_tabs();
         }
     }
@@ -237,12 +214,28 @@ impl App {
         self.status_here(&t.id)
     }
 
+    /// Tab `t`'s mark using a precomputed `MarksSnapshot` for active-server tabs.
+    pub(crate) fn tab_status_of_with(&self, t: &Tab, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        if t.server != *crate::servers::runtime::active(self) {
+            return self.checkout.snap(&t.server, &t.id);
+        }
+        self.status_from_marks(&t.id, snap.marks_for_root(&t.id))
+    }
+
+    /// Session `id`'s tab mark using a precomputed `MarksSnapshot` for active-server sessions.
+    pub(crate) fn tab_status_with(&self, id: &str, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        match self.tab(id) {
+            Some(t) if !t.is_draft() => self.tab_status_of_with(t, snap),
+            _ => self.status_from_marks(id, snap.marks_for_root(id)),
+        }
+    }
+
     /// Session `id`'s mark on the server the window works against.
     pub(super) fn status_here(&self, id: &str) -> Option<TabStatus> {
         self.status_from_marks(id, self.marks(id))
     }
 
-    fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
+    pub(crate) fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
         if marks.busy {
             return Some(TabStatus::Busy);
         }
@@ -622,7 +615,7 @@ impl App {
         if !inbox { self.reopen_closed(None, false, tx); }
     }
 
-    fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
+    pub(crate) fn insert_closed_entry(&mut self, entry: ClosedTab, append: bool, activate: bool, switch_server: bool) -> (Tab, String) {
         let at = self.reopen_insert_index(&entry, append);
         let (tab, group) = (entry.tab, entry.group);
         let uid = tab.uid();
@@ -647,8 +640,8 @@ impl App {
 
     /// Puts closed tab `target` back at its old index without showing it: the page stays where
     /// it is. Its uid, if it was kept.
-    pub(crate) fn put_back_closed(&mut self, target: &str) -> Option<String> {
-        let entry = self.gestures.closed.take(&self.tabs, Some(target))?;
+    pub(crate) fn put_back_closed(&mut self, server: &opencode_kit::servers::ServerKey, target: &str) -> Option<String> {
+        let entry = self.gestures.closed.take_on(&self.tabs, server, target)?;
         let (_, uid) = self.insert_closed_entry(entry, false, false, false);
         self.save_tabs();
         Some(uid)
@@ -675,15 +668,19 @@ impl App {
 
     /// The tab the open page belongs to, if any (its `Tab::uid`): a draft's, or the root
     /// session's on the page's server.
-    pub(crate) fn current_tab(&self) -> Option<String> {
+    pub(crate) fn current_tab_str(&self) -> Option<&str> {
         match &*self.route {
-            Route::Draft(id) => self.tabs.iter().find(|t| t.id == *id).map(Tab::uid),
+            Route::Draft(id) => self.tabs.iter().find(|t| t.id == *id).map(Tab::uid_str),
             Route::Session { id, server } => {
                 let root = crate::session_state::tab_root_of(self, server, id);
-                self.tabs.iter().find(|t| t.id == root && !t.is_draft() && t.server == *server).map(Tab::uid)
+                self.tabs.iter().find(|t| t.id.as_str() == &*root && !t.is_draft() && t.server == *server).map(Tab::uid_str)
             }
             Route::Home | Route::Automations => None,
         }
+    }
+
+    pub(crate) fn current_tab(&self) -> Option<String> {
+        self.current_tab_str().map(str::to_owned)
     }
 
     /// The active session/tab list layout currently presented by the window chrome.

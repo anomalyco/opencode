@@ -7,6 +7,7 @@ import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
 import { Database } from "../database/database.js"
+import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
@@ -166,7 +167,18 @@ const layer = Layer.effect(
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
-        if ("project" in input && input.subpath !== undefined) conditions.push(eq(SessionTable.path, input.subpath))
+        if ("project" in input && input.subpath !== undefined) {
+          const exact = eq(SessionTable.path, input.subpath)
+          // V1 could leave path unset. Only the project's own directory proves that such a row is at the root.
+          const root =
+            input.subpath === ""
+              ? db
+                  .select({ worktree: ProjectTable.worktree })
+                  .from(ProjectTable)
+                  .where(eq(ProjectTable.id, input.project))
+              : undefined
+          conditions.push(root ? or(exact, and(isNull(SessionTable.path), eq(SessionTable.directory, root)))! : exact)
+        }
         if (input.search) conditions.push(sql`${SessionTable.title} GLOB ${titlePattern(input.search)}`)
         if (input.parentID !== undefined)
           conditions.push(

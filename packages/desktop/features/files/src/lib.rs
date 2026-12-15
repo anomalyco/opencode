@@ -51,9 +51,9 @@ pub use host::{
 };
 pub use links::{Link, ReplyFileClick, click_reply_link, link_directory, open_link, open_reply_link};
 pub use markdown::{
-    MdView, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, WRAP_STORAGE_KEY, WRAP_STORAGE_NS,
-    WrapPrefs, file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find,
-    toggle_rendered,
+    MdView, Pictures, PreviewMode, PreviewModeEvent, READ_ICON, READ_W, ReadPicture,
+    WRAP_STORAGE_KEY, WRAP_STORAGE_NS, WrapPrefs, file_find_step, scroll_to_heading,
+    set_file_wrap, sync_rendered_find, toggle_rendered,
 };
 pub use ops::{
     apply_reply, ensure_file_loaded, ensure_workspace_files, execute_job, filtered_files,
@@ -86,6 +86,8 @@ pub struct SessionFiles {
     pub search: Search,
     /// Single-slot cached result of sidebar filtered-file ranking.
     filtered_cache: std::cell::RefCell<Option<FilteredCacheEntry>>,
+    /// Cached non-placeholder visible row indices and `visible_ids_version` for `tree`.
+    visible_tree_cache: std::cell::RefCell<Option<VisibleTreeCache>>,
     pub pending_jump: HashMap<String, (u32, u32)>,
     /// Files a link asked for, opened once they load.
     pub link_opens: HashMap<String, LinkOpen>,
@@ -184,6 +186,8 @@ impl Search {
     }
 }
 
+type VisibleTreeCache = (u64, usize, std::rc::Rc<[usize]>, u64);
+
 /// Single-slot cached result of sidebar filtered-file ranking on [`SessionFiles`].
 struct FilteredCacheEntry {
     query: String,
@@ -222,6 +226,7 @@ impl Default for SessionFiles {
             highlighted_filter_path: None,
             search: Search::Idle,
             filtered_cache: std::cell::RefCell::new(None),
+            visible_tree_cache: std::cell::RefCell::new(None),
             pending_jump: HashMap::new(),
             link_opens: HashMap::new(),
             md: HashMap::new(),
@@ -475,6 +480,25 @@ impl SessionFiles {
         }
     }
 
+    /// Cached non-placeholder visible row indices and [`view::visible_ids_version`] for `tree`,
+    /// invalidated whenever `tree_rev` or `tree.visible_len()` changes.
+    pub fn visible_tree_rows(&self) -> (std::rc::Rc<[usize]>, u64) {
+        let rev = self.tree_rev;
+        let vis_len = self.tree.visible_len();
+        if let Some((r, len, indices, ver)) = self.visible_tree_cache.borrow().as_ref()
+            && *r == rev
+            && *len == vis_len
+        {
+            return (std::rc::Rc::clone(indices), *ver);
+        }
+        let indices: std::rc::Rc<[usize]> = (0..vis_len)
+            .filter(|&i| self.tree.row(i).is_some_and(|(n, _)| n.data != Some(true)))
+            .collect();
+        let ver = view::visible_ids_version(&self.tree, Some(&indices));
+        *self.visible_tree_cache.borrow_mut() = Some((rev, vis_len, std::rc::Rc::clone(&indices), ver));
+        (indices, ver)
+    }
+
     pub fn rebuild_tree(&mut self) {
         let selected: Vec<String> = self.tree.selected().map(str::to_owned).collect();
         self.tree = build_workspace_tree(&self.known_files, &self.known_dirs, &self.expanded_dirs);
@@ -484,6 +508,7 @@ impl SessionFiles {
                 if first { self.tree.select(&id); first = false; } else { self.tree.set_selected(&id, true); }
             }
         }
+        *self.visible_tree_cache.get_mut() = None;
         self.tree_rev = self.tree_rev.wrapping_add(1);
     }
 

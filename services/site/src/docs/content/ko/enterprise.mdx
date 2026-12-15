@@ -375,10 +375,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- 로그인하면 OpenCode는 사용자가 속한 팀의 모델만 나열합니다. 다른 모델 요청은 LiteLLM의 `team_model_access_denied` 오류로 실패합니다.
+- 로그인하면 OpenCode는 사용자가 속한 팀의 모델을 나열합니다. 여러 팀에 속한 사용자의 경우 LiteLLM은 한 팀의 모델만 나열하지만, 요청에는 속한 어느 팀의 모델이든 사용할 수 있습니다. 속한 팀 중 어디에도 없는 모델을 요청하면 LiteLLM의 `team_model_access_denied` 오류로 실패합니다.
 - LiteLLM은 처음 사용할 때 사용자를 생성하고 사용자와 팀의 지출을 집계합니다.
 - 로그인하는 모든 그룹에 팀을 지정하세요. 사용자의 그룹과 일치하는 팀이 하나도 없으면 LiteLLM은 모든 모델을 나열하지만 모든 요청을 거부합니다.
 

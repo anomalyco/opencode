@@ -2330,6 +2330,8 @@ pub struct SessionInboxUpdateInput {
 pub struct SessionGenerateInput {
     pub session_id: SessionID,
     pub prompt: String,
+    pub files: Option<Vec<PromptInputFileAttachment>>,
+    pub skills: Option<Vec<PromptInputSkillAttachment>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -7101,6 +7103,12 @@ impl ConnectionInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct IntegrationInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ConnectionStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct IntegrationInfo {
     pub id: IntegrationID,
     pub name: String,
@@ -7108,6 +7116,8 @@ pub struct IntegrationInfo {
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub methods: Vec<IntegrationMethod>,
     pub connections: Vec<ConnectionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<IntegrationInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14709,6 +14719,10 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bifrost: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_status: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_stream_tunnel: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

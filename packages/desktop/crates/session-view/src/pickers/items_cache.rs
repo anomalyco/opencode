@@ -247,4 +247,92 @@ impl Pickers {
     pub fn clear_items_cache(&self) {
         Tracked::untracked(&self.state).items_cache.clear();
     }
+
+    /// Approximate heap bytes owned by window-scoped `PickersState` (excluding `self.catalog`,
+    /// which is reported separately under `app.connect.catalogs`), without touching `Tracked`.
+    pub fn state_estimated_bytes(&self) -> usize {
+        fn model_bytes(m: &opencode_kit::model::ModelRef) -> usize {
+            m.id.capacity()
+                .saturating_add(m.provider.capacity())
+                .saturating_add(m.variant.capacity())
+        }
+        let s = Tracked::untracked(&self.state);
+        let mut total = s
+            .provider_filter
+            .as_ref()
+            .map_or(0, String::capacity)
+            .saturating_add(s.search.text.capacity())
+            .saturating_add(s.selections.estimated_bytes())
+            .saturating_add(s.prefs.estimated_bytes())
+            .saturating_add(
+                s.last_switched
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<opencode_kit::model::ModelRef>() + 1),
+            )
+            .saturating_add(
+                s.choices
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<std::collections::HashMap<String, super::Choice>>() + 1),
+            )
+            .saturating_add(
+                s.staged
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
+            );
+        for (k, m) in &s.last_switched {
+            total = total.saturating_add(k.capacity()).saturating_add(model_bytes(m));
+        }
+        for (scope, map) in &s.choices {
+            total = total.saturating_add(scope.capacity()).saturating_add(
+                map.capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<super::Choice>() + 1),
+            );
+            for (agent, choice) in map {
+                total = total
+                    .saturating_add(agent.capacity())
+                    .saturating_add(model_bytes(&choice.model));
+            }
+        }
+        for (k, v) in &s.staged {
+            total = total.saturating_add(k.capacity()).saturating_add(v.capacity());
+        }
+        if let Some(saved) = s.presets_store.saved() {
+            total = total.saturating_add(saved.len().saturating_mul(size_of::<super::presets::Preset>()));
+            for p in saved {
+                total = total
+                    .saturating_add(p.provider_id.capacity())
+                    .saturating_add(p.model_id.capacity())
+                    .saturating_add(p.variant.as_ref().map_or(0, String::capacity))
+                    .saturating_add(p.speed.as_ref().map_or(0, String::capacity));
+            }
+        }
+        if let Some(manage) = &s.manage {
+            total = total
+                .saturating_add(manage.search.text.capacity())
+                .saturating_add(manage.collapsed.capacity().saturating_mul(size_of::<String>() + 1))
+                .saturating_add(manage.menu.as_ref().map_or(0, |m| m.provider.capacity()));
+            for k in &manage.collapsed {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(cache) = s.items_cache.0.try_borrow()
+            && let Some(entry) = cache.as_ref()
+        {
+            total = total
+                .saturating_add(entry.query.capacity())
+                .saturating_add(entry.provider_filter.as_ref().map_or(0, String::capacity))
+                .saturating_add(entry.current_provider.capacity())
+                .saturating_add(entry.current_id.capacity())
+                .saturating_add(entry.items.len().saturating_mul(size_of::<Item>()));
+            for item in entry.items.iter() {
+                total = total
+                    .saturating_add(item.key.capacity())
+                    .saturating_add(item.label.capacity())
+                    .saturating_add(item.group.capacity())
+                    .saturating_add(item.heading.capacity())
+                    .saturating_add(item.note.capacity());
+            }
+        }
+        total
+    }
 }

@@ -157,7 +157,7 @@ pub(crate) fn restore(s: &mut App, server: &ServerKey, id: &str, was: TabWas, tx
     if was == TabWas::Shown && s.tab_layout() == crate::layout_state::TabLayout::Inbox {
         return open_page(s, server, id, tx);
     }
-    match s.put_back_closed(id) {
+    match s.put_back_closed(server, id) {
         Some(uid) => {
             if s.animate_sidebar_tabs() {
                 mark_coming(s, &uid, tx);

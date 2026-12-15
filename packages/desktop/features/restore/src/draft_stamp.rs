@@ -35,10 +35,19 @@ fn hash_json<T: serde::Serialize + ?Sized>(v: &T, h: &mut impl Hasher) -> Option
 fn hash_draft_tab_key(
     host: &dyn RestoreHost,
     key: &str,
+    explicit_server: Option<&ServerKey>,
     route: &mut Option<RestoreRoute>,
     server: &mut Option<ServerKey>,
     h: &mut impl Hasher,
 ) {
+    if let Some(srv) = explicit_server {
+        if key.starts_with("draft_") {
+            (0u8, key).hash(h);
+        } else {
+            (1u8, srv, key).hash(h);
+        }
+        return;
+    }
     if let Some(tab_key) = host.tab_key_by_id(key) {
         match &tab_key {
             TabKey::Draft(id) => (0u8, id).hash(h),
@@ -86,6 +95,7 @@ fn loaded_file_hash<'a>(
 
 struct DraftEntry<'a, P, Q> {
     key: &'a str,
+    explicit_server: Option<&'a ServerKey>,
     text_len: usize,
     text_blank: bool,
     text_hash: u64,
@@ -132,7 +142,7 @@ impl DraftStampAcc {
             return Some(());
         }
         let mut eh = DefaultHasher::new();
-        hash_draft_tab_key(host, entry.key, &mut self.route, &mut self.server, &mut eh);
+        hash_draft_tab_key(host, entry.key, entry.explicit_server, &mut self.route, &mut self.server, &mut eh);
         (entry.text_len, entry.text_hash).hash(&mut eh);
         entry.shell.hash(&mut eh);
         let rich_or_stubs = entry.has_rich || has_stubs;
@@ -274,10 +284,15 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
     };
     let mut acc = DraftStampAcc::new();
     let empty_hash = fnv1a64(&[]);
+    let active_server = host.active_server();
+    let mut covered: Vec<(ServerKey, String)> = Vec::new();
     let mut push_parked = |k: &str, draft: Option<&DraftText>| -> Option<()> {
         let (text_len, text_blank, text_hash) =
             draft.map_or((0, true, empty_hash), |d| (d.len(), d.is_blank(), d.content_hash()));
-        let (has_rich, caret, pills, files, paths, context, quotes) = match r.parked.get(k) {
+        let owner = crate::parked::owner_server_for_draft(host, k);
+        covered.push((owner.clone(), k.to_owned()));
+        let merged = crate::parked::merged_inactive_parked(host, &owner, k);
+        let (has_rich, caret, pills, files, paths, context, quotes) = match merged.as_ref().or_else(|| r.parked.get(k)) {
             Some(Parked { pills, caret, files, paths, context, quotes }) => {
                 let rich = !files.is_empty()
                     || !paths.is_empty()
@@ -301,6 +316,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
             host,
             DraftEntry {
                 key: k,
+                explicit_server: None,
                 text_len,
                 text_blank,
                 text_hash,
@@ -348,6 +364,40 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
             push_parked(k, None)?;
         }
     }
+    for (srv, k) in crate::parked::parked_attachment_keys(host.window_id()) {
+        if (shown == Some(k.as_str()) && srv == active_server)
+            || covered.iter().any(|(cs, ck)| *cs == srv && *ck == k)
+        {
+            continue;
+        }
+        let Some(Parked { pills, caret, files, paths, context, quotes }) =
+            crate::parked::parked_attachments_only(host.window_id(), &srv, &k)
+        else {
+            continue;
+        };
+        let rich = !files.is_empty() || !paths.is_empty() || !context.is_empty() || !quotes.is_empty();
+        acc.push(
+            host,
+            DraftEntry {
+                key: &k,
+                explicit_server: Some(&srv),
+                text_len: 0,
+                text_blank: true,
+                text_hash: empty_hash,
+                shell: false,
+                has_rich: rich,
+                caret,
+                pills: pills.iter().map(|(range, id)| (range.clone(), id.as_str())),
+                files: PartsFiles::Parked(files.as_slice()),
+                paths: paths.as_slice(),
+                context: context.as_slice(),
+                quotes: quotes.iter(),
+                blobs: &r.blobs,
+                pending: None,
+                unhydrated: None,
+            },
+        )?;
+    }
     if let Some(k) = shown {
         if let Some((stash, context, mode)) = host.active_queue_edit_stash(k) {
             let text = stash.entry.text.as_str();
@@ -363,6 +413,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                 host,
                 DraftEntry {
                     key: k,
+                    explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
                     text_hash: fnv1a64(text.as_bytes()),
@@ -399,6 +450,7 @@ pub(crate) fn drafts_stamp(host: &dyn RestoreHost) -> Option<(u64, u64)> {
                 host,
                 DraftEntry {
                     key: k,
+                    explicit_server: Some(&active_server),
                     text_len: text.len(),
                     text_blank,
                     text_hash: fnv1a64(text.as_bytes()),

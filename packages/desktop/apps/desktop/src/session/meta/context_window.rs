@@ -18,6 +18,7 @@
 //! messages Rune has read (their ids, kinds and times, off each page), and finds the oldest message
 //! Desktop holds. The header's step and the Context tab both read from there.
 
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::time::Duration;
 use rune::time::Instant;
@@ -192,6 +193,14 @@ impl Windows {
         self.map.get(server).is_some_and(|by_id| by_id.contains_key(id))
     }
 
+    /// Session ids that currently hold a context window on `server` (zero allocations).
+    pub(crate) fn server_ids(&self, server: &str) -> impl Iterator<Item = &str> {
+        self.map
+            .get(server)
+            .into_iter()
+            .flat_map(|by_id| by_id.keys().map(String::as_str))
+    }
+
     pub fn forget(&mut self, server: &str, id: &str) {
         if let Some(by_id) = self.map.get_mut(server) {
             by_id.remove(id);
@@ -207,11 +216,13 @@ impl Windows {
     }
 
     /// Approximate owned heap bytes retained across per-session Desktop context windows.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes(&self) -> usize {
         self.estimated_bytes_dedup(&mut HashSet::new())
     }
 
     /// Like [`Self::estimated_bytes`], deduplicating shared `SharedStr` stub IDs against `seen`.
+    #[cfg(feature = "perf-monitor")]
     pub fn estimated_bytes_dedup(&self, seen: &mut HashSet<usize>) -> usize {
         let mut total = self
             .map

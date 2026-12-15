@@ -110,8 +110,20 @@ pub(crate) fn side_tabs(s: &App, p: &Pal) -> El {
     col().key("consolidated").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
 }
 
+/// Allocation-free check matching [`pins::visible_items`]: whether any pinned item belongs to a
+/// non-hidden server (subscribes to `PINS` and server visibility identically).
+fn has_visible_items(s: &App) -> bool {
+    pins::state(s).doc.items.iter().any(|item| match item {
+        PinItem::Session(r) => !crate::servers::registry::is_hidden(s, &r.server),
+        PinItem::Group(g) => g.sessions.iter().any(|r| !crate::servers::registry::is_hidden(s, &r.server)),
+    })
+}
+
 /// Vertical `PinnedArea` for side tabs (`divider = true`) and Consolidated List (`divider = false`).
 pub(crate) fn vertical(s: &App, p: &Pal, divider: bool) -> Option<El> {
+    if !has_visible_items(s) {
+        return None;
+    }
     let nav_order = s.nav_order();
     vertical_with_nav(s, p, divider, &nav_order)
 }
@@ -129,10 +141,10 @@ struct VerticalPinCtx<'a> {
 
 /// Vertical `PinnedArea` using a caller-supplied `nav_order` (shared with `recent_consolidated`).
 pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[String]) -> Option<El> {
-    let items = pins::visible_items(s);
-    if items.is_empty() {
+    if !has_visible_items(s) {
         return None;
     }
+    let items = pins::visible_items(s);
     // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
     let _ = &*s.appearance_state.icons;
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
@@ -174,13 +186,10 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
 /// Horizontal `PinnedArea` for top tabs (`pinned-area.tsx`, `orientation="horizontal"`):
 /// leading divider, icon-only pinned sessions and outlined groups, trailing divider.
 pub(crate) fn horizontal(s: &App, p: &Pal) -> Option<El> {
-    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) {
+    if !(s.settings.navigation_prototype() || s.settings.new_navigation_enabled()) || !has_visible_items(s) {
         return None;
     }
     let items = pins::visible_items(s);
-    if items.is_empty() {
-        return None;
-    }
     let nav_order = s.nav_order();
     let show_hints = crate::tab_hints::shown(s);
     let sep = |key: &'static str| el().key(key).mx(4.0).w(1.0).h(16.0).fill(p.border_muted).a11y_hidden();

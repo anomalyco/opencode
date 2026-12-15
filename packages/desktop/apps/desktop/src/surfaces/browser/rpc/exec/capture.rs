@@ -1,6 +1,5 @@
 //! Screenshot capture, console/network diagnostics, and tab-owned file list/get executors.
 
-use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 
@@ -453,6 +452,7 @@ pub(super) fn step_screenshot(
             };
             let b64_owned = b64.to_owned();
             let format = st.format.clone();
+            let quality = st.quality;
             let max_width = st.max_width;
             let (tx, rx) = mpsc::channel();
             std::thread::Builder::new()
@@ -464,7 +464,7 @@ pub(super) fn step_screenshot(
                             .decode(b64_owned.trim())
                             .map_err(|_| "Screenshot image data was not valid base64.".to_owned())?;
                         if let Some(max_w) = max_width {
-                            bytes = maybe_downscale(&bytes, &format, max_w);
+                            bytes = maybe_downscale(&bytes, &format, quality, max_w);
                         }
                         if bytes.len() > MAX_FILE_BYTES {
                             return Err(
@@ -547,21 +547,179 @@ fn finish_screenshot(
     Outcome::ok(json!({ "tab": tab }), vec![wf])
 }
 
-fn maybe_downscale(bytes: &[u8], format: &str, max_w: u32) -> Vec<u8> {
-    if !matches!(format, "png" | "jpeg") {
+fn maybe_downscale(bytes: &[u8], format: &str, quality: Option<u64>, max_w: u32) -> Vec<u8> {
+    if !matches!(format, "png" | "jpeg") || max_w == 0 {
         return bytes.to_vec();
     }
-    let Ok(img) = image::load_from_memory(bytes) else {
+    const MAX_EDGE: u32 = 32_768;
+    const MAX_PIXELS: u64 = 64_000_000;
+    let probe_limits = rune::ImageLimits::new()
+        .with_max_source_side(MAX_EDGE)
+        .with_max_source_pixels(MAX_PIXELS);
+    let Ok(info) = rune::probe_raster(bytes, probe_limits) else {
         return bytes.to_vec();
     };
-    if img.width() <= max_w {
+    let [pw, ph] = info.encoded_size;
+    if pw <= max_w || ph == 0 {
         return bytes.to_vec();
     }
-    let new_h = ((img.height() as u64 * max_w as u64) / img.width().max(1) as u64).max(1) as u32;
-    let resized = img.resize(max_w, new_h, image::imageops::FilterType::Triangle);
-    let mut out = Cursor::new(Vec::new());
-    let fmt = if format == "jpeg" { image::ImageFormat::Jpeg } else { image::ImageFormat::Png };
-    if resized.write_to(&mut out, fmt).is_ok() { out.into_inner() } else { bytes.to_vec() }
+    let Some((src_w, src_h, channels, pixels)) = decode_screenshot_pixels(bytes, MAX_EDGE) else {
+        return bytes.to_vec();
+    };
+    if src_w <= max_w || src_h == 0 {
+        return bytes.to_vec();
+    }
+    let max_h = ((u64::from(src_h) * u64::from(max_w)) / u64::from(src_w.max(1))).max(1) as u32;
+    let (dst_w, dst_h) = fit_dimensions(src_w, src_h, max_w, max_h);
+    let resized = if channels == 4 {
+        resize_triangle::<4>(&pixels, src_w, src_h, dst_w, dst_h)
+    } else {
+        resize_triangle::<3>(&pixels, src_w, src_h, dst_w, dst_h)
+    };
+    if format == "jpeg" {
+        let (Ok(jw), Ok(jh)) = (u16::try_from(dst_w), u16::try_from(dst_h)) else {
+            return bytes.to_vec();
+        };
+        let q = quality.unwrap_or(75).clamp(1, 100) as u8;
+        let color = if channels == 4 { jpeg_encoder::ColorType::Rgba } else { jpeg_encoder::ColorType::Rgb };
+        let mut out = Vec::new();
+        let mut encoder = jpeg_encoder::Encoder::new(&mut out, q);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_1_1);
+        if encoder.encode(&resized, jw, jh, color).is_ok() {
+            out
+        } else {
+            bytes.to_vec()
+        }
+    } else {
+        encode_screenshot_png(dst_w, dst_h, &resized, channels == 4).unwrap_or_else(|| bytes.to_vec())
+    }
+}
+
+/// Aspect-preserving fit inside `(max_w, max_h)`, matching `image::DynamicImage::resize`.
+fn fit_dimensions(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let wratio = f64::from(max_w) / f64::from(width);
+    let hratio = f64::from(max_h) / f64::from(height);
+    let ratio = wratio.min(hratio);
+    let nw = ((f64::from(width) * ratio).round() as u32).max(1);
+    let nh = ((f64::from(height) * ratio).round() as u32).max(1);
+    (nw, nh)
+}
+
+fn decode_screenshot_pixels(bytes: &[u8], max_edge: u32) -> Option<(u32, u32, usize, Vec<u8>)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let img = rune::image::png_rgba8(bytes).ok()?;
+        let (w, h) = img.dimensions();
+        let expected = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+        let raw = img.into_raw();
+        return (w > 0 && h > 0 && w <= max_edge && h <= max_edge && raw.len() == expected)
+            .then_some((w, h, 4, raw));
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        let opts = zune_core::options::DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(max_edge as usize)
+            .set_max_height(max_edge as usize)
+            .jpeg_set_out_colorspace(zune_core::colorspace::ColorSpace::RGB);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(zune_core::bytestream::ZCursor::new(bytes), opts);
+        decoder.decode_headers().ok()?;
+        let (dw, dh) = decoder.dimensions()?;
+        let (w, h) = (u32::try_from(dw).ok()?, u32::try_from(dh).ok()?);
+        let expected = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+        let raw = decoder.decode().ok()?;
+        return (w > 0 && h > 0 && w <= max_edge && h <= max_edge && raw.len() == expected)
+            .then_some((w, h, 3, raw));
+    }
+    None
+}
+
+fn triangle_taps(src: u32, dst: u32) -> Vec<(usize, Vec<f32>)> {
+    let ratio = src as f32 / dst as f32;
+    let scale = ratio.max(1.0);
+    let max_idx = (src - 1) as i64;
+    let mut taps = Vec::with_capacity(dst as usize);
+    for d in 0..dst {
+        let center = (d as f32 + 0.5) * ratio - 0.5;
+        let left = (center - scale).ceil().max(0.0) as i64;
+        let right = (center + scale).floor().min(max_idx as f32) as i64;
+        let (start, end) = if left <= right {
+            (left, right)
+        } else {
+            let c = center.round().clamp(0.0, max_idx as f32) as i64;
+            (c, c)
+        };
+        let mut weights = Vec::with_capacity((end - start + 1) as usize);
+        let mut sum = 0.0f32;
+        for s in start..=end {
+            let dist = ((s as f32 - center) / scale).abs();
+            let w = (1.0 - dist).max(0.0);
+            weights.push(w);
+            sum += w;
+        }
+        if sum > 0.0 {
+            let inv = 1.0 / sum;
+            for w in &mut weights {
+                *w *= inv;
+            }
+        } else if !weights.is_empty() {
+            let mid = weights.len() / 2;
+            weights[mid] = 1.0;
+        }
+        taps.push((start as usize, weights));
+    }
+    taps
+}
+
+fn resize_triangle<const C: usize>(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let x_taps = triangle_taps(src_w, dst_w);
+    let y_taps = triangle_taps(src_h, dst_h);
+    let sw = src_w as usize;
+    let dw = dst_w as usize;
+    let sh = src_h as usize;
+    let mut tmp = vec![0.0f32; dw * sh * C];
+    for y in 0..sh {
+        let srow = y * sw * C;
+        let drow = y * dw * C;
+        for (x, (start, weights)) in x_taps.iter().enumerate() {
+            let mut acc = [0.0f32; C];
+            for (k, &w) in weights.iter().enumerate() {
+                let off = srow + (start + k) * C;
+                for c in 0..C {
+                    acc[c] += f32::from(src[off + c]) * w;
+                }
+            }
+            let out_off = drow + x * C;
+            tmp[out_off..out_off + C].copy_from_slice(&acc);
+        }
+    }
+    let mut out = vec![0u8; dw * (dst_h as usize) * C];
+    for (y, (start, weights)) in y_taps.iter().enumerate() {
+        let drow = y * dw * C;
+        for x in 0..dw {
+            let mut acc = [0.0f32; C];
+            for (k, &w) in weights.iter().enumerate() {
+                let off = ((start + k) * dw + x) * C;
+                for c in 0..C {
+                    acc[c] += tmp[off + c] * w;
+                }
+            }
+            let out_off = drow + x * C;
+            for c in 0..C {
+                out[out_off + c] = acc[c].round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+fn encode_screenshot_png(w: u32, h: u32, pixels: &[u8], has_alpha: bool) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut enc = png::Encoder::new(&mut out, w, h);
+    enc.set_color(if has_alpha { png::ColorType::Rgba } else { png::ColorType::Rgb });
+    enc.set_depth(png::BitDepth::Eight);
+    let mut writer = enc.write_header().ok()?;
+    writer.write_image_data(pixels).ok()?;
+    writer.finish().ok()?;
+    Some(out)
 }
 
 /// Captures a clipped region (element box or full page) clamped to full-page pixel bounds.

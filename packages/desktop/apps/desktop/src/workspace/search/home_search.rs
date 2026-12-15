@@ -3,6 +3,7 @@
 
 pub use opencode_feature_workspace_tools::home_search::*;
 
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 
 use opencode_kit::model::{Project, SessionInfo};
@@ -16,6 +17,7 @@ pub(crate) static HOME_SEARCH: opencode_kernel::Slot<HomeSearch> = opencode_kern
 
 /// Approximate heap bytes retained by [`HOME_SEARCH`], deduplicating shared session interner
 /// handles via `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,
@@ -251,7 +253,7 @@ impl App {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use rune::{El, Key, KeyEvent, Play, TextEdit, col};
     use session_view::palette::Pal;
