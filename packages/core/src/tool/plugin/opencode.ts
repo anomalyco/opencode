@@ -86,7 +86,9 @@ const ModelEntry = Schema.Struct({
 
 const ModelsOutput = Schema.Struct({
   total: Schema.Int.annotate({ description: "Number of matching models across all pages." }),
-  next: Schema.NullOr(Schema.Int).annotate({ description: "Offset of the next page, or null on the last page." }),
+  next: Schema.optionalKey(Schema.Int).annotate({
+    description: "Offset of the next page. Omitted on the last page.",
+  }),
   providers: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -305,7 +307,7 @@ export const Plugin = {
                 output: {
                   providers,
                   total: matching.length,
-                  next: offset + limit < matching.length ? offset + limit : null,
+                  ...(offset + limit < matching.length ? { next: offset + limit } : {}),
                 },
               }
             }).pipe(Effect.mapError((error) => new ToolFailure({ message: "Unable to list models", error }))),
