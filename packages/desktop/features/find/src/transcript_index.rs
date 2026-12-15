@@ -205,12 +205,6 @@ impl Index {
         (rows.len() <= limit).then_some(rows)
     }
 
-    /// The first row in timeline order holding a match, among the first `limit` that can: a
-    /// query that matches nearly every row finds it in the first rows.
-    pub fn first_match(&self, query: &str, fold: Fold, limit: usize) -> Option<usize> {
-        self.candidate_rows(query).take(limit).find(|&r| !self.matches(r, query, fold).is_empty())
-    }
-
     /// [`Self::candidates`] in order, found as they're asked for: one letters scan from the
     /// start, a hit a row however many it holds, outlines always.
     fn candidate_rows<'a>(&'a self, query: &str) -> Box<dyn Iterator<Item = usize> + 'a> {

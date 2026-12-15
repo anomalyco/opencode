@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use opencode_kit::model::Transcript;
 use opencode_ui::keymap::Bind;
-use rune::{Key, KeyEvent, Latest, TextEdit, Tx, Waker};
+use rune::{HighlightLayoutBatch, Key, KeyEvent, Latest, TextEdit, Tx, Waker};
 use session_view::disclosure::Disclosures;
 
 pub use machine::{Anchor, Effect, Event, OpenFind, State, transition};
@@ -32,6 +32,9 @@ use scan::{Answer, Copying};
 pub use scan::sync_index;
 pub use transcript_index::{Index, KEY_BUDGET, Kind, Results, RowHit, Source, TranscriptIndex, retire, row_hash};
 pub use view::{bar, menu_items};
+
+/// Host callback receiving a batched post-layout highlight geometry read for viewport anchoring.
+pub type HighlightBatchCallback = Box<dyn FnOnce(&mut dyn FindHost, HighlightLayoutBatch, &mut Tx)>;
 
 /// Object-safe host boundary for session timeline Find (`⌘F` / `Ctrl+F`).
 pub trait FindHost: opencode_kernel::AppEnv {
@@ -89,6 +92,38 @@ pub trait FindHost: opencode_kernel::AppEnv {
     /// Keys of timeline rows currently visible on screen for `session` (from its last drawn frame).
     fn visible_timeline_rows(&self, _session: &str) -> Vec<String> {
         Vec::new()
+    }
+    /// Nearest timeline row keys `(prev_before_viewport, next_after_viewport)` satisfying `accept`
+    /// when `visible_timeline_rows(session)` contains only non-indexed rows (e.g. a tall tool group).
+    fn surrounding_timeline_rows(
+        &self,
+        _session: &str,
+        _accept: &dyn Fn(&str) -> bool,
+    ) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+    /// Sticky session header height (`HEADER_H` or `0.0`) covering the top of `scroll-{session}`.
+    fn timeline_header_inset(&self, _session: &str) -> f32 {
+        0.0
+    }
+    /// Last drawn rect `[x, y, w, h]` of `scroll-{session}` in window points.
+    fn timeline_view_drawn_rect(&self, _session: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Last drawn rect `[x, y, w, h]` of timeline row `row_key` in window points.
+    fn timeline_row_drawn_rect(&self, _session: &str, _row_key: &str) -> Option<[f32; 4]> {
+        None
+    }
+    /// Schedules a batched post-layout geometry read for `keys` inside `scroll-{session}`,
+    /// returning `true` when queued.
+    fn read_timeline_highlights(
+        &mut self,
+        _session: &str,
+        _keys: Vec<String>,
+        _tx: &mut Tx,
+        _done: HighlightBatchCallback,
+    ) -> bool {
+        false
     }
     /// Last laid-out timeline viewport rect `[x, y, w, h]` in window points.
     fn timeline_view_rect(&self) -> Option<[f32; 4]> {
@@ -343,7 +378,8 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     apply_event(s, Event::Move { delta, count }, tx);
 }
 
-/// Called from `find-input`'s `on_input_change`: updates matches and selects the first hit. Whitespace
+/// Called from `find-input`'s `on_input_change`: updates matches and anchors to the first actually
+/// visible occurrence in the viewport (no scroll), else first below, else last above. Whitespace
 /// that leaves the trimmed query unchanged keeps the current match.
 pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
     apply_event(s, Event::ClearTarget, tx);
@@ -410,7 +446,7 @@ fn flush_pending_reveal(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             } else if anchor::active_occurrence_still_valid(s) {
                 apply_event(s, Event::CommitReveal, tx);
             } else {
-                apply_event(s, Event::DeferQuery, tx);
+                apply_event(s, Event::DeferViewport { ticket: None }, tx);
             }
             true
         }

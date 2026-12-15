@@ -9,6 +9,7 @@ use opencode_kit::model::{Message, Part};
 use rune::Tx;
 use rune_kit::search::Fold;
 
+use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
 use crate::machine::Anchor;
 use crate::transcript_index::{Index, KEY_BUDGET, Kind, Results, Source, retire};
 use crate::{Effect, Event, FindHost, State, apply_event};
@@ -96,13 +97,13 @@ fn capture_lit(s: &dyn FindHost) -> (Option<LitSnapshot>, Option<(Box<str>, usiz
     (lit, f.lit_start())
 }
 
-fn clear_answer(s: &mut dyn FindHost) {
+fn clear_answer_and_probe(s: &mut dyn FindHost) {
     if let Some(open) = s.find_mut().open_mut()
         && !matches!(open.answer, Answer::None)
     {
         retire(std::mem::take(&mut open.answer));
     }
-    drop(s.find_mut().state.step(Event::DeferQuery));
+    drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
 }
 
 fn settle_or_sync(s: &mut dyn FindHost, active: usize, scroll: bool, tx: Option<&mut Tx>) {
@@ -121,6 +122,7 @@ fn resolve_complete(
     s: &mut dyn FindHost,
     is_current: bool,
     lit: Option<LitSnapshot>,
+    prev_lit: Option<(Box<str>, usize)>,
     tx: Option<&mut Tx>,
 ) {
     let Some(anchor) = s.find().open().map(|o| o.anchor.clone()) else { return };
@@ -136,18 +138,18 @@ fn resolve_complete(
                 drop(s.find_mut().state.step(Event::MatchesSynced { kept: kept_place }));
             }
         }
-        Anchor::Query(_) => {
+        Anchor::Query(_) | Anchor::Probing { .. } => {
             if count > 0 {
                 if let Some(tx) = tx {
-                    apply_event(s, Event::AnchorResolved { active: 0, scroll: true }, tx);
+                    start_viewport_anchor(s, prev_lit, COLD_RETRIES, tx);
                 } else {
-                    drop(s.find_mut().state.step(Event::DeferQuery));
+                    drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
                     drop(s.find_mut().state.step(Event::MatchesSynced { kept: kept_place }));
                 }
             } else if is_current {
                 settle_or_sync(s, 0, false, tx);
             } else {
-                drop(s.find_mut().state.step(Event::DeferQuery));
+                drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
                 drop(s.find_mut().state.step(Event::MatchesSynced { kept: None }));
             }
         }
@@ -160,7 +162,7 @@ fn resolve_complete(
             } else if count > 0
                 && let Some(tx) = tx
             {
-                apply_event(s, Event::AnchorResolved { active: 0, scroll: true }, tx);
+                start_viewport_anchor(s, prev_lit, COLD_RETRIES, tx);
             } else if is_current && count == 0 {
                 settle_or_sync(s, 0, false, tx);
             } else {
@@ -233,7 +235,7 @@ pub fn sync_index(s: &mut dyn FindHost) {
     sync_index_with(s, None);
 }
 
-/// [`sync_index`], also scheduling target reveals on `tx` when given.
+/// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
 pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     let current = sync_session(s);
     // Settings covers the session, which keeps its Find as it was.
@@ -242,11 +244,11 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     }
     let current = current.unwrap_or_default();
     if !s.find().is_open() || current.is_empty() {
-        clear_answer(s);
+        clear_answer_and_probe(s);
         return;
     }
     let Some(shape) = find_shape(s, &current) else {
-        clear_answer(s);
+        clear_answer_and_probe(s);
         return;
     };
     let q = s.find().query().to_owned();
@@ -269,7 +271,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
         let answer = match current_index {
             Some(index) if indexed => match index.candidates_within(&q, KEY_BUDGET) {
                 Some(rows) => Answer::Complete { query: q.clone(), shape, results: Arc::new(index.search(&rows, &q, fold)) },
-                // Provisional highlights for rows on screen only; choose the active result once
+                // Provisional highlights for rows on screen only; viewport anchoring runs once
                 // `Answer::Complete` lands from the background worker.
                 None => Answer::Partial {
                     query: q.clone(),
@@ -283,13 +285,13 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
             retire(std::mem::replace(&mut open.answer, answer));
         }
         if is_complete {
-            resolve_complete(s, !copying, lit, tx);
+            resolve_complete(s, !copying, lit, prev_lit, tx);
         } else {
             let kept = prev_lit
                 .as_ref()
                 .and_then(|(k, b)| s.find().results()?.at_byte(k, *b))
                 .or_else(|| lit.as_ref().and_then(|(k, l, _)| s.find().results()?.place(k, *l)));
-            drop(s.find_mut().state.step(Event::DeferQuery));
+            drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
             drop(s.find_mut().state.step(Event::MatchesSynced { kept }));
         }
     } else if let Some(tx) = tx
@@ -299,7 +301,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
             _ => None,
         })
     {
-        resolve_complete(s, ans_shape == shape && !copying, None, Some(tx));
+        resolve_complete(s, ans_shape == shape && !copying, None, None, Some(tx));
     }
     // The index for this shape, once (keys never restart it).
     if !indexed && s.find().open().is_some_and(|o| o.indexing != (Indexing::Running { shape })) {
@@ -498,7 +500,7 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     if index.is_none() && matched.is_none() {
         return false;
     }
-    let (lit, _) = capture_lit(s);
+    let (lit, prev_lit) = capture_lit(s);
     let landed = {
         let f = s.find_mut();
         if !f.is_open() {
@@ -538,6 +540,6 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     let current_shape = find_shape(s, &session);
     let is_current = current_shape == Some(shape)
         && s.find().open().is_some_and(|o| matches!(o.copying, Copying::Idle));
-    resolve_complete(s, is_current, lit, Some(tx));
+    resolve_complete(s, is_current, lit, prev_lit, Some(tx));
     true
 }
