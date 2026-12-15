@@ -22,8 +22,14 @@ use crate::turns::{self, Block, Step};
 
 type BuildGroupFn<'a> =
     dyn Fn(&[Step<'_>], &Rc<GroupLocs>, Range<usize>, bool, &HashSet<&str>) -> El + 'a;
-type BuildCallsFn<'a> =
-    dyn Fn(turns::Calls, &[Step<'_>], bool, bool, &HashMap<String, (&str, String)>) -> El + 'a;
+type BuildCallsFn<'a> = dyn Fn(
+        turns::Calls,
+        &[Step<'_>],
+        bool,
+        bool,
+        &HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
+    ) -> El
+    + 'a;
 type BuildTextFn<'a> = dyn Fn(usize, usize, &str, bool, bool) -> El + 'a;
 
 struct UnmemoHooks<'a> {

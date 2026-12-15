@@ -204,10 +204,21 @@ fn record_script_output<'a>(
 ) {
     if let Some((msg, script, index)) = trailing_change(id, steps) {
         out.after_changes.insert(id);
-        out.output_after.insert(
-            crate::tools::script::change_id(msg, script, index),
-            (id, crate::tools::script_output_text(&crate::tools::Call::from_payload(id, "execute", status, payload))),
-        );
+        let call = crate::tools::Call::from_payload(id, "execute", status, payload);
+        if crate::tools::has_script_output(&call) {
+            let clean_lines = (*status != ToolStatus::Running)
+                .then(|| call.summary().clean_output_lines())
+                .flatten();
+            out.output_after.insert(
+                crate::tools::script::change_id(msg, script, index),
+                crate::tools::script::ScriptOutputMeta {
+                    script_id: id,
+                    status: status.clone(),
+                    clean_lines,
+                    raw_len: crate::tools::output_len(&call),
+                },
+            );
+        }
     }
 }
 
@@ -264,7 +275,7 @@ pub fn script_placement_locs(blocks: &[super::Block<'_>]) -> Vec<(bool, Option<s
 pub fn output_after_from_script<'a>(
     script_step: &'a super::Step<'a>,
     steps: &[super::Step<'a>],
-) -> std::collections::HashMap<String, (&'a str, String)> {
+) -> std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta<&'a str>> {
     let mut out = crate::tools::script::OutputPlacement::default();
     if let super::Step::Tool { id, name: "execute", status, payload, .. } = script_step {
         record_script_output(&mut out, id, status, payload, steps);
