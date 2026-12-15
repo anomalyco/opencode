@@ -28,6 +28,7 @@ import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { NotFoundError as SessionNotFoundError } from "@opencode/core/session/error"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
@@ -1642,6 +1643,74 @@ describe("subagent_join", () => {
           .flatMap((message) => message.content)
           .some((part) => part.type === "text" && part.text === "descendant drained"),
       ).toBe(true)
+    }),
+  )
+
+  e2e.live("agent() settles without spinning when an idle descendant's resume fails before promoting its inbox", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({ join: true, fullCodemode: false })
+      yield* addSubagent(h, "descendant")
+      const descendantID = yield* Ref.make<Session.ID | undefined>(undefined)
+      const resumeCalls = yield* Ref.make(0)
+      const originalResume = h.sessions.resume
+      const mutableSessions = h.sessions as { resume: typeof h.sessions.resume }
+      mutableSessions.resume = (id) =>
+        Effect.gen(function* () {
+          const target = yield* Ref.get(descendantID)
+          if (target === undefined || id !== target) return yield* originalResume(id)
+          yield* Ref.update(resumeCalls, (count) => count + 1)
+          return yield* Effect.fail(new SessionNotFoundError({ sessionID: id }))
+        })
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          mutableSessions.resume = originalResume
+        }),
+      )
+      yield* Tool.Service.use((registry) =>
+        registry.transform((editor) => {
+          editor.add({
+            name: "seed_unresumable_descendant",
+            description: "Seeds an idle descendant with a pending notice whose resume fails",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: (_input, context) =>
+              Effect.gen(function* () {
+                const childID = Session.ID.create()
+                const child = yield* h.sessions.create({
+                  id: childID,
+                  parentID: context.sessionID,
+                  title: "unresumable descendant",
+                  agent: Agent.ID.make("descendant"),
+                  metadata: { [CodeModeAgents.METADATA_KEY]: { childID, kind: "agent", structured: false } },
+                })
+                yield* Ref.set(descendantID, child.id)
+                yield* h.sessions.synthetic({
+                  sessionID: child.id,
+                  text: "Pending descendant notice",
+                  description: "Pending descendant notice",
+                  resume: false,
+                })
+                return { content: "seeded" }
+              }).pipe(Effect.orDie),
+          })
+        }),
+      ).pipe(Effect.provide(h.locations.get(h.location)))
+      const result = yield* withTimeout(
+        h.run('return await agent("Do work", { agent: "reviewer" })', {
+          reviewer: [
+            TestLLM.toolCall("call-seed", "seed_unresumable_descendant", {}),
+            TestLLM.text("child done", "child-done"),
+          ],
+        }),
+      )
+      expect(result.done).toBe(true)
+      if (!result.done) return
+      expect(result.value).toBe("child done")
+      const id = yield* Ref.get(descendantID)
+      expect(id).toBeDefined()
+      if (id === undefined) return
+      expect(yield* Ref.get(resumeCalls)).toBe(1)
+      expect((yield* h.llm.requests()).filter((request) => request.model.id === "descendant")).toEqual([])
     }),
   )
 

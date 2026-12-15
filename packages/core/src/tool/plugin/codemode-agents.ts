@@ -239,6 +239,7 @@ export const Plugin = {
       sessionID: SessionSchema.ID,
       cursor?: QuiescenceCursor,
     ): Effect.fn.Return<unknown, unknown> {
+      const skippedDescendants = new Set<SessionSchema.ID>()
       while (true) {
         if (cursor !== undefined) {
           const latest = yield* lastAssistantAfter(sessionID, cursor.afterID)
@@ -285,6 +286,7 @@ export const Plugin = {
           for (const id of ids) {
             if (CodeModeAgents.isStopping(id)) continue
             if (id !== sessionID) {
+              if (skippedDescendants.has(id)) continue
               const info = yield* sessions.get(id).pipe(Effect.orElseSucceed(() => undefined))
               if (
                 info === undefined ||
@@ -293,12 +295,17 @@ export const Plugin = {
                 info.revert !== undefined
               )
                 continue
-              actionable++
               if ((yield* sessions.active).has(id)) {
+                actionable++
                 yield* sessions.wait(id).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.void))
                 continue
               }
-              yield* sessions.resume(id).pipe(Effect.ignoreCause)
+              const exit = yield* Effect.exit(sessions.resume(id))
+              if (Exit.isFailure(exit)) {
+                skippedDescendants.add(id)
+                continue
+              }
+              actionable++
               continue
             }
             actionable++
