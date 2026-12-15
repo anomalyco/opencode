@@ -35,17 +35,17 @@ const TAIL_FEATHER: f32 = 16.0;
 /// Fallback trailing linear fade when even the single first item of a summary (e.g. a very long
 /// edited filename in a narrow split column) exceeds the trigger width (`1.5 em` at 13 pt `UI`).
 const OVERFLOW_FADE: f32 = 19.5;
-fn fit_track<'a, S: TimelineHost>(s: &S, session: &str, a: &'a activity::Activity) -> TrackFit<'a> {
+fn fit_track<'a, S: TimelineHost>(s: &S, session: &str, a: &'a activity::Activity, reserved: f32) -> TrackFit<'a> {
+    let inset = TRIGGER_CHEVRON_W + reserved;
     let upper = track_width_upper(a);
-    if upper <= 0.5 || !crate::tools::column_below(s, session, upper + TRIGGER_CHEVRON_W) {
+    if upper <= 0.5 || !crate::tools::column_below(s, session, upper + inset) {
         return TrackFit::Full;
     }
     let (exact, comma_w, dot_w) = measure_full_track(a);
-    if exact <= 0.5 || !crate::tools::column_below(s, session, exact + TRIGGER_CHEVRON_W) {
+    if exact <= 0.5 || !crate::tools::column_below(s, session, exact + inset) {
         return TrackFit::Full;
     }
-    let avail = (crate::tools::column_min(s, session, exact + TRIGGER_CHEVRON_W)
-        - TRIGGER_CHEVRON_W)
+    let avail = (crate::tools::column_min(s, session, exact + inset) - inset)
         .max(0.0);
     fit_track_for_avail(a, comma_w, dot_w, avail)
 }
@@ -326,6 +326,7 @@ pub(super) fn activity_words<S: TimelineHost>(
     key: &str,
     a: &activity::Activity,
     live: bool,
+    failed: bool,
 ) -> El {
     let LabelMotion {
         animate,
@@ -338,8 +339,14 @@ pub(super) fn activity_words<S: TimelineHost>(
     // `text::measure` only when near/over the edge) instead of per-row `layout_size_in` reads,
     // which started at `None` on every newly mounted row and forced `settle_layout_reads` to
     // discard Pass 1 and run a full second view/commit/text pass on every tab switch and scroll.
-    let fit = fit_track(s, session, a);
-    build_activity_words(p, key, a, &fit, animate, seen_before)
+    let label = failed.then(|| crate::activity::script_notice::outcome_label(opencode_kit::model::Outcome::Error));
+    let reserved = label.as_deref().map_or(0.0, |t| crate::activity::tag_width(t) + 6.0);
+    let fit = fit_track(s, session, a, reserved);
+    let words = build_activity_words(p, key, a, &fit, animate, seen_before);
+    match label {
+        Some(t) => row().shrink().min_w(0.0).center_y().gap(6.0).child(words).child(crate::activity::tag(p, &t, true)),
+        None => words,
+    }
 }
 
 /// The label of a group with no calls and no work that runs on (`usedLabel`):

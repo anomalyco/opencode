@@ -55,7 +55,13 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
     if let Some(badge) = super::codemode::repeat_badge(p, c.summary().repeat_count()) {
         words = words.child(badge);
     }
-    words = words.child(crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true).key("failed"));
+    let inner = c.summary().from_execute() && !c.is_script_error();
+    let mark = if inner {
+        rune::icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 14.0).color(p.danger)
+    } else {
+        crate::activity::tag(p, opencode_i18n::t!("ui.toolErrorCard.failed"), true)
+    };
+    words = words.child(mark.key("failed"));
     let button = row()
         .key(id.clone())
         .h(24.0)
@@ -102,7 +108,12 @@ pub(super) fn card_in<S: TimelineHost>(s: &S, p: &Pal, session: &str, c: &Call, 
         let words = readable(p, text(t).font(if shell { TOOL_CODE } else { UI.lh(20.0) }).color(p.muted).wrap_anywhere()).selection_style(picked).w_full();
         content = content.child(crate::scroller::scroller("subtitle-full").build::<S>(p, full, words));
     }
-    content = content.child(readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()).child(copy.pin(None, Some(0.0), Some(0.0), None));
+    let report = if c.summary().from_execute() {
+        super::execute::error_report::<S>(p, &cleaned)
+    } else {
+        readable(p, text(cleaned).font(UI.lh(20.0)).color(p.danger).wrap_anywhere()).selection_style(picked).w_full()
+    };
+    content = content.child(report).child(copy.pin(None, Some(0.0), Some(0.0), None));
     // The error hangs from the nested line like any other row's content; clicking the rail collapses it.
     let body = crate::disclosure::reveal(s.knobs(), crate::style::nested_collapsible(p, crate::style::NESTED_GAP, content, crate::disclosure::collapse::<S>(k, default_open, id)));
     // Shutting, the error's height drops now so its row springs at once, its words still

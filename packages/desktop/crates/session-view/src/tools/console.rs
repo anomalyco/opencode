@@ -289,7 +289,7 @@ enum ConsoleFold {
 }
 
 #[inline(never)]
-fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold) -> El {
+fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold, fade: bool) -> El {
     // A terminal reads left to right in any window; its Copy buttons stay at its right.
     // `border: 0.5px solid border-base` (`message-part.css:806`) takes its device pixel in layout, as
     // Chromium's does, so the sections' fills never round onto it at a fractional offset.
@@ -299,6 +299,9 @@ fn console_shell(p: &Pal, mut stack: El, fold: ConsoleFold) -> El {
     // no scroll bar (`message-part.css:727-730,815-824`, `tool-renderer.tsx:1988`, `opencode#65785`):
     // click-focusable for keyboard scrolling (`tab_index(-1)`), not a Tab stop, and draws no ring.
     let mut viewport = col().key("scroll").w_full().max_h(MAX_H).shrink().min_h(0.0);
+    if fade {
+        viewport = viewport.scroll_edge_fade(24.0);
+    }
     let mut shell = col().key("console").dir(rune::Direction::Ltr).w_full();
     if let ConsoleFold::Command(f) = fold {
         // Fold the viewport and its border to the padded first line while the
@@ -611,11 +614,11 @@ fn output_console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, out:
         let result = section(s, p, id, Part { name: "result", fill: p.layer1, label: opencode_i18n::t!("ui.message.copyOutput"), rule }, words, copy);
         stack = stack.child(if matches!(fold, ConsoleFold::Job(_)) { result.fill(Color::TRANSPARENT) } else { result });
     }
-    console_shell(p, stack, fold)
+    console_shell(p, stack, fold, false)
 }
 
 /// Reuses [`console`]'s card, hairline border, scroll viewport, and hover-reveal copy buttons
-/// to display an expanded background Code Mode script's JS code over its returned output or error
+/// to display an expanded background Code Mode script. Errors precede the code; successful output follows it
 /// (with JS/JSON syntax highlighting and JSON pretty-printing from `details`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn script_console<S: TimelineHost>(
@@ -629,15 +632,15 @@ pub(crate) fn script_console<S: TimelineHost>(
     copy_code: impl Fn(&mut S) -> Option<String> + 'static,
     copy_result: impl Fn(&mut S) -> Option<String> + 'static,
 ) -> El {
-    let mut stack = col().key("bash-body").w_full();
-    if let Some(src) = code {
+    let failed = matches!(result, Some((_, true)));
+    let code = code.map(|src| {
         let words = highlighted_code::<S>(p, src, "js", src.len());
-        stack = stack.child(section(s, p, notice_id, Part { name: "code", fill: p.bg_base, label: opencode_i18n::t!("ui.tool.execute.copyCode"), rule: false }, words, copy_code));
-    }
-    if let Some((raw, is_error)) = result {
+        section(s, p, notice_id, Part { name: "code", fill: p.bg_base, label: opencode_i18n::t!("ui.tool.execute.copyCode"), rule: failed }, words, copy_code)
+    });
+    let result = result.map(|(raw, is_error)| {
         let (fill, label, words) = if is_error {
             let tint = opencode_ui::palette::over(p.layer1, p.danger, if p.dark { 0.08 } else { 0.05 });
-            let w = log::visible::<S>(p, raw, TOOL_CODE, p.danger, true, 20.0);
+            let w = super::execute::report::<S>(p, raw);
             (tint, opencode_i18n::t!("ui.toolErrorCard.copyError"), w)
         } else {
             let (formatted, json_len) = if raw.len() <= MAX_JSON_FORMAT_BYTES {
@@ -652,9 +655,12 @@ pub(crate) fn script_console<S: TimelineHost>(
             };
             (p.layer1, opencode_i18n::t!("ui.tool.execute.copyOutput"), w)
         };
-        stack = stack.child(section(s, p, notice_id, Part { name: "result", fill, label, rule: code.is_some() }, words, copy_result));
-    }
-    console_shell(p, stack, ConsoleFold::Static)
+        let part = Part { name: "result", fill, label, rule: !is_error && code.is_some() };
+        section(s, p, notice_id, part, words, copy_result)
+    });
+    let stack = col().key("bash-body").w_full();
+    let stack = if failed { stack.children(result).children(code) } else { stack.children(code).children(result) };
+    console_shell(p, stack, ConsoleFold::Static, failed)
 }
 
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.

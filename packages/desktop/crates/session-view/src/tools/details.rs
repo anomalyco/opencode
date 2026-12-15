@@ -240,11 +240,11 @@ thread_local! {
 }
 
 fn clear_details_cache() {
-    let _ = DETAILS_CACHE.try_with(|cell| {
+    DETAILS_CACHE.try_with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = None;
         }
-    });
+    }).unwrap_or_default();
 }
 
 fn ensure_details_rest_hook() {
@@ -380,7 +380,7 @@ fn fold_row<S: TimelineHost>(p: &Pal, sp: &SheetPal, key: &'static str, label: &
 /// sections (`packages/util/src/execute-output.ts`). A script that only logs has nothing before
 /// `Logs:`, so a leading one counts too; leading `Warnings:` keep their label, being diagnostics
 /// rather than output.
-fn sections(output: &str) -> (&str, Option<&str>) {
+pub(super) fn sections(output: &str) -> (&str, Option<&str>) {
     if let Some(body) = output.strip_prefix("Logs:\n") {
         return ("", Some(body.trim()));
     }
