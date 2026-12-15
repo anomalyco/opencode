@@ -13,7 +13,7 @@ use rune::{El, Icon, TextStyle, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 
-use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, matches_query};
+use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, filter_ranked, matches_query, query_score};
 use crate::folder_name;
 
 /// How a server's row and tag mark it (`PromptServer.kind`).
@@ -101,10 +101,13 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
     // Used first, then by recent activity (`selector.tsx:60-66`).
     all.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.active.cmp(&a.1.active)));
     let other_count = all.iter().filter(|(_, _, used)| !used).count();
-    let mut out: Vec<SwitcherRow> = all
+    all.retain(|(_, _, used)| if others { !used } else { *used || !q.is_empty() });
+    // Best match first within each section, used before the others.
+    let (used, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, _, used)| *used);
+    let score = |(l, p, _): &(&Listed, &Project, bool)| query_score(q, &[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]);
+    let mut out: Vec<SwitcherRow> = filter_ranked(q, used, score)
         .into_iter()
-        .filter(|(_, _, used)| if others { !used } else { *used || !q.is_empty() })
-        .filter(|(l, p, _)| matches_query(q, &[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
+        .chain(filter_ranked(q, rest, score))
         .map(|(l, p, used)| {
             let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
                 || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());

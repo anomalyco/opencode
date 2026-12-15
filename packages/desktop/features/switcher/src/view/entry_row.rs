@@ -2,7 +2,6 @@
 
 use std::borrow::Cow;
 
-use opencode_ui::dialog as dlg;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
 use rune::{Color, Direction, El, PointerEvent, Spring, Transition, Tx, col, icon, row};
@@ -10,7 +9,7 @@ use rune_theme_opencode::file_icons;
 
 use super::parts::{command_keys, project_of, row_button, session_parts};
 use super::snippet::{LINE_H, SNIPPET_GAP, SNIPPET_H, SNIPPET_PAD, SnippetQuery, snippet, snippet_line};
-use super::{entry_height, highlighted, stacked, width_in};
+use super::{entry_height, highlighted, match_spans, stacked, width_in};
 use crate::entries::{Action, Entry};
 use crate::{FullTextRow, SwitcherHost};
 
@@ -214,6 +213,6 @@ fn file_main(p: &Pal, path: &str, q: &str) -> El {
                 .dir(Direction::Ltr)
                 .child(highlighted(&dir, q, UI, p.muted, p.accent).truncate().shrink().min_w(0.0))
                 // The name never gives way (`flex-shrink: 0`).
-                .child(highlighted(name, q, UI, p.text, p.accent).min_w(width_in(name, &dlg::first_match_span(name, q, p.accent).into_iter().collect::<Vec<_>>(), UI, Direction::Ltr))),
+                .child(highlighted(name, q, UI, p.text, p.accent).min_w(width_in(name, &match_spans(name, q, p.accent), UI, Direction::Ltr))),
         )
 }

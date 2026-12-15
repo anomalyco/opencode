@@ -4,11 +4,9 @@ use std::sync::{Arc, OnceLock};
 
 use memchr::memmem::Finder;
 
+use crate::loose::Needle;
 use crate::packed_paths::PackedPaths;
 use crate::{SearchFold, checked_packed_end};
-
-/// The least score of a row that holds the query as a substring: a subsequence scores less.
-pub const SUBSTRING: i32 = 5_000;
 
 const ASCII_LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 
@@ -79,10 +77,6 @@ fn mask(s: &str) -> u64 {
 
 fn mask_ascii_ci(s: &str) -> u64 {
     s.bytes().fold(0, |m, b| m | byte_bit(b.to_ascii_lowercase()))
-}
-
-fn boundary(c: u8) -> bool {
-    matches!(c, b' ' | b'/' | b'\\' | b'-' | b'_' | b'.' | 0)
 }
 
 impl SearchArena {
@@ -371,10 +365,12 @@ impl SearchArena {
             return rank_unfiltered(len, limit, &context);
         }
         let finder = Finder::new(q.as_bytes());
+        let needle = Needle::new(&q);
         let check_originals = mode != SearchFold::default() && !self.originals.is_empty();
         let mut bits = [0usize; 64];
         let mut count = 0;
-        let mut m = mask(&loose);
+        // Separators don't narrow the rows: `blood mo` still finds `blood-motion`.
+        let mut m = mask(&Needle::new(&loose).compact);
         while m != 0 {
             bits[count] = m.trailing_zeros() as usize;
             count += 1;
@@ -382,6 +378,8 @@ impl SearchArena {
         }
         let mut best = Vec::with_capacity(limit.saturating_mul(2));
         let mut scratch = String::new();
+        // The least score of the `limit` best rows kept so far.
+        let mut floor = i32::MIN;
         for (block, masks) in self.masks.iter().enumerate() {
             let mut candidates = u64::MAX;
             for &bit in &bits[..count] {
@@ -450,28 +448,18 @@ impl SearchArena {
                     let cut = hay.match_indices('\0').nth(fields.wrapping_sub(1)).map_or(hay.len(), |(i, _)| i);
                     hay = &hay[..cut];
                 }
-                let score = if let Some(pos) = finder.find(hay.as_bytes()) {
-                    if hay == q {
-                        30_000
-                    } else {
-                        let base = if pos == 0 {
-                            20_000
-                        } else if boundary(hay.as_bytes()[pos - 1]) {
-                            15_000
-                        } else {
-                            10_000
-                        };
-                        base - (pos.saturating_mul(2) + hay.len()).min(4_999) as i32
-                    }
-                } else if allow_fuzzy && let Some(score) = fuzzy(hay, &q) {
-                    score
-                } else {
+                let Some(score) = needle.score(hay, &q, finder.find(hay.as_bytes()), allow_fuzzy, floor.saturating_sub(boost)) else {
                     continue;
                 };
-                best.push((Reverse(score.saturating_add(boost)), Reverse(updated), id));
+                let score = score.saturating_add(boost);
+                if score < floor {
+                    continue;
+                }
+                best.push((Reverse(score), Reverse(updated), id));
                 if best.len() == limit * 2 {
                     best.select_nth_unstable(limit);
                     best.truncate(limit);
+                    floor = best.iter().map(|e| e.0.0).min().unwrap_or(i32::MIN);
                 }
             }
         }
@@ -482,35 +470,7 @@ impl SearchArena {
 
     /// Only visible rows pay for byte maps, never the full list on a key.
     pub fn highlights(source: &str, query: &str) -> Vec<Range<usize>> {
-        let mode = SearchFold::for_query(query.trim());
-        let hay = mode.fold_with_map(source);
-        let needle = mode.fold(query.trim());
-        if needle.is_empty() {
-            return Vec::new();
-        }
-        if let Some(pos) = hay.text().find(&needle) {
-            return hay
-                .source_range(pos..pos + needle.len())
-                .into_iter()
-                .collect();
-        }
-        let mut spans: Vec<Range<usize>> = Vec::new();
-        if subsequence(hay.text(), &needle, |r| {
-            if let Some(r) = hay.source_range(r) {
-                if let Some(last) = spans.last_mut()
-                    && last.end >= r.start
-                {
-                    last.end = last.end.max(r.end);
-                } else {
-                    spans.push(r);
-                }
-            }
-        })
-        .is_none()
-        {
-            spans.clear();
-        }
-        spans
+        crate::loose::spans(source, query, true)
     }
 }
 
@@ -533,31 +493,4 @@ fn rank_unfiltered(
     best.sort_unstable();
     best.truncate(limit);
     best.into_iter().map(|(Reverse(score), Reverse(updated), id)| (score, updated, id)).collect()
-}
-
-/// What a row may match loosely: one `\0` field at a time, so a query's letters never gather
-/// across fields (`title\0project`).
-fn fuzzy(hay: &str, q: &str) -> Option<i32> {
-    hay.split('\0').filter_map(|field| subsequence(field, q, |_| ())).max()
-}
-
-fn subsequence(hay: &str, q: &str, mut found: impl FnMut(Range<usize>)) -> Option<i32> {
-    let mut at = 0;
-    let mut score = 1000i32;
-    for c in q.chars() {
-        let gap = hay[at..].find(c)?;
-        at += gap;
-        score = score.saturating_add(
-            12 + if gap == 0 { 16 } else { 0 }
-                + if at == 0 || boundary(hay.as_bytes()[at - 1]) {
-                    14
-                } else {
-                    0
-                },
-        );
-        score = score.saturating_sub(gap.min(1000) as i32);
-        found(at..at + c.len_utf8());
-        at += c.len_utf8();
-    }
-    Some(score.min(4999))
 }

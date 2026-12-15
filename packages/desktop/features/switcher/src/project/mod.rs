@@ -237,8 +237,31 @@ pub struct SwitcherRow {
 }
 
 pub(super) fn matches_query(q: &str, fields: &[&str]) -> bool {
+    q.trim().is_empty() || query_score(q, fields).is_some()
+}
+
+/// How well a row's `fields` match `q`, the best of them (`None`: none does). Its first field, a
+/// name, may match by its letters in order (`bldmo` finds `blood-motion`); the rest, folders and
+/// servers, only as written, run together across separators (`bloodmo`) or word by word
+/// (`motion blood`), so a long path doesn't match every short query.
+pub(super) fn query_score(q: &str, fields: &[&str]) -> Option<i32> {
     let fold = search_fold();
-    q.trim().is_empty() || fields.iter().any(|f| fold.contains(f, q))
+    fields
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| opencode_search::score(f, q, i == 0).or_else(|| fold.contains(f, q).then_some(opencode_search::SUBSTRING)))
+        .max()
+}
+
+/// The `items` that match `q`, best first; equal scores, and every item of an empty query, keep
+/// their order.
+pub(super) fn filter_ranked<T>(q: &str, items: impl IntoIterator<Item = T>, score: impl Fn(&T) -> Option<i32>) -> Vec<T> {
+    if q.trim().is_empty() {
+        return items.into_iter().collect();
+    }
+    let mut scored: Vec<(i32, T)> = items.into_iter().filter_map(|t| score(&t).map(|s| (s, t))).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.into_iter().map(|(_, t)| t).collect()
 }
 
 impl ProjectSwitcher {
@@ -324,23 +347,19 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             let dirs = host.project_worktrees(&project.id, &project.directory);
             branches::worktree_rows(host, servers::build_worktree_rows(project, dirs, None), q)
         }
-        StepMode::Others => host
-            .other_projects()
+        StepMode::Others => filter_ranked(q, host.other_projects(), |p| query_score(q, &[&p.name, &p.directory]))
             .into_iter()
-            .filter(|p| matches_query(q, &[&p.name, &p.directory]))
             .map(|p| project_row_item(p, false))
             .collect(),
         StepMode::Projects => {
             let others = host.other_projects();
             let other_count = others.len();
-            let mut out: Vec<SwitcherRow> = host
-                .used_projects()
+            let mut out: Vec<SwitcherRow> = filter_ranked(q, host.used_projects(), |p| query_score(q, &[&p.name, &p.directory]))
                 .into_iter()
-                .filter(|p| matches_query(q, &[&p.name, &p.directory]))
                 .map(|p| project_row_item(p, true))
                 .collect();
             if !q.is_empty() {
-                out.extend(others.into_iter().filter(|p| matches_query(q, &[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
+                out.extend(filter_ranked(q, others, |p| query_score(q, &[&p.name, &p.directory])).into_iter().map(|p| project_row_item(p, false)));
             }
             servers::push_project_footer_rows(host, &mut out, q, other_count);
             out
