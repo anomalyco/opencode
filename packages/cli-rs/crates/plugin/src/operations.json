@@ -33,7 +33,7 @@
 "session.inbox.list":{"method":"GET","path":"/api/session/:sessionID/inbox","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"data"},
 "session.inbox.cancel":{"method":"DELETE","path":"/api/session/:sessionID/inbox/:inboxID","fields":[["sessionID","params",false,"string"],["inboxID","params",false,"string"]],"body":null,"reply":"empty"},
 "session.inbox.update":{"method":"PATCH","path":"/api/session/:sessionID/inbox/:inboxID","fields":[["sessionID","params",false,"string"],["inboxID","params",false,"string"],["delivery","payload",false,null]],"body":"object","reply":"empty"},
-"session.generate":{"method":"POST","path":"/api/session/:sessionID/generate","fields":[["sessionID","params",false,"string"],["prompt","payload",false,null]],"body":"object","reply":"data"},
+"session.generate":{"method":"POST","path":"/api/session/:sessionID/generate","fields":[["sessionID","params",false,"string"],["prompt","payload",false,null],["files","payload",true,null],["skills","payload",true,null]],"body":"object","reply":"data"},
 "session.interrupt":{"method":"POST","path":"/api/session/:sessionID/interrupt","fields":[["sessionID","params",false,"string"],["resume","query",true,"boolean?"]],"body":null,"reply":"json"},
 "session.background":{"method":"POST","path":"/api/session/:sessionID/background","fields":[["sessionID","params",false,"string"]],"body":null,"reply":"empty"},
 "session.message.get":{"method":"GET","path":"/api/session/:sessionID/message/:messageID","fields":[["sessionID","params",false,"string"],["messageID","params",false,"string"]],"body":null,"reply":"data"},

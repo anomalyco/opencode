@@ -141,7 +141,6 @@ fn compute_fold_bracket(
 fn fold_bracket_cached(
     hash: u64,
     len: usize,
-    def: f32,
     wrap_code: bool,
     compute: impl FnOnce() -> Option<(f32, f32)>,
 ) -> Option<(f32, f32)> {
@@ -214,7 +213,7 @@ pub(crate) fn viewport_for_prose<S: TimelineHost>(
         return def;
     }
     let wrap_code = scan.is_active() && scan.has_code_block() && s.wrap_code_blocks();
-    let bracket = fold_bracket_cached(text.content_hash(), text.len(), def, wrap_code, || {
+    let bracket = fold_bracket_cached(text.content_hash(), text.len(), wrap_code, || {
         text.with_str(|body| compute_fold_bracket(body, def, wrap_code, scan))
     });
     viewport_for_bracket(s, session, def, bracket)
@@ -234,7 +233,6 @@ pub(crate) fn viewport_for_scan<S: TimelineHost>(
     let bracket = fold_bracket_cached(
         crate::user_markdown::content_hash(text),
         text.len(),
-        def,
         wrap_code,
         || compute_fold_bracket(text, def, wrap_code, scan),
     );

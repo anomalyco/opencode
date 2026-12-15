@@ -42,7 +42,7 @@ impl<'a> RowMeta<'a> {
         let project = s.project_for_session(ses);
         let name = project_or_dir(project, &ses.directory);
         // `HomeSessionIndicators`: a busy session shows its activity ring instead of the dot.
-        let marks = snap.marks(s, &ses.id);
+        let marks = snap.marks(&ses.id);
         let busy = marks.busy;
         let unread = marks.unread && !busy;
         let open = snap.is_open(&ses.id);
@@ -124,14 +124,16 @@ pub(super) fn list_row(
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     // Home's rename field is 13 on 24 (home/sessions/view.tsx's InlineInput in its 24 pt row).
     let rename_field = crate::session_menu_view::field(s, p, &target, UI_MED.lh(24.0));
-    let row_key = format!("r-{}", ses.id);
+    let mut key_buf = [0u8; 96];
+    let row_key_cow = stack_prefixed_key(b"r-", &ses.id, &mut key_buf);
+    let row_key: &str = &row_key_cow;
     let build = |field: Option<El>| {
         let id = ses.id.clone();
         let hover_id = id.clone();
         let nav = Rc::clone(nav_ids);
         let parts = Parts::of_meta(s, p, ses, &meta, labels_w, show_project, stacked, ROW_GAP);
         let mut r = row()
-            .key(row_key.clone())
+            .key(row_key)
             .role("button")
             .label(title_of(ses))
             .focusable(true)
@@ -193,7 +195,24 @@ pub(super) fn list_row(
         (nav_ids_ver, index, tier as u8, marked, mb.to_bits()).hash(&mut h);
         h.finish()
     };
-    rune::memo(row_key.as_str(), row_ver, || build(None))
+    rune::memo(row_key, row_ver, || build(None))
+}
+
+pub(super) fn stack_prefixed_key<'a>(prefix: &[u8], id: &str, buf: &'a mut [u8; 96]) -> std::borrow::Cow<'a, str> {
+    let total = prefix.len().saturating_add(id.len());
+    if total <= buf.len() {
+        buf[..prefix.len()].copy_from_slice(prefix);
+        buf[prefix.len()..total].copy_from_slice(id.as_bytes());
+        if let Ok(s) = std::str::from_utf8(&buf[..total]) {
+            return std::borrow::Cow::Borrowed(s);
+        }
+    }
+    let mut owned = String::with_capacity(total);
+    if let Ok(p) = std::str::from_utf8(prefix) {
+        owned.push_str(p);
+    }
+    owned.push_str(id);
+    std::borrow::Cow::Owned(owned)
 }
 
 /// What a session row and a search result share.

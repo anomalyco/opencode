@@ -13,10 +13,11 @@ use crate::palette::Pal;
 use crate::user_parts::{session_link, session_of_link, session_of_raw_link};
 
 /// Appends `t` with Markdown's punctuation escaped into `out`, to sit inside a link's words.
+/// `(` and `)` stay unescaped so they don't form `\(...\)` inline math; `$` is escaped.
 pub(crate) fn escape_into(out: &mut String, t: &str) {
     out.reserve(t.len());
     for c in t.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '(' | ')') {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '$') {
             out.push('\\');
         }
         out.push(if c == '\n' { ' ' } else { c });
@@ -86,8 +87,9 @@ fn note_label_flags(label: &str, added: &mut RewriteAdded) {
         match bytes[i] {
             b'`' => added.has_tick = true,
             b'|' => added.has_pipe = true,
-            // `escape_into` turns `(` -> `\(` and `[` -> `\[`, both of which trigger `FLAG_MATH`.
-            b'$' | b'(' | b'[' => added.has_inline_math = true,
+            // `escape_into` turns `[` -> `\[` (and keeps `$` / `\(` as `\$` / `\\(`), matching `FLAG_MATH`.
+            b'$' | b'[' => added.has_inline_math = true,
+            b'\\' if i + 1 < len && bytes[i + 1] == b'(' => added.has_inline_math = true,
             b's' => {
                 if !added.has_raw && i + 12 <= len && &bytes[i + 1..i + 12] == b"ession-raw:" {
                     added.has_raw = true;

@@ -27,8 +27,8 @@ pub(super) fn diff_note(p: &Pal, added: u32, removed: u32) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(text(format!("+{added}")).dir(rune::Direction::Ltr).font(count).color(p.diff_add))
-                .child(text(format!("-{removed}")).dir(rune::Direction::Ltr).font(count).color(p.diff_del)),
+                .child(rune::el::text_fmt(format_args!("+{added}")).dir(rune::Direction::Ltr).font(count).color(p.diff_add))
+                .child(rune::el::text_fmt(format_args!("-{removed}")).dir(rune::Direction::Ltr).font(count).color(p.diff_del)),
         )
 }
 

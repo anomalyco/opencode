@@ -18,6 +18,10 @@ const HEADER: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
     let mut indices: Vec<usize> = vec![];
     let mut sections = Sections::default();
+    let collapsed_marks = groups
+        .iter()
+        .any(|g| g.collapsed && matches!(g.kind, Kind::Project | Kind::Server))
+        .then(|| s.marks_snapshot());
     // The breaks' lengths, for the strip's height before it has been laid out.
     let mut room = 0.0;
     for g in groups {
@@ -34,7 +38,7 @@ pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
             Kind::Project | Kind::Server => {
                 // `h-7`, and `[&:not(:first-child)]:mt-2` (`auto-tab-sections.tsx:143`).
                 let length = if first { 28.0 } else { 36.0 };
-                sections.push_break(format!("head-{}", g.key), at, header(s, p, g, first), length);
+                sections.push_break(format!("head-{}", g.key), at, header(s, p, g, first, collapsed_marks.as_ref()), length);
                 room += length + 3.0;
             }
         }
@@ -58,7 +62,7 @@ pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
 /// The project's icon or the server glyph, the name, the server's tag where the same project has
 /// a group on another server, a collapsed group's mark, and the chevron, which shows with the
 /// pointer over the header or the keyboard's focus on it and turns while the group is collapsed.
-fn header(s: &App, p: &Pal, g: &Group, first: bool) -> El {
+fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>) -> El {
     let project = (g.kind == Kind::Project).then(|| g.all.first().and_then(|&i| s.tabs.get(i)).and_then(|t| auto_groups::project_of(s, t))).flatten();
     let label = match (project, &g.server) {
         (Some(proj), _) => proj.name.clone(),
@@ -66,7 +70,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool) -> El {
         (None, None) => String::new(),
     };
     let tag = g.server.as_ref().filter(|_| g.spans_servers).and_then(crate::servers::runtime::tag);
-    let mark_kind = auto_groups::mark(s, g);
+    let mark_kind = marks.and_then(|snap| auto_groups::mark_with(s, g, snap));
     let hover_none = session_view::style::hover_none();
     let icons_ver = project.map(|_| {
         let _ = &*s.appearance_state.icons;

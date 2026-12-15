@@ -42,8 +42,8 @@ pub fn default_file_header(p: &Pal, path: &str, status: FileStatus, adds: usize,
         .child(text(name.to_owned()).key("name").font(NAME_TY).color(p.text))
         .children((!dir.is_empty()).then(|| text(dir.to_owned()).key("dir").font(PATH_TY).color(p.muted).shrink().min_w(0.0).truncate_fade()));
     let counts = row().key("counts").gap(8.0).center_y()
-        .children((adds + dels > 0).then(|| text(format!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
-        .children((adds + dels > 0).then(|| text(format!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).key("adds").font(COUNT_TY).color(p.success)))
+        .children((adds + dels > 0).then(|| rune::el::text_fmt(format_args!("-{dels}")).dir(rune::Direction::Ltr).key("dels").font(COUNT_TY).color(p.danger)));
     row().key("file-header").w_full().px(16.0).py(8.0).gap(8.0).center_y().fill(p.bg_base)
         .border_sides([0.0, 0.0, 1.0, 0.0], p.border).border_layout().child(title).child(counts)
 }

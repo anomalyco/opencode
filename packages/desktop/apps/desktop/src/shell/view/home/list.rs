@@ -8,20 +8,19 @@
 
 use std::collections::{HashMap, HashSet};
 
-use opencode_kit::model::{Pending, Project, SessionInfo};
+use opencode_kit::model::{Project, SessionInfo};
 use opencode_i18n::t;
 use rune::Tx;
 use rustc_hash::FxHashSet;
 
 use crate::App;
 
-/// Precomputed per-build snapshot of open tabs, attention roots, and busy roots for Home rows and
-/// search results, matching `App::marks` (`session/meta/status.rs`) and Home's open-tab indicator
-/// bit-for-bit without rescanning `tabs`, `requests`, `pending`, `running`, and `inboxes` per row.
+/// Precomputed per-build snapshot of open tabs and `MarksSnapshot` for Home rows and search
+/// results, sharing `session/meta/status.rs` as the single source of truth without rescanning
+/// `tabs`, `requests`, `pending`, `running`, and `inboxes` per row.
 pub(super) struct HomeStatusSnap<'a> {
     open_tabs: FxHashSet<&'a str>,
-    busy_roots: FxHashSet<&'a str>,
-    attention_roots: FxHashSet<&'a str>,
+    marks: crate::session::meta::status::MarksSnapshot<'a>,
 }
 
 impl<'a> HomeStatusSnap<'a> {
@@ -33,48 +32,15 @@ impl<'a> HomeStatusSnap<'a> {
             .filter(|t| !t.is_draft() && t.server == *active_server && !crate::tabs::strip_motion::closing(s, t))
             .map(|t| t.id.as_str())
             .collect();
-        let sent = s.kernel.slots.get(&crate::permission::PERMISSION_SENT);
-        let mut attention_roots = FxHashSet::default();
-        for (session, req_id) in s.requests.iter() {
-            let (form, required) = match s.pending.iter().find(|p| p.id() == req_id.as_str()) {
-                Some(Pending::Form { .. }) => (true, false),
-                Some(Pending::Permission { required, .. }) => (false, *required),
-                None => (!req_id.starts_with("per"), false),
-            };
-            // Match `status.rs::requests_matching` (`project-avatar-state.ts:66`, `opencode#67687`).
-            if !form && (sent.busy(req_id) || (s.auto_accepts(session) && !required)) {
-                continue;
-            }
-            attention_roots.insert(s.root_of(session));
-        }
-        let mut busy_roots = FxHashSet::default();
-        for sid in s.running.iter() {
-            busy_roots.insert(s.root_of(sid));
-        }
-        for (sid, inbox) in s.inboxes.iter() {
-            if crate::stop::resuming(inbox) {
-                busy_roots.insert(s.root_of(sid));
-            }
-        }
-        for pending in s.pending.iter() {
-            if matches!(pending, Pending::Permission { .. }) {
-                busy_roots.insert(s.root_of(pending.session()));
-            }
-        }
-        Self { open_tabs, busy_roots, attention_roots }
+        Self { open_tabs, marks: s.marks_snapshot() }
     }
 
     pub(super) fn is_open(&self, id: &str) -> bool {
         self.open_tabs.contains(id)
     }
 
-    pub(super) fn marks(&self, s: &App, id: &str) -> crate::session::meta::status::Marks {
-        let attention = self.attention_roots.contains(id);
-        let busy = !attention && self.busy_roots.contains(id);
-        let unread = attention
-            || s.session_untracked(id).is_some_and(SessionInfo::unread)
-            || crate::session_menu::unread::manual(s, crate::servers::runtime::active(s), id);
-        crate::session::meta::status::Marks { attention, busy, unread }
+    pub(super) fn marks(&self, id: &str) -> crate::session::meta::status::Marks {
+        self.marks.marks_for_root(id)
     }
 }
 

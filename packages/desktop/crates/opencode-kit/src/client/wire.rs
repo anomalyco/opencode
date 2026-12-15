@@ -35,7 +35,7 @@ pub enum Incoming {
     Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
     /// Every worktree, and those of them OpenCode made (`managed`).
     Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
-    Branches { directory: String, search: String, result: Result<Vec<String>, WireError> },
+    Branches { directory: String, search: String, generation: u64, result: Result<Vec<String>, WireError> },
     InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },
     RequestReplied(String),
@@ -249,7 +249,7 @@ pub enum Request {
     Worktrees { project: String, root: String },
     /// The branches at `directory` matching `search` (`GET /api/vcs/branch`, 50 at most). The
     /// reply is `Incoming::Branches`.
-    Branches { directory: String, search: String },
+    Branches { directory: String, search: String, generation: u64 },
     /// Every direct subagent session of a session, page after page (`GET /api/session?parentID=`,
     /// as Desktop's `listChildren`), replied as `Incoming::Children`: a root's cost counts them.
     Children(String),

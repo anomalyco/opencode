@@ -19,7 +19,7 @@ use rustc_hash::FxHasher;
 mod band;
 mod keys;
 
-use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, push_expanded_color_spans};
+use band::{DiffEntry, band_el, band_memo_hash, is_color_span_eligible, max_unwrapped_cols, plan_entries, single_line_color_text};
 use keys::{StackRowKey, fmt_line_no};
 use super::diff_cache::{DiffLineHighlights, GapSpan, Item, PreparedDiff, file_gaps};
 use crate::TimelineHost;
@@ -191,11 +191,7 @@ impl Look {
         };
         let (font, ch) = (self.font, self.ch);
         let code_txt = if word.is_none() && is_color_span_eligible(&self.theme, l.text.len(), highlights) {
-            let mut shown = String::with_capacity(l.text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(&l.text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(&l.text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
             let mut spans = highlights.to_spans(&self.theme);
             if let Some(word) = word {
@@ -242,11 +238,7 @@ impl Look {
         let p = &self.p;
         let (font, ch) = (self.font, self.ch);
         let code_txt = if is_color_span_eligible(&self.theme, line_text.len(), highlights) {
-            let mut shown = String::with_capacity(line_text.len());
-            let mut cspans = Vec::with_capacity(highlights.len());
-            push_expanded_color_spans(line_text, highlights, &self.theme, &mut shown, &mut cspans);
-            let t = if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) };
-            t.font(font).color(p.syntax.parameter).wrap_anywhere()
+            single_line_color_text(line_text, highlights, &self.theme).font(font).color(p.syntax.parameter).wrap_anywhere()
         } else {
             let spans = highlights.to_spans(&self.theme);
             let (shown, spans) = expand_tabs(line_text, spans);
