@@ -4,6 +4,7 @@
 //! (`POST /api/worktree` from the project's checkout, `workspaces/create.ts`) and then the
 //! session in it (`new-session/composer-adapter.ts`).
 
+mod reclaim;
 mod typeahead;
 
 use std::collections::{HashMap, HashSet};
@@ -233,6 +234,13 @@ impl BranchPicker {
         self.is_open() || self.typeahead.pending()
     }
 
+    fn close(&mut self) {
+        self.popover = Popover::Closed;
+        self.search = TextEdit::new("");
+        self.active.clear();
+        let _ = self.typeahead.step(typeahead::Event::Closed);
+    }
+
     /// The rows, and whether they are stale (dimmed while a query the rows don't match waits).
     fn rows(&self) -> (Vec<String>, bool) {
         (self.typeahead.shown.clone(), self.typeahead.stale)
@@ -322,9 +330,7 @@ fn cycle_location(host: &mut dyn NewWorktreeHost, project: &str, root: String) {
         .cloned();
     // A new target closes the picker (`retarget`).
     if host.new_worktree().picker.is_open() {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
+        host.new_worktree_mut().picker.close();
     }
     match (place, existing) {
         (Place::Checkout, _) => choose_new_worktree(host, project, root),
@@ -464,6 +470,12 @@ pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: 
     if directory != picker.directory {
         return false;
     }
+    if !picker.is_open() {
+        if search.is_empty() && let Some(list) = branches {
+            picker.listed = Some(list);
+        }
+        return false;
+    }
     picker.typeahead.step(typeahead::Event::Answered { query: search, items: branches.clone() });
     if search.is_empty() && let Some(list) = branches {
         picker.typeahead.step(typeahead::Event::Synced(&list));
@@ -471,7 +483,7 @@ pub fn branches_listed(host: &mut dyn NewWorktreeHost, directory: &str, search: 
     }
     let keys: Vec<&str> = picker.typeahead.shown.iter().map(String::as_str).collect();
     picker.active.step(HighlightEvent::Rows(&keys));
-    picker.is_open()
+    true
 }
 
 /// Opens the branch picker on the open draft's checkout.
@@ -507,11 +519,7 @@ pub fn close_branch_picker(host: &mut dyn NewWorktreeHost, tx: &mut Tx) {
 
 fn close_branch_picker_for(host: &mut dyn NewWorktreeHost, why: Close, tx: &mut Tx) {
     tx.instant();
-    {
-        let picker = &mut host.new_worktree_mut().picker;
-        picker.popover = Popover::Closed;
-        picker.search.focused = false;
-    }
+    host.new_worktree_mut().picker.close();
     if why == Close::Keys && !host.is_stage() {
         host.set_composer_focused(true);
     }

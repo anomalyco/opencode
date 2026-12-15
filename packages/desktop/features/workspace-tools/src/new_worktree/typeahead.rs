@@ -51,6 +51,8 @@ pub(crate) enum Event<'a> {
     Synced(&'a [String]),
     /// The server's branches for `query`; `None` when it failed.
     Answered { query: &'a str, items: Option<Vec<String>> },
+    /// The popover closed: drop cached queries, shown rows, input text, and pending timers.
+    Closed,
 }
 
 #[derive(Debug, PartialEq)]
@@ -66,6 +68,17 @@ impl Typeahead {
 
     pub fn failed(&self) -> bool {
         self.phase == Phase::Failed
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.phase == Phase::Ready
+            && !self.stale
+            && self.cache.is_empty()
+            && self.cache.capacity() == 0
+            && self.shown.is_empty()
+            && self.shown.capacity() == 0
+            && self.input.is_empty()
+            && self.input.capacity() == 0
     }
 
     pub fn step(&mut self, event: Event<'_>) -> Effects<Effect> {
@@ -150,6 +163,10 @@ impl Typeahead {
                     Some(items) => (self.shown, self.stale, self.phase) = (items, false, Phase::Ready),
                     None => (self.shown, self.stale, self.phase) = (Vec::new(), false, Phase::Failed),
                 }
+                Effects::none()
+            }
+            Event::Closed => {
+                *self = Typeahead::default();
                 Effects::none()
             }
         }
