@@ -7,7 +7,7 @@ use rune::{Align, Color, El, Side, Spring, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::provider_box::Look;
-use super::{ADD_PROJECT_KEY, Kind, PickerHost};
+use super::{ADD_PROJECT_KEY, Item, Kind, PickerHost, Pickers};
 use crate::palette::Pal;
 use crate::popover::{self as pop, MENU, Opt};
 use crate::style::UI;
@@ -27,9 +27,11 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
         // Kobalte's non-modal menu (`modal={false}`, `editor.tsx:1152`) dismisses on an outside
         // `pointerdown` and leaves focus where that press landed (`outside.interacted`).
         Some(_) => vec![
-            pop::scrim::<S>("picker-dismiss", |s: &mut S, tx| s.close_picker_with(super::menu::CloseReason::Outside, tx))
-                .press_on_down()
-                .press_focuses_below(),
+            pop::scrim::<S>("picker-dismiss", |s: &mut S, tx| {
+                s.close_picker_with(super::menu::CloseReason::Outside, tx)
+            })
+            .press_on_down()
+            .press_focuses_below(),
             picker(s, p),
         ],
     }
@@ -45,7 +47,10 @@ const BUTTON: rune::TextStyle = UI.lh(20.0).features("\"tnum\"");
 /// The model button's names once ⌘⇧K › Composer chrome is tuned: [`BUTTON`] less `tnum`.
 const NAME: rune::TextStyle = UI.lh(20.0);
 /// Badge inside the model trigger (`packages/ui/src/data-display/badge/badge.css`, `opencode#66845`).
-pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0).lh(14.0).tracking(0.05).features("\"tnum\"");
+pub const TRIGGER_BADGE: rune::TextStyle = rune::TextStyle::new(11.0, 530.0)
+    .lh(14.0)
+    .tracking(0.05)
+    .features("\"tnum\"");
 
 /// Formats a remaining budget for the model trigger (`packages/app/src/usage/format.ts`,
 /// `opencode#66845`): `auto` drops cents on whole amounts; a sliver below a cent reads `<$0.01`.
@@ -57,63 +62,142 @@ fn format_trigger_money(value: f64) -> String {
     opencode_i18n::usd(value, if whole { 0 } else { 2 })
 }
 
+#[inline(never)]
+fn model_trigger_budget_badge(pk: &Pickers, model_key: &str, left: f64) -> Option<(String, bool)> {
+    if left <= 0.0 {
+        return None;
+    }
+    let cat = &*pk.catalog;
+    let context = cat.limits.get(model_key).copied().unwrap_or(0) as f64;
+    let input_cost = cat.input_costs.get(model_key).copied().unwrap_or(0.0);
+    let request = (context / 1_000_000.0) * input_cost;
+    if left < request {
+        Some((
+            opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)),
+            true,
+        ))
+    } else if left < request * 3.0 {
+        Some((
+            opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)),
+            false,
+        ))
+    } else {
+        None
+    }
+}
+
 /// What the model trigger says about the selected model's limits (`packages/app/src/usage/limits.ts`
 /// `modelBadge` / `usageLevel` and `packages/app/src/composer/composer.tsx:116-127`, `opencode#66845`):
 /// `(label, danger)`. Free models always show `Free`; paid Console models show remaining budget
 /// only when it covers fewer than 3 full-context requests (`danger` when fewer than 1); reached
 /// budgets show no badge.
 pub fn model_trigger_badge<S: PickerHost>(s: &S, model_key: &str) -> Option<(String, bool)> {
-    let cat = &*s.pickers().catalog;
-    let model = cat.models.find_key(model_key)?;
+    let pk = s.pickers();
+    let model = pk.catalog.models.find_key(model_key)?;
     if model.free() {
         return Some((opencode_i18n::t!("model.tag.free").into(), false));
     }
     let left = s.model_budget_left(model_key)?;
-    if left <= 0.0 {
-        return None;
-    }
-    let context = cat.limits.get(model_key).copied().unwrap_or(0) as f64;
-    let input_cost = cat.input_costs.get(model_key).copied().unwrap_or(0.0);
-    let request = (context / 1_000_000.0) * input_cost;
-    if left < request {
-        Some((opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)), true))
-    } else if left < request * 3.0 {
-        Some((opencode_i18n::t!("usage.budget.left", amount = format_trigger_money(left)), false))
-    } else {
-        None
-    }
+    model_trigger_budget_badge(pk, model_key, left)
+}
+
+#[inline(never)]
+fn trigger_button(p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool, open: bool) -> El {
+    let label = text(label.to_owned())
+        .font(BUTTON)
+        .color(if open { p.text } else { color })
+        .truncate_fade();
+    crate::composer::ghost_with(p, kind.key(), label, chevron, open)
 }
 
 /// A toolbar button that opens the `kind` list, labelled with what's picked.
-pub fn trigger<S: PickerHost>(s: &S, p: &Pal, kind: Kind, label: &str, color: Color, chevron: bool) -> El {
+pub fn trigger<S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    kind: Kind,
+    label: &str,
+    color: Color,
+    chevron: bool,
+) -> El {
     let open = s.pickers().open() == Some(kind);
-    let label = text(label.to_owned()).font(BUTTON).color(if open { p.text } else { color }).truncate_fade();
-    wrap(s, p, kind, crate::composer::ghost_with(p, kind.key(), label, chevron, open))
+    wrap(
+        s,
+        p,
+        kind,
+        trigger_button(p, kind, label, color, chevron, open),
+    )
 }
 
-/// The model's button, as Desktop's chip (`composer.tsx:158-204`, `opencode#66845`): its provider
-/// in `text-faint`, a slash, the model, an optional Free or low-budget badge, then the chevron.
-/// It opens a dialog rather than a menu, so it never shows as pressed (`composer.tsx:106-111`).
-/// ⌘⇧K › Composer chrome can lead it with the provider's glyph ([`provider_box`]) and name the
-/// model another way; at their defaults it is Desktop's chip.
-pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, m: &ModelRef, provider: Option<&str>, model: &str, badge: Option<(&str, bool)>, chevron: bool) -> El {
-    let (look, path) = chrome(s.knobs());
+struct ModelTriggerParts<'a> {
+    m: &'a ModelRef,
+    provider: Option<&'a str>,
+    model: &'a str,
+    badge: Option<(&'a str, bool)>,
+    chevron: bool,
+}
+
+#[inline(never)]
+fn model_trigger_button(knobs: &rune_knobs::Knobs, p: &Pal, parts: ModelTriggerParts<'_>) -> El {
+    let ModelTriggerParts {
+        m,
+        provider,
+        model,
+        badge,
+        chevron,
+    } = parts;
+    let (look, path) = chrome(knobs);
     // Names drop `tnum` once the chrome is tuned: it widened the hyphen in names like `GPT-5`.
-    let font = if look == Look::None && path == 0 { BUTTON } else { NAME };
-    let name = text(model.to_owned()).key("model-name").font(font).color(p.muted).shrink().truncate_fade();
-    let maker = |words: &str| text(words.to_owned()).key("model-provider").font(font).color(p.faint).shrink().truncate_fade();
+    let font = if look == Look::None && path == 0 {
+        BUTTON
+    } else {
+        NAME
+    };
+    let name = text(model.to_owned())
+        .key("model-name")
+        .font(font)
+        .color(p.muted)
+        .shrink()
+        .truncate_fade();
+    let maker = |words: &str| {
+        text(words.to_owned())
+            .key("model-provider")
+            .font(font)
+            .color(p.faint)
+            .shrink()
+            .truncate_fade()
+    };
     let label = row().key("model-label").shrink().min_w(0.0).center_y();
     let label = match (path, provider) {
-        (0, Some(provider)) => label.child(maker(provider)).child(crate::composer::slash(p, 6.0)).child(name),
+        (0, Some(provider)) => label
+            .child(maker(provider))
+            .child(crate::composer::slash(p, 6.0))
+            .child(name),
         _ => label.child(name),
     };
-    let label = match super::provider_box::glyph(p, look, &m.provider, &m.id, provider.map_or(model, maker_name)) {
-        Some(mark) => row().key("model-mark").shrink().min_w(0.0).center_y().gap(if look.boxed() { 6.0 } else { 4.0 }).child(mark).child(label),
+    let label = match super::provider_box::glyph(
+        p,
+        look,
+        &m.provider,
+        &m.id,
+        provider.map_or(model, maker_name),
+    ) {
+        Some(mark) => row()
+            .key("model-mark")
+            .shrink()
+            .min_w(0.0)
+            .center_y()
+            .gap(if look.boxed() { 6.0 } else { 4.0 })
+            .child(mark)
+            .child(label),
         None => label,
     };
     let body = match badge {
         Some((words, danger)) => {
-            let (fill, border, ink) = if danger { (p.danger_bg, p.danger_border, p.danger) } else { (p.layer2, p.border, p.muted) };
+            let (fill, border, ink) = if danger {
+                (p.danger_bg, p.danger_border, p.danger)
+            } else {
+                (p.layer2, p.border, p.muted)
+            };
             let tag = row()
                 .key("model-trigger-badge")
                 .role("status")
@@ -124,15 +208,67 @@ pub fn model_trigger<S: PickerHost>(s: &S, p: &Pal, m: &ModelRef, provider: Opti
                 .radius(2.0)
                 .fill(fill)
                 .border(0.5, border)
-                .child(text(words.to_owned()).font(TRIGGER_BADGE).color(ink).a11y_hidden());
-            row().shrink().min_w(0.0).gap(4.0).center_y().child(label).child(tag)
+                .child(
+                    text(words.to_owned())
+                        .font(TRIGGER_BADGE)
+                        .color(ink)
+                        .a11y_hidden(),
+                );
+            row()
+                .shrink()
+                .min_w(0.0)
+                .gap(4.0)
+                .center_y()
+                .child(label)
+                .child(tag)
         }
         None => label,
     };
-    let body = if go_badge(m) { row().key("model-go").shrink().min_w(0.0).center_y().child(body).child(super::go_badge::badge(p, chevron)) } else { body };
+    let body = if go_badge(m) {
+        row()
+            .key("model-go")
+            .shrink()
+            .min_w(0.0)
+            .center_y()
+            .child(body)
+            .child(super::go_badge::badge(p, chevron))
+    } else {
+        body
+    };
     let button = crate::composer::ghost_with(p, Kind::Model.key(), body, chevron, false);
     // A box sits 4 in, as far from the button's edge as a bare label's ink.
-    let button = if look.boxed() { button.pl(BOXED_IN) } else { button };
+    if look.boxed() {
+        button.pl(BOXED_IN)
+    } else {
+        button
+    }
+}
+
+/// The model's button, as Desktop's chip (`composer.tsx:158-204`, `opencode#66845`): its provider
+/// in `text-faint`, a slash, the model, an optional Free or low-budget badge, then the chevron.
+/// It opens a dialog rather than a menu, so it never shows as pressed (`composer.tsx:106-111`).
+/// ⌘⇧K › Composer chrome can lead it with the provider's glyph ([`provider_box`]) and name the
+/// model another way; at their defaults it is Desktop's chip.
+pub fn model_trigger<S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    m: &ModelRef,
+    provider: Option<&str>,
+    model: &str,
+    badge: Option<(&str, bool)>,
+    chevron: bool,
+) -> El {
+    let button = model_trigger_button(
+        s.knobs(),
+        p,
+        ModelTriggerParts {
+            m,
+            provider,
+            model,
+            badge,
+            chevron,
+        },
+    );
     wrap(s, p, Kind::Model, button)
 }
 
@@ -141,7 +277,10 @@ const BOXED_IN: f32 = 4.0;
 
 /// The Provider icon and Model path choices.
 fn chrome(k: &rune_knobs::Knobs) -> (Look, u8) {
-    (Look::from_knob(k.get(&crate::knobs::PROVIDER_ICON)), k.get(&crate::knobs::MODEL_PATH).round() as u8)
+    (
+        Look::from_knob(k.get(&crate::knobs::PROVIDER_ICON)),
+        k.get(&crate::knobs::MODEL_PATH).round() as u8,
+    )
 }
 
 /// Whether the model's button ends in the GO nameplate: a Go model.
@@ -157,7 +296,13 @@ fn maker_name(provider: &str) -> &str {
 /// How wide the model button's label is (`[no_chevron, chevron]`), from `measure` for words in its
 /// font: the words, their slash or chevron, the glyph with its gap less the inset a box saves, and
 /// the GO nameplate (`go_badge::room`).
-pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>, model: &str, measure: impl Fn(&str) -> f32) -> [f32; 2] {
+pub fn model_label_w(
+    k: &rune_knobs::Knobs,
+    m: &ModelRef,
+    provider: Option<&str>,
+    model: &str,
+    measure: impl Fn(&str) -> f32,
+) -> [f32; 2] {
     let (look, path) = chrome(k);
     let words = match (path, provider) {
         // The slash takes its 6 pt either side, a little more than the spaces measured.
@@ -170,16 +315,19 @@ pub fn model_label_w(k: &rune_knobs::Knobs, m: &ModelRef, provider: Option<&str>
         _ => super::provider_box::BOX + 6.0 - (11.0 - BOXED_IN),
     };
     let base = words + mark;
-    let go = |chevron: bool| if go_badge(m) { super::go_badge::room(chevron) } else { 0.0 };
+    let go = |chevron: bool| {
+        if go_badge(m) {
+            super::go_badge::room(chevron)
+        } else {
+            0.0
+        }
+    };
     [base + go(false), base + go(true)]
 }
 
-/// A trigger's states: pressed while its list is open (the
-/// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
-/// list on a press.
-fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
+#[inline(never)]
+fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let open_here = s.pickers().open() == Some(kind);
     let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
     if kind != Kind::Model {
         button = button.expanded(open_here);
@@ -200,15 +348,27 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
             button = button.help_keys(bind.keycaps());
         }
     }
-    let button = button.on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
-    // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
-    // dialog opens on the click.
-    if kind == Kind::Model { button } else { button.press_on_down() }
+    button
 }
 
-/// The agent's picker folded to its mark; it still opens the agent list.
-pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
-    let open_here = s.pickers().open() == Some(Kind::Agent);
+/// A trigger's states: pressed while its list is open (the
+/// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
+/// list on a press.
+fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
+    let open_here = s.pickers().open() == Some(kind);
+    let button = wrap_button_face(p, kind, open_here, button)
+        .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
+    // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
+    // dialog opens on the click.
+    if kind == Kind::Model {
+        button
+    } else {
+        button.press_on_down()
+    }
+}
+
+#[inline(never)]
+fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
     let b = el()
         .key(Kind::Agent.key())
         .role("button")
@@ -220,16 +380,25 @@ pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
         .motion(Spring::NONE)
         .focus_inset(p)
         .child(icon(&ic::BRAIN, 16.0).color(if open_here { p.icon } else { p.icon_muted }))
-        .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
         .press_on_down();
     if open_here {
         b.fill(p.pressed)
     } else {
-        b.help(format!("{} ({name})", opencode_i18n::t!("ui.promptInput.chooseAgent")))
-            .help_above()
-            .hover(p.hover)
-            .press(p.pressed)
+        b.help(format!(
+            "{} ({name})",
+            opencode_i18n::t!("ui.promptInput.chooseAgent")
+        ))
+        .help_above()
+        .hover(p.hover)
+        .press(p.pressed)
     }
+}
+
+/// The agent's picker folded to its mark; it still opens the agent list.
+pub fn agent_icon<S: PickerHost>(s: &S, p: &Pal, name: &str) -> El {
+    let open_here = s.pickers().open() == Some(Kind::Agent);
+    agent_icon_face(p, name, open_here)
+        .on_press(|s: &mut S, tx: &mut Tx| open::<S>(s, Kind::Agent, tx))
 }
 
 fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
@@ -259,15 +428,38 @@ pub fn triggers<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let model = selected.model;
     let mut out = Vec::new();
     if s.picker_show_agent() {
-        out.push(trigger(s, p, Kind::Agent, &capitalize(&selected.agent), p.muted, true));
+        out.push(trigger(
+            s,
+            p,
+            Kind::Agent,
+            &capitalize(&selected.agent),
+            p.muted,
+            true,
+        ));
     }
     if s.picker_model_presets() {
-        out.push(super::presets::view::trigger(s, p, true).shrink().min_w(0.0));
+        out.push(
+            super::presets::view::trigger(s, p, true)
+                .shrink()
+                .min_w(0.0),
+        );
     } else {
         let name = s.pickers().model_name(&model);
         let provider = s.pickers().provider_label(&model);
         let badge = model_trigger_badge(s, &model.key());
-        out.push(model_trigger(s, p, &model, provider.as_deref(), &name, badge.as_ref().map(|(l, d)| (l.as_str(), *d)), true).shrink().min_w(0.0));
+        out.push(
+            model_trigger(
+                s,
+                p,
+                &model,
+                provider.as_deref(),
+                &name,
+                badge.as_ref().map(|(l, d)| (l.as_str(), *d)),
+                true,
+            )
+            .shrink()
+            .min_w(0.0),
+        );
         if s.has_effort() {
             out.push(effort_trigger(s, p, &model.variant, true));
         }
@@ -288,66 +480,167 @@ pub fn speed_trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> Option<El>
     Some(trigger(s, p, Kind::Speed, &speed, p.muted, chevron))
 }
 
+#[inline(never)]
+fn effort_trigger_wrap(button: El, shown: bool) -> El {
+    let button = button.opacity_motion(rune::Anim::INSTANT);
+    let button = if shown {
+        button
+    } else {
+        button.group_opacity(0.0, 1.0)
+    };
+    el().key("effort-slot")
+        .hover_group_focus()
+        .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
+        .child(button)
+}
+
 /// The effort's button. "Default", the absence of a choice, shows only while the pointer is
 /// over the composer, keyboard focus is on the effort button itself, or its list is open
 /// (`editor.css:87`); it keeps its room meanwhile without leaking on prompt keyboard focus.
 pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: bool) -> El {
     let default = is_default_effort(variant);
-    let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(variant) };
+    let label = if default {
+        opencode_i18n::t!("common.default").to_owned()
+    } else {
+        effort_label(variant)
+    };
     let button = trigger(s, p, Kind::Effort, &label, p.muted, chevron);
-    let shown = crate::style::hover_none() || !default || s.pickers().open() == Some(Kind::Effort) || s.pickers().composer_hovered;
-    let button = button.opacity_motion(rune::Anim::INSTANT);
-    let button = if shown { button } else { button.group_opacity(0.0, 1.0) };
-    el().key("effort-slot").hover_group_focus().hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT).child(button)
+    let shown = crate::style::hover_none()
+        || !default
+        || s.pickers().open() == Some(Kind::Effort)
+        || s.pickers().composer_hovered;
+    effort_trigger_wrap(button, shown)
 }
 
-/// The open menu (agent, effort or project), above its trigger.
-pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
-    let Some(kind) = s.pickers().open() else { return el() };
-    let active = s.picker_active();
-    let selected = s.picker_current(kind);
-    let items = s.picker_items();
+#[inline(never)]
+fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
     // The widest option with `gap` before its check, the row's padding and the surface's inset.
     let hug = |gap: f32| {
-        let label = items.iter().map(|i| rune::text::measure(&i.label, &[], crate::style::UI, None).0).fold(0.0, f32::max);
+        let label = items
+            .iter()
+            .map(|i| rune::text::measure(&i.label, &[], crate::style::UI, None).0)
+            .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
-    let width = match kind {
+    match kind {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
+    }
+}
+
+#[inline(never)]
+fn picker_item_opt(
+    p: &Pal,
+    is_add: bool,
+    item: &Item,
+    is_active: bool,
+    selected: &str,
+    lead: Option<El>,
+) -> Opt {
+    let mut o = Opt::new(format!("option-{}", item.key), item.label.clone())
+        .active(is_active)
+        .checked(!is_add && item.key == selected);
+    if is_add {
+        let tone = if is_active {
+            crate::keycap::Tone::Selected
+        } else {
+            crate::keycap::Tone::Row
+        };
+        o = o
+            .role("menuitem")
+            .lead(icon(&ic::PLUS, 16.0).color(p.icon_muted))
+            .trailing(
+                crate::keycap::chord(
+                    p,
+                    crate::keymap::Bind::OpenProject.keycaps(),
+                    crate::keycap::Size::Md,
+                    tone,
+                )
+                .key("hint"),
+            );
+    } else {
+        o = o.slides();
+        if let Some(lead) = lead {
+            o = o.lead(lead);
+        }
+    }
+    o
+}
+
+#[inline(never)]
+fn finish_picker_menu(
+    knobs: &rune_knobs::Knobs,
+    p: &Pal,
+    kind: Kind,
+    search: &str,
+    mut menu: El,
+    mut list: pop::List,
+    footer: Option<El>,
+) -> El {
+    list.slide(knobs, p, search);
+    let listed = !list.is_empty();
+    if listed {
+        menu = menu.child(list.build("picker-scroll", 240.0));
+    }
+    if let Some(add_row) = footer {
+        if listed {
+            menu = menu.child(pop::divider(p, "picker-add-divider").my(2.0));
+        }
+        menu = menu.child(
+            col()
+                .key("picker-footer")
+                .w_full()
+                .padding(MENU.inset)
+                .child(add_row),
+        );
+    }
+    pop::place(knobs, menu, kind.key(), Side::Top, Align::Start, 6.0)
+}
+
+/// The open menu (agent, effort or project), above its trigger.
+pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
+    let Some(kind) = s.pickers().open() else {
+        return el();
     };
-    let mut menu = pop::surface::<S>(p, MENU, format!("picker-{}", kind.key()), kind.choose_label())
-        .w(width)
-        .focusable(true)
-        .tab_index(-1)
-        .no_focus_ring()
-        .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
+    let active = s.picker_active();
+    let selected = s.picker_current(kind);
+    let items = s.picker_items();
+    let width = picker_menu_width(kind, &items);
+    let menu = pop::surface::<S>(
+        p,
+        MENU,
+        format!("picker-{}", kind.key()),
+        kind.choose_label(),
+    )
+    .w(width)
+    .focusable(true)
+    .tab_index(-1)
+    .no_focus_ring()
+    .on_key(|s: &mut S, ev, tx| s.picker_key(ev, tx));
     let mut list = pop::List::new("picker-options", MENU);
     let mut footer: Option<El> = None;
     let mut group = "";
     for item in &items {
         let is_add = kind == Kind::Project && item.key == ADD_PROJECT_KEY;
         if !is_add && !item.group.is_empty() && item.group != group {
-            let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
+            let heading = if item.heading.is_empty() {
+                item.group.as_str()
+            } else {
+                item.heading.as_str()
+            };
             list.header(p, format!("group-{}", item.group), heading);
             group = &item.group;
         }
         let key = item.key.clone();
         let is_active = active.as_deref() == Some(key.as_str());
-        let mut o = Opt::new(format!("option-{key}"), item.label.clone()).active(is_active).checked(!is_add && item.key == selected);
-        if is_add {
-            let tone = if is_active { crate::keycap::Tone::Selected } else { crate::keycap::Tone::Row };
-            o = o.role("menuitem").lead(icon(&ic::PLUS, 16.0).color(p.icon_muted)).trailing(crate::keycap::chord(p, crate::keymap::Bind::OpenProject.keycaps(), crate::keycap::Size::Md, tone).key("hint"));
-        } else {
-            o = o.slides();
-            if kind == Kind::Project && let Some(lead) = s.picker_project_lead(p, &item.key, &item.label) {
-                o = o.lead(lead);
-            }
-        }
+        let lead = (!is_add && kind == Kind::Project)
+            .then(|| s.picker_project_lead(p, &item.key, &item.label))
+            .flatten();
+        let o = picker_item_opt(p, is_add, item, is_active, &selected, lead);
         let hover_key = key.clone();
         let row = pop::option_tx(
             p,
@@ -365,16 +658,13 @@ pub fn picker<S: PickerHost>(s: &S, p: &Pal) -> El {
             list.option(row, is_active);
         }
     }
-    list.slide(s.knobs(), p, &s.pickers().search.text);
-    let listed = !list.is_empty();
-    if listed {
-        menu = menu.child(list.build("picker-scroll", 240.0));
-    }
-    if let Some(add_row) = footer {
-        if listed {
-            menu = menu.child(pop::divider(p, "picker-add-divider").my(2.0));
-        }
-        menu = menu.child(col().key("picker-footer").w_full().padding(MENU.inset).child(add_row));
-    }
-    pop::place(s.knobs(), menu, kind.key(), Side::Top, Align::Start, 6.0)
+    finish_picker_menu(
+        s.knobs(),
+        p,
+        kind,
+        &s.pickers().search.text,
+        menu,
+        list,
+        footer,
+    )
 }

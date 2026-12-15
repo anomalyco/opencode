@@ -17,8 +17,13 @@ pub(super) struct WireEnvTime {
 
 impl WireEnvTime {
     #[inline]
+    pub(super) fn created_opt(&self) -> Option<i64> {
+        self.created.or_else(|| self.created_f64.map(|f| f as i64))
+    }
+
+    #[inline]
     pub(super) fn created_i(&self) -> i64 {
-        self.created.or_else(|| self.created_f64.map(|f| f as i64)).unwrap_or(0)
+        self.created_opt().unwrap_or(0)
     }
 
     pub(super) fn into_value(self) -> Value {
@@ -175,4 +180,273 @@ map_visitor!('de, WireRetry, WireRetry(None), |map| {
         }
     }
     Ok(WireRetry(attempt.map(|n| Retry { attempt: n as u32, at, message })))
+});
+
+#[derive(Default)]
+pub(super) struct WireMentionSpan<'de> {
+    pub(super) start: Option<u64>,
+    pub(super) end: Option<u64>,
+    pub(super) text: Option<std::borrow::Cow<'de, str>>,
+}
+
+impl WireMentionSpan<'_> {
+    #[inline]
+    pub(super) fn as_ref(&self) -> crate::mention::WireSpanRef<'_> {
+        crate::mention::WireSpanRef {
+            start: self.start,
+            end: self.end,
+            text: self.text.as_deref(),
+        }
+    }
+}
+
+struct WireOptMentionSpan<'de>(Option<WireMentionSpan<'de>>);
+
+map_visitor!('de, WireOptMentionSpan<'de>, WireOptMentionSpan(None), |map| {
+    let mut out = WireMentionSpan::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "start" => out.start = map.next_value::<Atom<'de>>()?.as_u64(),
+            "end" => out.end = map.next_value::<Atom<'de>>()?.as_u64(),
+            "text" => out.text = map.next_value::<Atom<'de>>()?.into_cow(),
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(WireOptMentionSpan(Some(out)))
+});
+
+struct WireMentionHolder<'de>(Option<WireMentionSpan<'de>>);
+
+map_visitor!('de, WireMentionHolder<'de>, WireMentionHolder(None), |map| {
+    let mut span = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "mention" {
+            span = map.next_value::<WireOptMentionSpan<'de>>()?.0;
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(WireMentionHolder(span))
+});
+
+pub(super) struct WireMentionHolderSeq<'de>(pub(super) Option<Vec<WireMentionSpan<'de>>>);
+
+seq_visitor!('de, WireMentionHolderSeq<'de>, WireMentionHolderSeq(None), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireMentionHolder(span)) = seq.next_element()? {
+        if let Some(s) = span {
+            out.push(s);
+        }
+    }
+    Ok(WireMentionHolderSeq(Some(out)))
+});
+
+struct WireMentionSpanSeq<'de>(Vec<WireMentionSpan<'de>>);
+
+seq_visitor!('de, WireMentionSpanSeq<'de>, WireMentionSpanSeq(Vec::new()), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireOptMentionSpan(span)) = seq.next_element()? {
+        if let Some(s) = span {
+            out.push(s);
+        }
+    }
+    Ok(WireMentionSpanSeq(out))
+});
+
+#[derive(Default)]
+pub(super) struct WireMetaAttachment<'de> {
+    pub(super) name: Option<std::borrow::Cow<'de, str>>,
+    pub(super) mime: Option<std::borrow::Cow<'de, str>>,
+    pub(super) path: Option<std::borrow::Cow<'de, str>>,
+    pub(super) mentions: Vec<WireMentionSpan<'de>>,
+}
+
+struct WireOptMetaAttachment<'de>(Option<WireMetaAttachment<'de>>);
+
+map_visitor!('de, WireOptMetaAttachment<'de>, WireOptMetaAttachment(None), |map| {
+    let mut out = WireMetaAttachment::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "name" => out.name = map.next_value::<Atom<'de>>()?.into_cow(),
+            "mime" => out.mime = map.next_value::<Atom<'de>>()?.into_cow(),
+            "path" => out.path = map.next_value::<Atom<'de>>()?.into_cow(),
+            "mentions" => out.mentions = map.next_value::<WireMentionSpanSeq<'de>>()?.0,
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(WireOptMetaAttachment(Some(out)))
+});
+
+struct WireMetaAttachmentSeq<'de>(Option<Vec<WireMetaAttachment<'de>>>);
+
+seq_visitor!('de, WireMetaAttachmentSeq<'de>, WireMetaAttachmentSeq(None), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireOptMetaAttachment(item)) = seq.next_element()? {
+        if let Some(a) = item {
+            out.push(a);
+        }
+    }
+    Ok(WireMetaAttachmentSeq(Some(out)))
+});
+
+#[derive(Default)]
+struct WireLineSelection {
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+}
+
+map_visitor!('de, WireLineSelection, WireLineSelection::default(), |map| {
+    let mut out = WireLineSelection::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "startLine" => {
+                out.start_line = map
+                    .next_value::<Atom<'de>>()?
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok());
+            }
+            "endLine" => {
+                out.end_line = map
+                    .next_value::<Atom<'de>>()?
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok());
+            }
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+struct WireOptObject(Option<Value>);
+
+map_visitor!('de, WireOptObject, WireOptObject(None), |map| {
+    let mut obj = Map::new();
+    while let Some((k, v)) = map.next_entry::<String, Value>()? {
+        obj.insert(k, v);
+    }
+    Ok(WireOptObject(Some(Value::Object(obj))))
+});
+
+struct WireOptComment(Option<crate::quote::PromptComment>);
+
+map_visitor!('de, WireOptComment, WireOptComment(None), |map| {
+    let mut f = crate::quote::WireCommentFields::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => {
+                let a = map.next_value::<Atom<'de>>()?;
+                f.ty_non_null = !a.is_null();
+                f.ty = a.into_string();
+            }
+            "origin" => f.origin = map.next_value::<Atom<'de>>()?.into_string(),
+            "label" => f.label = map.next_value::<Atom<'de>>()?.into_string(),
+            "title" => f.title = map.next_value::<Atom<'de>>()?.into_string(),
+            "subtitle" => f.subtitle = map.next_value::<Atom<'de>>()?.into_string(),
+            "icon" => f.icon = map.next_value::<Atom<'de>>()?.into_string(),
+            "subject" => f.subject = map.next_value::<Atom<'de>>()?.into_string(),
+            "href" => f.href = map.next_value::<Atom<'de>>()?.into_string(),
+            "text" => f.text = map.next_value::<Atom<'de>>()?.into_string(),
+            "comment" => f.comment = map.next_value::<Atom<'de>>()?.into_string(),
+            "source" => f.source = map.next_value::<WireOptObject>()?.0,
+            "path" => f.path = map.next_value::<Atom<'de>>()?.into_string(),
+            "preview" => f.preview = map.next_value::<Atom<'de>>()?.into_string(),
+            "selection" => {
+                let sel = map.next_value::<WireLineSelection>()?;
+                f.lines = sel.start_line.zip(sel.end_line);
+            }
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(WireOptComment(crate::quote::PromptComment::from_wire_fields(f)))
+});
+
+struct WireCommentSeq(Option<Vec<crate::quote::PromptComment>>);
+
+seq_visitor!('de, WireCommentSeq, WireCommentSeq(None), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireOptComment(item)) = seq.next_element()? {
+        if let Some(c) = item {
+            out.push(c);
+        }
+    }
+    Ok(WireCommentSeq(Some(out)))
+});
+
+struct WireOptSecret(Option<crate::model::AttachedSecret>);
+
+map_visitor!('de, WireOptSecret, WireOptSecret(None), |map| {
+    let mut name: Option<std::borrow::Cow<'de, str>> = None;
+    let mut scope: Option<crate::model::EnvSecretScope> = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "name" => name = map.next_value::<Atom<'de>>()?.into_cow(),
+            "scope" => {
+                scope = map
+                    .next_value::<Atom<'de>>()?
+                    .as_str()
+                    .and_then(crate::model::EnvSecretScope::parse);
+            }
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    let secret = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .zip(scope)
+        .map(|(n, scope)| crate::model::AttachedSecret {
+            name: n.to_owned(),
+            scope,
+            project_id: None,
+        });
+    Ok(WireOptSecret(secret))
+});
+
+#[derive(Default)]
+struct WireSecretSeq(Vec<crate::model::AttachedSecret>);
+
+seq_visitor!('de, WireSecretSeq, WireSecretSeq(Vec::new()), |seq| {
+    let mut out = Vec::new();
+    while let Some(WireOptSecret(item)) = seq.next_element()? {
+        if let Some(s) = item {
+            out.push(s);
+        }
+    }
+    Ok(WireSecretSeq(out))
+});
+
+/// Streaming zero-DOM decoder for user message `"metadata"` (`displayText`, `comments`,
+/// `secrets`, `attachments`).
+#[derive(Default)]
+pub(super) struct WireUserMetadata<'de> {
+    pub(super) display_text: Option<String>,
+    pub(super) comments: Option<Vec<crate::quote::PromptComment>>,
+    pub(super) secrets: Vec<crate::model::AttachedSecret>,
+    pub(super) attachments: Option<Vec<WireMetaAttachment<'de>>>,
+}
+
+map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
+    let mut out = WireUserMetadata::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "displayText" => out.display_text = map.next_value::<Atom<'de>>()?.into_string(),
+            "comments" => out.comments = map.next_value::<WireCommentSeq>()?.0,
+            "secrets" => out.secrets = map.next_value::<WireSecretSeq>()?.0,
+            "attachments" => out.attachments = map.next_value::<WireMetaAttachmentSeq<'de>>()?.0,
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(out)
 });

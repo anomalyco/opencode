@@ -66,7 +66,8 @@ fn row_of(i: &Integration, name: String, connections: &[&Connection]) -> Row {
         id: i.id.clone(),
         name,
         account: connections.first().map(|c| c.label.clone()),
-        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()),
+        // The integration's own status covers a sign-in nobody has made yet, which has no connection.
+        needs_sign_in: connections.first().is_some_and(|c| c.status.is_some()) || i.status.is_some(),
         disabled: i.connect_methods().is_empty() && i.accounts().is_empty(),
     }
 }
@@ -285,6 +286,7 @@ pub fn dialog<H: ConnectHost + 'static>(s: &H, p: &Pal, win: [f32; 2]) -> Vec<El
     ui::sized_modal("connect", p, DialogSize::Large, Fit::Content, win, surface)
 }
 
+#[inline(never)]
 fn build_focus_host(label: String, body: El) -> El {
     col()
         .key("connect-focus-host")
@@ -311,6 +313,12 @@ fn crumb<H: ConnectHost + 'static>(content: El, key: &'static str, name: String,
     }
 }
 
+#[inline(never)]
+fn named_crumb_face(p: &Pal, id: &str, name: &str, last: bool) -> El {
+    let label = if last { text(name.to_owned()).font(BODY_MED).color(p.text) } else { text(name.to_owned()).font(TITLE).color(p.faint) };
+    row().shrink().min_w(0.0).gap(6.0).center_y().child(ui::provider_mark(id, p.icon)).child(label.truncate())
+}
+
 fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -> El {
     let close = close_button::<H>(p);
     let root = opencode_i18n::t!("provider.connect.breadcrumb.root");
@@ -318,8 +326,7 @@ fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -
     // The last crumb is where the dialog is; the ones before it lead back (`dialog.tsx` crumbs).
     let named = |id: &str, key: &'static str, last: bool, target| {
         let name = step_name(s, id);
-        let label = if last { text(name.clone()).font(BODY_MED).color(p.text) } else { text(name.clone()).font(TITLE).color(p.faint) };
-        crumb::<H>(row().shrink().min_w(0.0).gap(6.0).center_y().child(ui::provider_mark(id, p.icon)).child(label.truncate()), key, name, target)
+        crumb::<H>(named_crumb_face(p, id, &name, last), key, name, target)
     };
     let group = open.dialog.group.as_deref();
     match frame {
@@ -346,11 +353,14 @@ fn header<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal, frame: Frame) -
         }
     }
 }
+
+#[inline(never)]
 fn build_header_row(lead: El, remote: Option<El>, close: El) -> El {
     // `.search-dialog` (`#64882`): 14 pt above, 16 at the sides, 8 below.
     row().key("connect-header").w_full().pt(14.0).px(16.0).pb(8.0).child(lead).children(remote).child(close.mr(-2.0))
 }
 
+#[inline(never)]
 fn build_picker_header(p: &Pal, close: El) -> El {
     let copy = col().grow(1.0).shrink().gap(2.0)
         .child(text(opencode_i18n::t!("dialog.provider.title")).font(TITLE).color(p.text))
@@ -358,6 +368,7 @@ fn build_picker_header(p: &Pal, close: El) -> El {
     build_header_row(copy, None, close)
 }
 
+#[inline(never)]
 fn build_provider_header(p: &Pal, crumbs: Vec<El>, remote: Option<El>, close: El) -> El {
     let mut nav = row()
         .role("navigation").label_static(opencode_i18n::t!("provider.connect.breadcrumb.label"))
@@ -404,6 +415,7 @@ fn picker<H: ConnectHost + 'static>(s: &H, open: &Open, p: &Pal) -> El {
     build_picker_frame(p, Some(field), sections)
 }
 
+#[inline(never)]
 fn build_group_section(p: &Pal, title: &'static str, rows: Vec<El>) -> El {
     col()
         .key(format!("connect-group-{title}"))
@@ -413,6 +425,7 @@ fn build_group_section(p: &Pal, title: &'static str, rows: Vec<El>) -> El {
         .children(rows)
 }
 
+#[inline(never)]
 fn build_picker_frame(p: &Pal, field: Option<El>, sections: Vec<El>) -> El {
     // The hairline reaches across the body's 8 pt padding (`dialog.tsx:266,328`: `px-2 pb-2`, `after:!-mx-2`).
     let search = field.map(|field| {
@@ -454,6 +467,7 @@ fn provider_row<H: ConnectHost + 'static>(p: &Pal, r: &Row, active: bool) -> El 
         .on_press(move |s: &mut H, tx: &mut Tx| pick(s, &id, tx))
 }
 
+#[inline(never)]
 fn build_provider_row_shell(p: &Pal, r: &Row, active: bool) -> El {
     let ink = if r.disabled { p.faint } else { p.text };
     let mut e = row()

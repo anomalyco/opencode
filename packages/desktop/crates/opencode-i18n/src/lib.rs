@@ -209,8 +209,9 @@ pub fn set_direction(dir: Direction) {
 }
 
 /// `items` as the locale's long conjunction (`a, b, and c`, `a, b und c`), as Desktop's `list`.
+#[inline]
 pub fn list<S: AsRef<str>>(items: &[S]) -> String {
-    intl::list(items)
+    intl::list_inner(items.len(), &|i: usize| items[i].as_ref())
 }
 
 /// `n` with the locale's digits and grouping, as `Intl.NumberFormat(locale).format(n)`.

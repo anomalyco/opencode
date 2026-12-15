@@ -37,7 +37,7 @@ mod imp {
     enum HoldState {
         #[default]
         Idle,
-        Held(KeepAwakeGuard),
+        Held(#[allow(dead_code)] KeepAwakeGuard),
         /// Platform lacks a `KeepAwakeScope::System` backend; do not retry every poll.
         Unsupported,
     }

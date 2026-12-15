@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { ai, Message } from "../src/index.js"
 import { Anthropic } from "../src/providers/anthropic.js"
+import { Azure } from "../src/providers/azure.js"
+import { GoogleVertex } from "../src/providers/google-vertex.js"
 import { OpenAICompatible } from "../src/providers/openai-compatible.js"
 import { sseEvents } from "./lib/sse.js"
 
@@ -85,4 +87,38 @@ describe("apiKey: false", () => {
     expect(lastHeaders().get("x-api-key")).toBeNull()
     expect(lastHeaders().get("authorization")).toBeNull()
   })
+})
+
+// Core sends a company sign-in's token as `authorization` with `apiKey: false`; these providers must keep it.
+describe("apiKey: false with the caller's authorization header", () => {
+  const headers = { authorization: "Bearer identity-token" }
+  // Only the headers matter here, so a response the API can't decode is fine.
+  const send = (model: Parameters<typeof ai.generate>[0]["model"]) =>
+    ai.generate({ model, prompt: "hi" }).catch(() => undefined)
+
+  test.each(["responses", "chat-completions", "messages"])("Azure %s keeps it and sends no key", async (api) => {
+    await send(Azure.azure({ apiKey: false, baseURL: baseURL(), headers }).model("gpt-local", { api }))
+    expect(lastHeaders().get("authorization")).toBe("Bearer identity-token")
+    expect(lastHeaders().get("api-key")).toBeNull()
+    expect(lastHeaders().get("x-api-key")).toBeNull()
+  })
+
+  test("Azure still replaces it with an API key", async () => {
+    await send(Azure.azure({ apiKey: "azure-key", baseURL: baseURL(), headers }).model("gpt-local"))
+    expect(lastHeaders().get("authorization")).toBeNull()
+    expect(lastHeaders().get("api-key")).toBe("azure-key")
+  })
+
+  test.each(["generate-content", "messages", "chat-completions"])(
+    "Google Vertex %s keeps it instead of Application Default Credentials",
+    async (api) => {
+      await send(
+        GoogleVertex.googleVertex({ apiKey: false, project: "p", baseURL: baseURL(), headers }).model("vertex-local", {
+          api,
+        }),
+      )
+      expect(lastHeaders().get("authorization")).toBe("Bearer identity-token")
+      expect(lastHeaders().get("x-goog-api-key")).toBeNull()
+    },
+  )
 })

@@ -431,6 +431,14 @@ impl App {
                                 s.workspace_panes.browser.host.confirm_cut(tab_id, token);
                             }
                         });
+                    } else if let Some(token) = entry.write_token {
+                        let tab_id = entry.tab_id;
+                        tx.copy_then(entry.text, move |s: &mut App, res, _tx| {
+                            s.workspace_panes
+                                .browser
+                                .host
+                                .confirm_clipboard_write(tab_id, token, res.is_ok());
+                        });
                     } else {
                         tx.copy(entry.text);
                     }

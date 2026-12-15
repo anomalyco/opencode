@@ -4,6 +4,7 @@
 //! and every event, reconnect and stream error reaches whoever subscribed to its hub.
 
 mod coalesce;
+mod fanout;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -17,6 +18,7 @@ use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
 use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
+use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
 #[cfg(not(target_arch = "wasm32"))]
@@ -362,10 +364,15 @@ impl Drop for Sub {
 
 impl Sub {
     fn wants(&self, m: &Incoming) -> bool {
-        self.only.is_none_or(|ty| {
-            matches!(m, Incoming::Event { ty: t, .. } if t == ty)
-                || (ty == "session.tool.progress" && matches!(m, Incoming::ToolProgress { .. }))
-                || matches!(m, Incoming::ToolEvent(ev) if ev.event_type() == ty)
+        self.only.is_none_or(|ty| match m {
+            Incoming::Event { ty: t, .. } => t == ty,
+            Incoming::Delta(delta) => delta.event_type() == ty,
+            Incoming::StepStreamed(step) => step.event_type() == ty,
+            Incoming::PartLifecycle(lc) => lc.event_type() == ty,
+            Incoming::UsageUpdated(usage) => usage.event_type() == ty,
+            Incoming::ToolProgress { .. } => ty == "session.tool.progress",
+            Incoming::ToolEvent(ev) => ev.event_type() == ty,
+            _ => false,
         })
     }
 
@@ -596,127 +603,42 @@ pub const HUB_AT: &str = "hubAt";
 
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 
+/// Converts a microsecond offset from the process's first hub back into a monotonic [`Instant`].
+pub fn heard_at_us(us: u64) -> Option<Instant> {
+    Some(*EPOCH.get()? + Duration::from_micros(us))
+}
+
 /// When the hub heard stream event `data`.
 pub fn heard_at(data: &serde_json::Value) -> Option<Instant> {
-    Some(*EPOCH.get()? + Duration::from_micros(data[HUB_AT].as_u64()?))
+    heard_at_us(data[HUB_AT].as_u64()?)
 }
 
 fn stamp_heard(m: &mut Incoming, heard: u64) {
-    if let Incoming::Event { data, .. } = m
-        && let Some(map) = data.as_object_mut()
-    {
-        map.insert(HUB_AT.into(), heard.into());
+    match m {
+        Incoming::Delta(delta) => {
+            delta.hub_at_us = Some(heard);
+        }
+        Incoming::StepStreamed(step) => {
+            step.hub_at_us = Some(heard);
+        }
+        Incoming::PartLifecycle(lc) => {
+            lc.hub_at_us = Some(heard);
+        }
+        Incoming::UsageUpdated(usage) => {
+            usage.hub_at_us = Some(heard);
+        }
+        Incoming::ToolEvent(ev) => {
+            if let Some(inner) = Arc::get_mut(ev) {
+                inner.hub_at_us = Some(heard);
+            }
+        }
+        Incoming::Event { data, .. } => {
+            if let Some(map) = data.as_object_mut() {
+                map.insert(HUB_AT.into(), heard.into());
+            }
+        }
+        _ => {}
     }
-}
-
-/// Non-blocking fan-out of one message across `subs`, moving ownership into the last subscriber
-/// that wants `m` (so filtered tail subscribers like `express` do not force the main subscriber to
-/// clone) while recording coalescing barriers on skipped filtered subscribers.
-fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let mut retired = Vec::new();
-    let barrier = is_coalesce_barrier(&m);
-    let Some(mut last_want) = subs.iter().rposition(|s| s.wants(&m)) else {
-        if barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.push(m);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_one_cloned(&m, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_one_owned(m, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
-}
-
-/// Non-blocking fan-out of a batch across `subs`, moving ownership into the last subscriber that
-/// matches at least one message in `batch` while preserving coalescing barriers on filtered subs.
-fn deliver_batch(
-    subs: &mut Vec<Sub>,
-    batch: VecDeque<Incoming>,
-    mut retired: Vec<Incoming>,
-) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
-    let any_barrier = batch.iter().any(is_coalesce_barrier);
-    let Some(mut last_want) = subs.iter().rposition(|s| batch.iter().any(|m| s.wants(m))) else {
-        if any_barrier {
-            for sub in subs.iter() {
-                if sub.only.is_some() {
-                    sub.note_barrier();
-                }
-            }
-        }
-        retired.extend(batch);
-        return (Wakes::None, Vec::new(), retired);
-    };
-    let mut wakes = Wakes::None;
-    let mut dead = Vec::new();
-    let mut i = 0;
-    while i < last_want {
-        match subs[i].send_cloned(&batch, any_barrier, &mut retired) {
-            SendOutcome::Sent => {
-                wakes.push(subs[i].wake.clone());
-                i += 1;
-            }
-            SendOutcome::Quiet => i += 1,
-            SendOutcome::Closed => {
-                dead.push(subs.remove(i));
-                last_want -= 1;
-            }
-        }
-    }
-    let tail_start = match subs[last_want].send_owned(batch, &mut retired) {
-        SendOutcome::Sent => {
-            wakes.push(subs[last_want].wake.clone());
-            last_want + 1
-        }
-        SendOutcome::Quiet => last_want + 1,
-        SendOutcome::Closed => {
-            dead.push(subs.remove(last_want));
-            last_want
-        }
-    };
-    if any_barrier {
-        for sub in subs.iter().skip(tail_start) {
-            if sub.only.is_some() {
-                sub.note_barrier();
-            }
-        }
-    }
-    (wakes, dead, retired)
 }
 
 /// Drains `inbox` into `subs` under the `fan` mutex; every subscriber uses an in-memory coalescing

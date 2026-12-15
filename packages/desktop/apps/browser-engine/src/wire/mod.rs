@@ -224,6 +224,8 @@ pub enum HostMsg {
     CopySelection { tab_id: u64, cut: bool },
     /// Confirms the host wrote a cut selection to the OS clipboard so the engine may delete it.
     ConfirmCut { tab_id: u64, token: u64 },
+    /// Reports whether the host wrote a page `navigator.clipboard.writeText()` payload (#70903).
+    ConfirmClipboardWrite { tab_id: u64, token: u64, ok: bool },
     /// Inserts plain text from the host clipboard into the focused frame without reading CEF's
     /// OS clipboard (#1308).
     PasteText { tab_id: u64, text: String },
@@ -532,6 +534,8 @@ pub enum EngineMsg {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut_token: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        write_token: Option<u64>,
     },
     /// A tab whose first navigation became the person's download, now placed (or cancelled):
     /// nothing to show (official `chromium.ts:1076-1083`).

@@ -16,6 +16,7 @@ mod dmabuf_frames;
 mod engine;
 mod extensions;
 pub mod helper;
+mod host_clipboard;
 mod output;
 mod permissions;
 mod handlers;
@@ -567,6 +568,7 @@ pub fn run_browser(
                                 | HostMsg::Key { .. }
                                 | HostMsg::CopySelection { .. }
                                 | HostMsg::ConfirmCut { .. }
+                                | HostMsg::ConfirmClipboardWrite { .. }
                                 | HostMsg::EditCmd { .. }
                                 | HostMsg::PasteText { .. }
                                 | HostMsg::Ime { .. }

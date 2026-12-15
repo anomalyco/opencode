@@ -53,6 +53,7 @@ pub(crate) struct WebUpdatePill {
 }
 
 /// A button of the toast a check someone asked for ends in (`updater_progress.rs`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateButton {
     /// Update Ready's Restart Now.
@@ -65,6 +66,7 @@ pub enum UpdateButton {
 }
 
 /// What the app menu's Check for Updates… item says and does, by the updater's discrete phase.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub enum MenuItem {
     /// Check for Updates…
@@ -322,15 +324,11 @@ pub(crate) fn sync_install_on_quit_pref() {
 }
 
 /// Starts the update service after the first frame when this build updates itself.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn start_if_packaged(s: &mut App) {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        sync_auto_check_pref();
-        sync_install_on_quit_pref();
-        opencode_feature_updater::start_if_packaged(s);
-    }
-    #[cfg(target_arch = "wasm32")]
-    let _ = s;
+    sync_auto_check_pref();
+    sync_install_on_quit_pref();
+    opencode_feature_updater::start_if_packaged(s);
 }
 
 /// Reactive revision of the updater's view and answers (`0` on `wasm32`, where no updater

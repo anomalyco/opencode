@@ -14,7 +14,7 @@
 use opencode_kit::client::Request;
 use opencode_kit::model::{Pending, SessionInfo};
 use rune::Tx;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::layout_state::TabLayout;
 use crate::{App, Route, Source};
@@ -35,6 +35,47 @@ pub struct Marks {
     pub unread: bool,
 }
 
+/// Single-pass per-root snapshot of waiting requests, busy families, and queued prompt counts across
+/// `App::requests`, `pending`, `running`, and `inboxes`, turning `O(R · M)` list renders into
+/// `O(R + M)` while preserving exact parity with `App::marks`, `family_requests`, `family_busy`,
+/// and `family_queued`.
+pub(crate) struct MarksSnapshot<'a> {
+    app: &'a App,
+    active_server: &'a opencode_kit::servers::ServerKey,
+    requests_by_root: FxHashMap<&'a str, (Option<&'a str>, Option<&'a str>)>,
+    busy_roots: FxHashSet<&'a str>,
+    queued_by_root: FxHashMap<&'a str, usize>,
+}
+
+impl<'a> MarksSnapshot<'a> {
+    pub(crate) fn family_requests(&self, root: &str) -> (Option<&'a str>, Option<&'a str>) {
+        self.requests_by_root.get(root).copied().unwrap_or((None, None))
+    }
+
+    pub(crate) fn family_busy(&self, root: &str) -> bool {
+        self.busy_roots.contains(root)
+    }
+
+    pub(crate) fn family_queued(&self, root: &str) -> usize {
+        self.queued_by_root.get(root).copied().unwrap_or(0)
+    }
+
+    /// Exact parity with `App::marks(root_id)` in `O(1)` map lookups.
+    pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
+        let (permission, form) = self.family_requests(root_id);
+        let attention = permission.is_some() || form.is_some();
+        let busy = !attention && self.family_busy(root_id);
+        Marks {
+            attention,
+            busy,
+            unread: attention
+                || self.app.session_untracked(root_id).is_some_and(SessionInfo::unread)
+                || crate::session_menu::unread::manual(self.app, self.active_server, root_id),
+        }
+    }
+
+}
+
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
     for effect in effects {
         match effect {
@@ -53,6 +94,60 @@ fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>)
 }
 
 impl App {
+    /// Pre-indexes per-root oldest waiting `(permission, form)` request ids, busy roots, and
+    /// queued prompt counts in one linear pass over `running`, `inboxes`, `pending`, and `requests`.
+    pub(crate) fn marks_snapshot(&self) -> MarksSnapshot<'_> {
+        let active_server = crate::servers::runtime::active(self);
+        let mut busy_roots = FxHashSet::default();
+        for sid in &*self.running {
+            busy_roots.insert(self.root_of(sid));
+        }
+        let mut queued_by_root: FxHashMap<&str, usize> = FxHashMap::default();
+        for (sid, inbox) in &*self.inboxes {
+            let resuming = crate::stop::resuming(inbox);
+            let queued = inbox.queued().count();
+            if resuming || queued > 0 {
+                let root = self.root_of(sid);
+                if resuming {
+                    busy_roots.insert(root);
+                }
+                if queued > 0 {
+                    *queued_by_root.entry(root).or_insert(0) += queued;
+                }
+            }
+        }
+        let pending = &*self.pending;
+        let requests = &*self.requests;
+        let mut pending_kind: Option<FxHashMap<&str, (bool, bool)>> =
+            (!requests.is_empty() && pending.len() > 8).then(|| FxHashMap::with_capacity_and_hasher(pending.len(), Default::default()));
+        for p in pending {
+            if matches!(p, Pending::Permission { .. }) {
+                busy_roots.insert(self.root_of(p.session()));
+            }
+            if let Some(map) = pending_kind.as_mut() {
+                let kind = match p {
+                    Pending::Form { .. } => (true, false),
+                    Pending::Permission { required, .. } => (false, *required),
+                };
+                map.entry(p.id()).or_insert(kind);
+            }
+        }
+        let mut requests_by_root: FxHashMap<&str, (Option<&str>, Option<&str>)> = FxHashMap::default();
+        if !requests.is_empty() {
+            let mut sent = None;
+            for (session, id) in requests {
+                let Some(form) = self.waiting_request_kind(session, id, pending, pending_kind.as_ref(), &mut sent) else {
+                    continue;
+                };
+                let root = self.root_of(session);
+                let entry = requests_by_root.entry(root).or_default();
+                let slot = if form { &mut entry.1 } else { &mut entry.0 };
+                self.keep_oldest_request(slot, id.as_str());
+            }
+        }
+        MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, queued_by_root }
+    }
+
     /// `id`'s marks, across its family.
     pub fn marks(&self, id: &str) -> Marks {
         self.marks_scoped(id, true)
@@ -120,27 +215,58 @@ impl App {
         self.requests_matching(|session| self.descends(session, id))
     }
 
-    fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
-        let mut found: (Option<&str>, Option<&str>) = (None, None);
-        let asked = |id: &str| self.sidebar_inbox.asked.get(id).copied().unwrap_or(i64::MAX);
-        for (session, id) in &self.requests {
-            if !matches(session) {
-                continue;
-            }
-            let (form, required) = match self.pending.iter().find(|p| p.id() == id) {
+    /// Classifies a `(session, id)` entry from `self.requests`: returns `Some(is_form)` when the
+    /// request still waits on a person, or `None` when a permission reply is already in flight or
+    /// auto-accept answers it (`project-avatar-state.ts:66`, `opencode#67687`).
+    fn waiting_request_kind<'a>(
+        &'a self,
+        session: &str,
+        id: &str,
+        pending: &[Pending],
+        pending_kind: Option<&FxHashMap<&str, (bool, bool)>>,
+        sent: &mut Option<&'a crate::permission::Sent>,
+    ) -> Option<bool> {
+        let (form, required) = match pending_kind {
+            Some(map) => map.get(id).copied().unwrap_or_else(|| (!id.starts_with("per"), false)),
+            None => match pending.iter().find(|p| p.id() == id) {
                 Some(Pending::Form { .. }) => (true, false),
                 Some(Pending::Permission { required, .. }) => (false, *required),
                 None => (!id.starts_with("per"), false),
-            };
-            // `project-avatar-state.ts:66` (`opencode#67687`): `metadata.required === true` still needs the user.
-            if !form && (self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id) || (self.auto_accepts(session) && !required)) {
+            },
+        };
+        if !form {
+            let perm_sent = sent.get_or_insert_with(|| self.kernel.slots.get(&crate::permission::PERMISSION_SENT));
+            if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
+                return None;
+            }
+        }
+        Some(form)
+    }
+
+    /// Retains the oldest waiting request id in `slot` so a row's age doesn't depend on set order.
+    fn keep_oldest_request<'a>(&self, slot: &mut Option<&'a str>, id: &'a str) {
+        if slot.is_none_or(|have| {
+            let asked = &self.sidebar_inbox.asked;
+            let a = asked.get(id).copied().unwrap_or(i64::MAX);
+            let b = asked.get(have).copied().unwrap_or(i64::MAX);
+            (a, id) < (b, have)
+        }) {
+            *slot = Some(id);
+        }
+    }
+
+    fn requests_matching(&self, matches: impl Fn(&str) -> bool) -> (Option<&str>, Option<&str>) {
+        let mut found: (Option<&str>, Option<&str>) = (None, None);
+        let mut sent = None;
+        for (session, id) in &*self.requests {
+            if !matches(session) {
                 continue;
             }
+            let Some(form) = self.waiting_request_kind(session, id, &self.pending, None, &mut sent) else {
+                continue;
+            };
             let slot = if form { &mut found.1 } else { &mut found.0 };
-            // The oldest, so a row's age doesn't depend on the set's order.
-            if slot.is_none_or(|have| (asked(id), id.as_str()) < (asked(have), have)) {
-                *slot = Some(id.as_str());
-            }
+            self.keep_oldest_request(slot, id.as_str());
         }
         found
     }

@@ -233,20 +233,13 @@ fn fetch_skill_file(server: &Server, directory: &str, path: &str) -> FilePayload
             Err(e) => return FilePayload::Failed(e),
         }
     }
-    let list = match server.get_bytes(&format!("/api/skill?{location}")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_default(),
+    let bytes = match server.get_bytes(&format!("/api/skill?{location}")) {
+        Ok(bytes) => bytes,
         Err(e) if e.status() == Some(404) => return FilePayload::Missing,
         Err(e) => return FilePayload::Failed(e),
     };
-    let body = list["data"]
-        .as_array()
-        .or_else(|| list.as_array())
-        .into_iter()
-        .flatten()
-        .find(|skill| skill["path"].as_str() == Some(path))
-        .and_then(|skill| skill["content"].as_str())
-        .filter(|content| !content.is_empty());
-    body.map_or(FilePayload::Missing, |content| payload(path, content.as_bytes().to_vec()))
+    let body = opencode_kit::servers::fs::find_skill_content_bytes(&bytes, path);
+    body.map_or(FilePayload::Missing, |content| payload(path, content.into_bytes()))
 }
 
 /// The `location[directory]` query parameter for `directory`.
@@ -349,18 +342,13 @@ fn payload(path: &str, bytes: Vec<u8>) -> FilePayload {
 /// Returns `None` when the server/network request fails or returns an invalid payload,
 /// distinguishing a failed ask from a legitimately empty directory (`Some(vec![])`).
 pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option<Vec<(String, bool)>> {
-    let mut url = format!("/api/fs/list?{}", location(directory));
-    if !rel_dir.is_empty() {
-        url.push_str("&path=");
-        url.push_str(&percent_encode(rel_dir));
-    }
-    let v = server.get(&url).ok()?;
-    let arr = v["data"].as_array().or_else(|| v.as_array())?;
+    let entries = opencode_kit::servers::fs::list_entries(server, directory, rel_dir).ok()??;
     Some(
-        arr.iter()
-            .filter_map(|e| {
-                let p = normalize_path(e["path"].as_str()?);
-                (!p.is_empty()).then(|| (p, e["type"].as_str() == Some("directory")))
+        entries
+            .into_iter()
+            .filter_map(|(raw, is_dir)| {
+                let p = normalize_path(&raw);
+                (!p.is_empty()).then_some((p, is_dir))
             })
             .collect(),
     )
@@ -368,15 +356,12 @@ pub fn fetch_live_dir(server: &Server, directory: &str, rel_dir: &str) -> Option
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
-    let url = format!("/api/fs/find?{}&query={}&type=file&limit={limit}", location(directory), percent_encode(query));
-    let Ok(v) = server.get(&url) else {
+    let Ok(raw) = opencode_kit::servers::fs::find_paths(server, directory, query, true, Some(limit)) else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    let items = v["data"].as_array().or_else(|| v.as_array()).into_iter().flatten();
-    items
-        .filter(|item| item["type"].as_str() != Some("directory"))
-        .filter_map(|item| item["path"].as_str().or_else(|| item.as_str()).map(normalize_path))
+    raw.into_iter()
+        .map(|path| normalize_path(&path))
         .filter(|norm| !norm.is_empty() && seen.insert(norm.clone()))
         .collect()
 }

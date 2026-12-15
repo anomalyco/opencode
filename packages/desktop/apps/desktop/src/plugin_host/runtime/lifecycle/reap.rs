@@ -4,10 +4,15 @@
 use rune::Tx;
 use rune_psychoscript::Script;
 
-use super::super::{dormant, plugin, poll_state, precompile};
+#[cfg(not(target_arch = "wasm32"))]
+use super::super::{dormant, poll_state, precompile};
+use super::super::plugin;
+#[cfg(not(target_arch = "wasm32"))]
 use super::drive;
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Tier, bump, cx, services};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::plugin_host::{Life, LifeEvent, Tier};
+use crate::plugin_host::{bump, cx, services};
 
 pub(super) fn reap_plugin_surfaces(
     app: &mut App,

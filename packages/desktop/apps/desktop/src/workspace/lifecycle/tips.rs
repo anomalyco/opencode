@@ -8,6 +8,11 @@ use crate::App;
 
 static TIPS: Slot<Tips> = Slot::new();
 
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes(app: &App) -> usize {
+    app.kernel.slots.try_untracked(&TIPS).map_or(0, Tips::estimated_bytes)
+}
+
 impl TipsHost for App {
     fn tips(&self) -> &Tips {
         self.kernel.slots.get(&TIPS)

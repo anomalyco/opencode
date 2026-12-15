@@ -9,12 +9,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value, value::RawValue};
+use serde_json::{Map, Value};
 
 use super::output_scan::OutputFacts;
 use super::summary::{InputScanResult, MetaSummaryBuilder};
 use super::{ColdStr, PayloadTail, ToolPayload, ToolPayloadInner, calls_scan, wire_scan};
-use crate::model::{Attachment, parse_attachment};
+use crate::model::Attachment;
+use crate::model::attachment::{WireOptFileFields, parse_attachment_fields};
 use crate::model::parse::lenient::{Atom, KeyStr, drain_seq, hash64};
 
 /// Worker-prepared `session.tool.called` payload: `input` already scanned and `ColdStr`-compressed
@@ -101,9 +102,10 @@ impl PreparedToolProgress {
     }
 }
 
-/// Worker-prepared tool lifecycle SSE payload (`session.tool.called`, `session.tool.success`,
-/// `session.tool.failed`).
+/// Worker-prepared tool lifecycle SSE payload (`session.tool.input.started`,
+/// `session.tool.called`, `session.tool.success`, `session.tool.failed`).
 pub enum PreparedToolPayload {
+    InputStarted(PreparedToolCalled),
     Called(PreparedToolCalled),
     Finished(PreparedToolFinish),
 }
@@ -112,6 +114,7 @@ impl PreparedToolPayload {
     #[inline]
     pub fn event_type(&self) -> &'static str {
         match self {
+            Self::InputStarted(_) => "session.tool.input.started",
             Self::Called(_) => "session.tool.called",
             Self::Finished(f) if f.ok => "session.tool.success",
             Self::Finished(_) => "session.tool.failed",
@@ -121,14 +124,14 @@ impl PreparedToolPayload {
     #[inline]
     pub fn wire_name(&self) -> Option<&str> {
         match self {
-            Self::Called(c) => c.wire_name.as_deref(),
+            Self::InputStarted(c) | Self::Called(c) => c.wire_name.as_deref(),
             Self::Finished(f) => f.wire_name.as_deref(),
         }
     }
 
     pub fn heap_bytes(&self) -> usize {
         match self {
-            Self::Called(c) => c.heap_bytes(),
+            Self::InputStarted(c) | Self::Called(c) => c.heap_bytes(),
             Self::Finished(f) => f.heap_bytes(),
         }
     }
@@ -346,10 +349,24 @@ impl ToolPayload {
         self.replace_metadata_raw(name, meta_raw);
     }
 
+    /// Installs a worker-prepared `session.tool.input.started` payload for a pending `Part::Tool`
+    /// (`ran = None`) with zero UI-thread `json_or_null` re-serialization or compression.
+    pub(crate) fn from_prepared_input_started(name: &str, called: &PreparedToolCalled) -> Self {
+        Self::from_prepared_start(name, called, None)
+    }
+
     /// Installs a worker-prepared `session.tool.called` payload for a new `Part::Tool`, reusing
     /// pre-scanned `input_scan` and worker-compressed `input_cold` with zero UI-thread
     /// `json_or_null` re-serialization or zstd/deflate compression.
     pub(crate) fn from_prepared_called(name: &str, called: &PreparedToolCalled, now: i64) -> Self {
+        Self::from_prepared_start(name, called, Some(now))
+    }
+
+    fn from_prepared_start(
+        name: &str,
+        called: &PreparedToolCalled,
+        ran: Option<i64>,
+    ) -> Self {
         let input_scan = if called.scanned_name.as_deref() == Some(name) {
             called.input_scan.clone()
         } else {
@@ -357,8 +374,8 @@ impl ToolPayload {
             calls_scan::scan_input_json(name, &raw)
         };
         let base_hash = hash64(("null", None::<&str>, None::<&str>, None::<&str>));
-        let metadata_hash = wire_scan::mix_ran_hash(base_hash, Some(now));
-        let summary = MetaSummaryBuilder::with_wire(None, Some(now)).finish(
+        let metadata_hash = wire_scan::mix_ran_hash(base_hash, ran);
+        let summary = MetaSummaryBuilder::with_wire(None, ran).finish(
             input_scan,
             metadata_hash,
             OutputFacts::default(),
@@ -523,41 +540,9 @@ impl ToolPayload {
     }
 }
 
-struct ContentEntry {
-    ty: Option<String>,
-    text: Option<String>,
-}
-
-impl<'de> de::Deserialize<'de> for ContentEntry {
-    fn deserialize<D: de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = ContentEntry;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a tool content entry")
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut ty = None;
-                let mut text = None;
-                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    match &*k {
-                        "type" => ty = map.next_value::<Atom<'de>>()?.into_string(),
-                        "text" => text = map.next_value::<Atom<'de>>()?.into_string(),
-                        _ => {
-                            map.next_value::<IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(ContentEntry { ty, text })
-            }
-        }
-        d.deserialize_map(V)
-    }
-}
-
-/// Single-pass streaming parser for `content[]` on `session.tool.success` / `session.tool.failed`:
-/// extracts `type == "text"` items without building `serde_json::Value` DOMs and only parses
-/// `Value` for file attachments (`type` absent or `"file"`).
+/// Single-pass zero-DOM streaming parser for `content[]` on `session.tool.success` /
+/// `session.tool.failed`: extracts `type == "text"` strings and file attachments directly without
+/// building `serde_json::Value` DOMs.
 fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
     struct ContentSeq;
     impl<'de> Visitor<'de> for ContentSeq {
@@ -568,24 +553,20 @@ fn parse_tool_content_raw(raw: &str) -> (Option<Box<str>>, Vec<Attachment>) {
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut texts: Vec<String> = Vec::new();
             let mut files: Vec<Attachment> = Vec::new();
-            while let Some(rv) = seq.next_element::<&'de RawValue>()? {
-                let slice = rv.get();
-                if let Ok(entry) = serde_json::from_str::<ContentEntry>(slice) {
-                    match entry.ty.as_deref() {
-                        Some("text") => {
-                            if let Some(t) = entry.text {
-                                texts.push(t);
-                            }
+            while let Some(WireOptFileFields(item)) = seq.next_element()? {
+                let Some(f) = item else { continue };
+                match f.ty.as_deref() {
+                    Some("text") => {
+                        if let Some(t) = f.text {
+                            texts.push(t);
                         }
-                        None | Some("file") => {
-                            if let Ok(v) = crate::json::from_str::<Value>(slice)
-                                && let Some(att) = parse_attachment(&v)
-                            {
-                                files.push(att);
-                            }
-                        }
-                        _ => {}
                     }
+                    None | Some("file") => {
+                        if let Some(att) = parse_attachment_fields(&f) {
+                            files.push(att);
+                        }
+                    }
+                    _ => {}
                 }
             }
             files.shrink_to_fit();

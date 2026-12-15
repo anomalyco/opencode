@@ -28,7 +28,7 @@ use crate::jobs::Apply;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use scenes::{go_access_error, go_limit_error};
 pub(crate) use view::tray;
 
@@ -495,6 +495,7 @@ fn finish_choose_go_synced(s: &mut App, tx: &mut Tx) {
         s.open_connect(Some("opencode"), false, tx);
         return;
     }
+    crate::model_prefs::ensure_loaded(s);
     s.composer_ext.pickers.prefs.set_visibility(keys.iter().map(String::as_str), true);
     s.open_model_picker_for_provider("opencode-go", tx);
 }

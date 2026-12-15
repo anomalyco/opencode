@@ -15,11 +15,13 @@ mod worker;
 use std::borrow::Cow;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use rune::ColorSpan;
 use rune_kit::diff::Side;
-use rune_kit::syntax::{Highlight, LineStatus, Paint, Syntax, SyntaxSession};
+use rune_kit::syntax::{Highlight, LineStatus, Paint, Syntax, SyntaxSession, SyntaxTheme};
 
 pub use pool::{
     SYNTAX_POOL_ACTIVE_SWEEP_BYTES, SYNTAX_POOL_MAX_BYTES, SYNTAX_POOL_MAX_SESSIONS,
@@ -439,6 +441,52 @@ impl HighlightChunk {
             })
             .collect()
     }
+
+    /// Maps line-local [`PackedSpan`]s directly into a single-allocation `Rc<[ColorSpan]>` when
+    /// every run is ordered, disjoint, in bounds of `len`, and needs no bold `Heading` weight
+    /// (`None` falls back to full `Span` layering).
+    pub fn line_color_spans(
+        &self,
+        offset: usize,
+        len: usize,
+        syntax: &SyntaxTheme,
+    ) -> Option<Rc<[ColorSpan]>> {
+        let slice = self.line_slice(offset);
+        if slice.is_empty() {
+            return Some(empty_color_spans());
+        }
+        let len_u32 = u32::try_from(len).ok()?;
+        let mut prev_end = 0u32;
+        for &s in slice {
+            let end = s.start.checked_add(s.len)?;
+            if s.start < prev_end || s.len == 0 || end > len_u32 {
+                return None;
+            }
+            if self.decode_paint(s.paint) == Paint::Kind(Syntax::Heading) {
+                return None;
+            }
+            prev_end = end;
+        }
+        Some(
+            slice
+                .iter()
+                .map(|&s| {
+                    ColorSpan::new(
+                        s.start,
+                        s.start + s.len,
+                        syntax.paint(self.decode_paint(s.paint)),
+                    )
+                })
+                .collect(),
+        )
+    }
+}
+
+pub(crate) fn empty_color_spans() -> Rc<[ColorSpan]> {
+    thread_local! {
+        static EMPTY: Rc<[ColorSpan]> = Rc::from([]);
+    }
+    EMPTY.with(Rc::clone)
 }
 
 /// Replaces standalone `\r` (not followed by `\n`) with `' '` (and strips a lone trailing `\r` at

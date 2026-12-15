@@ -12,7 +12,7 @@ pub(super) mod touch;
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
 pub(super) use dock::composer_dock;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::COMPOSER_EDITOR_REGION;
 pub(super) use dock::{

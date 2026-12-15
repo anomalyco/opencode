@@ -104,8 +104,8 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn is_read_only(&self) -> bool { false }
     /// Window animation clock multiplier (`1.0` normal, `< 1.0` slow motion, `0.0` paused).
     fn time_scale(&self) -> f32 { 1.0 }
-    /// Soften a visible tray count into its arriving file card.
-    fn prepare_file_delivery(&self, from: &str, target: &str, id: &str, tx: &mut Tx);
+    /// Carry a visible tray row to its timeline face. Only a new turn holds Working.
+    fn launch_delivery(&self, from: &str, target: &str, id: &str, opens_turn: bool, tx: &mut Tx);
     /// Window-scoped cell tracking the deadline currently armed under `QUEUE_TIMERS_WAKE_KEY`.
     fn timers_wake(&self) -> Option<&Cell<Option<f64>>> { None }
     /// Sends a server write; returns `false` when the write could not be queued.
@@ -118,8 +118,6 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn tray_flights(&self, _session: &str) -> bool { false }
     /// Whether a steered row in `session` flies out of the tray into its bubble.
     fn queue_flights(&self, _session: &str) -> bool { false }
-    /// A parked Send opens a turn and holds Working until it lands. A busy steer goes to Pending.
-    fn turn_launch_gate(&self, _session: &str, _prompt: &str) -> Option<rune::Live<f32>> { None }
     /// Builds the write used to send `prompt` to `session` (`Send`).
     fn send_write(&self, session: &str, prompt: Prompt) -> Write {
         Write::Send { session: session.to_owned(), prompt }
