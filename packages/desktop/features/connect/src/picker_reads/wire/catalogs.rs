@@ -228,14 +228,32 @@ impl<'a> JsonScanner<'a> {
                         m.variants.clear();
                         sc.read_opt_array(fd, |sc, vd| {
                             match sc.peek() {
-                                Some(b'"') => m.variants.push(sc.read_string()?),
+                                Some(b'"') => m.variants.push(crate::list_intern::RawVariant {
+                                    id: sc.read_string()?,
+                                    acp_model_id: None,
+                                }),
                                 Some(b'{') => {
-                                    let mut vid = None;
+                                    let (mut vid, mut acp_model_id) = (None, None);
                                     sc.read_object(vd, |sc, vk, vfd| {
-                                        if vk == "id" { vid = sc.read_opt_string(vfd)?; } else { sc.skip_value(vfd)?; }
+                                        match vk {
+                                            "id" => vid = sc.read_opt_string(vfd)?,
+                                            "settings" => {
+                                                sc.read_opt_object(vfd, |sc, sk, sd| {
+                                                    if sk == "acpModelID" {
+                                                        acp_model_id = sc.read_opt_string(sd)?.filter(|s| !s.is_empty());
+                                                    } else {
+                                                        sc.skip_value(sd)?;
+                                                    }
+                                                    Ok(())
+                                                })?;
+                                            }
+                                            _ => sc.skip_value(vfd)?,
+                                        }
                                         Ok(())
                                     })?;
-                                    if let Some(id_s) = vid { m.variants.push(id_s); }
+                                    if let Some(id) = vid {
+                                        m.variants.push(crate::list_intern::RawVariant { id, acp_model_id });
+                                    }
                                 }
                                 _ => sc.skip_value(vd)?,
                             }

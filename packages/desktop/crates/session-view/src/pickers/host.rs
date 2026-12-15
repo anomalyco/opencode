@@ -9,7 +9,7 @@ use opencode_kit::model::{ModelRef, capitalize, effort_label};
 use rune::{El, KeyEvent, Side, TextEdit, Tx};
 
 use super::hover::ModelHover;
-use super::{ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
+use super::{Choice, ADD_PROJECT_KEY, Effort, Item, Kind, ModelAction, PickerItems, Pickers, Selection, hover, menu};
 use crate::composer::ComposerHost;
 use crate::palette::Pal;
 use crate::popover::{self as pop, cycle};
@@ -49,6 +49,10 @@ pub trait PickerHost: ComposerHost {
     fn picker_reverted(&self) -> bool { false }
     /// The model when neither the session nor its agent names one.
     fn picker_fallback_model(&self) -> Option<ModelRef> { None }
+    /// Like [`Self::picker_fallback_model`], preserving `Effort::Chosen` for legacy ACP aliases.
+    fn picker_fallback_choice(&self) -> Option<Choice> {
+        self.picker_fallback_model().map(|model| self.pickers().resolve_model_choice(&model))
+    }
     /// On a subagent's page: its session id and what it runs with. A reply to it always names
     /// its agent and model, so it carries on as itself.
     fn picker_subagent(&self) -> Option<(String, Selection)> { None }
@@ -112,18 +116,18 @@ pub trait PickerHost: ComposerHost {
         let pk = self.pickers();
         let info = self.picker_running();
         let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
-        if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
+        if let Some(model) = info.map(|i| pk.resolve_model_ref(&i.model)).filter(|m| !m.id.is_empty()) {
             return Selection { model, agent, effort: Effort::Chosen };
         }
-        let model = pk
+        let choice = pk
             .catalog
             .agent_models
             .get(&agent)
             .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
-            .cloned()
-            .or_else(|| self.picker_fallback_model())
-            .unwrap_or_default();
-        self.with_inherited(Selection { model, agent, effort: Effort::Inherited })
+            .map(|m| pk.resolve_model_choice(m))
+            .or_else(|| self.picker_fallback_choice())
+            .unwrap_or_else(|| Choice { model: ModelRef::default(), effort: Effort::Inherited });
+        self.with_inherited(Selection { model: choice.model, agent, effort: choice.effort })
     }
 
     fn selection(&self) -> Selection {
@@ -148,9 +152,12 @@ pub trait PickerHost: ComposerHost {
     /// the composer's selection goes out so the server pins and runs the exact model shown.
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) {
         if let Some((id, info)) = self.picker_subagent() {
-            let picked = self.pickers().selections.get(&id);
+            let pk = self.pickers();
+            let picked = pk.selections.get(&id);
             let agent = picked.map(|p| p.agent.clone()).unwrap_or(info.agent);
-            let model = picked.map(|p| p.model.clone()).unwrap_or(info.model);
+            let model = picked
+                .map(|p| pk.resolve_model_ref(&p.model))
+                .unwrap_or_else(|| pk.resolve_model_ref(&info.model));
             return (Some(agent).filter(|a| !a.is_empty()), Some(model).filter(|m| !m.id.is_empty()));
         }
         let scope = self.picker_scope();
@@ -173,7 +180,7 @@ pub trait PickerHost: ComposerHost {
             Some(cur) => (picked.agent != cur && !picked.agent.is_empty()).then(|| picked.agent.clone()),
             None => (!picked.agent.is_empty() && (has_override || !pk.catalog.agents.is_empty())).then(|| picked.agent.clone()),
         };
-        let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &picked.model));
+        let model_matches = running_model.is_some_and(|cur| super::same_model(&pk.resolve_model_ref(cur), &picked.model));
         let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(last, &picked.model));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
             .then(|| picked.model.clone())

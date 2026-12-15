@@ -72,6 +72,13 @@ const assertHttpUrl = (url: URL) => {
   if (url.username || url.password) throw new Error("URL must not include credentials")
 }
 
+export function fetchURL(input: string) {
+  const url = new URL(input)
+  assertHttpUrl(url)
+  url.hash = ""
+  return url
+}
+
 export const MAX_REDIRECTS = 10
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
 
@@ -138,11 +145,10 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact
-              // URL from matching.
+              // Native rules match the URL as written, except the fragment which is never sent.
               const url = input.url.split("#")[0]
               yield* Effect.try({
-                try: () => assertHttpUrl(new URL(url)),
+                try: () => fetchURL(url),
                 catch: (error) => error,
               })
 

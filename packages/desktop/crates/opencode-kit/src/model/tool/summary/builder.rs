@@ -56,6 +56,7 @@ impl MetaSummaryBuilder {
         const LOAD: u32 = 1 << 13;
         const FILES: u32 = 1 << 14;
         const EXEC: u32 = 1 << 15;
+        const TITLE: u32 = 1 << 16;
 
         let mut f = self.f;
         let b = |on: bool, bit: u32| if on { bit } else { 0 };
@@ -65,6 +66,7 @@ impl MetaSummaryBuilder {
             | b(!matches!(f.job_id, JobIdField::Absent), JID)
             | b(f.meta_status.is_some(), ST)
             | b(f.meta_name.is_some(), NAME)
+            | b(f.acp.is_some(), TITLE)
             | b(f.meta_command.is_some(), CMD)
             | b(f.meta_count.is_some(), CNT)
             | b(f.meta_matches.is_some(), MAT)
@@ -91,12 +93,15 @@ impl MetaSummaryBuilder {
         } else if src == 0 && m == MAT && let Some(value) = f.meta_matches {
             MetaDetail::Count { value, kind: CountKind::MetaMatches }
         } else if src == 0 && m == LOAD && let Some(len) = f.loaded_len {
-            MetaDetail::Loaded { len, items: f.loaded }
+            MetaDetail::Loaded { len: len as usize, items: f.loaded }
         } else if src == 0 && m == FILES && let Some(len) = f.files_len {
-            MetaDetail::Files { len, items: f.files }
+            MetaDetail::Files { len: len as usize, items: f.files }
         } else if src == 0 && m == NAME {
             let Some(name) = f.meta_name else { unreachable!() };
             MetaDetail::Skill(name)
+        } else if src == 0 && m == TITLE {
+            let Some(acp) = f.acp else { unreachable!() };
+            MetaDetail::Title(acp)
         } else if src == 0 && m == ERR {
             let Some(err) = f.error else { unreachable!() };
             MetaDetail::Error(err)
@@ -131,7 +136,7 @@ impl MetaSummaryBuilder {
             };
             MetaDetail::ExecuteFiles(Box::new(ExecuteFilesMeta {
                 exec: f.execute,
-                files_len,
+                files_len: files_len as usize,
                 files: f.files,
                 job_id,
                 clean_output_lines: lines,

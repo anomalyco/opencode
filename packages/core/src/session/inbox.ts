@@ -300,8 +300,13 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
    */
-  const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
-    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
+  const promote = Effect.fn("SessionInbox.promote")(
+    (
+      sessionID: SessionSchema.ID,
+      scope: Promotable,
+      defer?: (items: ReadonlyArray<Prompt>) => boolean,
+      preceding?: (items: ReadonlyArray<Prompt>) => ReadonlyArray<SyntheticNote> | undefined,
+    ) => serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer, preceding)),
   )
 
   return {
@@ -614,17 +619,62 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   return items.length
 })
 
-const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
+/** A synthetic context message committed ahead of promoted inbox items in the same transaction. */
+export type SyntheticNote = {
+  readonly text: string
+  readonly description?: string
+  readonly metadata?: Record<string, unknown>
+}
+
+const publishWithSynthetics = Effect.fn("SessionInbox.publishWithSynthetics")(function* (
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  notes: ReadonlyArray<SyntheticNote>,
+  items: Array.NonEmptyReadonlyArray<Prompt>,
+) {
+  const [first, ...rest] = [
+    ...notes.map(
+      (item) =>
+        [
+          SessionEvent.Synthetic,
+          {
+            sessionID,
+            text: item.text,
+            description: item.description,
+            metadata: item.metadata,
+          },
+        ] as const,
+    ),
+    ...items.map((item) => [SessionEvent.InboxDelivered, { sessionID, inboxID: item.id }] as const),
+  ]
+  if (first) yield* bus.publishAll([first, ...rest])
+  return items.length
+})
+
+const promoteUnlocked = (
+  db: DatabaseService,
+  bus: Bus.Interface,
+  sessionID: SessionSchema.ID,
+  scope: Promotable,
+  defer?: (items: ReadonlyArray<Prompt>) => boolean,
+  preceding?: (items: ReadonlyArray<Prompt>) => ReadonlyArray<SyntheticNote> | undefined,
+) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
-    const promoted = yield* publish(db, bus, sessionID, next.items)
+    if (defer?.(next.items)) return undefined
+    const notes = preceding?.(next.items)
+    const promoted =
+      notes && notes.length > 0
+        ? yield* publishWithSynthetics(bus, sessionID, notes, next.items)
+        : yield* publish(db, bus, sessionID, next.items)
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
+    if (joined._tag !== "Promote" || defer?.(joined.items)) return promoted
+    return promoted + (yield* publish(db, bus, sessionID, joined.items))
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -633,9 +683,11 @@ export const promote = Effect.fn("SessionInbox.promote")(function* (
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
   scope: Promotable,
+  defer?: (items: ReadonlyArray<Prompt>) => boolean,
+  preceding?: (items: ReadonlyArray<Prompt>) => ReadonlyArray<SyntheticNote> | undefined,
 ) {
   const inbox = yield* Service
-  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope))
+  return yield* inbox.serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, defer, preceding))
 })
 
 const pending = (db: DatabaseService, sessionID: SessionSchema.ID) =>

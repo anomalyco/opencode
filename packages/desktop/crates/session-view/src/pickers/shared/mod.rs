@@ -30,12 +30,19 @@ pub(super) struct ParsedProviders {
     pub(super) providers: HashMap<String, String>,
     pub(super) provider_order: Box<[String]>,
     pub(super) provider_integrations: HashMap<String, String>,
+    /// Provider IDs that reported a non-empty `package` in `/api/provider` (native API route).
+    pub(super) native_providers: HashSet<String>,
+    /// Provider IDs that explicitly reported `package: ""` in `/api/provider` (confirmed ACP route),
+    /// distinct from omitted `package` in legacy boot caches.
+    pub(super) empty_package_providers: HashSet<String>,
 }
 
 impl Shrinkable for ParsedProviders {
     fn shrink(&mut self) {
         self.providers.shrink_to_fit();
         self.provider_integrations.shrink_to_fit();
+        self.native_providers.shrink_to_fit();
+        self.empty_package_providers.shrink_to_fit();
     }
 }
 
@@ -80,6 +87,9 @@ pub(super) struct ParsedModels {
     promotions: HashMap<Box<str>, ModelPromotion>,
     /// Model family strings (`family`) by `provider:id`, used for maker icons.
     families: HashMap<Box<str>, Arc<str>>,
+    /// Legacy ACP model aliases (`provider:acpModelID` -> `(catalog_model_id, variant_id)`)
+    /// from `variants[].settings.acpModelID`.
+    acp_aliases: HashMap<Box<str>, (Box<str>, Box<str>)>,
 }
 
 fn cmp_key_parts(key: &str, provider: &str, id: &str) -> Ordering {
@@ -118,6 +128,7 @@ impl ParsedModels {
             speeds_by_base: HashMap::new(),
             promotions: HashMap::new(),
             families: HashMap::new(),
+            acp_aliases: HashMap::new(),
         };
         out.rebuild_index(None);
         out
@@ -129,6 +140,7 @@ impl ParsedModels {
         mut speeds: HashMap<Box<str>, ModelSpeed>,
         mut promotions: HashMap<Box<str>, ModelPromotion>,
         mut families: HashMap<Box<str>, Arc<str>>,
+        mut acp_aliases: HashMap<Box<str>, (Box<str>, Box<str>)>,
         providers_cid: u64,
     ) -> Self {
         let mut out = Self::from_models(models, providers_cid);
@@ -136,9 +148,11 @@ impl ParsedModels {
         speeds.shrink_to_fit();
         promotions.shrink_to_fit();
         families.shrink_to_fit();
+        acp_aliases.shrink_to_fit();
         out.speeds = speeds;
         out.promotions = promotions;
         out.families = families;
+        out.acp_aliases = acp_aliases;
         out.rebuild_speed_index();
         out
     }
@@ -315,6 +329,31 @@ impl ParsedModels {
     }
 
     pub(super) fn heap_bytes(&self, seen_ptrs: &mut HashSet<usize>) -> usize {
+        let speeds_bytes = map_table_bytes::<Box<str>, ModelSpeed>(self.speeds.capacity())
+            .saturating_add(self.speeds.iter().fold(0usize, |a, (k, sp)| {
+                a.saturating_add(k.len())
+                    .saturating_add(sp.base.capacity())
+                    .saturating_add(sp.id.capacity())
+            }));
+        let speeds_by_base_bytes = map_table_bytes::<Box<str>, Box<[u32]>>(self.speeds_by_base.capacity())
+            .saturating_add(self.speeds_by_base.iter().fold(0usize, |a, (k, list)| {
+                a.saturating_add(k.len())
+                    .saturating_add(list.len().saturating_mul(std::mem::size_of::<u32>()))
+            }));
+        let promotions_bytes = map_table_bytes::<Box<str>, ModelPromotion>(self.promotions.capacity())
+            .saturating_add(self.promotions.iter().fold(0usize, |a, (k, pr)| {
+                a.saturating_add(k.len()).saturating_add(pr.until.capacity())
+            }));
+        let families_bytes = map_table_bytes::<Box<str>, Arc<str>>(self.families.capacity())
+            .saturating_add(self.families.iter().fold(0usize, |a, (k, fam)| {
+                let ptr = Arc::as_ptr(fam).cast::<()>().addr();
+                let shared = if seen_ptrs.insert(ptr) { fam.len() } else { 0 };
+                a.saturating_add(k.len()).saturating_add(shared)
+            }));
+        let aliases_bytes = map_table_bytes::<Box<str>, (Box<str>, Box<str>)>(self.acp_aliases.capacity())
+            .saturating_add(self.acp_aliases.iter().fold(0usize, |a, (k, (m, v))| {
+                a.saturating_add(k.len()).saturating_add(m.len()).saturating_add(v.len())
+            }));
         self.models
             .iter()
             .fold(self.models.len().saturating_mul(std::mem::size_of::<Model>()), |a, x| {
@@ -324,11 +363,22 @@ impl ParsedModels {
             .saturating_add(self.by_key.len().saturating_mul(std::mem::size_of::<u32>()))
             .saturating_add(self.extra_meta.len().saturating_mul(std::mem::size_of::<(Box<str>, ModelMeta)>()))
             .saturating_add(self.extra_meta.iter().fold(0usize, |a, (k, _)| a.saturating_add(k.len())))
+            .saturating_add(speeds_bytes)
+            .saturating_add(speeds_by_base_bytes)
+            .saturating_add(promotions_bytes)
+            .saturating_add(families_bytes)
+            .saturating_add(aliases_bytes)
     }
 }
 
 impl Shrinkable for ParsedModels {
-    fn shrink(&mut self) {}
+    fn shrink(&mut self) {
+        self.speeds.shrink_to_fit();
+        self.speeds_by_base.shrink_to_fit();
+        self.promotions.shrink_to_fit();
+        self.families.shrink_to_fit();
+        self.acp_aliases.shrink_to_fit();
+    }
 }
 
 #[derive(Clone, Default)]
@@ -376,6 +426,25 @@ fn model_heap_bytes(m: &Model, seen_ptrs: &mut HashSet<usize>) -> usize {
         .saturating_add(variants_bytes)
 }
 
+/// Conservative HashBrown bucket table byte estimate: `ceil(cap * 8 / 7)` rounded up to a power
+/// of two (minimum 4 buckets), data slots aligned up to `max(align_of::<(K, V)>(), GROUP_WIDTH)`
+/// for the control region, plus `buckets + GROUP_WIDTH` control bytes (including the trailing
+/// SIMD control group), without arithmetic overflow.
+fn map_table_bytes<K, V>(cap: usize) -> usize {
+    const GROUP_WIDTH: usize = 16;
+    if cap == 0 {
+        return 0;
+    }
+    let Some(buckets) = cap.saturating_add(cap.div_ceil(7)).max(4).checked_next_power_of_two() else {
+        return usize::MAX;
+    };
+    let ctrl_align = std::mem::align_of::<(K, V)>().max(GROUP_WIDTH);
+    let data_bytes = buckets.saturating_mul(std::mem::size_of::<(K, V)>());
+    let mask = ctrl_align - 1;
+    let ctrl_offset = data_bytes.saturating_add(mask) & !mask;
+    ctrl_offset.saturating_add(buckets).saturating_add(GROUP_WIDTH)
+}
+
 fn str_map_bytes(map: &HashMap<String, String>) -> usize {
     map.iter().fold(
         map.capacity().saturating_mul(std::mem::size_of::<(String, String)>()),
@@ -392,6 +461,10 @@ pub(super) fn providers_bytes(p: &ParsedProviders) -> usize {
         .saturating_add(p.provider_order.len().saturating_mul(std::mem::size_of::<String>()))
         .saturating_add(p.provider_order.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
         .saturating_add(str_map_bytes(&p.provider_integrations))
+        .saturating_add(p.native_providers.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(p.native_providers.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
+        .saturating_add(p.empty_package_providers.capacity().saturating_mul(std::mem::size_of::<String>()))
+        .saturating_add(p.empty_package_providers.iter().fold(0usize, |a, s| a.saturating_add(s.capacity())))
 }
 
 pub(super) fn agents_bytes(ag: &ParsedAgents) -> usize {

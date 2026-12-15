@@ -69,6 +69,9 @@ impl PickerHost for App {
     fn picker_fallback_model(&self) -> Option<ModelRef> {
         self.composer_ext.pickers.fallback_model()
     }
+    fn picker_fallback_choice(&self) -> Option<session_view::pickers::Choice> {
+        self.composer_ext.pickers.fallback_choice()
+    }
     fn picker_subagent(&self) -> Option<(String, Selection)> {
         self.subagent_page().map(|i| (
             i.id.to_string(),
@@ -399,7 +402,7 @@ impl App {
     /// choice, without switching the running session, so its pick stays held.
     pub(crate) fn note_pick(&mut self, id: &str, prompt: &Prompt) {
         let scope = self.picker_scope();
-        let pick = self.composer_ext.pickers.selections.submitted(&scope, prompt.agent.as_deref(), prompt.model.as_ref());
+        let pick = self.composer_ext.pickers.submitted(&scope, prompt.agent.as_deref(), prompt.model.as_ref());
         if let Some(held) = &pick
             && prompt.delivery != Some(opencode_kit::model::Delivery::Queue)
             && matches!(*self.route, Route::Session { .. })

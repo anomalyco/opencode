@@ -16,7 +16,7 @@ use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::order;
-use super::shared::{ParsedAgents, ParsedModels, StreamedMetaTarget, StreamedModelMeta};
+use super::shared::{ParsedAgents, ParsedModels, ParsedProviders, StreamedMetaTarget, StreamedModelMeta};
 use super::{Pickers, intern_group, normalized_variant, tight_string, wall_ms};
 
 fn decode_str<'de, V: Visitor<'de>>(raw: &'de str, visitor: V, fallback: impl FnOnce() -> V::Value) -> V::Value {
@@ -62,8 +62,7 @@ macro_rules! map_fields {
 impl Pickers {
     /// Streams `/api/provider` JSON directly from `&str` without building a `serde_json::Value` DOM.
     pub fn load_providers_str(&mut self, raw: &str) {
-        let (names, order, integrations) = parse_providers_str(raw);
-        self.install_uncached_providers(names, order, integrations);
+        self.install_uncached_providers(parse_providers_str(raw));
     }
 
     /// Streams `/api/model` JSON directly from `&str` without building a `serde_json::Value` DOM.
@@ -97,46 +96,54 @@ impl Pickers {
 // ── `/api/provider` ──────────────────────────────────────────────────────────────────────────────
 
 #[derive(Default)]
-struct WireProvider { id: Option<String>, name: Option<String>, integration_id: Option<String> }
+struct WireProvider { id: Option<String>, name: Option<String>, integration_id: Option<String>, package: Option<String> }
 map_fields!('de, WireProvider, |map, out| {
     "id" => out.id = map.next_value::<Atom<'de>>()?.into_string(),
     "name" => out.name = map.next_value::<Atom<'de>>()?.into_string(),
     "integrationID" => out.integration_id = map.next_value::<Atom<'de>>()?.into_string(),
+    "package" => out.package = map.next_value::<Atom<'de>>()?.into_string(),
 });
 
 struct ProvidersVisitor;
 impl<'de> Visitor<'de> for ProvidersVisitor {
-    lenient_arms!(
-        (HashMap<String, String>, Box<[String]>, HashMap<String, String>),
-        (HashMap::new(), Box::new([]), HashMap::new())
-    );
+    lenient_arms!(ParsedProviders, ParsedProviders::default());
     fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
         strict_drain_map(map)?;
-        Ok((HashMap::new(), Box::new([]), HashMap::new()))
+        Ok(ParsedProviders::default())
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        let (mut names, mut integrations) = (HashMap::new(), HashMap::new());
+        let (mut providers, mut provider_integrations) = (HashMap::new(), HashMap::new());
+        let (mut native_providers, mut empty_package_providers) = (HashSet::new(), HashSet::new());
         let mut order = Vec::with_capacity(seq.size_hint().unwrap_or(0));
         while let Some(p) = seq.next_element::<WireProvider>()? {
             let Some(id) = p.id else { continue };
-            if let Some(name) = p.name && !name.is_empty() && name != id { names.insert(id.clone(), name); }
+            if let Some(name) = p.name && !name.is_empty() && name != id { providers.insert(id.clone(), name); }
             if let Some(integration) = p.integration_id && !integration.is_empty() {
-                integrations.insert(id.clone(), integration);
+                provider_integrations.insert(id.clone(), integration);
+            }
+            match p.package.as_deref() {
+                Some("") => { empty_package_providers.insert(id.clone()); }
+                Some(_) => { native_providers.insert(id.clone()); }
+                None => {}
             }
             order.push(id);
         }
-        Ok((names, order.into_boxed_slice(), integrations))
+        Ok(ParsedProviders {
+            providers,
+            provider_order: order.into_boxed_slice(),
+            provider_integrations,
+            native_providers,
+            empty_package_providers,
+        })
     }
 }
 
-fn parse_providers_str(raw: &str) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    decode_str(raw, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
+fn parse_providers_str(raw: &str) -> ParsedProviders {
+    decode_str(raw, ProvidersVisitor, ParsedProviders::default)
 }
 
-pub(super) fn parse_providers_value(
-    providers: &Value,
-) -> (HashMap<String, String>, Box<[String]>, HashMap<String, String>) {
-    decode_val(providers, ProvidersVisitor, || (HashMap::new(), Box::new([]), HashMap::new()))
+pub(super) fn parse_providers_value(providers: &Value) -> ParsedProviders {
+    decode_val(providers, ProvidersVisitor, ParsedProviders::default)
 }
 
 // ── `/api/agent` ─────────────────────────────────────────────────────────────────────────────────
@@ -280,14 +287,20 @@ pub(super) fn parse_config_value(config: &Value) -> Option<ModelRef> {
 
 // ── `/api/model` ─────────────────────────────────────────────────────────────────────────────────
 
+#[derive(Default)]
+struct WireVariantSettings(Option<String>);
+map_fields!('de, WireVariantSettings, |map, out| {
+    "acpModelID" => out.0 = map.next_value::<Atom<'de>>()?.into_string().filter(|s| !s.is_empty()),
+});
+
 struct WireVariantSeed(bool);
 
 impl<'de> de::DeserializeSeed<'de> for WireVariantSeed {
-    type Value = Option<String>;
+    type Value = Option<(String, Option<String>)>;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         struct V(bool);
         impl<'de> Visitor<'de> for V {
-            type Value = Option<String>;
+            type Value = Option<(String, Option<String>)>;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("any JSON value") }
             fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
             fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(None) }
@@ -295,19 +308,23 @@ impl<'de> de::DeserializeSeed<'de> for WireVariantSeed {
             fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(None) }
             fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(None) }
             fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(None) }
-            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some(tight_string(v))) }
-            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> { v.shrink_to_fit(); Ok(Some(v)) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(Some((tight_string(v), None))) }
+            fn visit_string<E: de::Error>(self, mut v: String) -> Result<Self::Value, E> { v.shrink_to_fit(); Ok(Some((v, None))) }
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> { strict_drain_seq(seq)?; Ok(None) }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 if self.0 {
                     strict_drain_map(map)?;
                     return Ok(None);
                 }
-                let mut id = None;
+                let (mut id, mut acp_model_id) = (None, None);
                 while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-                    if &*k == "id" { id = map.next_value::<Atom<'de>>()?.as_str().map(tight_string); } else { map.next_value::<StrictIgnored>()?; }
+                    match &*k {
+                        "id" => id = map.next_value::<Atom<'de>>()?.as_str().map(tight_string),
+                        "settings" => acp_model_id = map.next_value::<WireVariantSettings>()?.0,
+                        _ => { map.next_value::<StrictIgnored>()?; }
+                    }
                 }
-                Ok(id)
+                Ok(id.map(|id| (id, acp_model_id)))
             }
         }
         d.deserialize_any(V(self.0))
@@ -317,21 +334,25 @@ impl<'de> de::DeserializeSeed<'de> for WireVariantSeed {
 struct WireVariantsSeed(bool);
 
 impl<'de> de::DeserializeSeed<'de> for WireVariantsSeed {
-    type Value = Vec<String>;
+    type Value = (Vec<String>, Vec<(String, String)>);
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
         struct V(bool);
         impl<'de> Visitor<'de> for V {
-            lenient_arms!(Vec<String>, Vec::new());
+            lenient_arms!((Vec<String>, Vec<(String, String)>), (Vec::new(), Vec::new()));
             fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
                 strict_drain_map(map)?;
-                Ok(Vec::new())
+                Ok((Vec::new(), Vec::new()))
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                let mut aliases = Vec::new();
                 while let Some(v) = seq.next_element_seed(WireVariantSeed(self.0))? {
-                    if let Some(s) = v { out.push(s); }
+                    if let Some((id, acp_id)) = v {
+                        if let Some(alias) = acp_id { aliases.push((alias, id.clone())); }
+                        out.push(id);
+                    }
                 }
-                Ok(out)
+                Ok((out, aliases))
             }
         }
         d.deserialize_any(V(self.0))
@@ -480,6 +501,7 @@ struct WireModel {
     disabled: bool,
     deprecated: bool,
     variants: Vec<String>,
+    acp_aliases: Vec<(String, String)>,
     released: Option<f64>,
     capabilities: WireCapabilities,
     package: Option<String>,
@@ -515,7 +537,11 @@ impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
                         "name" => m.name = map.next_value::<Atom<'de>>()?.into_string(),
                         "enabled" => m.disabled = map.next_value::<Atom<'de>>()?.as_bool() == Some(false),
                         "status" => m.deprecated = map.next_value::<Atom<'de>>()?.as_str() == Some("deprecated"),
-                        "variants" => m.variants = map.next_value_seed(WireVariantsSeed(self.0))?,
+                        "variants" => {
+                            let (variants, aliases) = map.next_value_seed(WireVariantsSeed(self.0))?;
+                            m.variants = variants;
+                            m.acp_aliases = aliases;
+                        }
                         "time" => m.released = map.next_value::<WireTime>()?.0,
                         "capabilities" => m.capabilities = map.next_value::<WireCapabilities>()?,
                         "package" => m.package = map.next_value::<Atom<'de>>()?.into_string(),
@@ -594,7 +620,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
         let mut models = Vec::with_capacity(cap);
         let mut listed_aux = Vec::with_capacity(if fixture { 0 } else { cap });
         let (mut meta_updates, mut variant_pool) = (Vec::new(), Vec::new());
-        let (mut speeds, mut promotions, mut families) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut speeds, mut promotions, mut families, mut acp_aliases) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         let mut family_pool: HashSet<Arc<str>> = HashSet::new();
         let mut groups: HashMap<String, ModelGroupName> = match self.mode {
             ModelParseMode::Live { names, .. } => HashMap::with_capacity(names.len().max(8)),
@@ -622,6 +648,19 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                         let name: Box<str> = if latest { raw_name.replace("(latest)", "").trim().into() } else { raw_name.trim().into() };
                         let group = intern_group(&mut groups, names.get(provider).map_or(provider, String::as_str));
                         let variants = Model::intern_variants(&mut variant_pool, entry.variants);
+                        let has_package = entry.package.as_deref().is_some_and(|p| !p.is_empty());
+                        let empty_package = entry.package.as_deref() == Some("");
+                        // Retain raw `settings.acpModelID` aliases regardless of current provider
+                        // state so late-arriving `/api/provider` updates take effect at query time.
+                        if !has_package {
+                            for (alias_id, variant_id) in entry.acp_aliases {
+                                if alias_id != id {
+                                    acp_aliases
+                                        .entry(format!("{provider}:{alias_id}").into_boxed_str())
+                                        .or_insert_with(|| (Box::from(id), variant_id.into_boxed_str()));
+                                }
+                            }
+                        }
                         let model = Model::new(provider, id, group, name)
                             .with_variants(variants)
                             .with_free(provider == "opencode" && entry.cost.array_input_free)
@@ -629,6 +668,8 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                             .with_released(entry.released.map_or(0, |r| r as i64))
                             .with_inputs(entry.capabilities.inputs)
                             .with_audio_package(entry.package.as_deref())
+                            .with_has_package(has_package)
+                            .with_empty_package(empty_package)
                             .with_tools(entry.capabilities.tools);
                         let idx = models.len();
                         models.push(model);
@@ -652,6 +693,8 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                         .with_released(entry.released.map_or(0, |r| r as i64))
                         .with_inputs(entry.capabilities.inputs)
                         .with_audio_package(entry.package.as_deref())
+                        .with_has_package(entry.package.as_deref().is_some_and(|p| !p.is_empty()))
+                        .with_empty_package(entry.package.as_deref() == Some(""))
                         .with_tools(entry.capabilities.tools);
                     let idx = models.len();
                     models.push(model);
@@ -681,7 +724,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
             let hidden_flags = compute_hidden(&models, &listed_aux, now);
             for (m, hidden) in models.iter_mut().zip(hidden_flags) { m.set_hidden(hidden); }
         }
-        Ok(Some(ParsedModels::from_streamed(models, meta_updates, speeds, promotions, families, self.providers_cid)))
+        Ok(Some(ParsedModels::from_streamed(models, meta_updates, speeds, promotions, families, acp_aliases, self.providers_cid)))
     }
 }
 

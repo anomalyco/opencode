@@ -209,6 +209,7 @@ pub(crate) fn save(s: &App) {
     // session would start with.
     let mut wanted: Vec<ModelRef> = Vec::new();
     let mut want = |m: ModelRef| {
+        let m = pickers.resolve_model_ref(&m);
         if !m.id.is_empty() && !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
             wanted.push(m);
         }
@@ -232,15 +233,28 @@ pub(crate) fn save(s: &App) {
         .take(MODELS)
         .filter_map(|m| catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider))
         .map(|m| {
+            let variants: Vec<Value> = m
+                .variants
+                .iter()
+                .map(|id| match catalog.models.acp_alias_for_variant(m.provider(), m.id(), id) {
+                    Some(acp_id) => json!({ "id": id, "settings": { "acpModelID": acp_id } }),
+                    None => json!({ "id": id }),
+                })
+                .collect();
             let mut v = json!({
                 "id": m.id(),
                 "providerID": m.provider(),
                 "name": if m.latest() { format!("{} (latest)", m.name) } else { m.name.to_string() },
-                "variants": m.variants.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>(),
+                "variants": variants,
                 // Whether its tokens cost money is all the header's usage asks of the cost, and
                 // whether its input does all that makes one of OpenCode's models free.
                 "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
+            if m.has_package() {
+                v["package"] = json!("native");
+            } else if m.has_empty_package() {
+                v["package"] = json!("");
+            }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }
@@ -250,7 +264,19 @@ pub(crate) fn save(s: &App) {
     if models.is_empty() {
         return;
     }
-    let providers: Vec<Value> = catalog.provider_order.iter().map(|id| json!({ "id": id, "name": catalog.providers.get(id).unwrap_or(id) })).collect();
+    let providers: Vec<Value> = catalog
+        .provider_order
+        .iter()
+        .map(|id| {
+            let mut p = json!({ "id": id, "name": catalog.providers.get(id).unwrap_or(id) });
+            if catalog.providers.has_package(id) {
+                p["package"] = json!("native");
+            } else if catalog.providers.has_empty_package(id) {
+                p["package"] = json!("");
+            }
+            p
+        })
+        .collect();
     let agents: Vec<Value> = catalog
         .agents
         .iter()

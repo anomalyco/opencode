@@ -21609,6 +21609,9 @@
               "all_flags": {
                 "type": "boolean"
               },
+              "antigravity": {
+                "type": "boolean"
+              },
               "todo": {
                 "type": "boolean"
               },

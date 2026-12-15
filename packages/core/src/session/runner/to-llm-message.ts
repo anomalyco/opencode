@@ -23,6 +23,7 @@ import { SessionCompactionSubagents } from "../compaction-subagents.js"
 import { SessionHistory } from "../history.js"
 import { SessionRecentText } from "../recent-text.js"
 import type { FileAttachment } from "@opencode/schema/prompt"
+import { backendOf } from "../acp/mapping.js"
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -236,8 +237,10 @@ const assistant = (
   model: Model.Ref,
   metadataKey: string,
   credentialID: Credential.ID | undefined,
+  backendID?: string,
 ) => {
-  const sameProvider = message.model.providerID === model.providerID
+  const acpBackend = backendOf(message)
+  const sameProvider = message.model.providerID === model.providerID && acpBackend === backendID
   const sameModel = sameProvider && message.model.id === model.id
   // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
   const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
@@ -245,7 +248,7 @@ const assistant = (
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
   const kept =
-    message.error === undefined || message.error.type === "aborted"
+    message.error === undefined || message.error.type === "aborted" || acpBackend !== undefined
       ? message.content
       : message.content.slice(
           0,
@@ -293,6 +296,15 @@ const assistant = (
         : item.text.length > 0
           ? [{ type: "reasoning", text: item.text }]
           : []
+    }
+    // ACP tools already ran in the external agent. Portable text preserves their input and outcome without
+    // sending another provider foreign tool-call IDs or asking it to execute the same tools.
+    if (acpBackend !== undefined && acpBackend !== backendID && item.executed === true) {
+      const result = toolResult(item, undefined)
+      if (!result) return []
+      const input = JSON.stringify(toolInput(item))
+      const header = input && input !== "{}" ? `ACP tool ${item.name} (${input})` : `ACP tool ${item.name}`
+      return [TextPart.make(`${header} result:\n${JSON.stringify(result.result.value)}`)]
     }
     const hostedJson = item.executed === true && item.native?.[HOSTED_JSON_RESULT_KEY] === true
     const toolNative = stripHostedJsonMarker(item.native)
@@ -346,6 +358,7 @@ function toLLMMessage(
   metadataKey: string,
   paths?: AttachmentPaths,
   credentialID?: Credential.ID,
+  backendID?: string,
 ): Message[] {
   switch (message.type) {
     case "agent-switched":
@@ -392,7 +405,7 @@ function toLLMMessage(
         }),
       ]
     case "assistant":
-      return assistant(message, model, metadataKey, credentialID)
+      return assistant(message, model, metadataKey, credentialID, backendID)
     case "compaction": {
       if (message.status !== "completed") return []
       const lists = [
@@ -443,4 +456,5 @@ export const toLLMMessages = (
   paths?: AttachmentPaths,
   /** The stored credential serving the request; see {@link SessionHistory.sameCredential}. */
   credentialID?: Credential.ID,
-) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID))
+  backendID?: string,
+) => messages.flatMap((message) => toLLMMessage(message, model, metadataKey, paths, credentialID, backendID))

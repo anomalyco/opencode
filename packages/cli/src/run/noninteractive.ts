@@ -211,6 +211,7 @@ export async function runNonInteractivePrompt(input: Input) {
   const lifecycle = async () => {
     // admitting
     if (input.agent) await input.client.session.switchAgent({ sessionID: input.sessionID, agent: input.agent })
+    if (input.signal.aborted) return
     if (input.model) await input.client.session.switchModel({ sessionID: input.sessionID, model: input.model })
     if (input.signal.aborted) return
     // A failed stream rejects whatever wait is pending, since no further end could be seen.

@@ -9,6 +9,7 @@ import { readStdin, readStdinIfReady } from "../util/io"
 import { ServerConnection } from "../services/server-connection"
 import { createWorktreeLocation, parseSessionTargetModel, resolveSessionTarget } from "../session-target"
 import { toolInlineInfo } from "@opencode/tui/mini/tool"
+import { waitForRunModel } from "./model"
 import { runNonInteractivePrompt } from "./noninteractive"
 import { UI } from "./ui"
 import { Env } from "../env"
@@ -53,7 +54,9 @@ const PIPED_INPUT_GRACE_MS = 1000
 
 /** `signal` aborts on SIGINT or SIGTERM; the run then cancels its Session and background jobs and returns. */
 export function runNonInteractive(input: RunCommandInput, signal: AbortSignal) {
-  return run(input, signal).catch((error) => reportRunError(input, errorMessage(error)))
+  return run(input, signal).catch((error) => {
+    if (!signal.aborted) reportRunError(input, errorMessage(error))
+  })
 }
 
 async function run(input: RunCommandInput, signal: AbortSignal) {
@@ -93,6 +96,7 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
           client,
           location,
           name: input.worktree === true ? undefined : input.worktree,
+          signal,
         })
   if (worktree) UI.println(UI.Style.TEXT_DIM + "worktree " + worktree.root + UI.Style.TEXT_NORMAL)
   const target = await resolveSessionTarget({
@@ -106,14 +110,19 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
       : undefined,
     agent: input.agent,
     environment: input.server.service ? Env.session() : undefined,
+    signal,
     prepare: async (next) => {
       if (explicit?.variant && !next.model)
         throw new RunTargetError("Cannot select a variant before selecting a model", next.session?.id)
+      if (next.model)
+        await waitForRunModel(next.client, next.location.directory, next.model, signal).catch((error) => {
+          throw new RunTargetError(errorMessage(error), next.session?.id)
+        })
       return { model: next.model, agent: next.agent }
     },
   }).catch((error) => {
     if (!(error instanceof RunTargetError)) throw error
-    reportRunError(input, error.message, error.sessionID)
+    if (!signal.aborted) reportRunError(input, error.message, error.sessionID)
     return undefined
   })
   if (!target) return

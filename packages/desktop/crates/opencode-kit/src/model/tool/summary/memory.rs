@@ -1,4 +1,4 @@
-use super::{ExecuteFilesMeta, MetaDetail, MetaFields, ToolDiagnosticSummary, ToolFileSummary, ToolSummary};
+use super::{AcpMeta, ExecuteFilesMeta, MetaDetail, MetaFields, ToolDiagnosticSummary, ToolFileSummary, ToolSummary};
 use crate::model::tool::ColdStr;
 use crate::model::tool::codemode::{CollapsedCallSummary, ExecuteSummary, is_shared_raw_json};
 use crate::model::tool::input::opt_str_bytes as os;
@@ -8,8 +8,10 @@ impl ToolSummary {
     /// overflow boxes inside `ExecuteSummary::collapsed`).
     pub(crate) fn boxed_bytes(&self) -> usize {
         let meta_box = match &self.meta {
+            MetaDetail::Title(_) => std::mem::size_of::<AcpMeta>(),
             MetaDetail::ExecuteFiles(_) => std::mem::size_of::<ExecuteFilesMeta>(),
-            MetaDetail::Overflow(_) => std::mem::size_of::<MetaFields>(),
+            MetaDetail::Overflow(o) => std::mem::size_of::<MetaFields>()
+                .saturating_add(o.acp.as_ref().map_or(0, |_| std::mem::size_of::<AcpMeta>())),
             _ => 0,
         };
         let exec_inner = self.execute().map_or(0, |e| {
@@ -70,6 +72,10 @@ impl ToolSummary {
             MetaDetail::Synthetic { source_call_id, .. } => os(source_call_id),
             MetaDetail::Subagent { session_id, .. } => session_id.len(),
             MetaDetail::Skill(s) | MetaDetail::Error(s) => s.len(),
+            MetaDetail::Title(a) => size_of::<AcpMeta>()
+                .saturating_add(os(&a.title))
+                .saturating_add(os(&a.model))
+                .saturating_add(os(&a.workspace)),
             MetaDetail::Execute { exec, job_id, .. } => exec_b(exec, &mut seen).saturating_add(os(job_id)),
             MetaDetail::ExecuteFiles(ef) => size_of::<ExecuteFilesMeta>()
                 .saturating_add(exec_b(&ef.exec, &mut seen)).saturating_add(files_b(&ef.files))
@@ -78,7 +84,13 @@ impl ToolSummary {
                 .into_iter().fold(size_of::<MetaFields>(), |a, s| a.saturating_add(os(s)))
                 .saturating_add(o.job_id.as_str().map_or(0, str::len))
                 .saturating_add(diags_b(&o.diagnostics)).saturating_add(slice_str(&o.loaded))
-                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute, &mut seen)),
+                .saturating_add(files_b(&o.files)).saturating_add(exec_b(&o.execute, &mut seen))
+                .saturating_add(o.acp.as_deref().map_or(0, |a| {
+                    size_of::<AcpMeta>()
+                        .saturating_add(os(&a.title))
+                        .saturating_add(os(&a.model))
+                        .saturating_add(os(&a.workspace))
+                })),
         };
         self.input.heap_bytes().saturating_add(meta)
     }

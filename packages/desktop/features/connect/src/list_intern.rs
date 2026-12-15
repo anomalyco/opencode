@@ -29,7 +29,7 @@ use serde_json::{Number, Value};
 use crate::picker_reads::PickerList;
 
 pub(crate) use model::{
-    RawCost, RawCostEntry, RawModel, RawPromotion, RawSpeed, write_slim_model_item,
+    RawCost, RawCostEntry, RawModel, RawPromotion, RawSpeed, RawVariant, write_slim_model_item,
 };
 
 type JsonResult = serde_json::Result<()>;
@@ -415,17 +415,25 @@ fn write_slim_config(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     Ok(())
 }
 
-pub(crate) fn write_slim_provider_item(arr: &mut ArrWriter<'_>, id: &str, name: Option<&str>, integration: Option<&str>) -> JsonResult {
+pub(crate) fn write_slim_provider_item(
+    arr: &mut ArrWriter<'_>,
+    id: &str,
+    name: Option<&str>,
+    integration: Option<&str>,
+    package: Option<&str>,
+) -> JsonResult {
     arr.item(|buf| {
         write_obj(buf, |m| {
             m.str("id", id)?;
             m.opt_str("name", name.filter(|s| !s.is_empty()))?;
-            m.opt_str("integrationID", integration.filter(|s| !s.is_empty()))
+            m.opt_str("integrationID", integration.filter(|s| !s.is_empty()))?;
+            // Preserve explicit `package: ""` (ACP route) vs non-empty (native route) vs omitted.
+            m.opt_str("package", package)
         })
     })
 }
 
-/// Keeps only `id`, `name`, and `integrationID` in fixed key order
+/// Keeps only `id`, `name`, `integrationID`, and `package` in fixed key order
 /// (mirrors `parse_providers_value` in `crates/session-view/src/pickers/parse_stream.rs`; `catalog::parse_providers`
 /// always reads the raw unslimmed `&Value` before storage).
 fn write_slim_providers(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
@@ -433,7 +441,13 @@ fn write_slim_providers(raw: &Value, out: &mut Vec<u8>) -> JsonResult {
     let mut arr = ArrWriter::start(out);
     for p in items {
         let Some(id) = p["id"].as_str() else { continue };
-        write_slim_provider_item(&mut arr, id, non_empty(&p["name"]), non_empty(&p["integrationID"]))?;
+        write_slim_provider_item(
+            &mut arr,
+            id,
+            non_empty(&p["name"]),
+            non_empty(&p["integrationID"]),
+            p["package"].as_str(),
+        )?;
     }
     arr.finish();
     Ok(())

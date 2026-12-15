@@ -368,6 +368,160 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
     loaded_item_frame(p, label, value, kind)
 }
 
+/// Fallback title for ACP passthrough parent tools when `metadata.title` is absent.
+fn acp_parent_fallback_title(name: &str) -> &'static str {
+    match name {
+        "invoke_subagent" => "Launch subagent",
+        "manage_subagents" => "Manage subagents",
+        "manage_task" => "Manage task",
+        _ => "Tool",
+    }
+}
+
+/// Whether `c` is an ACP passthrough parent tool, gated strictly on the dedicated
+/// `metadata.acpBackend` marker so non-ACP plugin tools (even with `metadata.title`) stay on the
+/// generic renderer.
+pub(super) fn is_acp_parent_tool(c: &Call) -> bool {
+    matches!(c.name, "invoke_subagent" | "manage_subagents" | "manage_task")
+        && c.summary().is_acp_backend()
+}
+
+/// Collapsed trigger title for ACP passthrough parent tools (`invoke_subagent`,
+/// `manage_subagents`, `manage_task`): uses the backend's `metadata.title` when present.
+pub(super) fn acp_parent_title(c: &Call) -> String {
+    c.summary()
+        .meta_title()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| acp_parent_fallback_title(c.name).to_owned())
+}
+
+/// O(1) bounded inline trigger args for ACP passthrough parent tools (`model=` / `workspace=`
+/// when non-`inherit`), read strictly from exact-key pre-scanned `ToolSummary` fields (covering
+/// both `input` and late-arriving `metadata.acpInput`) so collapsed rows (including collapsed
+/// error cards) never materialize raw JSON or copy arbitrarily long strings.
+pub(super) fn acp_parent_args(c: &Call) -> Vec<String> {
+    if c.name != "invoke_subagent" {
+        return Vec::new();
+    }
+    let sum = c.summary();
+    let (in_model, in_ws) = sum
+        .input
+        .custom()
+        .map_or((None, None), |ci| (ci.acp_model.as_deref(), ci.acp_workspace.as_deref()));
+    let mut out = Vec::with_capacity(2);
+    if let Some(m) = in_model.or_else(|| sum.acp_meta_model()) {
+        out.push(m.to_owned());
+    }
+    if let Some(w) = in_ws.or_else(|| sum.acp_meta_workspace()) {
+        out.push(w.to_owned());
+    }
+    out
+}
+
+/// O(1) check for whether an ACP passthrough parent tool has details or output to expand,
+/// backed solely by pre-extracted `ToolSummary` flags (never parses input or builds body text).
+pub(super) fn acp_parent_expandable(c: &Call) -> bool {
+    let sum = c.summary();
+    sum.has_clean_output() || super::output_len(c) > 0 || sum.has_acp_detail()
+}
+
+/// Lazily formats the input detail section (`prompt`, `conversationIds`, or `input`) for an
+/// expanded ACP passthrough parent tool or its failed error card.
+pub(super) fn acp_parent_detail_text(c: &Call) -> Option<String> {
+    let input = c.payload.input();
+    let meta = c.payload.metadata();
+    let acp_input = meta.get("acpInput");
+    let field = |k: &str| {
+        input
+            .get(k)
+            .filter(|v| !v.is_null())
+            .or_else(|| acp_input.and_then(|m| m.get(k)).filter(|v| !v.is_null()))
+    };
+    match c.name {
+        "invoke_subagent" => {
+            let mut header: Vec<String> = Vec::new();
+            for key in ["model", "workspace"] {
+                if let Some(v) = [input.get(key), acp_input.and_then(|m| m.get(key))]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(opencode_kit::model::trim_acp_arg)
+                    .find(|s| !s.is_empty() && *s != "inherit")
+                {
+                    header.push(format!("{key}={v}"));
+                }
+            }
+            let prompt = field("prompt")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            match (header.is_empty(), prompt) {
+                (false, Some(p)) => Some(format!("{}\n\n{p}", header.join(" · "))),
+                (false, None) => Some(header.join(" · ")),
+                (true, Some(p)) => Some(p.to_owned()),
+                (true, None) => None,
+            }
+        }
+        "manage_subagents" => field("conversationIds")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|id| format!("- {id}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|s| !s.is_empty()),
+        "manage_task" => field("input").and_then(|v| match v.as_str() {
+            Some(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            }
+            None => serde_json::to_string_pretty(v).ok().filter(|s| !s.trim().is_empty()),
+        }),
+        _ => None,
+    }
+}
+
+/// Formats the expanded detail and result sections for an ACP passthrough parent tool
+/// (`invoke_subagent`, `manage_subagents`, `manage_task`).
+pub(super) fn acp_parent_body_text(c: &Call) -> String {
+    let detail = acp_parent_detail_text(c);
+    let raw_out = output(c);
+    let out_clean = super::plain::clean(&raw_out);
+    let out_trimmed = out_clean.trim();
+    match (detail.as_deref(), (!out_trimmed.is_empty()).then_some(out_trimmed)) {
+        (Some(d), Some(o)) => format!("{d}\n\n---\n\n{o}"),
+        (Some(d), None) => d.to_owned(),
+        (None, Some(o)) => o.to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
+/// ACP passthrough parent tools (`invoke_subagent`, `manage_subagents`, `manage_task`):
+/// collapsed shows the backend's `metadata.title`, expanded shows the prompt/details and output.
+pub fn acp_parent<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
+    let opens = acp_parent_expandable(c);
+    let d = Display::of(s, cx, c, opens);
+    let sum = c.summary();
+    let has_meta_title = sum.meta_title().is_some_and(|t| !t.trim().is_empty());
+    let subtitle = (!has_meta_title).then(|| sum.generic_subtitle().map(str::to_owned)).flatten();
+    let t = Trigger { title: acp_parent_title(c).into(), subtitle, args: acp_parent_args(c), ..Default::default() };
+    let press = if opens { Press::Toggle(super::key(c.id)) } else { Press::None };
+    disclosure(s, trigger(s, p, cx, c, d, t, press, None), d, || {
+        let text = acp_parent_body_text(c);
+        body(
+            super::console::capped(super::console::output_view::<S>(p, cx.session, c.id, &text, false)),
+            true,
+            4.0,
+        )
+    })
+}
+
 /// Any other tool, an MCP server's: "Called `tool`", the first of its description, query, URL,
 /// path, pattern or name, and up to three more of its plain inputs.
 pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {

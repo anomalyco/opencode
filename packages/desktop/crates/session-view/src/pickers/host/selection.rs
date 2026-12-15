@@ -12,7 +12,7 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
     // chosen (`composer/selection.ts` `set`).
     if !draft { selected.effort = Effort::Chosen; }
     // What an agent that names no model runs with (`composer/selection.ts` `key`).
-    let fallback = (kind == Kind::Agent).then(|| host.picker_fallback_model()).flatten();
+    let fallback = (kind == Kind::Agent).then(|| host.picker_fallback_choice()).flatten();
     let pk = host.pickers_mut();
     match kind {
         Kind::Model => {
@@ -63,16 +63,16 @@ pub(super) fn apply(host: &mut impl PickerHost, kind: Kind, key: &str) -> bool {
                 // on screen was the other agent's, so it does not stay. No effort is chosen.
                 None => {
                     let pk_ref: &crate::pickers::Pickers = pk;
-                    if let Some(m) = pk_ref
+                    if let Some(c) = pk_ref
                         .catalog
                         .agent_models
                         .get(key)
                         .filter(|m| !pk_ref.models_loaded() || pk_ref.is_model_available(m))
-                        .cloned()
+                        .map(|m| pk_ref.resolve_model_choice(m))
                         .or(fallback)
                     {
-                        selected.model = m;
-                        selected.effort = Effort::Inherited;
+                        selected.model = c.model;
+                        selected.effort = c.effort;
                     }
                 }
             }

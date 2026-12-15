@@ -26,6 +26,8 @@ use super::{PickerCatalog, Pickers, intern_model_groups, wall_ms};
 /// Inactive per-server LRU slots per list (active + 2 inactive = 3 distinct catalogs per server
 /// before a miss falls back to the cross-server shared table or compact JSON reparsing).
 const KEPT: usize = 2;
+/// Byte cap for inactive cached `ParsedModels` slices per server (`AGENTS.md` cache byte cap).
+const MAX_CACHED_MODELS_BYTES: usize = 2 * 1024 * 1024;
 
 struct GlobalShared<K, V>(Mutex<HashMap<K, Weak<V>>>);
 
@@ -181,6 +183,30 @@ impl<V> ParsedLru<(u64, u64), V> {
         let exact = self.entries.iter().position(|e| e.key == (models_cid, providers_cid));
         let idx = exact.or_else(|| self.entries.iter().position(|e| e.key.0 == models_cid))?;
         Some(self.entries.swap_remove(idx).value)
+    }
+}
+
+impl ParsedLru<(u64, u64), Arc<ParsedModels>> {
+    fn insert_bounded(&mut self, key: (u64, u64), value: Arc<ParsedModels>) {
+        let mut seen = HashSet::new();
+        if value.heap_bytes(&mut seen) > MAX_CACHED_MODELS_BYTES {
+            return;
+        }
+        self.insert(key, value);
+        while !self.entries.is_empty() {
+            seen.clear();
+            let total = self.entries.iter().fold(0usize, |acc, e| acc.saturating_add(e.value.heap_bytes(&mut seen)));
+            if total <= MAX_CACHED_MODELS_BYTES {
+                break;
+            }
+            let victim = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.last_used)
+                .map_or(0, |(i, _)| i);
+            self.entries.swap_remove(victim);
+        }
     }
 }
 
@@ -363,8 +389,7 @@ impl Pickers {
         if self.try_apply_cached_providers(content_id) {
             return;
         }
-        let (providers, provider_order, provider_integrations) = parse_providers_value(providers);
-        let arc = global_providers().intern(content_id, ParsedProviders { providers, provider_order, provider_integrations });
+        let arc = global_providers().intern(content_id, parse_providers_value(providers));
         self.install_providers_arc(content_id, arc);
     }
 
@@ -457,7 +482,7 @@ impl Pickers {
             } else {
                 prev
             };
-            cat.cache.models.insert((prev_cid, prev_p_cid), shared);
+            cat.cache.models.insert_bounded((prev_cid, prev_p_cid), shared);
         }
         cat.set_models_arc(next);
         cat.models_loaded = true;

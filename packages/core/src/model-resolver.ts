@@ -1,5 +1,7 @@
 export * as ModelResolver from "./model-resolver.js"
 
+import { AcpBackend } from "./session/acp/backend.js"
+import { Flag } from "./flag.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   ai,
@@ -577,10 +579,12 @@ export const resolveModel = (
 export const hasPackage = (model: Info) => Boolean(model.package)
 
 /** Resolves catalog selections into runtime models for the current Location. */
-export const layer = Layer.effect(
+const resolverLayer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const providers = yield* Provider.Service
+    const backends = yield* AcpBackend.Service
+    const flags = yield* Effect.serviceOption(Flag.Service)
     const models = yield* Model.Service
     const integrations = yield* Integration.Service
     const identities = yield* Identity.Service
@@ -631,6 +635,14 @@ export const layer = Layer.effect(
       }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
+      const backend = yield* backends.get(selected.providerID, flags, selected.package)
+      if (backend)
+        return yield* new ModelConfigurationError({
+          providerID: selected.providerID,
+          modelID: selected.id,
+          package: "",
+          detail: `${backend.name} is only available for direct top-level session turns`,
+        })
       const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
       // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
       // packages read their own environment, so they keep their settings.
@@ -732,8 +744,10 @@ function usesAPIKeyAuth(packageName: string | undefined) {
   return ProviderPackages.usesAPIKeyAuth(packageName)
 }
 
+export const layer = resolverLayer.pipe(Layer.provide(AcpBackend.layer()))
+
 export const node = makeLocationNode({
   service: Service,
-  layer,
-  deps: [Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
+  layer: resolverLayer,
+  deps: [AcpBackend.node, Flag.node, Provider.node, Model.node, Integration.node, Identity.node, Npm.node, AISDK.node],
 })

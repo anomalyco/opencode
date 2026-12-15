@@ -79,6 +79,27 @@ impl SharedModels {
     pub fn family(&self, key: &str) -> Option<&str> {
         self.0.families.get(key).map(AsRef::as_ref)
     }
+
+    /// Resolves a legacy ACP model alias (`variants[].settings.acpModelID`) to its canonical
+    /// catalog `(model_id, variant_id)`.
+    pub fn resolve_acp_alias(&self, provider: &str, id: &str) -> Option<(&str, &str)> {
+        if self.0.acp_aliases.is_empty() {
+            return None;
+        }
+        let key = format!("{provider}:{id}");
+        self.0.acp_aliases.get(key.as_str()).map(|(m, v)| (m.as_ref(), v.as_ref()))
+    }
+
+    /// Returns the legacy `acpModelID` registered for `(provider, model_id, variant)`, if any.
+    pub fn acp_alias_for_variant(&self, provider: &str, model_id: &str, variant: &str) -> Option<&str> {
+        if self.0.acp_aliases.is_empty() {
+            return None;
+        }
+        self.0.acp_aliases.iter().find_map(|(k, (m, v))| {
+            let (p, alias_id) = k.split_once(':')?;
+            (p == provider && m.as_ref() == model_id && v.as_ref() == variant).then_some(alias_id)
+        })
+    }
 }
 
 /// Zero-map view of per-model context limits backed by the shared [`SharedModels`] `Arc`.
@@ -150,6 +171,20 @@ pub struct SharedProviders(pub(in crate::pickers) Arc<ParsedProviders>);
 
 impl Default for SharedProviders {
     fn default() -> Self { Self(empty_providers_arc()) }
+}
+
+impl SharedProviders {
+    /// Whether `id` declared a non-empty `package` in `/api/provider` (native API route).
+    #[inline]
+    pub fn has_package(&self, id: &str) -> bool {
+        self.0.native_providers.contains(id)
+    }
+
+    /// Whether `id` explicitly declared `package: ""` in `/api/provider` (confirmed ACP route).
+    #[inline]
+    pub fn has_empty_package(&self, id: &str) -> bool {
+        self.0.empty_package_providers.contains(id)
+    }
 }
 
 impl Deref for SharedProviders {
