@@ -641,6 +641,7 @@ fn session_heap_bytes(s: &SessionInfo, seen_bytes: &mut HashSet<usize>) -> usize
             size_of::<SessionRare>()
                 .saturating_add(r.revert.as_deref().map_or(0, str::len))
                 .saturating_add(r.custom_outcome.as_deref().map_or(0, str::len))
+                .saturating_add(r.fork_source.heap_bytes(seen_bytes))
         });
         size_of::<SessionCold>().saturating_add(rare_bytes)
     });

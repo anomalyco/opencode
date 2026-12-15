@@ -171,7 +171,7 @@ pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
             None => Over::Own,
         };
         match &mut out[i].content {
-            RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) => *r = Run { above, below, over },
+            RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) | RowContent::ForkOrigin(r) => *r = Run { above, below, over },
             _ => {}
         }
         if has_gap && let RowContent::Gap { divider, .. } = &mut out[i - 1].content {
@@ -183,7 +183,7 @@ pub(super) fn stack_at(t: &Transcript, out: &mut [RowSpec], at: std::ops::Range<
 /// `row` is the first row with messages still to load above it: a divider takes no room over
 /// its words, since the row that lands above it brings that room (`Over::Waiting`).
 pub(super) fn wait(row: &mut RowContent) -> bool {
-    if let RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) = row {
+    if let RowContent::Notice { run: r, .. } | RowContent::Compaction { run: r, .. } | RowContent::CompactionQueued(r) | RowContent::TurnDivider(r) | RowContent::ForkOrigin(r) = row {
         r.over = Over::Waiting;
         return true;
     }
@@ -210,7 +210,7 @@ fn kind(t: &Transcript, c: &RowContent) -> Kind {
             Message::Compaction(_) if crate::compaction::is_divider(*piece) => Kind::Divider,
             _ => Kind::Other,
         },
-        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => Kind::Divider,
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => Kind::Divider,
         RowContent::User { .. } | RowContent::Pending { .. } => Kind::Prompt,
         RowContent::UserImages { .. } | RowContent::TurnTail { .. } | RowContent::TurnFooter { reply: None, .. } => Kind::Roomy,
         _ => Kind::Other,
@@ -221,7 +221,7 @@ fn kind(t: &Transcript, c: &RowContent) -> Kind {
 pub fn divider_runs<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<(String, Run)> {
     super::rows(s, t).iter().filter(|r| kind(t, &r.content) == Kind::Divider).map(|r| {
         let run = match r.content {
-            RowContent::Notice { run, .. } | RowContent::Compaction { run, .. } | RowContent::CompactionQueued(run) | RowContent::TurnDivider(run) => run,
+            RowContent::Notice { run, .. } | RowContent::Compaction { run, .. } | RowContent::CompactionQueued(run) | RowContent::TurnDivider(run) | RowContent::ForkOrigin(run) => run,
             _ => unreachable!(),
         };
         (r.key.clone(), run)

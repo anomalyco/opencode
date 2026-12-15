@@ -91,6 +91,8 @@ pub enum RowContent {
     CompactionQueued(Run),
     /// Between a stopped step and the steps the run went on with: Interrupted.
     TurnDivider(Run),
+    /// Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence.
+    ForkOrigin(Run),
     TurnText {
         message: usize,
         part: usize,

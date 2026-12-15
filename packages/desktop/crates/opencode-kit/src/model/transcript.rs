@@ -10,6 +10,7 @@ mod tool_events;
 pub(crate) use self::streaming::store_bytes as streaming_store_bytes;
 
 pub use self::append_proof::TextAppendProof;
+pub use self::order::message_created;
 pub(super) use self::append_proof::{AppendEvent, TextAppendTracker};
 pub(super) use self::retained::shrink_messages_slack;
 
