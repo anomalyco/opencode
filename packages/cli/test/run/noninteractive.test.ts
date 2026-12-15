@@ -856,6 +856,15 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stderr).toBe("")
   })
 
+  test("exits while an older subagent reporting back to the parent is still active", async () => {
+    const sdk = await run({
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [{ ...subagentJob, time: { started: 0 } }],
+      active: () => ({ ses_child: { type: "running" } }),
+    })
+    expect(sdk.session.interrupt).not.toHaveBeenCalled()
+  })
+
   test("does not wait on a job started before this prompt", async () => {
     // A dev server left running by an earlier turn, as with --continue.
     const output = await capture({
