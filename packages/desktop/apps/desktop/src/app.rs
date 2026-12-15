@@ -752,7 +752,8 @@ impl App {
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }
-        let here = if home && start_location::no_project(self) {
+        let scratch = start_location::scratch_default(self);
+        let here = if home && scratch {
             self.home_selected().map(|p| p.directory.clone())
         } else if home {
             self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
@@ -764,7 +765,7 @@ impl App {
             }
         };
         let here = here.filter(|d| !opencode_kit::path::is_scratch(d));
-        if here.is_none() && start_location::no_project(self) {
+        if here.is_none() && scratch {
             return self.start_scratch(start_location::Scratch::New, tx);
         }
         let dir = start_location::resolve(self, here);

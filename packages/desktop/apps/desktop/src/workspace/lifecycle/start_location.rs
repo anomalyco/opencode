@@ -101,6 +101,11 @@ pub(crate) fn no_project(s: &App) -> bool {
     crate::session::meta::flags::server_flag_state(s, crate::servers::runtime::active(s), "no_project") == Some(true)
 }
 
+/// Only substitute scratch for a missing current project. An explicit default directory wins.
+pub(crate) fn scratch_default(s: &App) -> bool {
+    s.settings.start_in == StartIn::Project && no_project(s)
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Scratch {
     New,
