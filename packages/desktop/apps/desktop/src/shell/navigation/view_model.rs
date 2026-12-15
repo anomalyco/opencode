@@ -423,11 +423,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
     specs.push(Spec::sessions("working", SectionKind::Working, Some(SectionHeading::Running), shelf_entries));
 
-    let make_session_row = |sec_id: &str, entry: SessionEntry| -> Row {
+    let make_session_row = |entry: SessionEntry| -> Row {
         let idx = entry.idx;
         let s = &input.sessions[idx];
         Row::Session(SessionRow {
-            vkey: format!("nav-vrow-{sec_id}\0{}", s.uid).into_boxed_str(),
             session: Rc::clone(s),
             status: status_of(idx, s),
             depth: entry.depth,
@@ -468,7 +467,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     let has_window_rows = finished
         .iter()
         .any(|(sec, content)| matches!(sec.kind, SectionKind::Group | SectionKind::Main) && *content == Content::InWindow);
-    let sections: Vec<Section> = finished.into_iter().filter_map(|(mut sec, content)| {
+    let sections: Vec<Rc<Section>> = finished.into_iter().filter_map(|(mut sec, content)| {
         let keep = !has_window_rows || content == Content::InWindow || !headed(&sec);
         if let Some(SectionHeading::Project { shelf, .. }) = &mut sec.heading {
             // An ordinary, even collapsed, section wins over the shortcut. Preserve Show more
@@ -479,10 +478,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             if keep && content != Content::Empty {
                 *shelf = None;
             } else if shelf.is_some() {
-                return Some(sec);
+                return Some(Rc::new(sec));
             }
         }
-        keep.then_some(sec)
+        keep.then(|| Rc::new(sec))
     }).collect();
     let total_rows: usize = sections.iter().map(|sec| sec.rows.len()).sum();
     let mut order = Vec::with_capacity(total_rows);
@@ -492,7 +491,142 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         }
     }
     let empty = base_count == 0 && input.drafts.is_empty();
-    ListView { sections, order, empty }
+    let shelf_idx = (!empty).then(|| sections.iter().position(|sec| sec.kind == SectionKind::Working)).flatten();
+    let (lines_inline, lines_shelf) = if empty {
+        let empty_lines: Rc<[NavLine]> = Rc::from([]);
+        ((Rc::clone(&empty_lines), 0), (empty_lines, 0))
+    } else {
+        let inline = build_lines(&sections, false);
+        let shelf = if shelf_idx.is_some() { build_lines(&sections, true) } else { (Rc::clone(&inline.0), inline.1) };
+        (inline, shelf)
+    };
+    ListView { sections, order: Rc::from(order), empty, lines_inline, lines_shelf, shelf_idx }
+}
+
+fn build_lines(sections: &[Rc<Section>], skip_working: bool) -> (Rc<[NavLine]>, u64) {
+    let mut lines = Vec::new();
+    for (sec_idx, sec) in sections.iter().enumerate() {
+        if skip_working && sec.kind == SectionKind::Working {
+            continue;
+        }
+        if sec.heading.is_some() {
+            lines.push(NavLine::Header { sec: sec_idx as u32 });
+        }
+        let size = sec.rows.len() as u32;
+        lines.extend((0..size).map(|row| NavLine::Row { sec: sec_idx as u32, row, pos: row + 1, size }));
+        if sec.more > 0 {
+            lines.push(NavLine::More { sec: sec_idx as u32 });
+        }
+    }
+    let version = compute_lines_version(sections, &lines);
+    (Rc::from(lines), version)
+}
+
+fn compute_lines_version(sections: &[Rc<Section>], lines: &[NavLine]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    lines.len().hash(&mut h);
+    for &line in lines {
+        match line {
+            NavLine::Header { sec } => {
+                0u8.hash(&mut h);
+                sections[sec as usize].collapsed.hash(&mut h);
+            }
+            NavLine::Row { sec, row, .. } => {
+                1u8.hash(&mut h);
+                if let Row::Session(sr) = &sections[sec as usize].rows[row as usize] {
+                    sr.subagents.hash(&mut h);
+                    sr.more.len().hash(&mut h);
+                    for m in &sr.more {
+                        m.expanded.hash(&mut h);
+                        m.count.hash(&mut h);
+                        m.depth.hash(&mut h);
+                    }
+                }
+            }
+            NavLine::More { .. } => 2u8.hash(&mut h),
+        }
+        super::model::emit_section_line_vkey(sections, line, &mut |k| k.hash(&mut h));
+    }
+    h.finish()
+}
+
+/// Fast-path selection update for [`ListView`] when only `selected` changed and neither the old
+/// nor new selected row can alter section collapse reveal, Show window membership, archived/hidden
+/// visibility, or subagent branch folding. Returns `None` to fall back cleanly to full [`project`].
+pub(super) fn try_patch_selection(
+    prev_list: &ListView,
+    prev_input: &ViewInput,
+    settings: &NavigationSettings,
+    next_selected: Option<&str>,
+) -> Option<ListView> {
+    let prev_selected = prev_input.selected.as_deref();
+    if prev_selected == next_selected {
+        return Some(ListView {
+            sections: prev_list.sections.clone(),
+            order: Rc::clone(&prev_list.order),
+            empty: prev_list.empty,
+            lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
+            lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
+            shelf_idx: prev_list.shelf_idx,
+        });
+    }
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+    let base_cutoff = show_window_days(settings).map(|d| prev_input.now.saturating_sub(d.saturating_mul(DAY_MS)));
+    let locate_safe = |key: &str| -> Option<(usize, usize)> {
+        for (si, sec) in prev_list.sections.iter().enumerate() {
+            for (ri, r) in sec.rows.iter().enumerate() {
+                match r {
+                    Row::Draft(d) if &*d.draft.key == key => {
+                        return (!sec.collapsed).then_some((si, ri));
+                    }
+                    Row::Session(sr) if &*sr.session.key == key => {
+                        if sec.collapsed
+                            || sr.archived
+                            || sr.session.archived
+                            || sr.session.hidden
+                            || sr.hidden_until_reply
+                            || sr.session.parent_id.is_some()
+                            || sr.subagents.is_some()
+                        {
+                            return None;
+                        }
+                        if matches!(sec.kind, SectionKind::Group | SectionKind::Main)
+                            && base_cutoff.is_some_and(|cutoff| sr.session.activity < cutoff)
+                        {
+                            return None;
+                        }
+                        return Some((si, ri));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    };
+    let old_loc = match prev_selected { Some(k) => Some(locate_safe(k)?), None => None };
+    let new_loc = match next_selected { Some(k) => Some(locate_safe(k)?), None => None };
+    let mut sections = prev_list.sections.clone();
+    if let Some((si, ri)) = old_loc {
+        match &mut Rc::make_mut(&mut sections[si]).rows[ri] {
+            Row::Draft(d) => d.selected = false,
+            Row::Session(sr) => sr.selected = false,
+        }
+    }
+    if let Some((si, ri)) = new_loc {
+        match &mut Rc::make_mut(&mut sections[si]).rows[ri] {
+            Row::Draft(d) => d.selected = true,
+            Row::Session(sr) => sr.selected = true,
+        }
+    }
+    Some(ListView {
+        sections,
+        order: Rc::clone(&prev_list.order),
+        empty: prev_list.empty,
+        lines_inline: (Rc::clone(&prev_list.lines_inline.0), prev_list.lines_inline.1),
+        lines_shelf: (Rc::clone(&prev_list.lines_shelf.0), prev_list.lines_shelf.1),
+        shelf_idx: prev_list.shelf_idx,
+    })
 }
 
 /// The newest `SUBAGENT_LIMIT` children, plus any that must show, preserving order

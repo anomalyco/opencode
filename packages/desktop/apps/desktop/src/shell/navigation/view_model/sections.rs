@@ -1,6 +1,10 @@
 //! Apply a section's collapse state and time window to its rows.
 
+use std::rc::Rc;
+
 use opencode_feature_settings::new_navigation::{NavigationSettings, ShowWindow};
+use opencode_kit::model::SharedStr;
+use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -64,7 +68,7 @@ pub(super) fn finish(
     settings: &NavigationSettings,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
-    make_session_row: &dyn Fn(&str, SessionEntry) -> Row,
+    make_session_row: &dyn Fn(SessionEntry) -> Row,
 ) -> (Section, bool) {
     let collapsible = item.heading.is_some();
     let collapsed = collapsible && input.collapsed.contains(&item.id);
@@ -75,11 +79,14 @@ pub(super) fn finish(
         SpecEntries::Drafts(drafts) => {
             let in_window = !drafts.is_empty();
             let rows = drafts.into_iter().filter(|d| !collapsed || d.selected).map(Row::Draft).collect();
-            (0, rows, None, Vec::new(), Vec::new(), 0, in_window)
+            let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
+            (0, rows, None, Rc::clone(&empty_keys), empty_keys, 0, in_window)
         }
         SpecEntries::Sessions(entries) => {
             let total = entries.len();
-            let (mut unread, mut read, mut running) = (Vec::new(), Vec::new(), 0usize);
+            let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
+            let mut read: Vec<(ServerKey, SharedStr)> = Vec::new();
+            let mut running = 0usize;
             for e in &entries {
                 let s = &input.sessions[e.idx];
                 match status_of(e.idx, s) {
@@ -161,10 +168,18 @@ pub(super) fn finish(
                         e.subagents = None;
                         e.more.clear();
                     }
-                    rows.push(make_session_row(&item.id, e));
+                    rows.push(make_session_row(e));
                 }
             }
-            (if collapsed { 0 } else { total - kept_count }, rows, hidden_mark, unread, read, running, in_window)
+            (
+                if collapsed { 0 } else { total - kept_count },
+                rows,
+                hidden_mark,
+                Rc::from(unread),
+                Rc::from(read),
+                running,
+                in_window,
+            )
         }
     };
     (Section { id: item.id, vhdr_key, vmore_key, kind: item.kind, heading: item.heading, collapsed, more, rows, hidden_mark, unread, read, running }, in_window)

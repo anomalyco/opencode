@@ -18,9 +18,12 @@ pub mod tabs;
 pub mod view_model;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use opencode_feature_settings::row_layout::RowLayout;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kit::model::SharedStr;
+use opencode_kit::servers::ServerKey;
 
 use crate::App;
 
@@ -67,12 +70,51 @@ struct NavCacheStamp {
     locale: &'static str,
 }
 
-type NavCached = (
-    NavCacheStamp,
-    opencode_feature_settings::new_navigation::NavigationSettings,
-    std::rc::Rc<view_model::ViewInput>,
-    std::rc::Rc<view_model::ListView>,
-);
+impl NavCacheStamp {
+    fn same_except_selection(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.sessions == other.sessions
+            && self.projects == other.projects
+            && self.running == other.running
+            && self.requests == other.requests
+            && self.pending == other.pending
+            && self.inboxes == other.inboxes
+            && self.sidebar_inbox == other.sidebar_inbox
+            && self.sidebar_inbox_branches == other.sidebar_inbox_branches
+            && self.recent_page == other.recent_page
+            && self.tabs == other.tabs
+            && self.settings == other.settings
+            && self.checkout == other.checkout
+            && self.project_closed == other.project_closed
+            && self.new_nav == other.new_nav
+            && self.pins == other.pins
+            && self.restore == other.restore
+            && self.permission_sent == other.permission_sent
+            && self.menus == other.menus
+            && self.new_worktree == other.new_worktree
+            && self.draft_composer == other.draft_composer
+            && self.servers_ver == other.servers_ver
+            && self.servers_runtime_ver == other.servers_runtime_ver
+            && self.servers_health_ver == other.servers_health_ver
+            && self.sidecar_stamp == other.sidecar_stamp
+            && self.parked_nav_stamp == other.parked_nav_stamp
+            && self.plugin_servers_ver == other.plugin_servers_ver
+            && self.home_store_ver == other.home_store_ver
+            && self.project_sandboxes_ver == other.project_sandboxes_ver
+            && self.prefs_gen == other.prefs_gen
+            && self.unread_gen == other.unread_gen
+            && self.now_min == other.now_min
+            && self.locale == other.locale
+    }
+}
+
+pub(super) struct NavCached {
+    stamp: NavCacheStamp,
+    settings: opencode_feature_settings::new_navigation::NavigationSettings,
+    open_session: Option<(ServerKey, SharedStr)>,
+    input: Rc<view_model::ViewInput>,
+    pub(super) list: Rc<view_model::ListView>,
+}
 
 /// Post-scroll focus target queued by `Home` / `End` on an unbuilt virtual row.
 #[derive(Default)]
@@ -85,8 +127,8 @@ pub(crate) enum DeferredFocus {
 #[derive(Default)]
 pub struct NavState {
     pub groups: groups::Store,
-    pub collapsed: HashSet<String>,
-    pub expanded: HashMap<String, usize>,
+    pub collapsed: model::Shared<HashSet<String>>,
+    pub expanded: model::Shared<HashMap<String, usize>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub last_auto_archive: f64,
@@ -128,6 +170,52 @@ fn groups_doc_bytes(doc: &groups::GroupsDoc) -> usize {
 }
 
 #[cfg(feature = "perf-monitor")]
+pub(super) fn groups_doc_rc_bytes(doc: &Rc<groups::GroupsDoc>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(doc).addr()) {
+        return 0;
+    }
+    size_of::<groups::GroupsDoc>().saturating_add(groups_doc_bytes(doc))
+}
+
+#[cfg(feature = "perf-monitor")]
+pub(super) fn subagents_rc_bytes(map: &Rc<HashMap<String, model::SubagentView>>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(map).addr()) {
+        return 0;
+    }
+    let mut total = size_of::<HashMap<String, model::SubagentView>>()
+        .saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<model::SubagentView>() + 1));
+    for k in map.keys() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
+#[cfg(feature = "perf-monitor")]
+fn collapsed_rc_bytes(set: &Rc<HashSet<String>>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(set).addr()) {
+        return 0;
+    }
+    let mut total = size_of::<HashSet<String>>().saturating_add(set.capacity().saturating_mul(size_of::<String>() + 1));
+    for k in set.iter() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
+#[cfg(feature = "perf-monitor")]
+fn expanded_rc_bytes(map: &Rc<HashMap<String, usize>>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(map).addr()) {
+        return 0;
+    }
+    let mut total = size_of::<HashMap<String, usize>>()
+        .saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<usize>() + 1));
+    for k in map.keys() {
+        total = total.saturating_add(k.capacity());
+    }
+    total
+}
+
+#[cfg(feature = "perf-monitor")]
 fn nav_draft_bytes(d: &model::NavDraft) -> usize {
     d.key
         .len()
@@ -137,35 +225,80 @@ fn nav_draft_bytes(d: &model::NavDraft) -> usize {
         .saturating_add(d.preview.len())
 }
 
+#[cfg(feature = "perf-monitor")]
+fn section_keys_rc_bytes(keys: &Rc<[(ServerKey, SharedStr)]>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(keys).cast::<()>().addr()) {
+        return 0;
+    }
+    let mut total = keys.len().saturating_mul(size_of::<(ServerKey, SharedStr)>());
+    for (_, sid) in keys.iter() {
+        total = total.saturating_add(sid.heap_bytes(seen_bytes));
+    }
+    total
+}
+
+#[cfg(feature = "perf-monitor")]
+fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -> usize {
+    if !seen_bytes.insert(Rc::as_ptr(sec).addr()) {
+        return 0;
+    }
+    let mut total = size_of::<model::Section>()
+        .saturating_add(sec.id.capacity())
+        .saturating_add(sec.vhdr_key.capacity())
+        .saturating_add(sec.vmore_key.capacity())
+        .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
+        .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
+        .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes));
+    if let Some(h) = &sec.heading {
+        total = total.saturating_add(match h {
+            model::SectionHeading::Project { project_id, name, shelf, .. } => project_id
+                .as_ref()
+                .map_or(0, String::capacity)
+                .saturating_add(name.capacity())
+                .saturating_add(shelf.as_ref().map_or(0, |l| source::rc_str_bytes(&l.first_uid, seen_bytes))),
+            model::SectionHeading::Server { name } => name.capacity(),
+            model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
+            model::SectionHeading::Pinned
+            | model::SectionHeading::Status(_)
+            | model::SectionHeading::Running
+            | model::SectionHeading::Archived => 0,
+        });
+    }
+    for row in &sec.rows {
+        match row {
+            model::Row::Draft(d) => {
+                total = total
+                    .saturating_add(d.uid.capacity())
+                    .saturating_add(d.vkey.capacity())
+                    .saturating_add(nav_draft_bytes(&d.draft));
+            }
+            model::Row::Session(sr) => {
+                total = total
+                    .saturating_add(source::nav_session_rc_bytes(&sr.session, seen_bytes))
+                    .saturating_add(sr.more.capacity().saturating_mul(size_of::<model::SubagentMore>()));
+                for m in &sr.more {
+                    total = total.saturating_add(m.parent_key.capacity()).saturating_add(m.parent_uid.capacity());
+                }
+            }
+        }
+    }
+    total
+}
+
 impl NavState {
     /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`, `groups`,
     /// `collapsed`, `expanded`, `subagents`, and `deferred_focus`), deduplicating shared
-    /// `Rc<NavSession>` and `Rc<[NavProject]>` handles against `seen_bytes`.
+    /// `Rc` handles against `seen_bytes`.
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
-        use std::rc::Rc;
         let mut total = self
             .session_cache
             .try_borrow()
             .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
             .saturating_add(groups_doc_bytes(&self.groups.doc))
-            .saturating_add(self.collapsed.capacity().saturating_mul(size_of::<String>() + 1))
-            .saturating_add(
-                self.expanded
-                    .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<usize>() + 1),
-            )
-            .saturating_add(
-                self.subagents
-                    .capacity()
-                    .saturating_mul(size_of::<(String, model::SubagentView)>()),
-            );
-        for k in &self.collapsed {
-            total = total.saturating_add(k.capacity());
-        }
-        for k in self.expanded.keys() {
-            total = total.saturating_add(k.capacity());
-        }
+            .saturating_add(collapsed_rc_bytes(self.collapsed.as_rc(), seen_bytes))
+            .saturating_add(expanded_rc_bytes(self.expanded.as_rc(), seen_bytes))
+            .saturating_add(self.subagents.capacity().saturating_mul(size_of::<(String, model::SubagentView)>()));
         for (k, _) in &self.subagents {
             total = total.saturating_add(k.capacity());
         }
@@ -175,103 +308,60 @@ impl NavState {
             total = total.saturating_add(r.capacity());
         }
         if let Ok(cache) = self.view_cache.try_borrow()
-            && let Some((_, _, input, list)) = cache.as_ref()
+            && let Some(cached) = cache.as_ref()
         {
+            let (input, list) = (&cached.input, &cached.list);
             if seen_bytes.insert(Rc::as_ptr(input).addr()) {
                 total = total
                     .saturating_add(size_of::<model::ViewInput>())
-                    .saturating_add(input.sessions.capacity().saturating_mul(size_of::<Rc<model::NavSession>>()))
-                    .saturating_add(input.drafts.capacity().saturating_mul(size_of::<model::NavDraft>()))
-                    .saturating_add(input.pins.capacity().saturating_mul(size_of::<String>()))
-                    .saturating_add(groups_doc_bytes(&input.groups))
+                    .saturating_add(groups_doc_rc_bytes(&input.groups, seen_bytes))
                     .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
-                    .saturating_add(input.servers.capacity().saturating_mul(size_of::<model::NavServer>()))
                     .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
-                    .saturating_add(input.collapsed.capacity().saturating_mul(size_of::<String>() + 1))
-                    .saturating_add(input.expanded.capacity().saturating_mul(size_of::<String>() + size_of::<usize>() + 1))
-                    .saturating_add(input.subagents.capacity().saturating_mul(size_of::<String>() + size_of::<model::SubagentView>() + 1));
-                for s in &input.sessions {
-                    total = total.saturating_add(source::nav_session_rc_bytes(s, seen_bytes));
+                    .saturating_add(collapsed_rc_bytes(&input.collapsed, seen_bytes))
+                    .saturating_add(expanded_rc_bytes(&input.expanded, seen_bytes))
+                    .saturating_add(subagents_rc_bytes(&input.subagents, seen_bytes));
+                if seen_bytes.insert(Rc::as_ptr(input.sessions.as_rc()).cast::<()>().addr()) {
+                    total = total.saturating_add(input.sessions.len().saturating_mul(size_of::<Rc<model::NavSession>>()));
+                    for s in &input.sessions {
+                        total = total.saturating_add(source::nav_session_rc_bytes(s, seen_bytes));
+                    }
                 }
-                for d in &input.drafts {
-                    total = total.saturating_add(nav_draft_bytes(d));
+                if seen_bytes.insert(Rc::as_ptr(input.drafts.as_rc()).cast::<()>().addr()) {
+                    total = total.saturating_add(input.drafts.len().saturating_mul(size_of::<model::NavDraft>()));
+                    for d in &input.drafts {
+                        total = total.saturating_add(nav_draft_bytes(d));
+                    }
                 }
-                for p in &input.pins {
-                    total = total.saturating_add(p.capacity());
+                if seen_bytes.insert(Rc::as_ptr(input.pins.as_rc()).cast::<()>().addr()) {
+                    total = total.saturating_add(input.pins.len().saturating_mul(size_of::<String>()));
+                    for p in &input.pins {
+                        total = total.saturating_add(p.capacity());
+                    }
                 }
-                for srv in &input.servers {
-                    total = total.saturating_add(srv.name.capacity());
-                }
-                for k in &input.collapsed {
-                    total = total.saturating_add(k.capacity());
-                }
-                for k in input.expanded.keys() {
-                    total = total.saturating_add(k.capacity());
-                }
-                for k in input.subagents.keys() {
-                    total = total.saturating_add(k.capacity());
+                if seen_bytes.insert(Rc::as_ptr(input.servers.as_rc()).cast::<()>().addr()) {
+                    total = total.saturating_add(input.servers.len().saturating_mul(size_of::<model::NavServer>()));
+                    for srv in &input.servers {
+                        total = total.saturating_add(srv.name.capacity());
+                    }
                 }
             }
             if seen_bytes.insert(Rc::as_ptr(list).addr()) {
                 total = total
                     .saturating_add(size_of::<model::ListView>())
-                    .saturating_add(list.sections.capacity().saturating_mul(size_of::<model::Section>()))
-                    .saturating_add(list.order.capacity().saturating_mul(size_of::<String>()));
-                for k in &list.order {
-                    total = total.saturating_add(k.capacity());
+                    .saturating_add(list.sections.capacity().saturating_mul(size_of::<Rc<model::Section>>()));
+                if seen_bytes.insert(Rc::as_ptr(&list.order).cast::<()>().addr()) {
+                    total = total.saturating_add(list.order.len().saturating_mul(size_of::<String>()));
+                    for k in list.order.iter() {
+                        total = total.saturating_add(k.capacity());
+                    }
+                }
+                for lines in [&list.lines_inline.0, &list.lines_shelf.0] {
+                    if seen_bytes.insert(Rc::as_ptr(lines).cast::<()>().addr()) {
+                        total = total.saturating_add(lines.len().saturating_mul(size_of::<model::NavLine>()));
+                    }
                 }
                 for sec in &list.sections {
-                    total = total
-                        .saturating_add(sec.id.capacity())
-                        .saturating_add(sec.vhdr_key.capacity())
-                        .saturating_add(sec.vmore_key.capacity())
-                        .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
-                        .saturating_add(sec.unread.capacity().saturating_mul(size_of::<(opencode_kit::servers::ServerKey, String)>()))
-                        .saturating_add(sec.read.capacity().saturating_mul(size_of::<(opencode_kit::servers::ServerKey, String)>()));
-                    if let Some(h) = &sec.heading {
-                        total = total.saturating_add(match h {
-                            model::SectionHeading::Project { project_id, name, shelf, .. } => {
-                                project_id
-                                    .as_ref()
-                                    .map_or(0, String::capacity)
-                                    .saturating_add(name.capacity())
-                                    .saturating_add(shelf.as_ref().map_or(0, |l| l.first_uid.len()))
-                            }
-                            model::SectionHeading::Server { name } => name.capacity(),
-                            model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
-                            model::SectionHeading::Pinned
-                            | model::SectionHeading::Status(_)
-                            | model::SectionHeading::Running
-                            | model::SectionHeading::Archived => 0,
-                        });
-                    }
-                    for (_, sid) in &sec.unread {
-                        total = total.saturating_add(sid.capacity());
-                    }
-                    for (_, sid) in &sec.read {
-                        total = total.saturating_add(sid.capacity());
-                    }
-                    for row in &sec.rows {
-                        match row {
-                            model::Row::Draft(d) => {
-                                total = total
-                                    .saturating_add(d.uid.capacity())
-                                    .saturating_add(d.vkey.capacity())
-                                    .saturating_add(nav_draft_bytes(&d.draft));
-                            }
-                            model::Row::Session(sr) => {
-                                total = total
-                                    .saturating_add(sr.vkey.len())
-                                    .saturating_add(source::nav_session_rc_bytes(&sr.session, seen_bytes))
-                                    .saturating_add(sr.more.capacity().saturating_mul(size_of::<model::SubagentMore>()));
-                                for m in &sr.more {
-                                    total = total
-                                        .saturating_add(m.parent_key.capacity())
-                                        .saturating_add(m.parent_uid.capacity());
-                                }
-                            }
-                        }
-                    }
+                    total = total.saturating_add(section_rc_bytes(sec, seen_bytes));
                 }
             }
         }
@@ -311,6 +401,7 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -360,6 +451,95 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
     (s.kernel.slots.cell_id(k), s.kernel.slots.version(k))
 }
 
+fn active_open_session(s: &App) -> Option<(ServerKey, SharedStr)> {
+    match rune::Tracked::untracked(&s.route) {
+        crate::Route::Session { server, id } => Some((server.clone(), SharedStr::new(id))),
+        _ => None,
+    }
+}
+
+/// Returns `true` only when changing `route` / `settings_open` cannot alter `ViewInput.sessions`
+/// (neither unread/attention status suppression nor closed-project auto-reveal on the old or new
+/// session, and neither session sits on a parked server). Otherwise returns `false` so
+/// `cached_view` falls back cleanly to full `collect_input`.
+fn can_fast_path_selection(
+    s: &App,
+    prev_open: Option<&(ServerKey, SharedStr)>,
+    next_open: Option<&(ServerKey, SharedStr)>,
+    prev_input: &view_model::ViewInput,
+) -> bool {
+    if prev_open == next_open {
+        return true;
+    }
+    if !rune::Tracked::untracked(&s.requests).is_empty() {
+        return false;
+    }
+    let here = crate::servers::runtime::active(s);
+    let closed = rune::Tracked::untracked(&s.project_state.closed);
+    let is_closed = |pid: &str| !pid.is_empty() && closed.iter().any(|c| c == pid);
+    let mut key_buf = String::new();
+    let find_session = |sid: &str, buf: &mut String| {
+        let k = groups::nav_key_in(buf, here, sid);
+        prev_input.sessions.iter().find(|n| &*n.key == k)
+    };
+    if let Some((srv, old_id)) = prev_open {
+        if srv != here {
+            return false;
+        }
+        let Some(info) = s.session_untracked(old_id) else {
+            return false;
+        };
+        if info.unread() {
+            return false;
+        }
+        if !closed.is_empty() {
+            let root = s.root_of(old_id);
+            let Some(root_nav) = find_session(root, &mut key_buf) else {
+                return false;
+            };
+            if root_nav.project_id.as_deref().is_some_and(is_closed) {
+                return false;
+            }
+            if root != old_id.as_str()
+                && find_session(old_id, &mut key_buf)
+                    .is_none_or(|n| n.project_id.as_deref().is_some_and(is_closed))
+            {
+                return false;
+            }
+        }
+    }
+    if let Some((srv, new_id)) = next_open {
+        if srv != here {
+            return false;
+        }
+        let Some(info) = s.session_untracked(new_id) else {
+            return false;
+        };
+        if info.unread() {
+            return false;
+        }
+        let Some(new_nav) = find_session(new_id, &mut key_buf) else {
+            return false;
+        };
+        if !matches!(new_nav.status, model::Status::Idle | model::Status::Working) {
+            return false;
+        }
+        if !closed.is_empty() {
+            if new_nav.project_id.as_deref().is_some_and(is_closed) {
+                return false;
+            }
+            let root = s.root_of(new_id);
+            if root != new_id.as_str()
+                && find_session(root, &mut key_buf)
+                    .is_none_or(|n| n.project_id.as_deref().is_some_and(is_closed))
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
@@ -368,7 +548,7 @@ fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
 /// `list::view` while `NavCacheStamp.route` keys the cache; session/list changes enter via
 /// `list_stamp::stamp`, `sidebar_sessions_stamp`, and `inbox::restore_stamp`), and `s.plugins` is
 /// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
-pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<view_model::ListView>) {
+pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListView>) {
     let nav_state = state(s);
     let restore_ref = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
@@ -419,30 +599,71 @@ pub fn cached_view(s: &App) -> (std::rc::Rc<view_model::ViewInput>, std::rc::Rc<
     };
     {
         let cache = nav_state.view_cache.borrow();
-        if let Some((prev, _, input, list)) = cache.as_ref()
-            && *prev == stamp
+        if let Some(prev) = cache.as_ref()
+            && prev.stamp == stamp
         {
-            return (std::rc::Rc::clone(input), std::rc::Rc::clone(list));
+            return (Rc::clone(&prev.input), Rc::clone(&prev.list));
+        }
+    }
+    let nav_settings = &s.settings.new_navigation;
+    let next_open = active_open_session(s);
+    // Pure selection fast path: when only `route` / `settings_open` moved and neither old nor new
+    // session triggers unread/attention status changes or closed-project reveal, reuse the cached
+    // session slice without walking parked server checkouts.
+    {
+        let mut cache = nav_state.view_cache.borrow_mut();
+        if let Some(prev) = cache.as_mut()
+            && prev.stamp.same_except_selection(&stamp)
+            && prev.settings == *nav_settings
+            && can_fast_path_selection(s, prev.open_session.as_ref(), next_open.as_ref(), &prev.input)
+        {
+            let next_selected = {
+                let _paused = rune::tracked::Paused::new();
+                source::resolve_selected(s)
+            };
+            if prev.input.selected == next_selected {
+                prev.stamp = stamp;
+                prev.open_session = next_open;
+                return (Rc::clone(&prev.input), Rc::clone(&prev.list));
+            }
+            let mut next_input = (**prev.input).clone();
+            next_input.selected = next_selected;
+            let next_input = Rc::new(next_input);
+            let next_list = Rc::new(
+                view_model::try_patch_selection(&prev.list, &prev.input, nav_settings, next_input.selected.as_deref())
+                    .unwrap_or_else(|| view_model::project(&next_input, nav_settings)),
+            );
+            prev.stamp = stamp;
+            prev.open_session = next_open;
+            prev.input = Rc::clone(&next_input);
+            prev.list = Rc::clone(&next_list);
+            return (next_input, next_list);
         }
     }
     // All tracked dependencies were touched above; pause tracking across `collect_input` so
     // cache-miss builds cannot subscribe `sidebar-list` to `s.recent_page` or `RESTORE`.
     let input = {
         let _paused = rune::tracked::Paused::new();
-        std::rc::Rc::new(view_model::collect_input(s))
+        Rc::new(view_model::collect_input(s))
     };
-    let nav_settings = &s.settings.new_navigation;
     {
         let mut cache = nav_state.view_cache.borrow_mut();
-        if let Some((prev_stamp, prev_settings, prev_input, prev_list)) = cache.as_mut()
-            && prev_settings == nav_settings
-            && prev_input.same_as(&input)
+        if let Some(prev) = cache.as_mut()
+            && prev.settings == *nav_settings
+            && prev.input.same_as(&input)
         {
-            *prev_stamp = stamp;
-            return (std::rc::Rc::clone(prev_input), std::rc::Rc::clone(prev_list));
+            prev.stamp = stamp;
+            prev.open_session = next_open;
+            return (Rc::clone(&prev.input), Rc::clone(&prev.list));
         }
     }
-    let list = std::rc::Rc::new(view_model::project(&input, nav_settings));
-    *nav_state.view_cache.borrow_mut() = Some((stamp, nav_settings.clone(), std::rc::Rc::clone(&input), std::rc::Rc::clone(&list)));
+    let list = Rc::new(view_model::project(&input, nav_settings));
+    *nav_state.view_cache.borrow_mut() = Some(NavCached {
+        stamp,
+        settings: nav_settings.clone(),
+        open_session: next_open,
+        input: Rc::clone(&input),
+        list: Rc::clone(&list),
+    });
     (input, list)
 }
