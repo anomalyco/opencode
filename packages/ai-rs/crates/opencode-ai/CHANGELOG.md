@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Media fallback:** requests and tool loops replace unsupported image, PDF, audio and video inputs with text so the model can respond to the rest of the message.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Azure without a key:** `AzureBuilder::without_api_key()` sends no Azure key and keeps the caller's `authorization` header, such as a Microsoft Entra ID token, like `apiKey: false` in `@opencode/ai`. A per-request `api_key` still replaces it.

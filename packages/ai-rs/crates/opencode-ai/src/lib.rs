@@ -27,6 +27,7 @@ pub mod error;
 pub mod experimental;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod generation;
+mod input_media;
 pub mod loop_runner;
 pub mod media;
 pub(crate) mod partial_json;

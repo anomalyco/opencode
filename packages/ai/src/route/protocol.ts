@@ -48,6 +48,8 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly body: ProtocolBody<Body>
   /** Response side: streaming state machine. */
   readonly stream: ProtocolStream<Frame, Event, State>
+  /** Known restrictions on image, PDF, audio and video inputs, applied before request budgeting. */
+  readonly supportsMedia?: (mime: string) => boolean
   /** Whether `body.from` lowers `Message.effort(...)` markers. */
   readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
   /** Tool changes `body.from` can send in place of `Message.tools(...)` markers. */

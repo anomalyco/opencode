@@ -8,6 +8,10 @@ use crate::schema::media::MediaAsset;
 use crate::schema::messages::{ToolResultPart, UserContentPart, UserMessage};
 use crate::schema::tools::{ToolResultContentPart, ToolResultValue};
 
+pub(crate) fn supports_media(mime: &str) -> bool {
+    !mime.starts_with("video/")
+}
+
 pub(crate) fn user(user: &UserMessage) -> Result<Value> {
     let mut content = Vec::with_capacity(user.content.len());
     for part in &user.content {

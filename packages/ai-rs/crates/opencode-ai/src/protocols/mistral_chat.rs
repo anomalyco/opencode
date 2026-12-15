@@ -43,6 +43,10 @@ pub fn api() -> Api {
 }
 
 impl LanguageProtocol for MistralChatProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        mistral_content::supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }

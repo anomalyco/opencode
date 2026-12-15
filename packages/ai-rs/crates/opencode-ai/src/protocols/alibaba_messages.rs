@@ -60,6 +60,10 @@ pub fn api() -> Api {
 }
 
 impl LanguageProtocol for AlibabaMessagesProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        anthropic_messages::AnthropicMessagesProtocol.supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }

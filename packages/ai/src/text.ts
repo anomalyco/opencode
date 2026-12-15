@@ -1,4 +1,5 @@
 import { Effect, Stream } from "effect"
+import { inputMedia } from "./input-media.js"
 import { tryRequest } from "./media-model.js"
 import { AI } from "./ai.js"
 import {
@@ -395,7 +396,10 @@ export const request = <
   return {
     model: input.model,
     system: systemParts(input.system),
-    messages: input.prompt === undefined ? (input.messages ?? []).map(Message.make) : [Message.user(input.prompt)],
+    messages:
+      input.prompt === undefined
+        ? (input.messages ?? []).map((message) => inputMedia(input.model, Message.make(message)))
+        : [inputMedia(input.model, Message.user(input.prompt))],
     tools,
     toolChoice: input.toolChoice === undefined ? undefined : toolChoice(input.toolChoice),
     ...mergeGeneration(input),

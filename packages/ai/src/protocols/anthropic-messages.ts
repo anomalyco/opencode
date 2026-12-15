@@ -1490,6 +1490,7 @@ const step = (state: ParserState, event: AnthropicEvent) => {
 export const nativeKeys = Object.keys(Options.fields)
 
 export const protocol = Protocol.make({
+  supportsMedia: (mime) => !mime.startsWith("audio/"),
   id: ADAPTER,
   body: {
     from: fromRequest,

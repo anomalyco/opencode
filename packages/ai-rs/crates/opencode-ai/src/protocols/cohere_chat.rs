@@ -100,6 +100,10 @@ fn tool_content(part: &ToolResultPart) -> Result<Value> {
 }
 
 impl LanguageProtocol for CohereChatProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        mime.starts_with("image/")
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }

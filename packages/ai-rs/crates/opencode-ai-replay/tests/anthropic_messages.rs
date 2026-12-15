@@ -782,7 +782,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         .unwrap_err();
     assert!(bad_opt.message().contains("oversized_image"));
 
-    // Unsupported audio in tool result rejected
+    // Unsupported audio becomes a text marker inside the original tool result.
     let bad_audio = client
         .compile_request(
             &Request::messages(
@@ -811,11 +811,10 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
             )
             .cache(CachePolicy::None),
         )
-        .unwrap_err();
-    assert!(
-        bad_audio
-            .message()
-            .contains("Anthropic Messages does not support media type audio/mpeg")
+        .unwrap();
+    assert_eq!(
+        bad_audio.body["messages"][1]["content"][0]["content"],
+        json!([{"type":"text","text":"ERROR: Cannot read audio (this API does not support audio/mpeg input). Inform the user."}])
     );
 
     // Video inputs + foreign provider ref rejection

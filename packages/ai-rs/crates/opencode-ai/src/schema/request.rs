@@ -1,5 +1,6 @@
 use serde_json::Map;
 
+use crate::input_media::input_media;
 use crate::provider::Model;
 use crate::schema::messages::{Message, SystemPart, UserContentPart};
 use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions, ReasoningEffort};
@@ -74,10 +75,14 @@ impl Request {
 
     /// Start a request with an explicit message history.
     pub fn messages(model: Model, messages: impl IntoIterator<Item = Message>) -> Self {
+        let messages = messages
+            .into_iter()
+            .map(|message| input_media(&model, message))
+            .collect();
         Self {
             model,
             system: Vec::new(),
-            messages: messages.into_iter().collect(),
+            messages,
             tools: Vec::new(),
             tool_choice: None,
             max_tokens: None,

@@ -819,9 +819,9 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("rejects tool-result media that cannot be lowered", () =>
+  it.effect("marks unsupported tool-result audio without dropping the tool result", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         ai.request({
           model,
           messages: [
@@ -835,9 +835,10 @@ describe("Anthropic Messages route", () => {
           ],
           cache: "none",
         }),
-      ).pipe(Effect.flip)
-
-      expect(error.message).toContain("Anthropic Messages does not support media type audio/mpeg")
+      )
+      expect(expectToolResult(prepared.body).content).toEqual([
+        { type: "text", text: expect.stringContaining("API does not support audio/mpeg input") },
+      ])
     }),
   )
 

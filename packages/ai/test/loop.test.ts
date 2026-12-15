@@ -8,6 +8,7 @@ import {
   StreamEvent,
   tool,
   ToolFailure,
+  Media,
   Message,
 } from "../src/effect.js"
 import { PromiseAPI } from "./lib/promise-api.js"
@@ -35,6 +36,39 @@ const collect = (until?: LLMLoopInput["until"]) =>
   )
 
 describe("ai.loop", () => {
+  it.effect("replaces unsupported media in the initial prompt and in later tool results", () =>
+    Effect.gen(function* () {
+      const client = yield* TestLLM.Test
+      yield* client.push(TestLLM.toolCall("call-1", "read", {}), TestLLM.text("Done.", "text-1"))
+      const image = { type: "file" as const, uri: "data:image/png;base64,AAAA", mime: "image/png" }
+      const audio = { type: "file" as const, uri: "data:audio/wav;base64,AAAA", mime: "audio/wav", name: "clip.wav" }
+      const read = tool({
+        name: "read",
+        description: "Read attachments.",
+        input: Schema.Struct({}),
+        output: Schema.String,
+        execute: () => Effect.succeed("ok"),
+        toModelOutput: () => [audio, image],
+      })
+      yield* ai
+        .loop({
+          model: { ...model, modalities: { input: ["text", "image/png"], output: ["text"] } },
+          prompt: { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: audio.name },
+          tools: [read],
+        })
+        .pipe(Stream.runDrain)
+      const requests = yield* client.requests()
+      const marker = {
+        type: "text" as const,
+        text: 'ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.',
+      }
+      expect(requests[0].messages[0].content).toEqual([marker])
+      expect(requests[1].messages.at(-1)?.content).toMatchObject([
+        { type: "tool-result", id: "call-1", result: { type: "content", value: [marker, image] } },
+      ])
+      expect(audio.type).toBe("file")
+    }),
+  )
   it.effect("runs tool calls and sends the full assistant turn back to the model", () =>
     Effect.gen(function* () {
       const client = yield* TestLLM.Test

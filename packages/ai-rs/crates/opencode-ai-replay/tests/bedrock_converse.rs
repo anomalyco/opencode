@@ -1532,15 +1532,28 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         "png"
     );
 
-    // Rejects remote URL, invalid base64, unsupported image MIME, unsupported document MIME
+    // Known media kinds with unsupported formats become text, malformed sources still fail.
+    for mime in ["image/svg+xml", "audio/aiff", "video/x-msvideo"] {
+        let request = Request::prompt_parts(
+            test_model("us.anthropic.claude-sonnet-4-6"),
+            [UserContentPart::Media(MediaPart::new(
+                MediaAsset::from_base64("AQID", mime),
+            ))],
+        );
+        let body = client.compile_request(&request).unwrap().body;
+        assert!(
+            body["messages"][0]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("does not support")
+        );
+    }
+
     for asset in [
         MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
         MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
-        MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
-        MediaAsset::from_base64("AQID", "audio/aiff"),
         MediaAsset::from_base64("not base64!", "audio/mpeg"),
         MediaAsset::from_url("https://example.com/interview.wav").media_type("audio/wav"),
-        MediaAsset::from_base64("AQID", "video/x-msvideo"),
         MediaAsset::from_base64("not base64!", "video/mp4"),
         MediaAsset::from_url("https://example.com/clip.mp4").media_type("video/mp4"),
         MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),

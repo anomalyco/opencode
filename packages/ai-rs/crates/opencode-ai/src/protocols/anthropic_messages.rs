@@ -588,6 +588,10 @@ struct PlainAnthropicMessagesProtocol {
 
 #[cfg(any(feature = "minimax", feature = "moonshot"))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        AnthropicMessagesProtocol.supports_media(mime)
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }
@@ -635,6 +639,10 @@ pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> Ev
 }
 
 impl LanguageProtocol for AnthropicMessagesProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        !mime.starts_with("audio/")
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }

@@ -2082,13 +2082,11 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("rejects unsupported audio and video formats, invalid base64 and non-S3 URLs", () =>
+  it.effect("rejects invalid base64 and non-S3 URLs", () =>
     Effect.gen(function* () {
       for (const media of [
-        Media.base64("AQID", "audio/aiff"),
         Media.base64("not base64!", "audio/mpeg"),
         Media.url("https://example.com/interview.wav", { mediaType: "audio/wav" }),
-        Media.base64("AQID", "video/x-msvideo"),
         Media.base64("not base64!", "video/mp4"),
         Media.url("https://example.com/clip.mp4", { mediaType: "video/mp4" }),
       ]) {
@@ -2488,16 +2486,30 @@ describe("Bedrock Converse route", () => {
     }),
   )
 
-  it.effect("rejects unsupported image media types", () =>
+  it.effect("replaces formats Converse cannot encode with text", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
+      const prepared = yield* compileRequest(
         ai.request({
           model,
-          messages: [Message.user([{ type: "media", media: Media.base64("x", "image/svg+xml") }])],
+          cache: "none",
+          messages: [
+            Message.user(
+              ["audio/aiff", "video/x-msvideo", "image/svg+xml"].map((mime) => ({
+                type: "media" as const,
+                media: Media.base64("AQID", mime),
+              })),
+            ),
+          ],
         }),
-      ).pipe(Effect.flip)
-
-      expect(error.message).toContain("Bedrock Converse does not support image media type image/svg+xml")
+      )
+      expect(prepared.body.messages).toMatchObject([
+        {
+          role: "user",
+          content: ["audio/aiff", "video/x-msvideo", "image/svg+xml"].map((mime) => ({
+            text: expect.stringContaining(`API does not support ${mime} input`),
+          })),
+        },
+      ])
     }),
   )
 
@@ -2593,7 +2605,10 @@ describe("Bedrock Converse route", () => {
       const prepared = yield* compileRequest(
         ai.request({
           model: AmazonBedrock.amazonBedrock({ apiKey: "k" }).model("anthropic.claude-sonnet-4-5-20250929-v1:0"),
-          system: [{ type: "text", text: "   " }, { type: "text", text: "Follow instructions." }],
+          system: [
+            { type: "text", text: "   " },
+            { type: "text", text: "Follow instructions." },
+          ],
           messages: [
             Message.user([
               { type: "text", text: "  " },

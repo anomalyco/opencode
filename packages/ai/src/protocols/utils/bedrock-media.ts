@@ -108,6 +108,9 @@ const DOCUMENT_FORMATS = new Map<string, DocumentFormat>([
   ["text/markdown", "md"],
 ])
 
+export const supports = (mime: string) =>
+  IMAGE_FORMATS.has(mime) || AUDIO_FORMATS.has(mime) || VIDEO_FORMATS.has(mime) || DOCUMENT_FORMATS.has(mime)
+
 const documentBlock = (name: string, format: DocumentFormat, bytes: string): DocumentBlock => ({
   document: {
     format,

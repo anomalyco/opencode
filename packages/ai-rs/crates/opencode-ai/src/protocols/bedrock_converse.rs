@@ -296,6 +296,13 @@ pub fn api() -> Api {
 }
 
 impl LanguageProtocol for BedrockConverseProtocol {
+    fn supports_media(&self, mime: &str) -> bool {
+        image_format(mime).is_some()
+            || audio_format(mime).is_some()
+            || video_format(mime).is_some()
+            || document_format(mime).is_some()
+    }
+
     fn id(&self) -> &'static str {
         ADAPTER
     }
