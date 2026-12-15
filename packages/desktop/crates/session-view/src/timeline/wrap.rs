@@ -518,7 +518,7 @@ impl RowSpec {
                     }
                 }),
         };
-        self.wrap_row(
+        let row = self.wrap_row(
             s,
             None,
             el,
@@ -528,7 +528,15 @@ impl RowSpec {
             0.0,
             self.streaming,
             None,
-        )
+        );
+        // Claimed results are standalone calls. Their inner clip feathers the
+        // ink; retain the closing row clip without fading the rim a second time.
+        if !self.streaming && steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
+            t.name == "wait" && *t.status == opencode_kit::model::ToolStatus::Completed
+        }) && self.shutting_in(s.expanded()) {
+            return row.fold_feather(0.0);
+        }
+        row
     }
 
     #[allow(clippy::too_many_arguments)]
