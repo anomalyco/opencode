@@ -6,40 +6,6 @@ use super::state::session_review;
 use super::with_review_mut;
 use crate::App;
 
-/// Depth-first changed-file order with subfolders before sibling files, matching
-/// `plugins/review/kinds.js` and Desktop's `packages/gui-plugins/src/review/kinds.ts`.
-fn sorted_review_paths(paths: &[String]) -> Vec<String> {
-    use std::collections::{BTreeMap, HashMap};
-    let mut children: HashMap<String, BTreeMap<(bool, String), String>> = HashMap::new();
-    for p in paths {
-        let mut cur = String::new();
-        let parts: Vec<&str> = p.split('/').collect();
-        for (i, name) in parts.iter().enumerate() {
-            let parent = cur.clone();
-            if !cur.is_empty() {
-                cur.push('/');
-            }
-            cur.push_str(name);
-            let is_file = i + 1 == parts.len();
-            children.entry(parent).or_default().entry((is_file, (*name).to_owned())).or_insert_with(|| cur.clone());
-        }
-    }
-    fn walk(parent: &str, children: &HashMap<String, BTreeMap<(bool, String), String>>, out: &mut Vec<String>) {
-        if let Some(entries) = children.get(parent) {
-            for ((is_file, _), path) in entries {
-                if *is_file {
-                    out.push(path.clone());
-                } else {
-                    walk(path, children, out);
-                }
-            }
-        }
-    }
-    let mut out = Vec::with_capacity(paths.len());
-    walk("", &children, &mut out);
-    out
-}
-
 /// Cycles to the next (`forward == true`) or previous changed file in Review's single-file preview,
 /// matching `SessionReviewV2` (`packages/session-ui/src/v2/components/session-review-v2.tsx:215-262`).
 fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> bool {
@@ -47,7 +13,7 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
         let Some(sr) = session_review(app, sid).filter(|sr| !sr.listed.is_empty()) else {
             return false;
         };
-        let order = sorted_review_paths(&sr.listed);
+        let order = opencode_code_view::data::review::sort_review_paths(&sr.listed);
         if order.is_empty() {
             return false;
         }
@@ -58,7 +24,7 @@ fn step_review_file(app: &mut App, sid: &str, forward: bool, tx: &mut Tx) -> boo
     tx.instant();
     with_review_mut(app, sid, |sr| {
         sr.show(&target);
-        sr.tree.reveal(&target, tx);
+        sr.reveal_in_tree(&target, tx);
     });
     crate::review::request_missing_file_texts(app, sid);
     crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);

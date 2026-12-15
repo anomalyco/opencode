@@ -335,6 +335,48 @@ impl<S> LifecycleScheduler<S> {
     }
 }
 
+impl<S> LifecycleScheduler<S> {
+    /// Approximate heap bytes retained by the resolved tick schedule and lifecycle hook vectors,
+    /// deduplicated by `Arc` pointer against `seen`.
+    pub fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        let Some(arc) = &self.inner else { return 0 };
+        if !seen.insert(Arc::as_ptr(arc).addr()) {
+            return 0;
+        }
+        let s = arc.as_ref();
+        let stages_bytes = s.stages.iter().fold(0usize, |acc, v| {
+            acc.saturating_add(v.capacity().saturating_mul(size_of::<&'static str>()))
+        });
+        let pending_edges = s.pending.iter().fold(0usize, |acc, sys| {
+            acc.saturating_add(sys.after.capacity().saturating_mul(size_of::<&'static str>()))
+        });
+        size_of::<Schedule<S>>()
+            .saturating_add(stages_bytes)
+            .saturating_add(s.pending.capacity().saturating_mul(size_of::<System<S>>()))
+            .saturating_add(pending_edges)
+            .saturating_add(s.runs.capacity().saturating_mul(size_of::<SystemFn<S>>()))
+            .saturating_add(s.meta.capacity().saturating_mul(size_of::<SystemMeta>()))
+            .saturating_add(
+                s.per_server_runs
+                    .capacity()
+                    .saturating_mul(size_of::<SystemFn<S>>()),
+            )
+            .saturating_add(
+                s.per_server_meta
+                    .capacity()
+                    .saturating_mul(size_of::<SystemMeta>()),
+            )
+            .saturating_add(s.setup.capacity().saturating_mul(size_of::<SetupFn<S>>()))
+            .saturating_add(s.rest.capacity().saturating_mul(size_of::<RestEntry<S>>()))
+            .saturating_add(
+                s.visibility
+                    .capacity()
+                    .saturating_mul(size_of::<VisibilityFn<S>>()),
+            )
+            .saturating_add(s.close.capacity().saturating_mul(size_of::<CloseFn<S>>()))
+    }
+}
+
 impl<S> fmt::Debug for LifecycleScheduler<S> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (ingest, derive, react, persist, setup, rest, visibility, close) = match self.inner.as_deref() {

@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use opencode_kit::model::Attachment;
 use rustc_hash::FxHashMap;
 
-use crate::images::cache::{self, shrink_store_tables};
+use crate::images::cache::{self, RefSlot, shrink_store_tables};
 use crate::images::markdown::MdStore;
-use crate::images::{Fetched, MediaGarbage, MediaStore, drop_media_garbage};
+use crate::images::{Fetched, InlineEntry, MediaGarbage, MediaStore, drop_media_garbage};
 
 #[cfg(target_arch = "wasm32")]
 use super::{
@@ -377,6 +377,74 @@ impl StoreSlot {
 }
 
 impl MediaStore {
+    /// Approximate map-table, key, clip-slot, and UI-state overhead owned by this `MediaStore`,
+    /// strictly disjoint from `app.media.ref_bytes`, `app.media.md_bytes`, and `rune.image.caches`.
+    pub fn overhead_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+        let mut total = self
+            .slot
+            .markdown
+            .table_overhead_bytes()
+            .saturating_add(self.media_ui.estimated_bytes())
+            .saturating_add(self.videos.slots_bytes())
+            .saturating_add(self.audio.slots_bytes());
+        if let Ok(images) = self.slot.images.try_borrow() {
+            total = total.saturating_add(
+                images
+                    .capacity()
+                    .saturating_mul(size_of::<(usize, usize)>() + size_of::<InlineEntry>() + 1),
+            );
+        }
+        if let Ok(refs) = self.slot.refs.try_borrow() {
+            total = total.saturating_add(
+                refs.capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<RefSlot>() + 1),
+            );
+            for k in refs.keys() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(sizes) = self.slot.ref_sizes.try_borrow() {
+            total = total.saturating_add(
+                sizes
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<[u32; 2]>() + 1),
+            );
+            for k in sizes.keys() {
+                total = total.saturating_add(k.capacity());
+            }
+        }
+        if let Ok(shas) = self.slot.shas.try_borrow() {
+            total = total.saturating_add(
+                shas.capacity()
+                    .saturating_mul(size_of::<rune::ImageId>() + size_of::<String>() + 1),
+            );
+            for v in shas.values() {
+                total = total.saturating_add(v.capacity());
+            }
+        }
+        if let Ok(state) = self.slot.media_state.try_lock() {
+            total = total.saturating_add(
+                state
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<Fetched>() + 1),
+            );
+            for (k, f) in state.iter() {
+                total = total.saturating_add(k.capacity());
+                match f {
+                    Fetched::Failed(msg) => total = total.saturating_add(msg.capacity()),
+                    Fetched::Ready(bytes)
+                        if !bytes.is_empty()
+                            && seen_bytes.insert(Arc::as_ptr(bytes).cast::<()>().addr()) =>
+                    {
+                        total = total.saturating_add(bytes.len());
+                    }
+                    Fetched::Loading | Fetched::Ready(_) | Fetched::Decoded => {}
+                }
+            }
+        }
+        total
+    }
+
     /// Total retained encoded `media:` ref bytes currently held in this store (`0` if contended).
     pub fn ref_bytes(&self) -> usize { self.slot.ref_bytes() }
     /// Whether refetchable `ref_bytes` exceed the 30 s active-sweep ceiling (`1.5 MiB` native / `1 MiB` wasm32 or parked).

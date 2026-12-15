@@ -213,7 +213,7 @@ function walkMethodChain(src, pos) {
   return methods;
 }
 
-const QUICK_RE = /\.h\s*\(\s*0|body-wrap|steps-box|summary-box|body_slot|\bopen\s*\|\|\s*(?:shutting|closing)\b|\b(?:shutting|closing)\s*\|\|\s*open\b|\.virtual_rows\s*\(|Drum::new|\.mt\s*\(\s*-|\.sticky_top\s*\(/;
+const QUICK_RE = /\.h\s*\(\s*0|body-wrap|steps-box|summary-box|body_slot|\bopen\s*\|\|\s*(?:shutting|closing)\b|\b(?:shutting|closing)\s*\|\|\s*open\b|\.virtual_rows(?:_key_with)?\s*\(|Drum::new|\.mt\s*\(\s*-|\.sticky_top\s*\(/;
 const files = gitLsFiles(root, "crates/session-view/src/*.rs", "crates/session-view/src/**/*.rs");
 const violations = [];
 
@@ -273,9 +273,9 @@ for (const rel of files) {
     }
   }
 
-  // Rule 2: Animated `.growth(...)` + `.virtual_rows(` in the same function must chain `.whole_rows()`.
+  // Rule 2: Animated `.growth(...)` + `.virtual_rows(` / `.virtual_rows_key_with(` in the same function must chain `.whole_rows()`.
   {
-    const vrRe = /\.virtual_rows\s*\(/g;
+    const vrRe = /\.virtual_rows(?:_key_with)?\s*\(/g;
     let m;
     while ((m = vrRe.exec(clean)) !== null) {
       const lineNum = lineAt(m.index);

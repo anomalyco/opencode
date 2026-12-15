@@ -177,6 +177,20 @@ const expireSoon = Effect.gen(function* () {
 })
 
 describe("LiteLLMPlugin", () => {
+  // Discovery can't reach the gateway, as for one that is down or a proxy before its sign-in, so the provider has no
+  // name of its own yet.
+  it.effect("names the provider config lists after its integration before discovery succeeds", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const providers = yield* Provider.Service
+        yield* configure({ litellm: { settings: { baseURL: "http://127.0.0.1:9" } } })
+        yield* install()
+        yield* installConfig()
+        expect((yield* providers.available()).find((provider) => provider.id === providerID)?.name).toBe("LiteLLM")
+      }),
+    ),
+  )
+
   it.effect("discovers the key's chat models with their limits, capabilities and cost", () =>
     withEnv(unset, () =>
       Effect.gen(function* () {

@@ -46,6 +46,7 @@ pub(super) fn on_live_connected(
         crate::telemetry::open_restored(&id, s.transcripts.get(&id).map_or(0, |t| t.messages.len()));
         s.open(&id, tx);
     }
+    crate::shell::navigation::subagents::resume(s, active_srv);
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         for id in missing_tabs.into_iter().chain(missing) {
             r.send(opencode_kit::client::Request::Info(id)).ok();

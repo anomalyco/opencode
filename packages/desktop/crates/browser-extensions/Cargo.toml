@@ -18,7 +18,7 @@ sha2 = "0.10"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crc32fast = { version = "1", optional = true }
-flate2 = { version = "1", optional = true }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"], optional = true }
 net-trust = { path = "../net-trust", optional = true }
 ring = { version = "0.17", optional = true }

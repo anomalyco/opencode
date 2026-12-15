@@ -39,7 +39,9 @@ pub(crate) struct Delivery {
     until: f64,
     pub(crate) count: Tween<f32>,
     pub(crate) soften: Tween<f32>,
-    pub(crate) card: Tween<f32>,
+    pub(crate) surface: Tween<f32>,
+    pub(crate) caption: Tween<f32>,
+    pub(crate) grow: Tween<f32>,
 }
 
 pub struct Fades {
@@ -84,13 +86,13 @@ impl Default for Fades {
 }
 
 impl Fades {
-    /// Mirror the queue's CardFace timing. Tween starts at first attachment
-    /// and keeps its elapsed time across rebuilds, without an app timer.
+    /// Swap captions during takeoff. The localized count and filename share
+    /// a baseline, so let the count leave before the title comes into focus.
     pub fn deliver_files(&self, prompt: String, scale: f32, now: f64) {
         if !scale.is_finite() || scale <= 0.0 { return; }
         let duration = |seconds| std::time::Duration::from_secs_f64(seconds / f64::from(scale.max(1e-3)));
-        let exit = duration(0.100);
-        let enter = duration(0.125);
+        let exit = duration(0.060);
+        let enter = duration(0.120);
         let mut deliveries = self.deliveries.borrow_mut();
         deliveries.retain(|d| d.until > now);
         if deliveries.iter().any(|d| d.prompt.as_ref() == prompt.as_str()) { return; }
@@ -98,10 +100,16 @@ impl Fades {
         if deliveries.len() == 16 { deliveries.remove(0); }
         deliveries.push(Delivery {
             prompt: prompt.into(),
-            until: now + enter.as_secs_f64(),
-            count: Tween::linear(1.0, 0.0, exit),
+            // The read precedes first paint. Retain the tracks through the launch
+            // so a commit near 120 ms cannot strip the last frame of live scale.
+            until: now + duration(f64::from(opencode_ui::roll::SLIDE.duration)).as_secs_f64(),
+            // Opacity is clamped to 0..1. Keep the count legible for 30 ms,
+            // then pass it to the caption (45–90 ms) on one moving surface.
+            count: Tween::linear(2.0, 0.0, exit),
             soften: Tween::linear(0.0, 1.5, exit),
-            card: Tween::linear(0.0, 1.0, enter),
+            surface: Tween::linear(0.0, 1.0, duration(0.045)),
+            caption: Tween::linear(-1.0, 1.0, duration(0.090)),
+            grow: Tween::linear(0.75, 1.0, enter),
         });
     }
 

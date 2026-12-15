@@ -1,6 +1,8 @@
 //! Cached multi-server Inbox row snapshots, per-pass project resolution, and heap accounting.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(feature = "perf-monitor")]
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -10,7 +12,9 @@ use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
 
-use super::model::{Archive, Row, SidebarInboxState, is_worktree};
+#[cfg(feature = "perf-monitor")]
+use super::model::{Archive, SidebarInboxState};
+use super::model::{Row, is_worktree};
 use crate::App;
 use crate::layout_state::TabLayout;
 use crate::servers::runtime::{CellVer, CoreServerStamp, cell};
@@ -245,6 +249,7 @@ pub fn snap(s: &mut App) {
 
 /// Approximate heap bytes owned by one [`Project`]'s string and icon buffers
 /// (deduplicating shared `ProjectIcon` `Arc<str>` buffers via `seen_bytes`).
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -> usize {
     p.id.capacity()
         .saturating_add(p.name.capacity())
@@ -254,10 +259,12 @@ pub(crate) fn project_heap_bytes(p: &Project, seen_bytes: &mut HashSet<usize>) -
         .saturating_add(p.icon.color.heap_bytes(seen_bytes))
 }
 
+#[cfg(feature = "perf-monitor")]
 fn server_key_bytes(k: &ServerKey, seen_bytes: &mut HashSet<usize>) -> usize {
     if seen_bytes.insert(Arc::as_ptr(&k.0).cast::<()>().addr()) { k.0.len() } else { 0 }
 }
 
+#[cfg(feature = "perf-monitor")]
 impl SidebarInboxState {
     /// Approximate heap bytes retained by multi-server Inbox snapshots, archived session pages,
     /// live request timestamps, cached ordering, and stamp maps (deduplicating shared

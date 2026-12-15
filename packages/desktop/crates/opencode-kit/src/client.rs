@@ -45,7 +45,9 @@ mod sse;
 mod sse_reactor;
 #[cfg(not(target_arch = "wasm32"))]
 mod streams;
+mod transcription;
 mod upload;
+mod voice;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 mod wire;
@@ -53,7 +55,7 @@ mod worker;
 
 pub use automations::{AutomationEndpoint, is_automation_endpoint_unsupported};
 pub use downloads::{export_filename, save_download, set_download_dir};
-pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, try_coalesce_delta, try_coalesce_stream_event};
+pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, connect_workers, heard_at, heard_at_us, try_coalesce_delta, try_coalesce_stream_event};
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
@@ -64,8 +66,16 @@ pub use streams::verify as verify_streams;
 /// In a browser the page's own connection is the stream: nothing to verify.
 #[cfg(target_arch = "wasm32")]
 pub fn verify_streams() {}
+pub use transcription::{
+    TranscriptionModel, TranscriptionRequest, TranscriptionResult, encode_wav_pcm16_mono,
+    parse_transcription_models, parse_transcription_result,
+};
 pub use upload::UploadError;
-pub use wire::{EventLocation, FlagsOutcome, Incoming, PreparedToolEvent, Request, Ticket, TicketKind, Write};
+pub use voice::{
+    VoiceModelInfo, VoiceModels, VoiceSessionRequest, VoiceTransport, VoiceTransportInput,
+    VoiceTransportType, parse_voice_models, parse_voice_transport, voice_video_frame_event,
+};
+pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
@@ -297,7 +307,7 @@ impl Server {
     }
 
     /// `f`, again while it's refused with 503.
-    fn ready<T>(&self, f: impl Fn() -> Result<T, WireError>) -> Result<T, WireError> {
+    pub(crate) fn ready<T>(&self, mut f: impl FnMut() -> Result<T, WireError>) -> Result<T, WireError> {
         let mut wait = Duration::from_millis(250);
         for _ in 0..5 {
             match f() {
@@ -566,22 +576,34 @@ impl Server {
     /// `vcs.branch.list`: up to 50 branches at `directory` whose names hold `search`.
     pub fn branches(&self, directory: &str, search: &str) -> Result<Vec<String>, WireError> {
         let path = format!("/api/vcs/branch?location%5Bdirectory%5D={}&search={}&limit=50", encode_component(directory), encode_component(search));
-        let v = self.get(&path)?;
-        Ok(list(&v).iter().filter_map(|b| b.as_str().map(str::to_owned)).collect())
+        self.get_json_with(&path, crate::project::parse_branches_bytes)
     }
 
     /// Resolves `directory` (`GET /api/location?location[directory]=…`), registering its project
     /// on the server as Desktop's `projects.add` does.
     pub fn resolve_location(&self, directory: &str) -> Result<model::LocationInfo, WireError> {
         let path = format!("/api/location?location%5Bdirectory%5D={}", encode_component(directory));
-        let v = self.get(&path)?;
-        model::parse_location(&v).ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("no location in the reply".into())))
+        self.get_json_with(&path, crate::project::parse_location_bytes)?
+            .ok_or_else(|| WireError::new("GET", &path, WireKind::Shape("no location in the reply".into())))
     }
 
     /// Lists the server's non-archived projects (`GET /api/project`).
     pub fn projects(&self) -> Result<Vec<model::Project>, WireError> {
-        self.get("/api/project")
-            .map(|v| crate::project::with_project_scope(self.project_scope(), || model::parse_projects(&v)))
+        let scope = self.project_scope();
+        let raw = self.get_json_with("/api/project", crate::project::parse_projects_wire_bytes)?;
+        Ok(crate::project::with_project_scope(scope, || crate::project::commit_projects(raw)))
+    }
+
+    /// Running session IDs (`GET /api/session/active`), streamed directly from UTF-8 JSON bytes.
+    pub(crate) fn active_sessions(&self) -> Result<Vec<String>, WireError> {
+        self.get_json_with("/api/session/active", crate::project::parse_active_session_ids_bytes)
+    }
+
+    /// All worktree directories and OpenCode-managed worktree directories for `project`,
+    /// excluding `root`, decoded in one zero-DOM pass from `GET /api/worktree?projectID=…`.
+    pub(crate) fn worktrees(&self, project: &str, root: &str) -> Result<(Vec<String>, Vec<String>), WireError> {
+        let path = format!("/api/worktree?projectID={}", encode_component(project));
+        self.get_json_with(&path, |bytes| crate::project::parse_worktrees_pair_bytes(bytes, root))
     }
 
     /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's
@@ -613,14 +635,12 @@ impl Server {
 
     /// Open permission requests for `session`, propagating errors so callers never prune on failure.
     pub fn pending_permissions(&self, session: &str) -> Result<Vec<Pending>, WireError> {
-        let v = self.get(&format!("/api/session/{session}/permission"))?;
-        Ok(list(&v).iter().filter_map(model::parse_permission).collect())
+        self.get_json_with(&format!("/api/session/{session}/permission"), Pending::parse_permissions_bytes)
     }
 
     /// Open structured forms for `session`, propagating errors so callers never prune on failure.
     pub fn pending_forms(&self, session: &str) -> Result<Vec<Pending>, WireError> {
-        let v = self.get(&format!("/api/session/{session}/form"))?;
-        Ok(list(&v).iter().filter_map(model::parse_form).collect())
+        self.get_json_with(&format!("/api/session/{session}/form"), Pending::parse_forms_bytes)
     }
 
     /// The session's open permission requests and forms.
@@ -628,5 +648,18 @@ impl Server {
         let mut out = self.pending_permissions(session).unwrap_or_default();
         out.extend(self.pending_forms(session).unwrap_or_default());
         out
+    }
+}
+
+/// Non-blocking approximate heap bytes retained by the native shared SSE reactor's active stream
+/// framing buffers and pending attach queue (`0` on `wasm32`).
+pub fn sse_reactor_estimated_bytes() -> usize {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        sse_reactor::estimated_bytes()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        0
     }
 }

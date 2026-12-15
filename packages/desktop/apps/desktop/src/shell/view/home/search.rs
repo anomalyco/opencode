@@ -126,6 +126,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
     } else {
         let q = s.search.text.trim();
         let fold = opencode_search::SearchFold::for_query(q);
+        let snap = super::list::HomeStatusSnap::of(s);
         let rows = col()
             .key("home-search-rows")
             .w_full()
@@ -134,11 +135,11 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .children(results.iter().map(|ses| {
                 // A session only its messages matched shows the line of context under its row.
                 let found = s.fulltext_row(crate::fulltext::Surface::Home, &ses.id).filter(|_| !fold.fold(&title_of(ses)).contains(&fold.fold(q)));
-                let r = result_row(s, p, ses, active.as_deref() == Some(ses.id.as_str()), show_project, labels_w, narrow);
-                let Some((rows, at)) = found else { return r };
-                let hit = &rows[at];
+                let hit = found.as_ref().map(|(rows, at)| &rows[*at]);
                 // A reader hears what matched with the row; the line itself is a picture of it.
-                let r = r.description(hit.snippet.text.clone());
+                let desc = hit.map(|h| h.snippet.text.as_str());
+                let r = result_row(s, p, ses, &snap, active.as_deref() == Some(ses.id.as_str()), show_project, labels_w, narrow, desc);
+                let Some(hit) = hit else { return r };
                 let id = ses.id.clone();
                 let line = row()
                     .key("srf-line")
@@ -193,49 +194,76 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
 
 /// `HomeSessionSearchResultRow`: 40 tall, `pl-[18px] pr-6`, the overlay when hovered or
 /// highlighted; the pointer highlights it.
-fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project: bool, labels_w: f32, stacked: bool) -> El {
-    let parts = Parts::of(s, p, ses, labels_w, show_project, stacked, 6.0);
-    let (id, hover_id) = (ses.id.clone(), ses.id.clone());
-    let mut r = row()
-        .key(format!("sr-{}", ses.id))
-        .role("option")
-        .label(title_of(ses))
-        .w_full()
-        .h(if stacked && show_project { 48.0 } else { 40.0 })
-        .pl(18.0)
-        .pr(24.0)
-        .gap(if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 })
-        .center_y()
-        .hover_group()
-        .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            if super::list::on_home_row_hover(s, &hover_id, inside, true, tx) {
-                tx.instant();
-            } else {
-                tx.live_only();
-            }
-        })
-        .pointer_buttons([rune::PointerButton::Middle])
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if s.session(&id).is_none()
-                && let Some(ses) = {
-                    let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-                    hs.search.exact().filter(|x| x.id == id).or_else(|| hs.remote_search.session(&id)).cloned()
+#[allow(clippy::too_many_arguments)]
+fn result_row(
+    s: &App,
+    p: &Pal,
+    ses: &SessionInfo,
+    snap: &super::list::HomeStatusSnap<'_>,
+    selected: bool,
+    show_project: bool,
+    labels_w: f32,
+    stacked: bool,
+    description: Option<&str>,
+) -> El {
+    let meta = super::row::RowMeta::of(s, ses, snap, stacked && show_project);
+    let mut key_buf = [0u8; 96];
+    let row_key_cow = super::row::stack_prefixed_key(b"sr-", &ses.id, &mut key_buf);
+    let row_key: &str = &row_key_cow;
+    let row_ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        meta.hash_into(p, ses, show_project, labels_w, stacked, 6.0, &mut h);
+        (selected, description).hash(&mut h);
+        h.finish()
+    };
+    rune::memo(row_key, row_ver, || {
+        let parts = super::row::Parts::of_meta(s, p, ses, &meta, labels_w, show_project, stacked, 6.0);
+        let (id, hover_id) = (ses.id.clone(), ses.id.clone());
+        let mut r = row()
+            .key(row_key)
+            .role("option")
+            .label(title_of(ses))
+            .w_full()
+            .h(if stacked && show_project { 48.0 } else { 40.0 })
+            .pl(18.0)
+            .pr(24.0)
+            .gap(if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 })
+            .center_y()
+            .hover_group()
+            .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
+            .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
+                if super::list::on_home_row_hover(s, &hover_id, inside, true, tx) {
+                    tx.instant();
+                } else {
+                    tx.live_only();
                 }
-            {
-                s.sessions.push(ses);
-            }
-            // In the background the search stays open (`search.ts` `select`).
-            if super::opens_in_background(tx) {
-                return s.open_in_background(&id);
-            }
-            s.open_home_result(&id, tx);
-        })
-        .child(parts.avatar)
-        .child(parts.labels)
-        .children(parts.ring);
-    if selected {
-        r = r.fill(p.hover);
-    }
-    r
+            })
+            .pointer_buttons([rune::PointerButton::Middle])
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if s.session(&id).is_none()
+                    && let Some(ses) = {
+                        let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
+                        hs.search.exact().filter(|x| x.id == id).or_else(|| hs.remote_search.session(&id)).cloned()
+                    }
+                {
+                    s.sessions.push(ses);
+                }
+                // In the background the search stays open (`search.ts` `select`).
+                if super::opens_in_background(tx) {
+                    return s.open_in_background(&id);
+                }
+                s.open_home_result(&id, tx);
+            })
+            .child(parts.avatar)
+            .child(parts.labels)
+            .children(parts.ring);
+        if selected {
+            r = r.fill(p.hover);
+        }
+        if let Some(desc) = description {
+            r = r.description(desc.to_owned());
+        }
+        r
+    })
 }

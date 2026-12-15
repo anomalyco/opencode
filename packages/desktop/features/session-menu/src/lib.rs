@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bytes;
 pub mod copy;
 pub mod delete;
 pub mod export;

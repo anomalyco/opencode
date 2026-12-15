@@ -673,6 +673,11 @@ impl App {
         // lacks: the copy is live, and newer than these reads.
         let joined = crate::windows::peer::joined(self);
         if !joined || self.projects.is_empty() { *self.projects = opencode_kit::model::parse_projects(&f.projects); }
+        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
+            let map = a.get("data").unwrap_or(a);
+            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
+            self.stops.active_sync.mark_boot_synced();
+        }
         if let Some(sessions) = f.sessions {
             // The saved list stood in for this one: a session the server no longer lists goes.
             if let Some(saved) = self.launch.saved_list.take() { saved.retire(&mut self.sessions); }
@@ -681,11 +686,6 @@ impl App {
         }
         if let Some(tier1) = f.tier1 {
             crate::connect::picker_reads::first(self, tier1);
-        }
-        if let Some(a) = f.active.as_ref().filter(|_| !joined) {
-            let map = a.get("data").unwrap_or(a);
-            *self.running = map.as_object().into_iter().flatten().map(|(k, _)| k.clone()).filter(|id| !self.stops.pending(id)).collect();
-            self.stops.active_sync.mark_boot_synced();
         }
         crate::windows::peer::touch(self);
         // A fresh profile has used no projects yet: Home lists none, as Desktop's

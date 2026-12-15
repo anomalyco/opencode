@@ -562,6 +562,9 @@ pub(super) fn prune_window_tables(
     }
     trim::prune_files(s, mode);
     trim::trim_turn_diffs(s, mode);
+    if let Some(age_regions) = s.kernel.slots.try_untracked(&crate::shell::view::inbox::AGE_REGIONS) {
+        age_regions.trim();
+    }
     opencode_code_view::sweep_syntax_pool(full_rest);
 }
 
@@ -581,14 +584,11 @@ pub(super) fn sweep_current_server(
         HashSet::new()
     };
     let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
-    let (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes) = {
+    let (any_tab_here, route_here, draft_route_here, gone, kept_inboxes) = {
         let (tabs, route) = (Tracked::untracked(&s.tabs), Tracked::untracked(&s.route));
         let any_tab_here = tabs.iter().any(|t| same_srv(&t.server));
         let route_here = matches!(route, Route::Session { server, .. } if same_srv(server));
         let draft_route_here = is_initial && matches!(route, Route::Draft(_));
-        let opening_here = Tracked::untracked(&s.opening).as_ref().is_some_and(|o| {
-            matches!(&o.from, Route::Session { server, .. } if same_srv(server))
-        });
         let transcripts = Tracked::untracked(&s.transcripts);
         let keep = ServerKeep::new(
             &active_server, tabs, route, Tracked::untracked(&s.opening).as_ref(),
@@ -657,7 +657,7 @@ pub(super) fn sweep_current_server(
             .filter(|id| keep.is_kept(id) || extra_kept.contains(*id))
             .cloned()
             .collect();
-        (any_tab_here, route_here, draft_route_here, opening_here, gone, kept_inboxes)
+        (any_tab_here, route_here, draft_route_here, gone, kept_inboxes)
     };
     if !is_initial && Tracked::untracked(&s.composer_ext.pickers.catalog).has_inactive_lru() {
         s.composer_ext.pickers.catalog.clear_inactive_lru();
@@ -671,9 +671,16 @@ pub(super) fn sweep_current_server(
     soak::prune_server_inboxes(s, &active_server, other_unreported, &other_shown, |id| {
         kept_inboxes.iter().any(|k| k == id)
     });
-    if mode.is_rest_or_maintenance() && !other_unreported {
-        let parked_zero_tab = !is_initial && !any_tab_here && !route_here && !opening_here && other_shown.is_empty();
-        let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+    if !other_unreported {
+        let parked_zero_tab = s.is_parked_zero_tab_server(&active_server, is_initial);
+        if mode.is_rest_or_maintenance() {
+            let _ = s.prune_sessions_on_reclaim(parked_zero_tab);
+        } else {
+            let _ = s.trim_sessions_on_active_sweep(parked_zero_tab);
+        }
+    }
+    if mode.is_rest_or_maintenance() {
+        soak::prune_server_worktree_and_branches(s, &active_server, is_initial, &acc.keep_servers);
     }
     if acc.rest_search { s.rest_session_search(); }
     sweep_media_store(s, mode, is_initial, any_tab_here || route_here || draft_route_here, &other_shown);

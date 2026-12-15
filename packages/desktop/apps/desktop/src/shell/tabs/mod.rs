@@ -481,7 +481,8 @@ const GLOBAL: &str = "opencode.global.dat";
 
 /// The saved UI zoom (1.0 is 100%), Desktop's global `zoom`.
 pub fn load_zoom() -> Option<f32> {
-    crate::storage::json(GLOBAL, "zoom")?.as_f64().map(|z| z as f32)
+    let raw = crate::storage::text(GLOBAL, "zoom")?;
+    parse_zoom_str(&raw)
 }
 
 pub fn save_zoom(zoom: f32) {
@@ -491,32 +492,133 @@ pub fn save_zoom(zoom: f32) {
 /// Project IDs this client has used on `server` (an address), most recent first: Desktop's
 /// `server.usedProjectIDs`, by the server's scope.
 pub fn load_projects(server: &str) -> Option<Vec<String>> {
-    let v = crate::storage::json(GLOBAL, "server")?;
-    let list = v["usedProjectIDs"].get(scope(server))?.as_array()?;
-    Some(list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+    let raw = crate::storage::text(GLOBAL, "server")?;
+    let primary = scope(server);
+    parse_used_projects(&raw, &primary, None)
 }
 
 /// Project IDs used on `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
 /// falling back to `server_base` for legacy address-keyed entries.
 pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> Option<Vec<String>> {
-    let v = crate::storage::json(GLOBAL, "server")?;
+    let raw = crate::storage::text(GLOBAL, "server")?;
     let primary = key.scope();
-    let list = v["usedProjectIDs"]
-        .get(primary.as_str())
-        .or_else(|| {
-            if key.is_sidecar() {
-                return None;
-            }
-            // Legacy address-keyed fallback for non-sidecar servers: never read sidecar's "local".
-            let fallback = ServerKey::new(server_base).scope();
-            (fallback.as_str() != opencode_kit::servers::ServerScope::LOCAL && fallback != primary)
-                .then(|| v["usedProjectIDs"].get(fallback.as_str()))
-                .flatten()
-        })?
-        .as_array()?;
-    Some(list.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+    let fallback = (!key.is_sidecar())
+        .then(|| ServerKey::new(server_base).scope())
+        .filter(|fb| fb.as_str() != opencode_kit::servers::ServerScope::LOCAL && *fb != primary);
+    parse_used_projects(
+        &raw,
+        primary.as_str(),
+        fallback.as_ref().map(opencode_kit::servers::ServerScope::as_str),
+    )
 }
 
+fn parse_zoom_str(raw: &str) -> Option<f32> {
+    serde_json::from_str::<opencode_kit::json::lenient::StrictLenientF64>(raw)
+        .ok()?
+        .0
+        .map(|v| v as f32)
+}
+
+fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Option<Vec<String>> {
+    use opencode_kit::json::lenient::{
+        KeyStr, StrictIgnored, StrictLenientString, strict_drain_map, strict_drain_seq,
+    };
+    use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
+    struct StrictStringArray(Option<Vec<String>>);
+    impl<'de> Deserialize<'de> for StrictStringArray {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                opencode_kit::json::lenient::lenient_arms!(StrictStringArray, StrictStringArray(None));
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
+                    Ok(StrictStringArray(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(StrictLenientString(s)) = seq.next_element::<StrictLenientString>()? {
+                        if let Some(s) = s {
+                            out.push(s);
+                        }
+                    }
+                    Ok(StrictStringArray(Some(out)))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct UsedSeed<'a> {
+        primary: &'a str,
+        fallback: Option<&'a str>,
+    }
+
+    impl<'de> DeserializeSeed<'de> for UsedSeed<'_> {
+        type Value = Option<Vec<String>>;
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            struct V<'a> {
+                primary: &'a str,
+                fallback: Option<&'a str>,
+            }
+            impl<'de> Visitor<'de> for V<'_> {
+                opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
+                    Ok(None)
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut primary_val: Option<Option<Vec<String>>> = None;
+                    let mut fallback_val: Option<Option<Vec<String>>> = None;
+                    while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                        if &*key == self.primary {
+                            primary_val = Some(map.next_value::<StrictStringArray>()?.0);
+                        } else if self.fallback == Some(&*key) {
+                            fallback_val = Some(map.next_value::<StrictStringArray>()?.0);
+                        } else {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                    Ok(primary_val.or(fallback_val).flatten())
+                }
+            }
+            d.deserialize_any(V { primary: self.primary, fallback: self.fallback })
+        }
+    }
+
+    struct RootV<'a> {
+        primary: &'a str,
+        fallback: Option<&'a str>,
+    }
+
+    impl<'de> Visitor<'de> for RootV<'_> {
+        opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            strict_drain_seq(seq)?;
+            Ok(None)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut found = None;
+            while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                if &*key == "usedProjectIDs" {
+                    found = map.next_value_seed(UsedSeed {
+                        primary: self.primary,
+                        fallback: self.fallback,
+                    })?;
+                } else {
+                    map.next_value::<StrictIgnored>()?;
+                }
+            }
+            Ok(found)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de.deserialize_any(RootV { primary, fallback }) {
+        Ok(list) if de.end().is_ok() => list,
+        _ => None,
+    }
+}
 /// The scope Desktop keys a server's projects by (`ServerKey::scope`): the app's own server's
 /// is `local`.
 fn scope(server: &str) -> String {

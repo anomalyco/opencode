@@ -287,6 +287,7 @@ impl SettingsHost for App {
     }
 
     fn set_model_visibility(&mut self, key: &str, visible: bool) {
+        crate::model_prefs::ensure_loaded(self);
         self.composer_ext.pickers.prefs.set_visibility([key], visible);
     }
 

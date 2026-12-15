@@ -308,3 +308,81 @@ pub(super) fn subscribe_hit(s: &App, tabs_len: usize) {
         let _ = &*s.sidebar_inbox;
     }
 }
+
+/// Evicts stale-window tab-strip cache entries and shrinks excess capacity on single-window idle
+/// rest or periodic maintenance while keeping `active_tabs_cell` warm.
+pub(crate) fn rest_trim(active_tabs_cell: u64) {
+    STRIP_CACHE.with(|cell| {
+        if let Ok(mut entries) = cell.try_borrow_mut() {
+            entries.retain_mut(|e| {
+                if e.tabs_cell != active_tabs_cell {
+                    return false;
+                }
+                if e.indices.capacity() > e.indices.len().saturating_mul(2).saturating_add(8) {
+                    e.indices.shrink_to_fit();
+                }
+                if let Some(m) = &mut e.memo {
+                    if m.bare.capacity() > m.bare.len().saturating_mul(2).saturating_add(8) {
+                        m.bare.shrink_to_fit();
+                    }
+                    if m.labels.capacity() > m.labels.len().saturating_mul(2).saturating_add(8) {
+                        m.labels.shrink_to_fit();
+                    }
+                    if let Some(s) = &mut m.shortcuts
+                        && s.capacity() > s.len().saturating_mul(2).saturating_add(8)
+                    {
+                        s.shrink_to_fit();
+                    }
+                }
+                true
+            });
+            entries.shrink_to_fit();
+        }
+    });
+}
+
+/// Owned heap bytes retained by the tab-strip TLS UID/memo cache, deduplicating shared
+/// `Rc<[String]>` nav-id slices.
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    STRIP_CACHE.with(|cell| {
+        let Ok(entries) = cell.try_borrow() else { return 0 };
+        let mut seen_nav = std::collections::HashSet::new();
+        entries.iter().fold(
+            entries.capacity().saturating_mul(size_of::<StripCacheEntry>()),
+            |acc, e| {
+                let mut total = acc
+                    .saturating_add(e.key.capacity())
+                    .saturating_add(e.indices.capacity().saturating_mul(size_of::<usize>()));
+                if !e.nav_ids.is_empty()
+                    && seen_nav.insert(Rc::as_ptr(&e.nav_ids).cast::<()>().addr())
+                {
+                    total = total
+                        .saturating_add(e.nav_ids.len().saturating_mul(size_of::<String>()))
+                        .saturating_add(
+                            e.nav_ids
+                                .iter()
+                                .fold(0usize, |a, s| a.saturating_add(s.capacity())),
+                        );
+                }
+                if let Some(m) = &e.memo {
+                    total = total
+                        .saturating_add(m.bare.capacity().saturating_mul(size_of::<bool>()))
+                        .saturating_add(
+                            m.labels
+                                .capacity()
+                                .saturating_mul(size_of::<Option<String>>()),
+                        )
+                        .saturating_add(m.labels.iter().fold(0usize, |a, l| {
+                            a.saturating_add(l.as_ref().map_or(0, String::capacity))
+                        }))
+                        .saturating_add(m.previewed.as_ref().map_or(0, String::capacity))
+                        .saturating_add(m.shortcuts.as_ref().map_or(0, |v| {
+                            v.capacity().saturating_mul(size_of::<Option<usize>>())
+                        }));
+                }
+                total
+            },
+        )
+    })
+}

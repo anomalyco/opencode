@@ -4,7 +4,9 @@
 //! multi-polls (`pollCount = 2` on input frames) without starving any lane or server.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "perf-monitor")]
+use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -259,6 +261,7 @@ pub(crate) fn has_backlog(s: &App, key: &ServerKey) -> bool {
 
 /// Approximate heap bytes retained by queued `DrainPhase::DrainingHeard` backlogs across active
 /// and parked servers, deduplicating `Rc<Heard>` against `seen`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn backlog_bytes(s: &App, seen: &mut HashSet<usize>) -> usize {
     let Some(slot) = s.kernel.slots.try_untracked(&STREAM_BACKLOG) else {
         return 0;

@@ -25,6 +25,7 @@ pub(crate) struct QuoteMore {
     fallback: u64,
 }
 
+#[cfg(feature = "perf-monitor")]
 impl QuoteMore {
     pub(crate) fn estimated_bytes(&self) -> usize {
         let open_b = self

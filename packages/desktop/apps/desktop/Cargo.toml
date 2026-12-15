@@ -107,11 +107,14 @@ rune-drive = { path = "../../crates/rune-drive" }
 browser-extensions = { path = "../../crates/browser-extensions" }
 browser-pane = { path = "../../crates/browser-pane" }
 crc32fast = "1"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 # Random ids and passwords for plugins (System:RandomId, the askpass token).
 getrandom = "0.4"
 hex-client = { path = "../../crates/hex-client" }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+jpeg-encoder = { version = "0.6", default-features = false, features = ["std"] }
+png = "0.18"
+zune-core = { version = "0.5", default-features = false, features = ["std"] }
+zune-jpeg = { version = "0.5", default-features = false, features = ["std", "x86", "neon"] }
 opencode-feature-dictation = { path = "../../features/dictation" }
 opencode-feature-egg = { path = "../../features/egg" }
 opencode-feature-notifications = { path = "../../features/notifications" }
@@ -147,8 +150,9 @@ web-sys = { version = "0.3", features = ["EventTarget", "HtmlAudioElement", "Htm
 
 [target.'cfg(target_os = "macos")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# Ogg and Opus audio tracks in videos, which AVPlayer can't play (Rune decodes them).
-rune = { workspace = true, features = ["ogg-audio"] }
+# Ogg and Opus audio tracks in videos, which AVPlayer can't play (Rune decodes them), and
+# `wgpu-metal-fallback` so `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
+rune = { workspace = true, features = ["ogg-audio", "wgpu-metal-fallback"] }
 libc = "0.2"
 
 # sha2 0.10 hashes in software on aarch64 unless `asm` is on; with it SHA-256 uses the Arm SHA2 instructions
@@ -158,6 +162,8 @@ sha2 = { version = "0.10", features = ["asm"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
+# OpenGL/GLES fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
+rune = { workspace = true, features = ["gles"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
@@ -168,8 +174,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 
 [build-dependencies]
 # The exe's icon, version and manifest resources on Windows.
-win-install = { path = "../../crates/win-install", features = ["resources"] }
-# Built-in plugin manifest types + TOML parser for emitting wasm32 JSON manifests at build time.
+win-install = { path = "../../crates/win-install", default-features = false, features = ["resources"] }
+# Built-in plugin manifest types + TOML parser for emitting pre-parsed JSON manifests at build time.
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "serde"] }
 # The built-in plugins' `locales/*.json`, read into one table each at build time.

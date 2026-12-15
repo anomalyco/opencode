@@ -4,6 +4,7 @@
 //! `session.tool.progress`, `server.heartbeat`).
 
 mod deserialize;
+mod fields;
 
 use std::borrow::Cow;
 
@@ -249,6 +250,10 @@ impl SseLineBuffer {
         }
     }
 
+    pub(in crate::client) fn estimated_bytes(&self) -> usize {
+        self.buf.capacity()
+    }
+
     /// Splits `bytes` on `\n`, calling `on_line` for each complete line (with trailing `\r`
     /// stripped) and enforcing [`FRAME_LIMIT`] (`32 MiB`) per line.
     pub(in crate::client) fn feed(
@@ -301,21 +306,7 @@ impl SseLineBuffer {
     }
 }
 
-/// Hot SSE delta stream kind decoded without a `serde_json::Value` DOM.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::client) enum DeltaKind {
-    Text,
-    Reasoning,
-}
-
-impl DeltaKind {
-    pub(in crate::client) const fn as_str(self) -> &'static str {
-        match self {
-            Self::Text => "session.text.delta",
-            Self::Reasoning => "session.reasoning.delta",
-        }
-    }
-}
+pub(in crate::client) use crate::client::{DeltaKind, PartLifecycleKind};
 
 /// Zero-DOM borrowed representation of top-level `"location"` (`packages/schema/src/location.ts`).
 pub(in crate::client) struct BorrowedLocation<'a> {
@@ -353,17 +344,40 @@ pub(in crate::client) struct BorrowedToolProgress<'a> {
     pub raw_metadata: &'a str,
 }
 
+/// Zero-DOM borrowed representation of a standard `session.{text,reasoning}.{started,ended}`
+/// SSE frame keeping optional `native` as a raw JSON slice without building a `Value` DOM.
+pub(in crate::client) struct BorrowedPartLifecycle<'a> {
+    pub kind: PartLifecycleKind,
+    pub location: Option<BorrowedLocation<'a>>,
+    pub session_id: Cow<'a, str>,
+    pub assistant_message_id: Cow<'a, str>,
+    pub ordinal: Option<u64>,
+    pub part_id: Option<Cow<'a, str>>,
+    pub text: Option<Cow<'a, str>>,
+    pub raw_native: Option<&'a str>,
+}
+
+/// Zero-DOM borrowed representation of a standard `session.usage.updated` SSE frame.
+pub(in crate::client) struct BorrowedUsageUpdated<'a> {
+    pub location: Option<BorrowedLocation<'a>>,
+    pub session_id: Cow<'a, str>,
+    pub cost: Option<serde_json::Number>,
+    pub tokens: Option<crate::model::Tokens>,
+}
+
 /// Tool lifecycle SSE event kind decoded without a `serde_json::Value` DOM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::client) enum ToolEventKind {
+    InputStarted,
     Called,
     Success,
     Failed,
 }
 
-/// Zero-DOM borrowed representation of a standard `session.tool.called`, `session.tool.success`,
-/// or `session.tool.failed` SSE frame keeping `input`, `metadata`, `content`, and `error` as
-/// raw JSON slices for worker-side `wire_scan` + `ColdStr` compression.
+/// Zero-DOM borrowed representation of a standard `session.tool.input.started`,
+/// `session.tool.called`, `session.tool.success`, or `session.tool.failed` SSE frame keeping
+/// `input`, `metadata`, `content`, and `error` as raw JSON slices for worker-side `wire_scan`
+/// + `ColdStr` compression.
 pub(in crate::client) struct BorrowedToolEvent<'a> {
     pub kind: ToolEventKind,
     pub location: Option<BorrowedLocation<'a>>,
@@ -384,6 +398,8 @@ pub(super) enum BorrowedEvent<'a> {
     Ignore,
     Delta(BorrowedDelta<'a>),
     StepStreamed(BorrowedStepStreamed<'a>),
+    PartLifecycle(BorrowedPartLifecycle<'a>),
+    UsageUpdated(BorrowedUsageUpdated<'a>),
     ToolProgress(BorrowedToolProgress<'a>),
     ToolEvent(BorrowedToolEvent<'a>),
 }
@@ -404,7 +420,13 @@ pub(super) fn try_parse_borrowed(payload: &str) -> Option<BorrowedEvent<'_>> {
 fn has_fast_event_marker(s: &str) -> bool {
     s.contains("\"session.text.delta\"")
         || s.contains("\"session.reasoning.delta\"")
+        || s.contains("\"session.text.started\"")
+        || s.contains("\"session.text.ended\"")
+        || s.contains("\"session.reasoning.started\"")
+        || s.contains("\"session.reasoning.ended\"")
+        || s.contains("\"session.usage.updated\"")
         || s.contains("\"session.step.streamed\"")
+        || s.contains("\"session.tool.input.started\"")
         || s.contains("\"session.tool.progress\"")
         || s.contains("\"session.tool.called\"")
         || s.contains("\"session.tool.success\"")

@@ -13,8 +13,7 @@ use super::{
     PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
-    parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
-    set_user_files, strings, tool,
+    parse_attachments, s, set_user_comments, set_user_created, strings, tool,
 };
 
 pub fn parse_projects(v: &Value) -> Vec<Project> {
@@ -121,10 +120,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
     Some(match m["type"].as_str()? {
         "user" => {
             inbox::forget_inbox_payload(&id);
-            let files = parse_user_attachments(&m["files"]);
-            if !files.is_empty() {
-                set_user_files(&id, files);
-            }
+            super::attachment::record_user_files(&id, &m["files"]);
             let secrets = super::parse_attached_secrets(&m["metadata"]);
             if !secrets.is_empty() {
                 super::set_user_secrets(&id, secrets);

@@ -32,6 +32,155 @@ pub fn rewrite(src: &str, known: impl Fn(&str) -> Option<SessionRef>) -> Option<
 
 pub(crate) type RewriteEdit = (std::ops::Range<usize>, usize);
 
+/// Pre-resolved chip match from [`resolve_with_version`] reused by [`rewrite_from_resolved`] so
+/// `TurnText` row builds execute `find_session_ids` and `TimelineHost::session_ref` once.
+pub(crate) struct ResolvedChip {
+    replace: std::ops::Range<usize>,
+    id: std::ops::Range<usize>,
+    info: Option<SessionRef>,
+}
+
+/// Content features introduced by a session-chip rewrite so callers can update a cached
+/// `TextScan` instead of discarding it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RewriteAdded {
+    pub(crate) has_raw: bool,
+    pub(crate) has_tick: bool,
+    pub(crate) has_img: bool,
+    pub(crate) has_pipe: bool,
+    pub(crate) has_inline_math: bool,
+    pub(crate) has_math_word: bool,
+    pub(crate) has_video: bool,
+    pub(crate) consumed_backtick: bool,
+}
+
+pub(crate) struct ChipRewrite {
+    pub(crate) text: String,
+    pub(crate) tips: Vec<(String, String)>,
+    pub(crate) added: RewriteAdded,
+}
+
+#[inline]
+fn matches_video_ext(tail: &[u8]) -> bool {
+    if tail.len() < 3 {
+        return false;
+    }
+    match tail[0].to_ascii_lowercase() {
+        b'm' => {
+            tail[1..3].eq_ignore_ascii_case(b"p4")
+                || tail[1..3].eq_ignore_ascii_case(b"4v")
+                || tail[1..3].eq_ignore_ascii_case(b"ov")
+                || tail[1..3].eq_ignore_ascii_case(b"kv")
+        }
+        b'o' => tail[1..3].eq_ignore_ascii_case(b"gv"),
+        b'w' => tail.len() >= 4 && tail[1..4].eq_ignore_ascii_case(b"ebm"),
+        _ => false,
+    }
+}
+
+fn note_label_flags(label: &str, added: &mut RewriteAdded) {
+    let bytes = label.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i] {
+            b'`' => added.has_tick = true,
+            b'|' => added.has_pipe = true,
+            // `escape_into` turns `(` -> `\(` and `[` -> `\[`, both of which trigger `FLAG_MATH`.
+            b'$' | b'(' | b'[' => added.has_inline_math = true,
+            b's' => {
+                if !added.has_raw && i + 12 <= len && &bytes[i + 1..i + 12] == b"ession-raw:" {
+                    added.has_raw = true;
+                }
+            }
+            b'l' | b'L' => {
+                if !added.has_math_word
+                    && i + 5 <= len
+                    && bytes[i + 1..i + 5].eq_ignore_ascii_case(b"atex")
+                {
+                    added.has_math_word = true;
+                }
+            }
+            b'm' | b'M' => {
+                if !added.has_math_word
+                    && i + 4 <= len
+                    && bytes[i + 1..i + 4].eq_ignore_ascii_case(b"ath")
+                {
+                    added.has_math_word = true;
+                }
+            }
+            b'.' => {
+                if !added.has_video && matches_video_ext(&bytes[i + 1..]) {
+                    added.has_video = true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+fn write_chips<'a, S: TimelineHost>(
+    s: &S,
+    src: &'a str,
+    entries: impl ExactSizeIterator<Item = (std::ops::Range<usize>, &'a str, Option<SessionRef>)>,
+    mut edits: Option<&mut Vec<RewriteEdit>>,
+) -> ChipRewrite {
+    let count = entries.len();
+    let mut out = String::with_capacity(src.len() + count * 24);
+    let mut tips = Vec::new();
+    let mut added = RewriteAdded::default();
+    let mut now: Option<i64> = None;
+    let mut at = 0usize;
+    let bytes = src.as_bytes();
+    for (r, id, info) in entries {
+        out.push_str(&src[at..r.start]);
+        // `!ses_…` or `` !`ses_…` `` rewrites to `![…](…)`, introducing a Markdown image opener.
+        if r.start > 0 && bytes[r.start - 1] == b'!' {
+            added.has_img = true;
+        }
+        // Inline-code chip spans start with `` ` ``; replacing a backtick run can remove a fence
+        // marker (e.g. blockquoted triple-backtick ID), so callers must not keep stale fence flags.
+        if bytes[r.start] == b'`' {
+            added.consumed_backtick = true;
+        }
+        let before = out.len();
+        match info {
+            Some(info) => {
+                let label = info.label(id);
+                note_label_flags(label, &mut added);
+                out.push_str("[@");
+                escape_into(&mut out, label);
+                out.push_str("](session:");
+                out.push_str(id);
+                out.push(')');
+                let now_ms = *now.get_or_insert_with(|| s.now_minute_ms());
+                tips.push((session_link(id), tip(&info, id, now_ms)));
+            }
+            None => {
+                added.has_raw = true;
+                added.has_tick = true;
+                out.push_str("[`");
+                out.push_str(id);
+                out.push_str("`](session-raw:");
+                out.push_str(id);
+                out.push(')');
+            }
+        }
+        let end = r.end;
+        if let Some(e) = edits.as_deref_mut() {
+            e.push((r, out.len() - before));
+        }
+        at = end;
+    }
+    out.push_str(&src[at..]);
+    ChipRewrite {
+        text: out,
+        tips,
+        added,
+    }
+}
+
 pub(crate) fn rewrite_tracked(
     src: &str,
     known: impl Fn(&str) -> Option<SessionRef>,
@@ -67,6 +216,83 @@ pub(crate) fn rewrite_tracked(
     }
     out.push_str(&src[at..]);
     Some((out, edits))
+}
+
+/// Computes the exact same memo version as [`version`] while retaining resolved chip matches for
+/// [`rewrite_from_resolved`] on memo misses.
+pub(crate) fn resolve_with_version<S: TimelineHost>(s: &S, src: &str) -> (u64, Vec<ResolvedChip>) {
+    let found = find(src);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut any = false;
+    let mut resolved = Vec::with_capacity(found.len());
+    for (replace, id) in found {
+        let info = s.session_ref(id);
+        any |= info.is_some();
+        (id, &info).hash(&mut h);
+        let rel = src[replace.clone()].find("ses_").unwrap_or(0);
+        let id_range = (replace.start + rel)..(replace.start + rel + id.len());
+        resolved.push(ResolvedChip {
+            replace,
+            id: id_range,
+            info,
+        });
+    }
+    if any {
+        (s.now_minute_ms() / 60_000).hash(&mut h);
+    }
+    (h.finish(), resolved)
+}
+
+/// Rewrites `src` and builds hover tooltips from matches pre-resolved by [`resolve_with_version`].
+pub(crate) fn rewrite_from_resolved<S: TimelineHost>(
+    s: &S,
+    src: &str,
+    resolved: Vec<ResolvedChip>,
+) -> Option<ChipRewrite> {
+    if resolved.is_empty() {
+        return None;
+    }
+    Some(write_chips(
+        s,
+        src,
+        resolved
+            .into_iter()
+            .map(|c| (c.replace, &src[c.id], c.info)),
+        None,
+    ))
+}
+
+/// Single-pass chip rewrite + tooltips executing `find` and `s.session_ref` once.
+pub(crate) fn rewrite_with_tips<S: TimelineHost>(s: &S, src: &str) -> Option<ChipRewrite> {
+    let found = find(src);
+    if found.is_empty() {
+        return None;
+    }
+    Some(write_chips(
+        s,
+        src,
+        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
+        None,
+    ))
+}
+
+/// Single-pass chip rewrite + tooltips + edit ranges for user-bubble mention remapping.
+pub(crate) fn rewrite_tracked_with_tips<S: TimelineHost>(
+    s: &S,
+    src: &str,
+) -> Option<(ChipRewrite, Vec<RewriteEdit>)> {
+    let found = find(src);
+    if found.is_empty() {
+        return None;
+    }
+    let mut edits = Vec::with_capacity(found.len());
+    let chips = write_chips(
+        s,
+        src,
+        found.into_iter().map(|(r, id)| (r, id, s.session_ref(id))),
+        Some(&mut edits),
+    );
+    Some((chips, edits))
 }
 
 /// What the ids in `src` read as now, for a row's memo: it changes when one is looked up, renamed,

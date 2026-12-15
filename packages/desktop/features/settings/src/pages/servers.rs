@@ -12,6 +12,11 @@ pub mod unavailable;
 use std::collections::HashMap;
 
 use opencode_i18n::t;
+use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString,
+    StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
+};
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
@@ -21,13 +26,12 @@ use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, rule, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{ghost_menu_button, header_with, page_with, select_cb};
 use crate::host::{HttpServer, SettingsHost};
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{list, setting};
-use compaction::Buffer;
+use compaction::{Buffer, WireCompaction};
 use inventory::{Kind, Server};
 
 const META: rune::TextStyle = rune::TextStyle::new(11.0, 440.0).lh(14.0);
@@ -86,16 +90,123 @@ pub fn load(s: &mut dyn SettingsHost) {
     }
 }
 
-/// The shell the global config sets: the last document's before the first folder's.
-pub fn global_shell(entries: &[Value]) -> String {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .next_back()
-        .unwrap_or_default()
-        .to_owned()
+struct WireShell(Option<(String, String, bool)>);
+
+impl SeqItem for WireShell {
+    type Out = (String, String, bool);
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireShell, WireShell(None), |map| {
+    let (mut path, mut name, mut acceptable) = (None, None, None);
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "path" => path = map.next_value::<StrictLenientString>()?.0,
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "acceptable" => acceptable = map.next_value::<StrictLenientBool>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireShell(path.zip(name).map(|(p, n)| (p, n, acceptable.unwrap_or(true)))))
+});
+
+/// Streams `GET /api/config/shell` JSON bytes directly into `(path, name, acceptable)` rows without
+/// building a `serde_json::Value` DOM.
+pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<(String, String, bool)>>, String> {
+    opencode_kit::json::from_slice::<StrictOptSeq<WireShell>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct WireGlobalInfo {
+    shell: Option<String>,
+    compaction: Option<Buffer>,
+}
+
+strict_map!('de, WireGlobalInfo, WireGlobalInfo::default(), |map| {
+    let mut out = WireGlobalInfo::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "shell" => out.shell = map.next_value::<StrictLenientString>()?.0,
+            "compaction" => out.compaction = map.next_value::<WireCompaction>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(out)
+});
+
+enum WireGlobalConfigEntry {
+    Directory,
+    Document(WireGlobalInfo),
+    Other,
+}
+
+strict_map!('de, WireGlobalConfigEntry, WireGlobalConfigEntry::Other, |map| {
+    let mut ty = None;
+    let mut info = WireGlobalInfo::default();
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "info" => info = map.next_value::<WireGlobalInfo>()?,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(match ty.as_deref() {
+        Some("directory") => WireGlobalConfigEntry::Directory,
+        Some("document") => WireGlobalConfigEntry::Document(info),
+        _ => WireGlobalConfigEntry::Other,
+    })
+});
+
+struct WireGlobalPreferences(Option<(String, Buffer)>);
+
+impl<'de> Deserialize<'de> for WireGlobalPreferences {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireGlobalPreferences, WireGlobalPreferences(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireGlobalPreferences, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireGlobalPreferences(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireGlobalPreferences, A::Error> {
+                let (mut shell, mut compaction) = (None, None);
+                while let Some(entry) = seq.next_element::<WireGlobalConfigEntry>()? {
+                    match entry {
+                        WireGlobalConfigEntry::Directory => {
+                            strict_drain_seq(seq)?;
+                            break;
+                        }
+                        WireGlobalConfigEntry::Document(info) => {
+                            shell = info.shell.or(shell);
+                            compaction = info.compaction.or(compaction);
+                        }
+                        WireGlobalConfigEntry::Other => {}
+                    }
+                }
+                Ok(WireGlobalPreferences(Some((shell.unwrap_or_default(), compaction.unwrap_or_default()))))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams `GET /api/config` JSON bytes directly into the global shell and compaction buffer, each
+/// the last document's before the first folder's, without building a `serde_json::Value` DOM
+/// (returning `None` for non-array roots).
+pub fn parse_global_preferences_bytes(bytes: &[u8]) -> Result<Option<(String, Buffer)>, String> {
+    opencode_kit::json::from_slice::<WireGlobalPreferences>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
 }
 
 /// `createShellOptions`: Auto first, then each shell by its name (its path where two share one),

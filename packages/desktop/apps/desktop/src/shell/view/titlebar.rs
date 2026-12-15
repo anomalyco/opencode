@@ -146,7 +146,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             Some(groups) => groups.iter().filter(|g| !g.tabs.is_empty()).fold(vec![], |mut shown, g| {
                 if !shown.is_empty() {
                     let line = el().key("auto-group-divider").size(1.0, 16.0).fill(p.border_muted).a11y_hidden();
-                    sections.breaks.push(rune_kit::shell::TabBreak::new(format!("divider-{}", g.key), shown.len(), line, 1.0));
+                    sections.push_break(format!("divider-{}", g.key), shown.len(), line, 1.0);
                 }
                 shown.extend(&g.tabs);
                 shown

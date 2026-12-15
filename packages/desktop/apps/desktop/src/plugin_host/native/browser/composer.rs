@@ -215,6 +215,7 @@ impl binding::Service for ComposerServiceHost {
                 variant: var,
             };
             selection.effort = effort;
+            crate::model_prefs::ensure_loaded(s);
             s.composer_ext.pickers.prefs.picked(&format!("{provider_id}:{model_id}"));
             commit_picker(s, scope, selection);
         })
@@ -325,6 +326,7 @@ impl binding::Service for ComposerServiceHost {
                 }
                 tx.instant();
                 let key = sel.model.key();
+                crate::model_prefs::ensure_loaded(s);
                 s.composer_ext.pickers.prefs.set_variant(&key, &normalized);
                 sel.model.variant = normalized;
                 sel.effort = Effort::Chosen;

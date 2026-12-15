@@ -220,7 +220,7 @@ pub fn tint_ink(p: &Pal) -> Color {
 fn face(
     p: &Pal,
     opts: TileOpts,
-    kind: TileKind,
+    glyph: &'static rune::Icon,
     state: TileState,
     cutout: Option<icons::Cutout>,
 ) -> El {
@@ -280,20 +280,24 @@ fn face(
     if state == TileState::Running && opts.running == TileRunning::FourCorners {
         t = t.child(motion::corner_ticks_layer(p, opts));
     }
-    t.child(icon(glyph_of(kind), GLYPH).key("glyph").color(ink))
+    t.child(icon(glyph, GLYPH).key("glyph").color(ink))
 }
 
 /// A `22 pt` squircle tile centred vertically in a `22 x ROW_H` slot with a true `1.5 pt`
 /// notched corner cutout around any bottom-right status or running badge (which overhangs cleanly
 /// by up to `2 pt` with zero opaque background patch).
 pub fn slot(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState) -> El {
+    slot_with_glyph(p, opts, kind, state, glyph_of(kind))
+}
+
+pub(super) fn slot_with_glyph(p: &Pal, opts: TileOpts, kind: TileKind, state: TileState, glyph: &'static rune::Icon) -> El {
     let top = TILE_INSET.round();
     let badge = motion::corner_badge(p, opts, kind, state, top);
     let cutout = badge.as_ref().map(|(c, _)| *c);
     el().key("slot")
         .size(SIZE, ROW_H)
         .transition(Transition::none())
-        .child(el().pin(Some(0.0), Some(top), None, None).child(face(p, opts, kind, state, cutout)))
+        .child(el().pin(Some(0.0), Some(top), None, None).child(face(p, opts, glyph, state, cutout)))
         .children(badge.map(|(_, b)| b))
 }
 

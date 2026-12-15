@@ -36,7 +36,6 @@ impl DropzoneHost for App {
 pub(crate) fn accepts_attachments(s: &App) -> bool {
     s.has_composer()
         && !s.settings_open()
-        && !crate::free_limit::replaces_composer(s)
         && !crate::location_missing::replaces_composer(s)
         && !crate::plugin_host::services::ui::any_dialog_open(s)
         && !s.composer_shell_mode()

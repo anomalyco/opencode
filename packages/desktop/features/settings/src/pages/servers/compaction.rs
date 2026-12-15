@@ -2,6 +2,8 @@
 //! free below the context window, offered as how full the window gets.
 
 use opencode_i18n::t;
+use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{KeyStr, StrictIgnored, strict_drain_map, strict_drain_seq, strict_map};
 use serde_json::Value;
 
 /// Room kept free for compacting at 50% to 95% full.
@@ -18,20 +20,6 @@ pub enum Buffer {
 }
 
 impl Buffer {
-    /// The one the global config sets: the last document's before the first folder's.
-    pub fn global(entries: &[Value]) -> Buffer {
-        let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-        entries[..end]
-            .iter()
-            .filter(|e| e["type"] == "document")
-            .filter_map(|e| match &e["info"]["compaction"]["buffer"] {
-                Value::String(share) => Some(Buffer::Percent(share.clone())),
-                tokens => tokens.as_u64().map(Buffer::Tokens),
-            })
-            .next_back()
-            .unwrap_or_default()
-    }
-
     /// `compaction.buffer` in `PATCH /api/experimental/config`, where `null` removes it.
     pub fn wire(&self) -> Value {
         match self {
@@ -60,6 +48,54 @@ impl Buffer {
         }
     }
 }
+
+struct WireBuffer(Option<Buffer>);
+
+impl<'de> Deserialize<'de> for WireBuffer {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = WireBuffer;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireBuffer(None)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(WireBuffer(None)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(WireBuffer(None)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(WireBuffer(None)) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(WireBuffer(Some(Buffer::Tokens(v)))) }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(WireBuffer(u64::try_from(v).ok().map(Buffer::Tokens)))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(WireBuffer(Some(Buffer::Percent(v.to_owned()))))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireBuffer(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireBuffer(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+pub(super) struct WireCompaction(pub Option<Buffer>);
+
+strict_map!('de, WireCompaction, WireCompaction(None), |map| {
+    let mut buffer = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "buffer" {
+            buffer = map.next_value::<WireBuffer>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireCompaction(buffer))
+});
 
 /// Default, the listed buffers, and the configured one when it isn't listed.
 pub fn options(current: &Buffer) -> Vec<Buffer> {
