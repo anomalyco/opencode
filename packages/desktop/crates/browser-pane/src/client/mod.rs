@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{KeyEvent, Waker};
+use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
 
 use crate::frame::{self, TabSurface};
@@ -290,7 +290,7 @@ pub struct BrowserHost {
     pub(crate) waker: Option<Waker>,
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
-    shell_shortcut: Option<fn(&KeyEvent) -> bool>,
+    shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -587,7 +587,7 @@ impl BrowserHost {
         self.caps.preview()
     }
 
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent) -> bool) {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
         self.shell_shortcut = Some(check);
     }
 
