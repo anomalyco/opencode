@@ -160,17 +160,44 @@ pub(crate) struct MouseEncodeParams {
     pub(crate) y_px: f32,
 }
 
+/// DEC private mouse tracking and format modes packed into `MouseEncoder::last_cfg` so
+/// `ghostty_mouse_encoder_setopt_from_terminal` runs only when modes or geometry change (avoiding
+/// wiping `libghostty-vt`'s tracked `last_cell` on every motion event).
+const MOUSE_MODES: [GhosttyMode; 8] = [
+    GHOSTTY_MODE_X10_MOUSE,
+    GHOSTTY_MODE_NORMAL_MOUSE,
+    GHOSTTY_MODE_BUTTON_MOUSE,
+    GHOSTTY_MODE_ANY_MOUSE,
+    GHOSTTY_MODE_UTF8_MOUSE,
+    GHOSTTY_MODE_SGR_MOUSE,
+    GHOSTTY_MODE_URXVT_MOUSE,
+    GHOSTTY_MODE_SGR_PIXELS_MOUSE,
+];
+
+fn mouse_mode_mask(term: &OwnedTerminal) -> u8 {
+    let mut mask = 0u8;
+    for (i, mode) in MOUSE_MODES.into_iter().enumerate() {
+        if term.mode_enabled(mode) {
+            mask |= 1u8 << i;
+        }
+    }
+    mask
+}
+
 /// Reusable `GhosttyMouseEncoder` + `GhosttyMouseEvent` pair.
 pub(crate) struct MouseEncoder {
     // Declared event-before-encoder for child-before-parent teardown order:
     event: OwnedRaw,
     encoder: OwnedRaw,
+    /// Last `(mode_mask, cols, rows, cell_width, cell_height)` synced into `encoder`.
+    last_cfg: Option<(u8, u16, u16, u32, u32)>,
 }
 
 impl MouseEncoder {
     pub(crate) fn new() -> Result<Self, String> {
         // SAFETY: Each `(new, free)` pair matches its `libghostty-vt` C ABI constructor and
-        // destructor using the default (`NULL`) allocator.
+        // destructor using the default (`NULL`) allocator; `track_last_cell` is a 1-byte C99
+        // `_Bool` (`0`/`1`) matching `GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL`.
         #[allow(unsafe_code)]
         let (encoder, event) = unsafe {
             let encoder = OwnedRaw::alloc(
@@ -183,25 +210,38 @@ impl MouseEncoder {
                 ffi::ghostty_mouse_event_free,
                 "mouse_event_new",
             )?;
+            let track_last_cell: u8 = 1;
+            ffi::ghostty_mouse_encoder_setopt(
+                encoder.as_ptr(),
+                GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                (&raw const track_last_cell).cast(),
+            );
             (encoder, event)
         };
-        Ok(Self { event, encoder })
+        Ok(Self {
+            event,
+            encoder,
+            last_cfg: None,
+        })
+    }
+
+    /// Resets cached mode/geometry state and `libghostty-vt`'s tracked `last_cell` after a
+    /// terminal resize or full reset (`RIS`).
+    pub(crate) fn reset(&mut self) {
+        self.last_cfg = None;
+        // SAFETY: `self.encoder` is a live `GhosttyMouseEncoder` exclusively borrowed via `&mut self`.
+        #[allow(unsafe_code)]
+        unsafe {
+            ffi::ghostty_mouse_encoder_reset(self.encoder.as_ptr());
+        }
     }
 
     pub(crate) fn encode(&mut self, term: &OwnedTerminal, params: MouseEncodeParams) -> Vec<u8> {
         let cell_width = params.cell_width.max(1);
         let cell_height = params.cell_height.max(1);
-        let size = GhosttyMouseEncoderSize {
-            size: std::mem::size_of::<GhosttyMouseEncoderSize>(),
-            screen_width: u32::from(params.columns).saturating_mul(cell_width),
-            screen_height: u32::from(params.rows).saturating_mul(cell_height),
-            cell_width,
-            cell_height,
-            padding_top: 0,
-            padding_bottom: 0,
-            padding_right: 0,
-            padding_left: 0,
-        };
+        let mode_mask = mouse_mode_mask(term);
+        let cfg = (mode_mask, params.columns, params.rows, cell_width, cell_height);
+        let cfg_changed = self.last_cfg != Some(cfg);
         let action = match params.action {
             MouseKind::Press => GHOSTTY_MOUSE_ACTION_PRESS,
             MouseKind::Release => GHOSTTY_MOUSE_ACTION_RELEASE,
@@ -217,6 +257,13 @@ impl MouseEncoder {
             Some(MouseBtn::WheelLeft) => Some(GHOSTTY_MOUSE_BUTTON_SIX),
             Some(MouseBtn::WheelRight) => Some(GHOSTTY_MOUSE_BUTTON_SEVEN),
         };
+        let any_button_pressed: u8 = u8::from(
+            matches!(params.action, MouseKind::Press | MouseKind::Move)
+                && matches!(
+                    params.button,
+                    Some(MouseBtn::Left | MouseBtn::Right | MouseBtn::Middle)
+                ),
+        );
         let mods = params.mods & VALID_MODS;
         let position = GhosttyMousePosition {
             x: sanitize_px(params.x_px),
@@ -227,18 +274,43 @@ impl MouseEncoder {
         let mut written = 0usize;
         let enc = self.encoder.as_ptr();
         let ev = self.event.as_ptr();
-        // SAFETY: `enc`, `ev`, and `term` are live handles (`&mut self` serializes access); `size`
-        // has `size` initialized and non-zero cell dimensions for `GHOSTTY_MOUSE_ENCODER_OPT_SIZE`;
-        // `action`, `button`, and `mods` come from closed Rust enums/masked bits; `position` holds
-        // finite coordinates in `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack
-        // storage.
+        // SAFETY: `enc`, `ev`, and `term` are live handles (`&mut self` serializes access); when
+        // `cfg_changed` is true, `size` has `size` initialized and non-zero cell dimensions for
+        // `GHOSTTY_MOUSE_ENCODER_OPT_SIZE` and `track_last_cell` is a 1-byte C99 `_Bool` (`1`);
+        // `any_button_pressed` is a 1-byte C99 `_Bool` (`0`/`1`); `action`, `button`, and `mods`
+        // come from closed Rust enums/masked bits; `position` holds finite coordinates in
+        // `[0.0, MAX_MOUSE_PX]`; `buf` and `&mut written` are valid stack storage.
         #[allow(unsafe_code)]
         let rc = unsafe {
-            ffi::ghostty_mouse_encoder_setopt_from_terminal(enc, term.as_ptr());
+            if cfg_changed {
+                let size = GhosttyMouseEncoderSize {
+                    size: std::mem::size_of::<GhosttyMouseEncoderSize>(),
+                    screen_width: u32::from(params.columns).saturating_mul(cell_width),
+                    screen_height: u32::from(params.rows).saturating_mul(cell_height),
+                    cell_width,
+                    cell_height,
+                    padding_top: 0,
+                    padding_bottom: 0,
+                    padding_right: 0,
+                    padding_left: 0,
+                };
+                ffi::ghostty_mouse_encoder_setopt_from_terminal(enc, term.as_ptr());
+                let track_last_cell: u8 = 1;
+                ffi::ghostty_mouse_encoder_setopt(
+                    enc,
+                    GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL,
+                    (&raw const track_last_cell).cast(),
+                );
+                ffi::ghostty_mouse_encoder_setopt(
+                    enc,
+                    GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
+                    (&raw const size).cast(),
+                );
+            }
             ffi::ghostty_mouse_encoder_setopt(
                 enc,
-                GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
-                (&size as *const GhosttyMouseEncoderSize).cast(),
+                GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
+                (&raw const any_button_pressed).cast(),
             );
             ffi::ghostty_mouse_event_set_action(ev, action);
             match button {
@@ -255,6 +327,9 @@ impl MouseEncoder {
                 &mut written,
             )
         };
+        if cfg_changed {
+            self.last_cfg = Some(cfg);
+        }
         if rc == GHOSTTY_SUCCESS && written > 0 && written <= buf.len() {
             buf[..written].to_vec()
         } else {

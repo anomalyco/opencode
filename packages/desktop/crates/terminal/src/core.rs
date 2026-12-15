@@ -274,6 +274,7 @@ impl VtCore {
             self.term.set_scrollback_max_bytes(new_max);
         }
         self.term.resize(cols, rows, cw, ch);
+        self.mouse.reset();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();

@@ -26,7 +26,7 @@ use crate::publish::{self, FOREGROUND_ECHO_WINDOW, Handoff, PressureMode, Publis
 pub(crate) use crate::pty_worker::{DirtyKind, apply_worker_cmd};
 use crate::pty_worker::run_stream_worker;
 use crate::theme::TerminalTheme;
-use crate::types::{KeyInput, MouseInput, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
+use crate::types::{KeyInput, MouseInput, MouseKind, ScrollOp, SelectionOp, TerminalSnapshot, VtEvent};
 
 /// Matches official OpenCode's `persistedScrollbackRows` (`packages/gui-plugins/src/terminal/terminal.tsx`).
 pub const MAX_PERSIST_SCROLLBACK: usize = 2_000;
@@ -101,6 +101,8 @@ pub(crate) enum WorkerCmd {
     WriteRaw(Vec<u8>),
     Key(KeyInput),
     Mouse(MouseInput),
+    /// Coalesced latest pointer motion stored in [`SharedState::pending_mouse_move`].
+    MouseMove,
     Paste(String),
     Scroll(ScrollOp),
     Resize {
@@ -174,6 +176,7 @@ pub(crate) struct SharedState {
     pub(crate) status: Lock<SessionStatus>,
     pub(crate) selected_text: Lock<Option<String>>,
     pub(crate) events: Lock<Vec<VtEvent>>,
+    pub(crate) pending_mouse_move: Lock<Option<MouseInput>>,
     pub(crate) cursor: AtomicI64,
     pub(crate) revealed: AtomicBool,
     pub(crate) worker_cache_bytes: AtomicUsize,
@@ -184,7 +187,7 @@ impl SharedState {
         SharedState {
             snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
             read_at: AtomicU64::new(0), status: Lock::new(status), selected_text: Lock::new(None),
-            events: Lock::new(Vec::new()), cursor: AtomicI64::new(cursor),
+            events: Lock::new(Vec::new()), pending_mouse_move: Lock::new(None), cursor: AtomicI64::new(cursor),
             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }
@@ -338,19 +341,41 @@ impl TerminalSession {
         std::mem::take(&mut *self.shared.events.lock())
     }
 
+    fn flush_pending_mouse_move(&self) {
+        if let Some(pending) = self.shared.pending_mouse_move.lock().take() {
+            self.inbox.send(WorkerCmd::Mouse(pending));
+        }
+    }
+
     pub fn write_bytes(&self, bytes: impl Into<Vec<u8>>) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::WriteRaw(bytes.into()));
     }
 
     pub fn send_key(&self, key: KeyInput) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Key(key));
     }
 
     pub fn send_mouse(&self, mouse: MouseInput) {
-        self.inbox.send(WorkerCmd::Mouse(mouse));
+        if mouse.kind == MouseKind::Move {
+            let notify = {
+                let mut pending = self.shared.pending_mouse_move.lock();
+                let was_none = pending.is_none();
+                *pending = Some(mouse);
+                was_none
+            };
+            if notify {
+                self.inbox.send(WorkerCmd::MouseMove);
+            }
+        } else {
+            self.flush_pending_mouse_move();
+            self.inbox.send(WorkerCmd::Mouse(mouse));
+        }
     }
 
     pub fn paste(&self, text: impl Into<String>) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Paste(text.into()));
     }
 
@@ -359,6 +384,7 @@ impl TerminalSession {
     }
 
     pub fn resize(&self, cols: u16, rows: u16, cell_w_px: u32, cell_h_px: u32) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Resize { cols, rows, cell_w_px, cell_h_px });
     }
 
@@ -369,12 +395,14 @@ impl TerminalSession {
     /// The user pressed on the pane: a shared session terminal comes under this window's
     /// control at its size (Desktop's `interacted`).
     pub fn interact(&self) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Interact);
     }
 
     /// Ctrl+Break (`CTRL_BREAK_EVENT`) for the program in a Windows console: unlike Ctrl+C a
     /// program can't ignore it. Nothing for a terminal that isn't a Windows console.
     pub fn send_break(&self) {
+        self.flush_pending_mouse_move();
         self.inbox.send(WorkerCmd::Break);
     }
 

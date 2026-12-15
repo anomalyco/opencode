@@ -30,6 +30,10 @@ pub(super) struct ViewportInput {
     pub cols_cap: u16,
     pub rows_cap: u16,
     pub reports: bool,
+    /// True when any-event hover motion tracking (`?1003`) is active.
+    pub motion: bool,
+    /// True when SGR-pixel (`?1016`) reporting is active (sub-cell coordinates matter).
+    pub sgr_pixels: bool,
     /// Whether this viewport is rendered in narrow mobile view rather than a wide side/bottom pane.
     pub narrow: bool,
     /// Where the text starts in the handling element: the viewport's padding, or zero on the
@@ -45,6 +49,21 @@ impl ViewportInput {
 
 fn primary_link_mod(mods: rune::Mods) -> bool {
     if cfg!(target_os = "macos") { mods.cmd } else { mods.ctrl }
+}
+
+#[inline]
+fn pack_mouse_state(button: MouseBtn, ctrl: bool, alt: bool, cmd: bool) -> u8 {
+    let btn = match button {
+        MouseBtn::None => 0u8,
+        MouseBtn::Left => 1,
+        MouseBtn::Right => 2,
+        MouseBtn::Middle => 3,
+        MouseBtn::WheelUp => 4,
+        MouseBtn::WheelDown => 5,
+        MouseBtn::WheelLeft => 6,
+        MouseBtn::WheelRight => 7,
+    };
+    btn | (u8::from(ctrl) << 4) | (u8::from(alt) << 5) | (u8::from(cmd) << 6)
 }
 
 fn handle_key(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, narrow: bool, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -150,16 +169,30 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 Phase::Up => MouseKind::Release,
             };
             let button = if button == PointerButton::Middle { MouseBtn::Middle } else { MouseBtn::Left };
-            t.session.send_mouse(MouseInput {
-                kind,
-                button,
-                x_px: lx,
-                y_px: ly,
-                shift: false,
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                cmd: logo_held(mods),
-            });
+            let cmd = logo_held(mods);
+            let key = (col, row, pack_mouse_state(button, mods.ctrl, mods.alt, cmd));
+            let skip = matches!(d.phase, Phase::Move)
+                && !input.sgr_pixels
+                && t.retained.last_mouse_cell.get() == Some(key);
+            if !skip {
+                if !input.sgr_pixels {
+                    let next_cell = match d.phase {
+                        Phase::Down | Phase::Move => Some(key),
+                        Phase::Up => Some((col, row, pack_mouse_state(MouseBtn::None, mods.ctrl, mods.alt, false))),
+                    };
+                    t.retained.last_mouse_cell.set(next_cell);
+                }
+                t.session.send_mouse(MouseInput {
+                    kind,
+                    button,
+                    x_px: lx,
+                    y_px: ly,
+                    shift: false,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    cmd,
+                });
+            }
             local_outcome(needs_outer, blink_relit)
         } else if button != PointerButton::Primary {
             local_outcome(needs_outer, blink_relit)
@@ -394,6 +427,18 @@ fn handle_pointer_move(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput
             return;
         };
         if input.reports && !mods.shift {
+            if !input.motion {
+                tx.live_only();
+                return;
+            }
+            let key = (col, row, pack_mouse_state(MouseBtn::None, mods.ctrl, mods.alt, false));
+            if !input.sgr_pixels {
+                if t.retained.last_mouse_cell.get() == Some(key) {
+                    tx.live_only();
+                    return;
+                }
+                t.retained.last_mouse_cell.set(Some(key));
+            }
             t.session.send_mouse(MouseInput {
                 kind: MouseKind::Move,
                 button: MouseBtn::None,
@@ -476,6 +521,7 @@ fn handle_hover_change(
             tx.live_only();
             return;
         };
+        t.retained.last_mouse_cell.set(None);
         let (pc, pr) = match t.hover.get() {
             HoverLink::None => {
                 tx.live_only();

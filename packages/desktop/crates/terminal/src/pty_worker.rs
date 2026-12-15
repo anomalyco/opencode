@@ -61,8 +61,21 @@ pub(crate) fn apply_worker_cmd(
             return true;
         }
         WorkerCmd::Mouse(mouse) => {
-            screen.note_user_input(Instant::now());
-            out_bytes.extend_from_slice(&screen.core.encode_mouse(mouse));
+            let encoded = screen.core.encode_mouse(mouse);
+            if !encoded.is_empty() {
+                screen.note_user_input(Instant::now());
+                out_bytes.extend_from_slice(&encoded);
+            }
+            return true;
+        }
+        WorkerCmd::MouseMove => {
+            if let Some(mouse) = shared.pending_mouse_move.lock().take() {
+                let encoded = screen.core.encode_mouse(mouse);
+                if !encoded.is_empty() {
+                    screen.note_user_input(Instant::now());
+                    out_bytes.extend_from_slice(&encoded);
+                }
+            }
             return true;
         }
         WorkerCmd::Paste(text) => {
