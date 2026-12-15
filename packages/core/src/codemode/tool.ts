@@ -361,8 +361,8 @@ type RunData = typeof RunData.Type
 
 /**
  * The format of the run state saved beside a snapshot. Bump it on any change to the data a saved run holds: `RunState`
- * and the calls it records, `agent()`'s `AgentData`, any durable tool's start data, or what a durable wait or cancel
- * expects to receive. psychoscript pins the program bytes to the engine build that wrote them and refuses another's
+ * and the calls it records, `agent()`'s `AgentData`, any durable tool's start data, what a durable wait or cancel
+ * expects to receive, or what the extensions expect on resume. psychoscript pins the program bytes to the engine build that wrote them and refuses another's
  * with a `SnapshotError`, so no OpenCode version check is needed and a run saved before an update resumes after it. It
  * does not pin OpenCode's host data: without a bump, old snapshots resume with stale data. On the update that bumps it,
  * the new build still cancels the old run's in-flight durable work by passing the old saved data to the new cancel
