@@ -22,6 +22,11 @@ const MENU_TRIGGER: &str = "tab-groups-menu";
 /// The list's edge feather and scroll padding (`titlebar.css`: `--vertical-tabs-fade-*`, `scroll-padding-block: 16px`).
 const FADE: f32 = 16.0;
 const GLIDE: Spring = Spring::new(0.22, 0.0);
+const HEAD_H: f32 = 26.0;
+const ROW_H: f32 = 28.0;
+const ROW_GAP: f32 = 2.0;
+const PITCH: f32 = ROW_H + ROW_GAP;
+const GROUP_MT: f32 = 4.0;
 
 fn clear_filter(s: &mut App) {
     let filter = &mut s.kernel.slots.get_mut(&tg::TAB_GROUPS).filter;
@@ -131,8 +136,48 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
                     record_rect(s, "list", r, tx);
                     s.strip_laid_out(r);
                 });
+            let total_visible_tabs: usize = groups.iter().map(|g| g.visible.len()).sum();
+            let band = (!st.drag.active() && total_visible_tabs > rune_kit::shell::BAND_PAST)
+                .then(visible_band);
+            let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
+            let previewed = band.and_then(|_| s.previewed_tab());
+            let focused_uid = band.and_then(|_| s.kernel.slots.untracked(&tg::LAYOUT).focused_uid.borrow().clone());
+            let (first_tab, last_tab) = if band.is_some() {
+                let mut vis = groups.iter().flat_map(|g| g.visible.iter().copied());
+                let first = vis.next();
+                let last = vis.last().or(first);
+                (first, last)
+            } else {
+                (None, None)
+            };
+            let band_ctx = BandCtx {
+                band,
+                first_tab,
+                last_tab,
+                focused_uid: focused_uid.as_deref(),
+                previewed,
+                menus,
+            };
+            let mut y = 0.0_f32;
             for (n, g) in groups.iter().enumerate() {
-                sections = sections.child(section(s, p, g, n == 0, &shortcuts, row_ctx));
+                let first = n == 0;
+                let grouped = g.kind != Kind::Ungrouped;
+                let mt = if grouped && !first { GROUP_MT } else { 0.0 };
+                let section_top = y + mt;
+                let rows_top = section_top + if grouped { HEAD_H + ROW_GAP } else { 0.0 };
+                sections = sections.child(section(s, p, g, first, rows_top, &shortcuts, row_ctx, &band_ctx));
+                let vis_count = g.visible.iter().filter(|&&idx| s.tabs.get(idx).is_some()).count();
+                let rows_h = if vis_count == 0 {
+                    0.0
+                } else {
+                    vis_count as f32 * ROW_H + (vis_count - 1) as f32 * ROW_GAP
+                };
+                let section_h = if grouped {
+                    HEAD_H + if rows_h > 0.0 { ROW_GAP + rows_h } else { 0.0 }
+                } else {
+                    rows_h
+                };
+                y = section_top + section_h;
             }
             if let Some(drag::Indicator::Line { visual_y, indented, color, .. }) = st.drag.indicator() {
                 let line_color = color.map_or(p.interactive, |c| tint(c, p.dark).rail);
@@ -205,14 +250,71 @@ pub(super) fn list(s: &App, p: &Pal) -> El {
     }
 }
 
-fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_ctx: RowCtx<'_>) -> El {
+struct BandCtx<'a> {
+    band: Option<(f32, f32)>,
+    first_tab: Option<usize>,
+    last_tab: Option<usize>,
+    focused_uid: Option<&'a str>,
+    previewed: Option<&'a str>,
+    menus: &'a crate::session_menu::Menus,
+}
+
+impl BandCtx<'_> {
+    fn keep_tab(&self, tab: &crate::tabs::Tab, idx: usize, current_tab: Option<&str>) -> bool {
+        let uid = tab.uid_str();
+        Some(idx) == self.first_tab
+            || Some(idx) == self.last_tab
+            || current_tab == Some(uid)
+            || self.focused_uid == Some(uid)
+            || self.previewed == Some(uid)
+            || self.menus.on.as_ref().is_some_and(|m| m.id == tab.id && m.server == tab.server)
+            || self.menus.renaming().is_some_and(|r| r.id == tab.id && r.server == tab.server)
+    }
+}
+
+/// Quantized visible Y span `[lo, hi)` in `"tab-groups"` points (`6 * PITCH` step and overscan),
+/// subscribed via `window_layout_with` so scrolling inside a step skips view rebuilds.
+fn visible_band() -> (f32, f32) {
+    const STEP: f32 = PITCH * 6.0;
+    const OVERSCAN: f32 = PITCH * 6.0;
+    const FALLBACK_VP: f32 = 1200.0;
+    let vp_top = rune::memo::window_layout_with("tab-groups-scroll", |r| r[1].round() as i32);
+    let band = match vp_top {
+        Some(top) => {
+            let top_f = top as f32;
+            rune::memo::window_layout_with("tab-groups", move |r| {
+                let scroll_y = (top_f - r[1]).max(0.0);
+                (scroll_y / STEP).floor() as i32
+            })
+            .unwrap_or(0)
+        }
+        None => 0,
+    };
+    let vp_h = rune::memo::layout_with("tab-groups-scroll", |r| (r[3] / STEP).ceil() as i32)
+        .map(|steps| steps.max(1) as f32 * STEP)
+        .unwrap_or(FALLBACK_VP);
+    let band_start = (band.max(0) as f32) * STEP;
+    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn section(
+    s: &App,
+    p: &Pal,
+    g: &Group,
+    first: bool,
+    rows_top: f32,
+    nav_order: &[String],
+    row_ctx: RowCtx<'_>,
+    band_ctx: &BandCtx<'_>,
+) -> El {
     let key = g.key.clone();
     let layout_key = format!("section:{key}");
     let grouped = g.kind != Kind::Ungrouped;
     let mut c = col()
         .key(format!("tg-{key}"))
         .w_full()
-        .gap(2.0)
+        .gap(ROW_GAP)
         .motion(GLIDE)
         .transition(block_transition(*s.appearance_state.reduced_motion))
         .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| record_rect(s, &layout_key, r, tx));
@@ -220,7 +322,7 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_c
         c = c.role("group").label(g.name.clone());
     }
     if grouped && !first {
-        c = c.mt(4.0);
+        c = c.mt(GROUP_MT);
     }
     if grouped {
         c = c.child(header(s, p, g));
@@ -231,13 +333,37 @@ fn section(s: &App, p: &Pal, g: &Group, first: bool, nav_order: &[String], row_c
             .role("tablist")
             .label(if grouped { g.name.clone() } else { t!("settings.general.row.interfaceMode.side").to_owned() })
             .w_full()
-            .gap(2.0)
+            .gap(ROW_GAP)
             .motion(GLIDE);
+        let mut run: Option<(usize, usize)> = None;
+        let flush_run = |rows: El, run: &mut Option<(usize, usize)>| -> El {
+            let Some((from, count)) = run.take() else { return rows };
+            let spacer_h = count as f32 * ROW_H + count.saturating_sub(1) as f32 * ROW_GAP;
+            rows.child(
+                el().key(format!("tg-gap-{key}-{from}"))
+                    .w_full()
+                    .h(spacer_h)
+                    .motion(Spring::NONE)
+                    .transition(rune::Transition::none())
+                    .motion_intent(rune::MotionIntent::CUT)
+                    .a11y_hidden(),
+            )
+        };
+        let mut row_pos = 0usize;
         for &idx in &g.visible {
-            if let Some(tab) = s.tabs.get(idx) {
+            let Some(tab) = s.tabs.get(idx) else { continue };
+            let row_y = rows_top + row_pos as f32 * PITCH;
+            let in_band = band_ctx.band.is_none_or(|(lo, hi)| row_y < hi && row_y + ROW_H > lo);
+            if in_band || band_ctx.keep_tab(tab, idx, row_ctx.current_tab) {
+                rows = flush_run(rows, &mut run);
                 rows = rows.child(tab_row(s, p, g, tab, idx, nav_order, row_ctx));
+            } else {
+                let (from, count) = run.unwrap_or((row_pos, 0));
+                run = Some((from, count + 1));
             }
+            row_pos += 1;
         }
+        rows = flush_run(rows, &mut run);
         c = if grouped {
             // Logical start rail (`pin(Some(8.0), ...)`) so RTL mirrors automatically.
             let rail = el()
@@ -521,7 +647,20 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
     for g in &groups {
         let grouped = g.kind != Kind::Ungrouped;
         let mid = g.manual_id().map(str::to_owned);
-        if let Some(sr) = lookup_rect(&mut probe, "section:", &g.key) {
+        let section_rect = lookup_rect(&mut probe, "section:", &g.key);
+        let tab_rect = |probe: &mut String, pos: usize, tk: &str| -> Option<[f32; 4]> {
+            let expected = section_rect.map(|sr| {
+                let rows_y = sr[1] + if grouped { HEAD_H + ROW_GAP } else { 0.0 };
+                let indent = if grouped { 16.0 } else { 0.0 };
+                [sr[0] + indent, rows_y + pos as f32 * PITCH, (sr[2] - indent).max(0.0), ROW_H]
+            });
+            match (lookup_rect(probe, "tab:", tk), expected) {
+                (Some(measured), Some(exp)) if (measured[1] - exp[1]).abs() <= 0.5 => Some(measured),
+                (Some(measured), None) => Some(measured),
+                (_, exp) => exp,
+            }
+        };
+        if let Some(sr) = section_rect {
             if grouped {
                 blocks.push(drag::Block::Group {
                     key: g.key.clone(),
@@ -531,9 +670,9 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
                     bottom: sr[1] - top + sr[3],
                 });
             } else {
-                for &i in &g.visible {
+                for (pos, &i) in g.visible.iter().enumerate() {
                     let tk = &items[i].key;
-                    if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
+                    if let Some(tr) = tab_rect(&mut probe, pos, tk) {
                         blocks.push(drag::Block::Tab { key: tk.clone(), top: tr[1] - top, bottom: tr[1] - top + tr[3] });
                     }
                 }
@@ -556,7 +695,7 @@ fn measure_geometry(s: &App) -> Option<drag::Geometry> {
         let vis_len = g.visible.len();
         for (pos, &i) in g.visible.iter().enumerate() {
             let tk = &items[i].key;
-            if let Some(tr) = lookup_rect(&mut probe, "tab:", tk) {
+            if let Some(tr) = tab_rect(&mut probe, pos, tk) {
                 rows.push(drag::StripRow::Tab {
                     tab_key: tk.clone(),
                     group_key: grouped.then(|| g.key.clone()),

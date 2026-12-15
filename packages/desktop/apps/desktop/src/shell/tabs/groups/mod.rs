@@ -71,6 +71,9 @@ struct AutoStamp {
 pub struct GroupLayout {
     pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     pub tearing: Cell<bool>,
+    /// Untracked `Tab::uid` of the keyboard-focused row so viewport banding keeps it mounted
+    /// when scrolled offscreen without extra tracked rebuilds.
+    pub focused_uid: RefCell<Option<String>>,
     seen_tabs_ver: Cell<Option<u64>>,
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
     seen_auto: RefCell<Option<(AutoStamp, opencode_kit::servers::ServerKey)>>,

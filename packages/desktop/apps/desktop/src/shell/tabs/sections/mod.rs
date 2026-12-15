@@ -50,6 +50,9 @@ pub struct Live {
     pub last_auto_scroll_at: Cell<Option<f64>>,
     pub scroll_rect: RuneLive<[f32; 4]>,
     pub scroll_pos: Rc<Cell<ScrollPos>>,
+    /// Untracked key of the focused tab (`uid`) or header (`head:{id}`) so viewport banding
+    /// keeps the keyboard-focused row mounted when scrolled offscreen without extra rebuilds.
+    pub focused_key: RefCell<Option<String>>,
 }
 
 impl Default for Live {
@@ -60,6 +63,7 @@ impl Default for Live {
             last_auto_scroll_at: Cell::new(None),
             scroll_rect: RuneLive::new([0.0; 4]),
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
+            focused_key: RefCell::new(None),
         }
     }
 }
