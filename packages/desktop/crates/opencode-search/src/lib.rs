@@ -112,7 +112,7 @@ pub(crate) fn visit_graphemes(
     graphemes(s, &mut visit);
 }
 
-pub use arena::SearchArena;
+pub use arena::{Narrowed, SearchArena};
 pub use loose::{SUBSTRING, score, spans};
 pub use fold::{Folded, SearchFold};
 pub use slab::{SlabFind, SlabMatch};
