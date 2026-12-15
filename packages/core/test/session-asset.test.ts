@@ -621,21 +621,34 @@ describe("SessionAsset", () => {
         101,
         nested(
           "pdf",
-          [{ tool: "read", status: "completed", input: { path: "report.pdf" } }],
-          [{ type: "file", name: "report.pdf", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
+          [
+            { tool: "read", status: "completed", input: { path: "sub/report.pdf" } },
+            { tool: "read", status: "completed", input: { path: "report.pdf" } },
+          ],
+          [
+            {
+              type: "file",
+              name: "sub/report.pdf",
+              mime: "application/pdf",
+              uri: "data:application/pdf;base64,JVBERg==",
+            },
+          ],
         ),
       )
       yield* insert(first.session.id, "msg_doc_again", 102, reply("Here: report.pdf"))
-      for (const name of ["source.rtf", "unchanged.rtf", "draft.rtf", "report.pdf"])
+      for (const name of ["source.rtf", "unchanged.rtf", "draft.rtf", "sub/report.pdf", "report.pdf"])
         yield* write(first.environment, "/p/" + name)
       const assets = yield* SessionAsset.Service
+      const before = checks.length
       const result = yield* assets.list(first.session, { distinct: true })
       expect(result.data.map((row) => [row.path, row.source, row.callID])).toEqual([
         ["/p/source.rtf", "tool", "text"],
         ["/p/draft.rtf", "written", "text"],
+        ["/p/sub/report.pdf", "tool", "pdf"],
         ["/p/report.pdf", "tool", "pdf"],
       ])
-      expect(result.data.at(-1)?.bytes).toBe(4)
+      expect(result.data[2]).toMatchObject({ name: "report.pdf", bytes: 4 })
+      expect(checks.slice(before).filter((file) => file === "wrk_script:/p/sub/report.pdf")).toHaveLength(1)
     }),
   )
   it.live("indexes direct reads and nested writes stored as separate tool parts", () =>

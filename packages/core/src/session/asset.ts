@@ -663,6 +663,8 @@ const assetRows = Effect.fnUntraced(function* (
     // A file that is not there shows nothing, and a file the message shows twice shows once.
     if (!key || keys.has(key)) return []
     keys.add(key)
+    // Code Mode matches returned files to reads by the full input path. Shorten it only for display.
+    const name = draft.source === "tool" && draft.name ? pathFlavor(place.directory).basename(draft.name) : draft.name
     return [
       {
         id: `${message.id}:${draft.slot}`,
@@ -674,7 +676,7 @@ const assetRows = Effect.fnUntraced(function* (
         source: draft.source,
         type: draft.type,
         mime: draft.mime,
-        name: draft.name ?? (file ? pathFlavor(file.path).basename(file.path) : null),
+        name: name ?? (file ? pathFlavor(file.path).basename(file.path) : null),
         key,
         blob_id: blob?.id ?? null,
         path: file?.path ?? null,
@@ -884,7 +886,7 @@ function draftsOf(message: SessionMessage.Info | SessionStored.User, directory: 
         source,
         type,
         mime: item.mime,
-        name: target && item.name ? flavor.basename(item.name) : item.name,
+        name: item.name,
         callID: part.id,
       }
       // What `read` shows is a file: its appearances share the file's key, and it stays current.
