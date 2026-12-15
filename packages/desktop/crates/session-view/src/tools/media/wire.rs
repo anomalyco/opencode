@@ -70,7 +70,15 @@ const MEDIA_META_MAX_BYTES: usize = 256 << 10;
 const MEDIA_META_MAINT_CAP: usize = 4;
 const MEDIA_META_MAINT_BYTES: usize = 64 << 10;
 
-type MediaMetaKey = (u64, u8, usize);
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MediaMetaKey {
+    metadata_hash: u64,
+    input_hash: u64,
+    ran: Option<i64>,
+    completed_out_len: usize,
+    running_out_len: usize,
+    kind: u8,
+}
 
 thread_local! {
     static MEDIA_META_CACHE: RefCell<VecDeque<(MediaMetaKey, usize, Rc<MediaMeta>)>> =
@@ -612,20 +620,27 @@ pub(super) fn parse_saved_paths(
 /// `(kind, payload)` without repeating `ColdStr` decompression or JSON parsing across per-frame
 /// callers (`job_stamp`, `shows_body`, `own_media`, `saved_tool_paths`, `tool`).
 pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta> {
-    let hash = payload.summary().metadata_hash;
-    let tag = kind_tag(kind);
-    let out_len = payload.output_len(&ToolStatus::Completed);
+    let summary = payload.summary();
+    let completed_out_len = payload.output_len(&ToolStatus::Completed);
+    let key = MediaMetaKey {
+        metadata_hash: summary.metadata_hash,
+        input_hash: summary.input.input_hash,
+        ran: summary.ran(),
+        completed_out_len,
+        running_out_len: payload.output_len(&ToolStatus::Running),
+        kind: kind_tag(kind),
+    };
     byte_lru_cache(
         &MEDIA_META_CACHE,
         &MEDIA_META_REST,
         rest_media_meta_cache,
         MEDIA_META_CAP,
         MEDIA_META_MAX_BYTES,
-        |&(h, k, len)| h == hash && k == tag && len == out_len,
+        |k| *k == key,
         || {
             let raw_meta = payload.raw_metadata();
             let mut meta = parse_metadata(kind, &raw_meta);
-            if meta.saved_paths.is_empty() && out_len > 0 {
+            if meta.saved_paths.is_empty() && completed_out_len > 0 {
                 let out = payload.output(&ToolStatus::Completed);
                 let paths = output_paths(out.as_deref().unwrap_or(""));
                 if !paths.is_empty() {
@@ -633,7 +648,7 @@ pub(super) fn media_meta(kind: MediaTag, payload: &ToolPayload) -> Rc<MediaMeta>
                 }
             }
             let bytes = meta.retained_bytes();
-            ((hash, tag, out_len), bytes, Rc::new(meta))
+            (key, bytes, Rc::new(meta))
         },
     )
 }

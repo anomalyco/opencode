@@ -16,7 +16,6 @@ use std::borrow::Cow;
 use opencode_kit::json::lenient::{KeyStr, map_visitor};
 use opencode_kit::model::ToolStatus;
 use rune::{El, Tx, col, el, icon, row, text};
-use serde::de::MapAccess as _;
 use serde_json::{Value, value::RawValue};
 
 use super::console::{capped, console};

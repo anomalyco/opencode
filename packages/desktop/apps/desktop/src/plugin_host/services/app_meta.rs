@@ -383,10 +383,16 @@ fn collect_config_options(config: &Value) -> BTreeMap<String, Value> {
 
 /// Extracts per-plugin options from `/api/config` documents (called when config loads).
 pub fn update_from_config(config: &Value) {
+    update_from_config_cached(0, config);
+}
+
+/// Extracts per-plugin options from `/api/config` documents and tags them with `content_id`
+/// so subsequent server switches can detect when process-global plugin options match.
+pub fn update_from_config_cached(content_id: u64, config: &Value) {
     let merged = collect_config_options(config);
     let store = SERVER_OPTIONS.get_or_init(|| Mutex::new(ServerOptions::default()));
     let mut guard = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    guard.content_id = 0;
+    guard.content_id = content_id;
     guard.values = merged;
 }
 
