@@ -44,6 +44,10 @@ fn doc_bytes(d: &DiffDocState) -> usize {
 #[derive(Default)]
 pub struct NarrowReview {
     open: VecDeque<(String, DiffDocState)>,
+    /// Cached flattened virtual-list plan keyed by `(sr.stamp, sr.meta_rev, touch, open_diffs_rev_stamp)`
+    /// so every frame reuses the sorted `FileSlot` table and encoded file keys without sorting
+    /// `sr.meta` or allocating `2N` heap strings.
+    plan_cache: std::cell::RefCell<Option<((u64, u64, bool, u64), Rc<flat::NarrowPlan>)>>,
 }
 
 impl NarrowReview {
@@ -58,6 +62,33 @@ impl NarrowReview {
 
     pub fn is_open(&self, path: &str) -> bool {
         self.open.iter().any(|(p, _)| p == path)
+    }
+
+    pub(super) fn plan(&self, sr: &SessionReview, touch: bool) -> Rc<flat::NarrowPlan> {
+        let key = (sr.stamp, sr.meta_rev, touch, self.open_diffs_rev_stamp());
+        if let Some((cached_key, plan)) = self.plan_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Rc::clone(plan);
+        }
+        let built = Rc::new(flat::NarrowPlan::build(sr, touch));
+        *self.plan_cache.borrow_mut() = Some((key, Rc::clone(&built)));
+        built
+    }
+
+    fn open_diffs_rev_stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.open.len().hash(&mut h);
+        for (path, doc) in &self.open {
+            (
+                path.as_str(),
+                opencode_code_view::diff::view::row_count(doc),
+                doc.keys_rev(),
+            )
+                .hash(&mut h);
+        }
+        h.finish()
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -95,6 +126,7 @@ impl NarrowReview {
         if dropped.is_empty() {
             return false;
         }
+        *self.plan_cache.get_mut() = None;
         drop_off_ui(dropped);
         true
     }
@@ -126,6 +158,7 @@ impl NarrowReview {
             evicted.push(d.into_send_drop());
         }
         if !evicted.is_empty() {
+            *self.plan_cache.get_mut() = None;
             drop_off_ui(evicted);
             self.shrink_slack();
         }
@@ -133,6 +166,7 @@ impl NarrowReview {
 
     /// Opens `path` shut, or shuts it open.
     pub fn toggle(&mut self, files: &[FileDiff], path: &str) {
+        *self.plan_cache.get_mut() = None;
         if let Some(pos) = self.open.iter().position(|(p, _)| p == path)
             && let Some((_, doc)) = self.open.remove(pos)
         {
@@ -149,6 +183,7 @@ impl NarrowReview {
     /// Expand all opens changed files (in display order, within `NARROW_OPEN_MAX_BYTES`);
     /// Collapse all, shown while any is open, shuts them all (`handleExpandOrCollapseAll`).
     pub fn toggle_all(&mut self, files: &[FileDiff], meta: &[Arc<ReviewFileMeta>]) {
+        *self.plan_cache.get_mut() = None;
         if !self.open.is_empty() {
             let prev = std::mem::take(&mut self.open);
             drop_off_ui(prev.into_iter().map(|(_, d)| d.into_send_drop()).collect::<Vec<_>>());
@@ -193,7 +228,7 @@ impl NarrowReview {
                     .map(|f| (path.clone(), DiffDocState::inline(f.clone())))
             })
             .collect();
-        let mut out = Self { open };
+        let mut out = Self { open, plan_cache: std::cell::RefCell::new(None) };
         out.evict_over_budget();
         out
     }
@@ -201,6 +236,7 @@ impl NarrowReview {
     pub fn from_prepared(open: Vec<(String, PreparedDiffDoc)>) -> Self {
         let mut out = Self {
             open: open.into_iter().map(|(p, d)| (p, d.into_state())).collect(),
+            plan_cache: std::cell::RefCell::new(None),
         };
         out.evict_over_budget();
         out

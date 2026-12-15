@@ -170,6 +170,20 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
         let mut top = content_h + if bare { 4.0 } else { dlg::COMPACT_SECTION_H + dlg::COMPACT_ROW_GAP };
         if group == target_group {
             let size = end - i;
+            let mut visible_sessions: Vec<&str> = Vec::new();
+            let mut scan_top = top;
+            for e in &rows[i..end] {
+                let h = height(host, e, sq.as_ref(), &fulltext);
+                let lit = lit_key.as_deref() == Some(e.key.as_str());
+                if (lit || (scan_top < window.end && scan_top + h > window.start))
+                    && let Action::Session(id) | Action::RemoteSession { id, .. } = &e.action
+                {
+                    visible_sessions.push(id.as_str());
+                }
+                scan_top += h + dlg::COMPACT_ROW_GAP;
+            }
+            let _marks_guard = (!visible_sessions.is_empty())
+                .then(|| crate::begin_marks_cache(host, &visible_sessions));
             let mut skipped = (0usize, 0.0_f32);
             for (n, e) in rows[i..end].iter().enumerate() {
                 let h = height(host, e, sq.as_ref(), &fulltext);

@@ -207,7 +207,9 @@ fn result_row(
     description: Option<&str>,
 ) -> El {
     let meta = super::row::RowMeta::of(s, ses, snap, stacked && show_project);
-    let row_key = format!("sr-{}", ses.id);
+    let mut key_buf = [0u8; 96];
+    let row_key_cow = super::row::stack_prefixed_key(b"sr-", &ses.id, &mut key_buf);
+    let row_key: &str = &row_key_cow;
     let row_ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -215,11 +217,11 @@ fn result_row(
         (selected, description).hash(&mut h);
         h.finish()
     };
-    rune::memo(row_key.as_str(), row_ver, || {
+    rune::memo(row_key, row_ver, || {
         let parts = super::row::Parts::of_meta(s, p, ses, &meta, labels_w, show_project, stacked, 6.0);
         let (id, hover_id) = (ses.id.clone(), ses.id.clone());
         let mut r = row()
-            .key(row_key.clone())
+            .key(row_key)
             .role("option")
             .label(title_of(ses))
             .w_full()

@@ -69,7 +69,7 @@ pub(super) enum FlatEntry {
     },
 }
 
-pub(super) struct NarrowPlan {
+pub(in super::super) struct NarrowPlan {
     pub slots: Vec<FileSlot>,
     pub total_rows: usize,
     pub open_count: usize,
@@ -78,7 +78,7 @@ pub(super) struct NarrowPlan {
 
 impl NarrowPlan {
     #[inline(never)]
-    pub(super) fn build(sr: &SessionReview, touch: bool) -> Self {
+    pub(in super::super) fn build(sr: &SessionReview, touch: bool) -> Self {
         let mut order: Vec<usize> = (0..sr.meta.len()).collect();
         order.sort_unstable_by_key(|&i| (sr.meta[i].listed, i));
         let open_diffs = sr.narrow.open_diffs();
@@ -227,7 +227,7 @@ pub(super) fn narrow_doc<'a>(
         .or_else(|| sr.narrow.diff(path))
 }
 
-pub(super) fn format_row_key(kind: char, encoded: &str, suffix: Option<&str>) -> String {
+fn format_row_key(kind: char, encoded: &str, suffix: Option<&str>) -> String {
     let extra = suffix.map_or(0, |s| 1 + s.len());
     let mut out = String::with_capacity(5 + encoded.len() + extra);
     out.push_str("nr:");
@@ -316,8 +316,16 @@ pub(super) fn estimate_flat_row(
     }
 }
 
+/// Formats `"{prefix}{encoded}[:{suffix}]"` into a 256-byte stack buffer for zero-alloc key
+/// probes (`memo` lookups and `virtual_rows_key_with` emissions), falling back to a heap
+/// `String` only when the formatted key exceeds 256 bytes.
 #[inline]
-fn emit_row_key(prefix: &[u8; 5], encoded: &str, suffix: Option<&str>, emit: &mut dyn FnMut(&str)) {
+pub(super) fn with_row_key<R>(
+    prefix: &[u8; 5],
+    encoded: &str,
+    suffix: Option<&str>,
+    f: impl FnOnce(&str) -> R,
+) -> R {
     let extra = suffix.map_or(0, |s| 1 + s.len());
     let total = 5 + encoded.len() + extra;
     if total <= 256 {
@@ -333,11 +341,16 @@ fn emit_row_key(prefix: &[u8; 5], encoded: &str, suffix: Option<&str>, emit: &mu
             pos += s.len();
         }
         if let Ok(key) = std::str::from_utf8(&buf[..pos]) {
-            emit(key);
+            return f(key);
         }
-        return;
     }
-    emit(&format_row_key(prefix[3] as char, encoded, suffix));
+    let owned = format_row_key(prefix[3] as char, encoded, suffix);
+    f(&owned)
+}
+
+#[inline]
+fn emit_row_key(prefix: &[u8; 5], encoded: &str, suffix: Option<&str>, emit: &mut dyn FnMut(&str)) {
+    with_row_key(prefix, encoded, suffix, emit);
 }
 
 #[inline(never)]

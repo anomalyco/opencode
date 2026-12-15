@@ -19,8 +19,39 @@ pub fn row_key(row: usize) -> String {
     format!("tr-{row}")
 }
 
+/// Formats `"tc-{row}-{column}"` into a caller-owned 48-byte stack buffer with zero heap
+/// allocation (`"tc-"` plus two decimal `usize` values is at most 44 bytes).
+#[inline]
+pub fn format_cell_key(row: usize, column: usize, buf: &mut [u8; 48]) -> &str {
+    let mut pos = buf.len();
+    let mut c = column;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (c % 10) as u8;
+        c /= 10;
+        if c == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = b'-';
+    let mut r = row;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (r % 10) as u8;
+        r /= 10;
+        if r == 0 {
+            break;
+        }
+    }
+    pos -= 3;
+    buf[pos..pos + 3].copy_from_slice(b"tc-");
+    std::str::from_utf8(&buf[pos..]).unwrap_or("tc-0-0")
+}
+
 pub fn cell_key(row: usize, column: usize) -> String {
-    format!("tc-{row}-{column}")
+    let mut buf = [0u8; 48];
+    format_cell_key(row, column, &mut buf).to_owned()
 }
 
 /// Sparse rows in document order. Empty trailing cells in shorter rows need no storage.

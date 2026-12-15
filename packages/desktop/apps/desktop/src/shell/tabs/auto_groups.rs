@@ -201,23 +201,35 @@ pub fn mark(s: &App, g: &Group) -> Option<Mark> {
         return None;
     }
     let here = crate::servers::runtime::active(s);
-    let marks: Vec<Mark> = g
-        .all
-        .iter()
-        .filter_map(|&i| s.tabs.get(i))
-        .filter(|t| !t.is_draft())
-        .filter_map(|t| {
-            if t.server == *here && s.marks(&t.id).attention {
-                return Some(Mark::Attention);
+    let mut marks_snap: Option<crate::session::meta::status::MarksSnapshot<'_>> = None;
+    let mut best: Option<Mark> = None;
+    for t in g.all.iter().filter_map(|&i| s.tabs.get(i)).filter(|t| !t.is_draft()) {
+        let m = if t.server == *here {
+            let snap = marks_snap.get_or_insert_with(|| s.marks_snapshot());
+            if snap.marks_for_root(&t.id).attention {
+                Some(Mark::Attention)
+            } else {
+                s.tab_status_of_with(t, snap).map(|st| match st {
+                    TabStatus::Busy => Mark::Busy,
+                    TabStatus::Attention => Mark::Attention,
+                    TabStatus::Unread | TabStatus::Failed => Mark::Unread,
+                })
             }
-            Some(match s.tab_status_of(t)? {
+        } else {
+            s.tab_status_of(t).map(|st| match st {
                 TabStatus::Busy => Mark::Busy,
                 TabStatus::Attention => Mark::Attention,
                 TabStatus::Unread | TabStatus::Failed => Mark::Unread,
             })
-        })
-        .collect();
-    [Mark::Busy, Mark::Attention, Mark::Unread].into_iter().find(|m| marks.contains(m))
+        };
+        match m {
+            Some(Mark::Busy) => return Some(Mark::Busy),
+            Some(Mark::Attention) => best = Some(Mark::Attention),
+            Some(Mark::Unread) if best.is_none() => best = Some(Mark::Unread),
+            _ => {}
+        }
+    }
+    best
 }
 
 /// Reads the window's `tabs.autoGroups` row.
