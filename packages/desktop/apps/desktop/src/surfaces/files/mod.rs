@@ -111,11 +111,40 @@ impl FilesHost for App {
     fn markdown_pictures(&self) -> Option<Pictures> {
         // A tracked read: the store is touched as its pictures land and decode
         // (`composer_input.attach`), so a file that draws images builds again.
-        let store = self.composer_ext.attach.store.markdown.clone();
+        let media = &self.composer_ext.attach.store;
+        let store = media.markdown.clone();
         Some(Pictures {
             version: store.version(),
             read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+            viewing: media.viewing.as_ref().map(|v| v.id().to_owned()),
+            flight: session_view::images::viewer::flight(self),
         })
+    }
+
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
+    }
+
+    fn open_diagram_id(&self) -> Option<u64> {
+        self.timeline_fx.diagram.open_file_id()
+    }
+
+    fn open_diagram(
+        &mut self,
+        id: u64,
+        source: std::rc::Rc<str>,
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        crate::diagram::open_file(self, id, source, style, tx);
     }
 
     fn fixture_root(&self) -> Option<&Value> {
