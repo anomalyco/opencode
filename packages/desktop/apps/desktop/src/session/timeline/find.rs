@@ -209,6 +209,21 @@ impl Feature<App> for FindFeature {
             .bind_id(Bind::Find.id())
             .when(|s| s.active_session_id().is_some()),
         );
+        builder.register_overlay(
+            opencode_kernel::OverlayRegistration::<App>::new("overlay.find_preview")
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                    if s.window.is_settings()
+                        || s.settings_open()
+                        || !matches!(*s.route, Route::Session { .. })
+                        || !FindHost::timeline_visible(s)
+                    {
+                        return Vec::new();
+                    }
+                    let p = &crate::palette::pal(s.dark(cx));
+                    preview_overlay(s, p).into_iter().collect()
+                })
+                .above("overlay.add_menu"),
+        );
         builder.register_escape_layer(
             EscapeLayer::<App>::new(
                 "escape.find",

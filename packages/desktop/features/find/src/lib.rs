@@ -33,7 +33,7 @@ pub use preview::{HoverZone, Preview, PreviewEffect, PreviewEvent, PreviewMode, 
 use scan::{Answer, Copying};
 pub use scan::sync_index;
 pub use transcript_index::{Index, KEY_BUDGET, Kind, Results, RowHit, Source, TranscriptIndex, retire, row_hash};
-pub use view::{bar, menu_items};
+pub use view::{bar, menu_items, preview_overlay};
 
 /// Host callback receiving a batched post-layout highlight geometry read for viewport anchoring.
 pub type HighlightBatchCallback = Box<dyn FnOnce(&mut dyn FindHost, HighlightLayoutBatch, &mut Tx)>;
