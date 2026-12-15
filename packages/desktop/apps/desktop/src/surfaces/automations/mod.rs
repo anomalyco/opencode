@@ -11,6 +11,7 @@ mod fold;
 pub mod format;
 mod list;
 mod parts;
+pub mod pill;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod samples;
 pub mod source;
