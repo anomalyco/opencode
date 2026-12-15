@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { Bus } from "@opencode/core/bus"
-import { Config } from "@opencode/core/config"
 import { Credential } from "@opencode/core/credential"
 import { Integration } from "@opencode/core/integration"
 import { WebSearch } from "@opencode/core/websearch"
@@ -12,7 +11,6 @@ import { WebSearchParallel } from "@opencode/core/plugin/websearch/parallel"
 import { WebSearchPerplexity } from "@opencode/core/plugin/websearch/perplexity"
 import { WebSearchTavily } from "@opencode/core/plugin/websearch/tavily"
 import { WebSearchTinyFish } from "@opencode/core/plugin/websearch/tinyfish"
-import { Document, Info } from "@opencode/schema/config"
 import { withEnv } from "../fixture/env"
 import { eventually } from "../lib/eventually"
 import { host, integrationHost, webSearchHost } from "./host"
@@ -43,17 +41,6 @@ beforeEach(() => {
 })
 
 const it = webSearchIntegrationTest
-
-// The flag is off outside local and dev builds, so each Perplexity test sets it the way a user would.
-const perplexityFlag = Effect.fn(function* (enabled: boolean) {
-  const config = yield* Config.Test
-  yield* config.setEntries([
-    new Document({
-      type: "document",
-      info: Schema.decodeUnknownSync(Info)({ experimental: { perplexity_websearch: enabled } }),
-    }),
-  ])
-})
 
 describe("built-in web search providers", () => {
   // Exa stands in for Parallel and Firecrawl, which share its WebSearchMcp request path.
@@ -330,7 +317,6 @@ describe("built-in web search providers", () => {
   it.effect("offers Perplexity web search only while a key is connected", () =>
     withEnv({ PERPLEXITY_API_KEY: undefined }, () =>
       Effect.gen(function* () {
-        yield* perplexityFlag(true)
         resetWebSearchFixture(
           JSON.stringify({
             id: "search_1",
@@ -427,7 +413,6 @@ describe("built-in web search providers", () => {
   it.effect("lists Perplexity web search when PERPLEXITY_API_KEY is set in the environment", () =>
     withEnv({ PERPLEXITY_API_KEY: "perplexity-env-secret" }, () =>
       Effect.gen(function* () {
-        yield* perplexityFlag(true)
         resetWebSearchFixture(
           JSON.stringify({
             id: "search_env",
@@ -467,27 +452,6 @@ describe("built-in web search providers", () => {
     ),
   )
 
-  it.effect("registers nothing for Perplexity while its flag is off, even with a key connected", () =>
-    withEnv({ PERPLEXITY_API_KEY: "perplexity-env-secret" }, () =>
-      Effect.gen(function* () {
-        yield* perplexityFlag(false)
-        const credentials = yield* Credential.Service
-        const integrations = yield* Integration.Service
-        const websearch = yield* WebSearch.Service
-        yield* credentials.create({
-          integrationID: Integration.ID.make("perplexity"),
-          value: Credential.Key.make({ type: "key", key: "perplexity-secret" }),
-        })
-        yield* WebSearchPerplexity.Plugin.effect(
-          host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
-        )
-
-        expect(yield* integrations.get(Integration.ID.make("perplexity"))).toBeUndefined()
-        expect(yield* websearch.providers()).toEqual([])
-      }),
-    ),
-  )
-
   ;[
     Credential.External.make({ type: "external", methodID: Integration.MethodID.make("sso") }),
     Credential.Key.make({ type: "key", key: "" }),
@@ -495,7 +459,6 @@ describe("built-in web search providers", () => {
     it.effect(`registers no Perplexity web search for a connected ${value.type} credential without a usable key`, () =>
       withEnv({ PERPLEXITY_API_KEY: undefined }, () =>
         Effect.gen(function* () {
-          yield* perplexityFlag(true)
           const credentials = yield* Credential.Service
           const integrations = yield* Integration.Service
           const websearch = yield* WebSearch.Service
@@ -514,7 +477,6 @@ describe("built-in web search providers", () => {
   it.effect("releases rate-limited HTTP requests for Perplexity before caching their errors", () =>
     withEnv({ PERPLEXITY_API_KEY: "perplexity-env-secret" }, () =>
       Effect.gen(function* () {
-        yield* perplexityFlag(true)
         resetWebSearchFixture("Rate limited", 429)
         const integrations = yield* Integration.Service
         const websearch = yield* WebSearch.Service

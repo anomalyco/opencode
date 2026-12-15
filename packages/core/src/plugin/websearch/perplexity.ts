@@ -4,7 +4,6 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Effect, Schema, Scope, Stream } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
-import { Flag } from "../../flag.js"
 import { WebSearchMcp } from "./mcp.js"
 
 export const endpoint = "https://api.perplexity.ai/search"
@@ -23,10 +22,9 @@ const SearchResponse = Schema.Struct({
   ),
 })
 
-export const Plugin = define<HttpClient.HttpClient | Scope.Scope | Flag.Service>({
+export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
   id: `opencode.websearch.${ID}`,
   effect: Effect.fn(`WebSearch.${ID}`)(function* (ctx) {
-    if (!(yield* Flag.enabled("perplexity_websearch"))) return
     const http = yield* HttpClient.HttpClient
     yield* ctx.integration.transform((editor) => {
       editor.update(ID, (integration) => (integration.name = NAME))

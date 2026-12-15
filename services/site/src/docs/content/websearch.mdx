@@ -48,11 +48,6 @@ WebSearch returns page contents encrypted, so a Claude model has to run each sea
 
 ### Perplexity
 
-<Callout type="warning">
-  Perplexity web search support is experimental and may change in any release. It's on in development builds; in
-  releases, turn it on with `"experimental": { "perplexity_websearch": true }` or `OPENCODE_FLAGS=perplexity_websearch`.
-</Callout>
-
 When a Perplexity API key is connected, OpenCode also offers a search provider with the ID `perplexity`. The [Perplexity Search API](https://docs.perplexity.ai/docs/search/quickstart) needs an API key, so OpenCode lists this provider only while a key is connected.
 
 Connect Perplexity from the TUI with `/connect`, or set `PERPLEXITY_API_KEY` before starting OpenCode. A key saved only under Perplexity Agent is not used for search.

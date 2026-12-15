@@ -3,7 +3,6 @@ import { HttpClient, HttpClientResponse } from "effect/http"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Credential } from "@opencode/core/credential"
-import { Flag } from "@opencode/core/flag"
 import { Config } from "@opencode/core/config"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
@@ -54,14 +53,11 @@ const http = Layer.succeed(
   ),
 )
 
-const config = Config.testLayer()
-
 export const webSearchIntegrationTest = testEffect(
   Layer.merge(
-    AppNodeBuilder.build(
-      LayerNode.group([Integration.node, Credential.node, Bus.node, Form.node, WebSearch.node, Flag.node]),
-      [Config.node.replace(config)],
-    ).pipe(Layer.provideMerge(config)),
+    AppNodeBuilder.build(LayerNode.group([Integration.node, Credential.node, Bus.node, Form.node, WebSearch.node]), [
+      Config.node.replace(Config.testLayer()),
+    ]),
     http,
   ),
 )
