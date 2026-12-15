@@ -120,16 +120,13 @@ fn sync_preview(
     }
     let total = s.find().preview_count();
     let active = s.find().active_index();
-    let index = lit
-        .as_ref()
-        .and_then(|(k, l)| s.find().complete_results()?.place(k, *l))
-        .unwrap_or_else(|| {
-            if prefer_active {
-                active
-            } else {
-                s.find().preview_index().unwrap_or(active)
-            }
-        });
+    let index = if prefer_active {
+        active
+    } else {
+        lit.as_ref()
+            .and_then(|(k, l)| s.find().complete_results()?.place(k, *l))
+            .unwrap_or_else(|| s.find().preview_index().unwrap_or(active))
+    };
     crate::preview::dispatch(s, PreviewEvent::Sync { index, total }, tx);
 }
 
@@ -215,7 +212,7 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
 /// Keeps Find's session up with the route: another session's timeline keeps Find open on
 /// that session's matches (`session.changed`), and leaving the session view closes it, as
 /// Desktop's search goes with its session screen (`disposed`).
-fn sync_session(s: &mut dyn FindHost) -> Option<String> {
+fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
     let Some(id) = s.active_session_id().map(str::to_owned) else {
         let dirty = {
             let f = s.find();
@@ -227,6 +224,11 @@ fn sync_session(s: &mut dyn FindHost) -> Option<String> {
                 match effect {
                     Effect::Release(open) => f.finish_close(open),
                     Effect::RetireAnswer(answer) => retire(answer),
+                    Effect::Preview(e) => {
+                        if let Some(tx) = tx.as_deref_mut() {
+                            crate::preview::run_effect(e, tx);
+                        }
+                    }
                     Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
                 }
             }
@@ -248,6 +250,11 @@ fn sync_session(s: &mut dyn FindHost) -> Option<String> {
             match effect {
                 Effect::RetireAnswer(answer) => retire(answer),
                 Effect::Release(open) => f.finish_close(open),
+                Effect::Preview(e) => {
+                    if let Some(tx) = tx.as_deref_mut() {
+                        crate::preview::run_effect(e, tx);
+                    }
+                }
                 Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
             }
         }
@@ -263,8 +270,8 @@ pub fn sync_index(s: &mut dyn FindHost) {
 }
 
 /// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
-    let current = sync_session(s);
+pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) {
+    let current = sync_session(s, tx.as_deref_mut());
     // Settings covers the session, which keeps its Find as it was.
     if s.settings_open() {
         return;
@@ -297,7 +304,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     } else if s.find().answered() != Some(q.as_str()) || (indexed && waiting) {
         let query_changed = s.find().answered() != Some(q.as_str());
         let (lit, prev_lit) = capture_lit(s);
-        let preview_lit = s.find().preview_lit();
+        let preview_lit = (!query_changed).then(|| s.find().preview_lit()).flatten();
         let fold = search_fold(s);
         let current_index = s.find().open().and_then(|o| o.index.clone());
         let answer = match current_index {
@@ -316,7 +323,6 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
         if let Some(open) = s.find_mut().open_mut() {
             retire(std::mem::replace(&mut open.answer, answer));
         }
-        let mut tx = tx;
         if is_complete {
             resolve_complete(s, !copying, lit, prev_lit, tx.as_deref_mut());
         } else {

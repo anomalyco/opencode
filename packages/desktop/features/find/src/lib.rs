@@ -332,11 +332,7 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
 
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
-    let had_wake = s.find().open().is_some_and(|o| o.preview.closing_due().is_some());
     let effects = s.find_mut().state.step(event);
-    if had_wake && !s.find().open().is_some_and(|o| o.preview.closing_due().is_some()) {
-        tx.cancel_wake(preview::PREVIEW_CLOSE_WAKE);
-    }
     for effect in effects {
         match effect {
             Effect::FocusInput => {
@@ -359,6 +355,7 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
             Effect::RequestPoll => tx.request_poll(),
             Effect::Release(open) => s.find_mut().finish_close(open),
             Effect::RetireAnswer(answer) => retire(answer),
+            Effect::Preview(effect) => preview::run_effect(effect, tx),
         }
     }
 }
