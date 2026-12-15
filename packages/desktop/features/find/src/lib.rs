@@ -381,7 +381,8 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     apply_event(s, Event::Move { delta, count }, tx);
 }
 
-/// Called from `find-input`'s `on_input_change`: updates matches and selects the first hit. Whitespace
+/// Called from `find-input`'s `on_input_change`: updates matches and anchors to the first actually
+/// visible occurrence in the viewport (no scroll), else first below, else last above. Whitespace
 /// that leaves the trimmed query unchanged keeps the current match.
 pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
     apply_event(s, Event::ClearTarget, tx);
@@ -448,7 +449,7 @@ fn flush_pending_reveal(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             } else if anchor::active_occurrence_still_valid(s) {
                 apply_event(s, Event::CommitReveal, tx);
             } else {
-                apply_event(s, Event::DeferQuery, tx);
+                apply_event(s, Event::DeferViewport { ticket: None }, tx);
             }
             true
         }

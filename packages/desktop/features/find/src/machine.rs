@@ -2,21 +2,26 @@
 //! (`session/timeline/search-machine.ts:30-33`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::machine::Effects;
 
 use crate::scan::{Answer, CopyKey, Copying, Indexing, Matching};
 use crate::transcript_index::{Index, Source};
 
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+
 /// Explicit anchoring state for an open Find session (replaces `Target` + `reveal_on_land`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Anchor {
     #[default]
     Settled,
-    /// Wait for the complete result set of the typed query.
+    /// Typed/refined query waiting for `Answer::Complete` before probing viewport geometry.
     /// Hold arrow moves until we know the global count and starting occurrence.
     Query(i32),
-    /// Reveal the chosen match after input has been processed.
+    /// Post-layout highlight probe `ticket` in flight for `Answer::Complete`.
+    Probing { ticket: u64, steps: i32 },
+    /// Off-screen match chosen by probe; committed on next frame's post-input poll.
     PendingReveal,
     /// Pre-input poll deferred `PendingReveal` until same-frame input handlers finish.
     RevealAfterInput,
@@ -27,7 +32,7 @@ pub enum Anchor {
 impl Anchor {
     fn steps(&self) -> i32 {
         match *self {
-            Self::Query(steps) => steps,
+            Self::Query(steps) | Self::Probing { steps, .. } => steps,
             _ => 0,
         }
     }
@@ -94,8 +99,9 @@ pub enum Event<'a> {
     SessionChanged { session: &'a str },
     /// `matches.synced`: the matches changed; `kept` is where the lit one is among them now.
     MatchesSynced { kept: Option<usize> },
-    DeferQuery,
-    AnchorResolved { active: usize, scroll: bool },
+    StartProbe { preselect: usize },
+    DeferViewport { ticket: Option<u64> },
+    AnchorResolved { ticket: u64, active: usize, scroll: bool },
     DeferReveal,
     CommitReveal,
     AnchorSettled { active: usize, scroll: bool },
@@ -167,7 +173,7 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
         (State::Open(open), Event::Move { delta, count }) => {
             // Provisional matches include only mounted rows. Never wrap within that subset.
             match &mut open.anchor {
-                Anchor::Query(steps) => {
+                Anchor::Query(steps) | Anchor::Probing { steps, .. } => {
                     *steps = steps.saturating_add(delta);
                     return Effects::none();
                 }
@@ -205,13 +211,28 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
             }
             Effects::none()
         }
-        (State::Open(open), Event::DeferQuery) => {
-            if matches!(open.anchor, Anchor::PendingReveal | Anchor::RevealAfterInput) {
-                open.anchor = Anchor::Query(0);
+        (State::Open(open), Event::StartProbe { preselect }) => {
+            open.active = preselect;
+            open.anchor = Anchor::Probing {
+                ticket: NEXT_TICKET.fetch_add(1, Ordering::Relaxed),
+                steps: open.anchor.steps(),
+            };
+            Effects::none()
+        }
+        (State::Open(open), Event::DeferViewport { ticket }) => {
+            let matches_pending = ticket.map_or(
+                matches!(open.anchor, Anchor::Probing { .. } | Anchor::PendingReveal | Anchor::RevealAfterInput),
+                |t| matches!(open.anchor, Anchor::Probing { ticket, .. } if ticket == t),
+            );
+            if matches_pending {
+                open.anchor = Anchor::Query(open.anchor.steps());
             }
             Effects::none()
         }
-        (State::Open(open), Event::AnchorResolved { active, scroll }) => {
+        (State::Open(open), Event::AnchorResolved { ticket, active, scroll }) => {
+            if !matches!(open.anchor, Anchor::Probing { ticket: id, .. } if id == ticket) {
+                return Effects::none();
+            }
             let steps = open.anchor.steps();
             let Answer::Complete { results, .. } = &open.answer else { return Effects::none() };
             if results.total == 0 {
