@@ -418,7 +418,7 @@ impl RowSpec {
                 attachments::tool_images(s, p, &t.messages[start..end], tools)
             }
             RowContent::TurnText { message, part, live, pt } => {
-                return self.build_turn_text_unmemoized(s, p, t, fade, (*message, *part, *live, *pt));
+                return self.build_turn_text_unmemoized(s, p, t, proj, fade, (*message, *part, *live, *pt));
             }
             RowContent::Turn { start, end, pt, detail: row } => {
                 let span = turn::TurnSpan { start: *start, end: *end, pt: *pt };
