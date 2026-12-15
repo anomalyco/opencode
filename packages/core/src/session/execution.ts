@@ -182,7 +182,20 @@ export const layer = Layer.effect(
             // Claim the Job generation before cancelling it so the settlement commit owns its outbox row.
             const settlement = yield* subagentReport.prepare(sessionID, outcome)
             if (outcome.type === "interrupted") yield* jobs.cancel(sessionID)
-            yield* publishTerminal(bus, sessionID, outcome, settlement.commit)
+            const publish: Effect.Effect<unknown> = publishTerminal(bus, sessionID, outcome, settlement.commit)
+            // A claimed Job skips its own persistence. Retry the prepared publication once, then
+            // commit the release and outbox together without the event if publication still fails.
+            yield* settlement.mode === "background"
+              ? publish.pipe(
+                  Effect.catchDefect(() => publish.pipe(Effect.delay("100 millis"))),
+                  Effect.catchDefect((error) =>
+                    Effect.logError("Failed to publish subagent terminal event", { sessionID, error }).pipe(
+                      Effect.andThen(db.transaction(settlement.commit, { behavior: "immediate" })),
+                      Effect.orDie,
+                    ),
+                  ),
+                )
+              : publish
             // Post-commit delivery is best effort: a retained outbox marker is recovered on the
             // next restart, and a delivery defect must not fail the settled hook.
             yield* settlement.deliver.pipe(
