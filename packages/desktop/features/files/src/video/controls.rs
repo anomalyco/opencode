@@ -196,7 +196,7 @@ fn controls_shell(c: ControlsFrame) -> El {
     let buttons = row().key("media-buttons").instant_changes().pin(Some(0.0), None, Some(0.0), Some(TIMELINE)).h(BUTTON).center_y()
         .child(c.play_btn)
         .child(text(clock(c.time)).font(TIME).color(Color::WHITE))
-        .child(text(format!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
+        .child(rune::el::text_fmt(format_args!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
         .child(el().grow(1.0))
         .child(c.mute_btn)
         .child(c.fullscreen_slot)
