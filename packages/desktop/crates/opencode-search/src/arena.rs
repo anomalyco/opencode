@@ -51,6 +51,23 @@ struct FirstLetters {
     slots: Box<[OnceLock<Box<[u32]>>; 26]>,
 }
 
+/// The rows one ranking found its query may match, one bit each (a row whose looser tiers it
+/// skipped counts), so a ranking of a query that extends it looks at no others.
+#[derive(Default)]
+pub struct Narrowed {
+    query: Box<str>,
+    fields: usize,
+    fuzzy: bool,
+    rows: Box<[u64]>,
+}
+
+impl Narrowed {
+    /// Heap bytes it holds: one bit per row of its arena.
+    pub fn allocated_bytes(&self) -> usize {
+        self.query.len().saturating_add(self.rows.len().saturating_mul(size_of::<u64>()))
+    }
+}
+
 /// Dense folded strings and a transposed character mask: one AND discards up to
 /// 64 rows. IDs are insertion-order indices into the caller's immutable snapshot.
 #[derive(Default)]
@@ -332,17 +349,31 @@ impl SearchArena {
         fields: usize,
         context: impl Fn(usize) -> Option<(i32, i64)>,
     ) -> Vec<(i32, i64, usize)> {
-        self.rank_fields(query, limit, fields, true, context)
+        self.rank_fields(query, limit, fields, true, context, None)
     }
 
     /// Contiguous matches in the first field (a title). Filter before keeping the best K;
     /// non-contiguous matches must not displace a real title match at the cutoff.
     pub fn ranked_titles(&self, query: &str, limit: usize, context: impl Fn(usize) -> Option<(i32, i64)>) -> Vec<(i32, i64, usize)> {
-        self.rank_fields(query, limit, 1, false, context)
+        self.rank_fields(query, limit, 1, false, context, None)
     }
 
-    fn rank_fields(&self, query: &str, limit: usize, fields: usize, allow_fuzzy: bool, context: impl Fn(usize) -> Option<(i32, i64)>) -> Vec<(i32, i64, usize)> {
+    /// [`Self::ranked_scored_in`] that ranks only the rows `narrowed` kept when `query` extends
+    /// the query it kept them for, as each key typed does, and keeps this query's for the next.
+    /// `narrowed` belongs to one surface: the same `context` fills and reads it.
+    pub fn ranked_scored_in_narrowed(&self, query: &str, limit: usize, fields: usize, context: impl Fn(usize) -> Option<(i32, i64)>, narrowed: &mut Narrowed) -> Vec<(i32, i64, usize)> {
+        self.rank_fields(query, limit, fields, true, context, Some(narrowed))
+    }
+
+    /// [`Self::ranked_titles`], narrowed as [`Self::ranked_scored_in_narrowed`] is.
+    pub fn ranked_titles_narrowed(&self, query: &str, limit: usize, context: impl Fn(usize) -> Option<(i32, i64)>, narrowed: &mut Narrowed) -> Vec<(i32, i64, usize)> {
+        self.rank_fields(query, limit, 1, false, context, Some(narrowed))
+    }
+
+    fn rank_fields(&self, query: &str, limit: usize, fields: usize, allow_fuzzy: bool, context: impl Fn(usize) -> Option<(i32, i64)>, mut narrowed: Option<&mut Narrowed>) -> Vec<(i32, i64, usize)> {
         let len = self.row_count();
+        // What the last query kept, taken so a query this one doesn't extend never reads it.
+        let prior = narrowed.as_deref_mut().map(std::mem::take);
         let limit = limit.min(len);
         if limit == 0 {
             return Vec::new();
@@ -366,6 +397,15 @@ impl SearchArena {
         }
         let finder = Finder::new(q.as_bytes());
         let needle = Needle::new(&q);
+        // Every row a query matches holds the letters of any query it extends, run together or
+        // apart, so only what the shorter one may have matched needs ranking again. Unmarked
+        // queries only: a marked one compares against differently folded rows.
+        let key = (mode == SearchFold::default()).then(|| (q.to_string(), fields, allow_fuzzy));
+        let prior = prior.filter(|p| p.rows.len() == self.masks.len() && key.as_ref().is_some_and(|(q, f, z)| *f == p.fields && *z == p.fuzzy && !p.query.is_empty() && q.starts_with(&*p.query)));
+        let mut kept = match (&key, &narrowed) {
+            (Some(_), Some(_)) => vec![0u64; self.masks.len()],
+            _ => Vec::new(),
+        };
         let check_originals = mode != SearchFold::default() && !self.originals.is_empty();
         let mut bits = [0usize; 64];
         let mut count = 0;
@@ -381,7 +421,7 @@ impl SearchArena {
         // The least score of the `limit` best rows kept so far.
         let mut floor = i32::MIN;
         for (block, masks) in self.masks.iter().enumerate() {
-            let mut candidates = u64::MAX;
+            let mut candidates = prior.as_ref().map_or(u64::MAX, |p| p.rows[block]);
             for &bit in &bits[..count] {
                 candidates &= masks[bit];
                 if candidates == 0 {
@@ -451,6 +491,9 @@ impl SearchArena {
                 let Some(score) = needle.score(hay, &q, finder.find(hay.as_bytes()), allow_fuzzy, floor.saturating_sub(boost)) else {
                     continue;
                 };
+                if let Some(word) = kept.get_mut(block) {
+                    *word |= 1 << (id % 64);
+                }
                 let score = score.saturating_add(boost);
                 if score < floor {
                     continue;
@@ -462,6 +505,11 @@ impl SearchArena {
                     floor = best.iter().map(|e| e.0.0).min().unwrap_or(i32::MIN);
                 }
             }
+        }
+        if let (Some(n), Some((query, fields, fuzzy))) = (narrowed, key)
+            && !kept.is_empty()
+        {
+            *n = Narrowed { query: query.into_boxed_str(), fields, fuzzy, rows: kept.into_boxed_slice() };
         }
         best.sort_unstable();
         best.truncate(limit);

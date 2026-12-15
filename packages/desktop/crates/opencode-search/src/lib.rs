@@ -32,7 +32,7 @@ pub(crate) fn checked_packed_end(current: usize, add: usize) -> Option<u32> {
     (next <= MAX_PACKED_BYTES).then_some(next as u32)
 }
 
-pub use arena::SearchArena;
+pub use arena::{Narrowed, SearchArena};
 pub use loose::{SUBSTRING, score, spans};
 pub use fold::{Folded, SearchFold};
 pub use slab::{SlabFind, SlabMatch};

@@ -1,7 +1,9 @@
 //! The index itself: the root sessions as the UI thread copied them ([`Snapshot`]), and what the
 //! worker builds from them ([`Built`]).
 
-use opencode_search::SearchArena;
+use std::sync::Mutex;
+
+use opencode_search::{Narrowed, SearchArena};
 
 use super::{FIRST, RECENT, Scope, Version};
 
@@ -43,6 +45,9 @@ pub(crate) struct Built {
     /// The palette's best rows for each first letter typed (unarchived), made on the worker so a
     /// one-letter query doesn't rank every row on the key.
     first: Option<FirstLetterIndex>,
+    /// The rows the last query of a surface may match, so each key typed after it ranks only
+    /// those (one bit a row).
+    narrowed: Mutex<Option<(Scope, Narrowed)>>,
 }
 
 impl Built {
@@ -74,6 +79,7 @@ impl Built {
             arena,
             recent,
             first: None,
+            narrowed: Mutex::new(None),
         };
         if prepare {
             let scope = Scope::Palette { archived: false };
@@ -108,6 +114,7 @@ impl Built {
             .saturating_add(self.arena.allocated_bytes())
             .saturating_add(self.recent[0].len().saturating_add(self.recent[1].len()).saturating_mul(size_of::<u32>()))
             .saturating_add(first)
+            .saturating_add(self.narrowed.lock().ok().and_then(|n| n.as_ref().map(|(_, n)| n.allocated_bytes())).unwrap_or(0))
     }
 
     fn id(&self, i: usize) -> &str {
@@ -168,10 +175,17 @@ impl Built {
         };
         // The palette matches titles; Home titles and projects.
         let context = |i: usize| within(&self.rows[i]).then(|| (0, self.rows[i].active_ms));
+        let mut guard = self.narrowed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Another surface's rows were kept for another context: start over.
+        let narrowed = match guard.take() {
+            Some((kept, n)) if kept == *scope => n,
+            _ => Narrowed::default(),
+        };
+        let (scope, narrowed) = guard.insert((scope.clone(), narrowed));
         match scope {
-            Scope::CommandTitles => self.arena.ranked_titles(q, limit, context),
-            Scope::Palette { .. } | Scope::Sessions => self.arena.ranked_scored_in(q, limit, 1, context),
-            Scope::Home { .. } => self.arena.ranked_scored_in(q, limit, 2, context),
+            Scope::CommandTitles => self.arena.ranked_titles_narrowed(q, limit, context, narrowed),
+            Scope::Palette { .. } | Scope::Sessions => self.arena.ranked_scored_in_narrowed(q, limit, 1, context, narrowed),
+            Scope::Home { .. } => self.arena.ranked_scored_in_narrowed(q, limit, 2, context, narrowed),
         }
     }
 }

@@ -10,6 +10,10 @@ use crate::SearchFold;
 /// The least score of a row that holds the query as a substring: a subsequence scores less.
 pub const SUBSTRING: i32 = 5_000;
 
+/// What [`Needle::score`] gives a row whose looser tiers it skipped: it may match, but scores
+/// less than the rows already kept.
+pub(crate) const UNSCORED: i32 = i32::MIN;
+
 /// The most a match with separators skipped or words apart scores; one as written scores more.
 const LOOSE_MAX: i32 = 6_800;
 
@@ -64,10 +68,14 @@ impl Needle {
             };
             return Some(base - (pos.saturating_mul(2) + hay.len()).min(4_999) as i32);
         }
-        if self.compact.is_empty() || floor > LOOSE_MAX {
+        if self.compact.is_empty() {
             return None;
         }
-        let fuzzy = fuzzy && floor < SUBSTRING;
+        if floor > LOOSE_MAX {
+            return Some(UNSCORED);
+        }
+        let skipped = fuzzy && floor >= SUBSTRING;
+        let fuzzy = fuzzy && !skipped;
         // Per `\0` field, so a match never runs from a title into its project.
         let mut best: Option<i32> = None;
         for field in hay.split('\0') {
@@ -75,6 +83,9 @@ impl Needle {
             if score > best {
                 best = score;
             }
+        }
+        if best.is_none() && skipped {
+            return Some(UNSCORED);
         }
         best
     }
