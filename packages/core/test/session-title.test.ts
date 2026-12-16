@@ -27,7 +27,7 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
@@ -693,6 +693,58 @@ it.effect("preserves the existing title when regeneration fails", () =>
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Original title")
+  }),
+)
+
+it.effect("logs a warning when the title request fails", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_failure_logged")
+    yield* insertSession(sessionID, "Original title")
+    yield* prompt(sessionID, "Log the failed title request")
+    titleStream = () => Stream.fail(providerRejected({ message: "Provider unavailable" }))
+    const warnings: unknown[] = []
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") warnings.push(message)
+    })
+
+    const title = yield* SessionTitle.Service
+    yield* title.generate(sessionID).pipe(Effect.provide(Logger.layer([logger])))
+
+    expect(JSON.stringify(warnings)).toContain("session title generation failed")
+  }),
+)
+
+it.effect("fails an explicit regeneration when every title request fails", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_regenerate_reports_failure")
+    yield* insertSession(sessionID, "Original title")
+    yield* prompt(sessionID, "Report the failed regeneration")
+    titleStream = () => Stream.fail(providerRejected({ message: "Provider unavailable" }))
+
+    const title = yield* SessionTitle.Service
+    const error = yield* title.regenerate(sessionID).pipe(Effect.flip)
+
+    const store = yield* SessionStore.Service
+    expect(error._tag).toBe("SessionTitle.GenerationError")
+    expect(error.message).toContain("Provider unavailable")
+    expect((yield* store.get(sessionID))?.title).toBe("Original title")
+  }),
+)
+
+it.effect("succeeds an explicit regeneration when the title request succeeds", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_regenerate_succeeds")
+    yield* insertSession(sessionID, "Original title")
+    yield* prompt(sessionID, "Regenerate this title")
+
+    const title = yield* SessionTitle.Service
+    yield* title.regenerate(sessionID)
+
+    const store = yield* SessionStore.Service
+    expect((yield* store.get(sessionID))?.title).not.toBe("Original title")
   }),
 )
 
