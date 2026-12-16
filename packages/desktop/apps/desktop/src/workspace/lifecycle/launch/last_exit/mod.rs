@@ -30,6 +30,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod codec;
 #[cfg(not(target_arch = "wasm32"))]
+mod drill;
+#[cfg(not(target_arch = "wasm32"))]
 mod fault_log;
 #[cfg(not(target_arch = "wasm32"))]
 mod os;
@@ -204,8 +206,6 @@ mod imp {
     use core::alloc::{GlobalAlloc, Layout};
     use std::io::Read as _;
     use std::path::Path;
-    #[cfg(debug_assertions)]
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::thread::ThreadId;
@@ -487,7 +487,7 @@ mod imp {
                 crate::storage::wake_all();
             }
             #[cfg(debug_assertions)]
-            maybe_start_drill();
+            super::drill::maybe_start_drill();
         }
     }
 
@@ -711,8 +711,13 @@ mod imp {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let on_main = MAIN_TID.get().is_some_and(|&tid| tid == std::thread::current().id());
-            if on_main && !is_blocked_by_peer(opencode_storage::holds_profile()) {
-                super::fault_log::write_panic(info);
+            let allow_fault_log = !is_blocked_by_peer(opencode_storage::holds_profile())
+                && (on_main
+                    || super::os::fault_log_written_this_process()
+                    || (PREV_LOADED.load(Ordering::Acquire)
+                        && matches!(PREV_TAG.load(Ordering::Acquire), TAG_CLEAN | TAG_RUNNING)));
+            if allow_fault_log {
+                super::fault_log::write_panic(info, on_main);
             }
             // Record tentatively even on the main thread so a panic caught by `catch_unwind`
             // (e.g. GPU device-loss recovery) never permanently latches `TERMINAL_RECORDED`.
@@ -723,62 +728,12 @@ mod imp {
         }));
     }
 
-    #[cfg(debug_assertions)]
-    static MAIN_DRILL_PENDING: AtomicU8 = AtomicU8::new(0);
-
-    pub fn poll_debug_drill() {
-        #[cfg(debug_assertions)]
-        if MAIN_DRILL_PENDING.swap(0, Ordering::AcqRel) == 1 {
-            panic!("crash-drill main panic");
-        }
-    }
-
-    /// Proof-only crash drill on a scratch root: triple-gated by `#[cfg(debug_assertions)]`,
-    /// `build_channel() == "local"`, and `dirs::rooted()`.
-    #[cfg(debug_assertions)]
-    fn maybe_start_drill() {
-        if crate::updater::build_channel() != "local" || !crate::dirs::rooted() {
-            return;
-        }
-        #[allow(clippy::disallowed_methods)]
-        let Some(kind) = std::env::var("OPENCODE_RUNE_CRASH_DRILL").ok() else { return };
-        let Some(root) = std::env::var_os("RUNE_DIRS_ROOT").map(PathBuf::from) else { return };
-        let stack_bytes = if kind == "stack-commit" { 8 << 20 } else { 1 << 20 };
-        let go = root.join("drill.go");
-        std::thread::Builder::new().name("crash-drill".into()).stack_size(stack_bytes).spawn(move || {
-            super::os::wait_drill_go(&go);
-            match kind.as_str() {
-                "heap" => {
-                    let mut v = Vec::<u8>::new();
-                    v.reserve_exact(16 << 20);
-                    std::hint::black_box(&mut v);
-                }
-                "stack-commit" | "stack-overflow" => {
-                    #[inline(never)]
-                    fn grow(depth: usize) -> u8 {
-                        let mut page = [depth as u8; 4096];
-                        let inner = if depth == 0 { 0 } else { grow(depth - 1) };
-                        page[depth & 4095] = page[depth & 4095].wrapping_add(inner);
-                        std::hint::black_box(&mut page)[0]
-                    }
-                    std::hint::black_box(grow(4096));
-                }
-                "panic-main" => MAIN_DRILL_PENDING.store(1, Ordering::Release),
-                "access-violation" => super::os::raise_access_violation(),
-                "panic-caught" => {
-                    std::panic::catch_unwind(|| panic!("caught background drill panic")).ok();
-                    std::fs::write(root.join("drill.caught"), "ok").ok();
-                }
-                _ => {}
-            }
-        })
-        .ok();
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use drill::poll_debug_drill;
+#[cfg(not(target_arch = "wasm32"))]
 pub use imp::{
     OomGuard, alloc_failed, init_hooks, mark_clean, mark_restore_settled, note_restoring_session,
-    peek_previous, poll_debug_drill, poll_previous, presented, set_active_session,
-    take_skip_restore,
+    peek_previous, poll_previous, presented, set_active_session, take_skip_restore,
 };
