@@ -183,7 +183,8 @@ export const GithubCopilotPlugin = define({
     )
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
-      initial: {} as {
+      // The connection alone is enough to offer Auto while the first load runs.
+      initial: { connection: yield* ctx.integration.connection.active("github-copilot") } as {
         readonly baseURL?: string
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
@@ -343,6 +344,12 @@ export const GithubCopilotPlugin = define({
             model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
+      // Only the live list says whether the account has Auto, but most do, and on Free and Student plans it is the only
+      // model. Offer it until that list arrives; picking it waits for the list.
+      if (loaded.connection)
+        evt.models.update(item.provider.id, CopilotModels.auto, (model) =>
+          Object.assign(model, CopilotModels.pendingAuto(url)),
+        )
     })
     yield* ctx.model.transform((models) => {
       if (models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5-chat-latest"))) {
@@ -375,7 +382,11 @@ export const GithubCopilotPlugin = define({
       previous: SessionRoute | undefined,
     ) {
       const loaded = discovered.current
-      if (!loaded.baseURL || !loaded.token || !loaded.models) return
+      // Without a pick the request would go out for a model named "auto", which Copilot doesn't serve.
+      if (!loaded.baseURL || !loaded.token || !loaded.models)
+        return yield* Effect.die(new Error("Copilot Auto is unavailable: could not load the account's model list"))
+      if (!CopilotModels.autoModel(loaded.baseURL, loaded.models))
+        return yield* Effect.die(new Error("Copilot Auto is not available for this account"))
       const user = yield* ctx.session.context({ sessionID }).pipe(
         Effect.map((messages) => messages.findLast((message) => message.type === "user")),
         Effect.orElseSucceed(() => undefined),
@@ -435,8 +446,11 @@ export const GithubCopilotPlugin = define({
       "experimental.model.resolve",
       (evt) =>
         Effect.gen(function* () {
+          if (evt.model.id !== CopilotModels.auto) return
+          // Titles wait too: the title hook below needs the list to find the utility model.
+          if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
           // Titles use Copilot's utility model, so they never route.
-          if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
+          if (evt.kind === "title") return
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
           if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
@@ -448,7 +462,6 @@ export const GithubCopilotPlugin = define({
               ? cached
               : undefined
           const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
-          if (!current) return
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
           evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(current.model) })

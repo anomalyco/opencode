@@ -3,10 +3,11 @@ import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
 import { Location } from "@opencode/core/location"
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { Model } from "@opencode/core/model"
+import { CopilotModels } from "@opencode/core/github-copilot/models"
 import { ModelResolver } from "@opencode/core/model-resolver"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
@@ -828,6 +829,127 @@ describe("GithubCopilotPlugin", () => {
 
       state.available = false
       expect(yield* resolve("primary", ids.child)).toBe("fallback")
+    }),
+  )
+
+  // Auto is offered before the account's list loads. `models` is what that list answers once released.
+  const startup = Effect.fn(function* (models: Response) {
+    const release = yield* Deferred.make<void>()
+    const api = HttpClient.make((request) =>
+      Effect.gen(function* () {
+        if (request.url.endsWith("/models")) {
+          yield* Deferred.await(release)
+          return HttpClientResponse.fromWeb(request, models)
+        }
+        if (request.url.endsWith("/auto"))
+          return HttpClientResponse.fromWeb(
+            request,
+            Response.json({ session_token: "token", expires_at: 4_000_000_000, selected_model: { id: "routed" } }),
+          )
+        return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }))
+      }),
+    )
+    yield* connect({ apiEndpoint: "https://copilot.test" })
+    yield* addPlugin().pipe(Effect.provideService(HttpClient.HttpClient, api))
+    const catalog = yield* Model.Service
+    const hooks = yield* PluginHooks.Service
+    const ids = yield* sessions()
+    return {
+      release: Deferred.succeed(release, undefined),
+      auto: catalog
+        .available()
+        .pipe(
+          Effect.map((models) =>
+            models.find((model) => model.providerID === Provider.ID.githubCopilot && model.id === "auto"),
+          ),
+        ),
+      resolve: (kind: SessionRequestKind = "primary") =>
+        hooks
+          .trigger("session", "experimental.model.resolve", {
+            sessionID: ids.parent,
+            agent: Agent.ID.make("build"),
+            kind,
+            model: Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: CopilotModels.auto }),
+          })
+          .pipe(Effect.map((event) => String(event.model.id))),
+    }
+  })
+  const listed = (auto: boolean) =>
+    Response.json({
+      data: [
+        {
+          model_picker_enabled: true,
+          auto,
+          is_chat_fallback: true,
+          id: "routed",
+          name: "routed",
+          version: "routed",
+          capabilities: {
+            family: "routed",
+            limits: { max_prompt_tokens: 64_000, max_output_tokens: 8_000 },
+            supports: { tool_calls: true },
+          },
+        },
+      ],
+    })
+
+  it.effect("offers Auto before the model list loads and waits for the list to pick a model", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(listed(true))
+      expect((yield* copilot.auto)?.variants.map((variant) => variant.id)).toEqual(
+        CopilotModels.standardTiers.map((tier) => Model.VariantID.make(tier)),
+      )
+      const picked = yield* copilot.resolve().pipe(Effect.forkChild({ startImmediately: true }))
+      const title = yield* copilot.resolve("title").pipe(Effect.forkChild({ startImmediately: true }))
+      yield* drain
+      expect(picked.pollUnsafe()).toBeUndefined()
+      // The title hook finds its utility model in the same list.
+      expect(title.pollUnsafe()).toBeUndefined()
+      yield* copilot.release
+      yield* Fiber.join(title)
+      expect(yield* Fiber.join(picked)).toBe("routed")
+      expect((yield* copilot.auto)?.limit).toEqual({ context: 64_000, input: 64_000, output: 8_000 })
+    }),
+  )
+
+  it.effect("removes Auto once the list shows the account has none", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(listed(false))
+      expect(yield* copilot.auto).toBeDefined()
+      const picked = yield* copilot.resolve().pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* copilot.release
+      expect(String(yield* Fiber.join(picked))).toContain("Copilot Auto is not available for this account")
+      expect(yield* copilot.auto).toBeUndefined()
+    }),
+  )
+
+  it.effect("fails an Auto request when the model list cannot load", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(new Response(null, { status: 403 }))
+      yield* copilot.release
+      expect(String(yield* copilot.resolve().pipe(Effect.exit))).toContain("could not load the account's model list")
+    }),
+  )
+
+  it.effect("stops waiting for a model list that never arrives", () =>
+    Effect.gen(function* () {
+      const copilot = yield* startup(listed(true))
+      const picked = yield* copilot.resolve().pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+      yield* advance(() => picked.pollUnsafe() !== undefined)
+      expect(String(yield* Fiber.join(picked))).toContain("could not load the account's model list")
+    }),
+  )
+
+  it.effect("does not offer Auto without a connection", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      yield* providers.transform((editor) =>
+        editor.update(Provider.ID.githubCopilot, (provider) => {
+          provider.activation = "enabled"
+        }),
+      )
+      yield* addPlugin()
+      expect(yield* (yield* Model.Service).get(Provider.ID.githubCopilot, CopilotModels.auto)).toBeUndefined()
     }),
   )
 
