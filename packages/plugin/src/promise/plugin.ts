@@ -9,6 +9,7 @@ import type { AISDKDomain } from "./aisdk.js"
 import type { CommandDomain } from "./command.js"
 import type { EventDomain } from "./event.js"
 import type { IntegrationDomain } from "./integration.js"
+import type { LspDomain } from "./lsp.js"
 import type { MCPDomain } from "./mcp.js"
 import type { ModelDomain } from "./model.js"
 import type { PermissionDomain } from "./permission.js"
@@ -48,6 +49,7 @@ export interface Context {
     readonly push: ExperimentalPushDomain
   }
   readonly integration: IntegrationDomain
+  readonly lsp: LspDomain
   readonly mcp: MCPDomain
   readonly model: ModelDomain
   /** @deprecated Use `experimental.generate.text`. */
