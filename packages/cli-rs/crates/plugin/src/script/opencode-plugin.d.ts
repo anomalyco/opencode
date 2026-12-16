@@ -2746,6 +2746,7 @@ declare module "opencode:plugin" {
     experimental?: {
       speed?: ModelSpeed
       promotion?: ModelPromotion
+      defaultVariant?: string
     }
     time: {
       released: number
