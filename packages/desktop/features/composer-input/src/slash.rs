@@ -582,11 +582,13 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
     } else {
         (prefix, Vec::new())
     };
-    composer.set_selection(0, len);
-    composer.insert(&text);
-    if !shifted_marks.is_empty() {
-        composer.set_marks(shifted_marks);
-    }
+    composer.undo_group(|c| {
+        c.set_selection(0, len);
+        c.insert(&text);
+        if !shifted_marks.is_empty() {
+            c.set_marks(shifted_marks);
+        }
+    });
 }
 
 /// A sent `/name` naming an app command and no server one runs it, and the draft clears; a
