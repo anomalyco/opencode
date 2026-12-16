@@ -39,6 +39,25 @@ fn doc_bytes(d: &DiffDocState) -> usize {
         .saturating_add(NARROW_DOC_BASE_BYTES)
 }
 
+/// Snapshots attached full-file texts from `diffs`, keeping only unchanged entries when `next` is given.
+pub(crate) fn attached_diff_texts(diffs: &DiffDocState, next: Option<&[FileDiff]>) -> Vec<(String, Arc<str>)> {
+    if diffs.full_text_bytes() == 0 {
+        return Vec::new();
+    }
+    diffs
+        .files()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, old)| {
+            let text = diffs.state.attached_text(i)?;
+            if next.is_some_and(|files| !files.iter().any(|f| f == old)) {
+                return None;
+            }
+            Some((old.path().to_owned(), Arc::clone(text)))
+        })
+        .collect()
+}
+
 fn build_inline(diffs: &DiffDocState, idx: usize, file: &FileDiff, expand_mode: ExpandMode) -> DiffDocState {
     let mut doc = DiffDocState::inline(file.clone());
     if doc.state.attached_text(0).is_none()
@@ -324,6 +343,32 @@ impl NarrowReview {
         }
         if changed {
             *self.plan_cache.get_mut() = None;
+        }
+    }
+
+    /// Snapshots attached full-file texts from open narrow diffs whose `FileDiff` is unchanged in `next`.
+    pub(crate) fn attached_texts_for(&self, next: &[FileDiff]) -> Vec<(String, Arc<str>)> {
+        self.open
+            .iter()
+            .filter_map(|(path, doc)| {
+                let text = doc.state.attached_text(0)?;
+                let old = doc.files().first()?;
+                next.iter().any(|f| f == old).then(|| (path.clone(), Arc::clone(text)))
+            })
+            .collect()
+    }
+
+    pub(crate) fn attach_preserved(&mut self, texts: &[(String, Arc<str>)]) {
+        let mut added = false;
+        for (path, text) in texts {
+            if let Some(doc) = self.diff_mut(path)
+                && doc.state.attached_text(0).is_none()
+            {
+                added |= doc.attach_file_text(path, text);
+            }
+        }
+        if added {
+            self.evict_over_budget();
         }
     }
 

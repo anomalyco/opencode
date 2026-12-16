@@ -248,12 +248,10 @@ pub(crate) fn apply_loaded(
                             .files
                             .into_iter()
                             .partition(|fd| known_added.remove(fd.path()));
-                        let mut files = sr.diffs.take_files();
-                        files.extend(accepted);
                         if !discarded.is_empty() {
                             opencode_code_view::prepared::drop_off_ui(discarded);
                         }
-                        sr.land(files, meta, paths, diff_mode, expand_mode, wrap, true);
+                        sr.append_files(accepted, meta, paths, diff_mode, expand_mode, wrap);
                     } else {
                         sr.land_summary(meta, crate::SharedSlice::from(paths));
                         if !rows.files.is_empty() {

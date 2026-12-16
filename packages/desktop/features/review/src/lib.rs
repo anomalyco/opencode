@@ -343,11 +343,14 @@ impl ReviewPane {
     }
 
     /// Whether the data, the pending live request, or the wait for the session's folder already
-    /// covers `sid` at `scope` (`SummaryOnly` or `Full`).
-    pub fn has_read_scope(&self, sid: &str, mode: ChangeMode, scope: ReviewFetchScope) -> bool {
+    /// covers `sid` on `server_base` at `scope` (`SummaryOnly` or `Full`).
+    pub fn has_read_scope(&self, sid: &str, server_base: &str, mode: ChangeMode, scope: ReviewFetchScope) -> bool {
         self.sessions.get(sid).is_some_and(|sr| {
-            sr.satisfies_read(mode, self.revision, scope) || (sr.mode == mode && self.waiting.contains(sid))
-        }) || self.asked_covers(sid, mode, self.revision, scope)
+            sr.server_base == server_base
+                && (sr.satisfies_read(mode, self.revision, scope)
+                    || (sr.mode == mode && self.waiting.contains(sid))
+                    || self.asked_covers(sid, mode, self.revision, scope))
+        })
     }
 
     /// Whether any session needs full diff hydration (reclaimed/summary-only) or a stale-revision

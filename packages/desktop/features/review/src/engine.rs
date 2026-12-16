@@ -76,12 +76,8 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             focus_change(host, &sid, &path, anchor.as_ref(), tx);
         }
     }
-    if let Some(fetched) = host.review().file_fetch.take()
-        && host.live_server().is_some_and(|s| s.base == fetched.server_base)
-    {
-        let same_dir = host
-            .session_directory(&fetched.session_id)
-            .is_some_and(|d| crate::dir_key(d) == fetched.dir_key);
+    if let Some(fetched) = host.review().file_fetch.take() {
+        let same_server = host.live_server().is_some_and(|s| s.base == fetched.server_base);
         let clear_session =
             host.review().file_fetch_session.as_deref() == Some(fetched.session_id.as_str());
         let matches_session = host
@@ -90,6 +86,12 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             .get(&fetched.session_id)
             .is_some_and(|sr| sr.server_base == fetched.server_base);
         if clear_session || matches_session {
+            let same_dir = same_server
+                && host
+                    .session_directory(&fetched.session_id)
+                    .is_some_and(|d| crate::dir_key(d) == fetched.dir_key);
+            // Only attach text while server and directory still match; otherwise fail waiting
+            // folds on the matching session so switching back does not leave them stuck.
             let content = fetched.content.filter(|_| same_dir);
             let review = host.review_mut();
             if clear_session {
