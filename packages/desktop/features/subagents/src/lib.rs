@@ -619,6 +619,11 @@ struct PanelLayout {
     label: String,
 }
 
+/// Keep the same width from list to detail, leaving Rune's 8pt popover margin on both sides.
+pub(crate) fn panel_width() -> f32 {
+    rune::memo::window_width().map_or(PANEL_W, |w| (w - 16.0).clamp(0.0, PANEL_W))
+}
+
 fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayout> {
     let items = running_subagents(host, id);
     let scripts = jobs::scripts(host, id);
@@ -649,7 +654,7 @@ fn prepare_panel_layout(host: &dyn SubagentsHost, id: &str) -> Option<PanelLayou
     // shared trailing column, 6 after the mark and 2 (`6 + END_GAP_EXTRA`) before the column.
     let natural = 2.0 * (PANEL_PAD + 0.5 + 4.0) + 16.0 + 6.0 + span + 6.0 + shells_view::END_GAP_EXTRA + shells_view::panel_end_w(time_w);
     // A list with scripts or shells opens as wide as the detail panel, so drilling in doesn't jump.
-    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil() } else { PANEL_W };
+    let width = if scripts.is_empty() && shell_items.is_empty() { natural.clamp(PANEL_MIN_W, PANEL_W).ceil().min(panel_width()) } else { panel_width() };
     let n = items.len() + scripts.len() + media.len() + shell_items.len();
     let sep_h = if !items.is_empty() && (!scripts.is_empty() || !media.is_empty() || !shell_items.is_empty()) { 9.0 } else { 0.0 };
     let h = (n as f32 * panel_row() + sep_h + 2.0 * PANEL_PAD).min(PANEL_MAX_H);
