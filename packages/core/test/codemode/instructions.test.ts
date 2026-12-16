@@ -35,19 +35,6 @@ const orders: CodeModeCatalog.Namespace = {
 }
 
 describe("CodeModeInstructions", () => {
-  it.effect("keeps output guidance specific to persistent REPL sessions", () =>
-    Effect.gen(function* () {
-      const inventory = { tools: [notes()] }
-      const plain = yield* readInitial(CodeModeInstructions.make(inventory))
-      const repl = yield* readInitial(CodeModeInstructions.make(inventory, true))
-      expect(plain.text).not.toContain("variables stay in the REPL")
-      expect(repl.text).toContain("Returned values and logs enter conversation context; variables stay in the REPL")
-      const disabled = yield* readUpdate(CodeModeInstructions.make(inventory), repl)
-      expect(disabled.text).toContain(plain.text)
-      expect(disabled.text).not.toContain("variables stay in the REPL")
-    }),
-  )
-
   it.effect("instructs the model not to call execute while the catalog is empty", () =>
     Effect.gen(function* () {
       const initialized = yield* readInitial(CodeModeInstructions.make({ tools: [] }))

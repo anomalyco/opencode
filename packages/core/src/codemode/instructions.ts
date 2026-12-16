@@ -118,11 +118,11 @@ const section = (title: string, body: string, separator = "\n", end = "") =>
 const key = Instructions.Key.make("core/codemode")
 const codec = Schema.toCodecJson(CodeModeCatalog.Catalog)
 
-export const make = (inventory?: CodeModeCatalog.Inventory, repl = false): Instructions.List =>
+export const make = (inventory?: CodeModeCatalog.Inventory): Instructions.List =>
   Instructions.make({
     key,
     codec,
-    read: Effect.succeed(inventory === undefined ? Instructions.removed : CodeModeCatalog.build(inventory, repl)),
+    read: Effect.succeed(inventory === undefined ? Instructions.removed : CodeModeCatalog.build(inventory)),
     render: {
       initial: render,
       changed: update,

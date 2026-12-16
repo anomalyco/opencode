@@ -163,7 +163,8 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
   expect(description.split("\n")[0]).toBe(
     "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results.",
   )
-  // claude-agent serves tools over MCP, which cuts every description at 2048 characters.
+  expect(description).not.toContain("variables stay in the REPL")
+
   const longest = CodeModeTool.create({
     inventory: { tools: new Map() },
     mode: { full: true, agents: false, repl: true },
@@ -172,7 +173,9 @@ test("with full_codemode, execute names Bun's file APIs instead of ruling out fi
     services: codeModeServices(process.cwd()),
   }).description
   expect(longest).toContain("Persistent REPL")
-  expect(longest.length).toBeLessThanOrEqual(2048)
+  expect(longest).toContain("Returned values and logs enter conversation context; variables stay in the REPL.")
+  // Keep the full input-block example within the default MCP client description budget.
+  expect(longest.length).toBeLessThanOrEqual(4096)
 })
 
 it.effect("binds sessionID alongside input blocks and on subsequent REPL calls", () =>

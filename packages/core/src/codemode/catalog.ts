@@ -66,14 +66,11 @@ Tools with signatures below are ready to call on \`tools\` with \`await\`. For a
 
 - ${searchSignature}`
 
-const replGuidance =
-  "Returned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
-
-export function build(inventory: Inventory, repl = false): Catalog {
+export function build(inventory: Inventory): Catalog {
   const entries = inventory.tools.toSorted(byName)
   const tools = entries.filter((entry): entry is Tool => entry.type === "tool")
   return Rendered.make({
-    header: repl ? `${header}\n\n${replGuidance}` : header,
+    header,
     blocks: [
       ...tools.flatMap((tool) => (tool.pinned ? [listing("tool", [tool.name], tool.signature, tool.description)] : [])),
       ...other(tools.filter((tool) => !tool.pinned).toSorted((left, right) => (left.order ?? 0) - (right.order ?? 0))),
