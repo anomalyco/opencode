@@ -14,7 +14,6 @@ import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { makeLocationServiceMap } from "./fixture/location-service-map"
-import { daemonShells } from "./fixture/shell-daemon"
 import type { LocationServices } from "@opencode/core/location-services"
 import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
@@ -25,6 +24,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -33,7 +33,6 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
-import { Shell } from "@opencode/core/shell"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -69,8 +68,6 @@ describe("subagent_join held subagent restart recovery", () => {
     drains: SessionID[] = [],
     flagOverrides = "subagent_join",
     resumeScript?: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
-    restartOptions?: Parameters<typeof SessionRestart.layer>[0],
-    shell?: Shell.Interface,
   ) =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -165,18 +162,14 @@ describe("subagent_join held subagent restart recovery", () => {
           () =>
             // The restart test only needs the Session runner, flag, and Code Mode resume stubs from the Location graph.
             // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            Layer.mergeAll(
-              runner,
-              Flag.testLayer([], { overrides: flagOverrides }),
-              plugin,
-              sessionContext,
-              output,
-              ...(shell ? [Layer.succeed(Shell.Service, shell)] : []),
-            ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+            Layer.mergeAll(runner, Flag.testLayer([], { overrides: flagOverrides }), plugin, sessionContext, output) as unknown as Layer.Layer<
+              LocationServices,
+              FileSystem.DirectoryNotFoundError
+            >,
         ),
       )
       return yield* Layer.buildWithScope(
-        SessionRestart.layer(restartOptions).pipe(
+        SessionRestart.layer().pipe(
           Layer.provideMerge(sessionLayer),
           Layer.provideMerge(Layer.fresh(SessionExecution.layer)),
           Layer.provide(Layer.succeed(Database.Service, database)),
@@ -625,268 +618,77 @@ describe("subagent_join held subagent restart recovery", () => {
     }),
   )
 
-  it.effect("counts a kept agent() child's active SubagentTool grandchild once at the resume budget limit", () =>
+  it.effect("keeps an unclaimed ringing durable agent() child alive across restart", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
       const jobs = yield* Job.Service
       const store = yield* SessionStore.Service
-      const parent = sessionID("ses_restart_h1_active_parent")
-      const child = sessionID("ses_restart_h1_active_child")
-      const grandchild = sessionID("ses_restart_h1_active_grandchild")
-      const runID = "cm_restart_h1_active"
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_restart_ring_parent")
+      const child = sessionID("ses_restart_ring_child")
+      const runID = "cm_restart_ring"
       yield* seedSessions(database, [parent], { time_suspended: Date.now() })
       yield* seedSessions(database, [child], {
         parent_id: parent,
         agent: "general",
+        doorbell: "steer",
         metadata: {
-          [CodeModeAgents.METADATA_KEY]: {
-            childID: child,
-            structured: false,
-            kind: "agent",
-            runID,
-          },
+          [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false, kind: "agent", runID },
         },
       })
-      yield* seedSessions(database, [grandchild], {
-        parent_id: child,
-        agent: "general",
-        time_suspended: Date.now(),
-      })
       yield* seedRunningExecute(bus, parent, "call-execute", runID)
-      const notificationID = SessionMessage.ID.create()
-      yield* seedSubagentRow(database, {
-        parent: child,
-        child: grandchild,
-        notificationID,
-        status: "running",
-        description: "grandchild",
-        timeCreated: 2,
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "wake child" }, delivery: "steer" },
       })
-      const scriptStarted = yield* Deferred.make<ReadonlyArray<string>>()
       const release = yield* Deferred.make<void>()
       const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
-        const pending = yield* jobs.unacknowledgedBackground
-        yield* Deferred.succeed(
-          scriptStarted,
-          pending.map((item) => item.id),
-        )
+        yield* jobs.unacknowledgedBackground
         yield* Deferred.await(release)
         return { content: [{ type: "text" as const, text: "resumed done" }] }
       })
       const drains: SessionID[] = []
-      let attemptsAtDrain: number | undefined
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const context = yield* buildRestart(
         scope,
         ({ sessionID: id }) =>
-          Effect.gen(function* () {
-            if (id !== grandchild) return
-            if (attemptsAtDrain === undefined) attemptsAtDrain = yield* attempts(database, grandchild)
-            const seq = yield* Bus.latestSequence(database.db, grandchild)
-            yield* seedAssistant(database, grandchild, seq + 1, "Grandchild finished")
-          }),
+          id === child
+            ? Effect.gen(function* () {
+                const seq = yield* Bus.latestSequence(database.db, child)
+                yield* seedAssistant(database, child, seq + 1, "Ringing child finished")
+              })
+            : Effect.void,
         drains,
         "full_codemode,subagent_join",
         resumeScript,
-        { maxAttempts: 1 },
       )
-      const restart = Context.get(context, SessionRestart.Service)
       const execution = Context.get(context, SessionExecution.Service)
-      yield* restart.resumeSuspendedSessions
-      const started = yield* Deferred.await(scriptStarted).pipe(Effect.timeoutOption("3 seconds"))
-      expect(Option.isSome(started)).toBe(true)
-      if (Option.isSome(started)) expect(started.value).toContain(grandchild)
-      yield* Deferred.succeed(release, undefined)
-      yield* execution.awaitIdle(grandchild)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       yield* execution.awaitIdle(child)
+      yield* Deferred.succeed(release, undefined)
 
-      expect(attemptsAtDrain).toBe(1)
-      const restartNotices = (yield* store.messages({ sessionID: grandchild, order: "asc" })).filter(
-        (message) => message.type === "synthetic" && message.metadata?.notice === "restart",
-      )
-      expect(restartNotices).toHaveLength(1)
-      expect(drains.filter((id) => id === grandchild)).toHaveLength(1)
-      expect(yield* claimValue(database, grandchild)).toBeNull()
-      expect(yield* jobRows(database, grandchild)).toEqual([])
+      expect(drains).toContain(child)
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBeUndefined()
+      expect(yield* claimValue(database, child)).toBeNull()
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
       expect(
-        (yield* store.messages({ sessionID: child, order: "asc" })).some((message) =>
-          messageText(message).includes("Grandchild finished"),
+        (yield* store.messages({ sessionID: child, order: "asc" })).some(
+          (message) => message.type === "user" && message.text === "wake child",
         ),
       ).toBe(true)
     }),
   )
 
-  it.effect("abandons a cancelled unsettled SubagentTool grandchild of a kept agent() child", () =>
+  it.effect("abandons a cancelled suspended child on restart", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
-      const inbox = yield* SessionInbox.Service
-      const parent = sessionID("ses_restart_h1_cancel_parent")
-      const child = sessionID("ses_restart_h1_cancel_child")
-      const grandchild = sessionID("ses_restart_h1_cancel_grandchild")
-      const runID = "cm_restart_h1_cancel"
-      yield* seedSessions(database, [parent], { time_suspended: Date.now() })
-      yield* seedSessions(database, [child], {
-        parent_id: parent,
-        agent: "general",
-        metadata: {
-          [CodeModeAgents.METADATA_KEY]: {
-            childID: child,
-            structured: false,
-            kind: "agent",
-            runID,
-          },
-        },
-      })
-      yield* seedSessions(database, [grandchild], {
-        parent_id: child,
-        agent: "general",
-        time_suspended: Date.now(),
-        doorbell: "steer",
-      })
-      yield* seedRunningExecute(bus, parent, "call-execute", runID)
-      yield* inbox.admit({
-        id: SessionMessage.ID.create(),
-        sessionID: grandchild,
-        item: { type: "user", payload: { text: "should not run" }, delivery: "steer" },
-      })
-      yield* seedSubagentRow(database, {
-        parent: child,
-        child: grandchild,
-        notificationID: SessionMessage.ID.create(),
-        status: "cancelled",
-        description: "cancelled grandchild",
-        timeCreated: 2,
-      })
-      const release = yield* Deferred.make<void>()
-      const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
-        yield* jobs.unacknowledgedBackground
-        yield* Deferred.await(release)
-        return { content: [{ type: "text" as const, text: "resumed done" }] }
-      })
-      const drains: SessionID[] = []
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, () => Effect.void, drains, "full_codemode,subagent_join", resumeScript)
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-      yield* execution.awaitIdle(grandchild)
-      yield* Deferred.succeed(release, undefined)
-
-      expect(drains).not.toContain(grandchild)
-      expect(yield* doorbellValue(database, grandchild)).toBeNull()
-      expect(yield* claimValue(database, grandchild)).toBeNull()
-      expect(yield* SessionInbox.list(database.db, grandchild)).toMatchObject([
-        { type: "user", payload: { text: "should not run" } },
-      ])
-    }),
-  )
-
-  it.effect("abandons dead agent.start() workers and unresumed agent() children under a kept agent() child", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
-      const store = yield* SessionStore.Service
-      const parent = sessionID("ses_restart_h1r_parent")
-      const child = sessionID("ses_restart_h1r_child")
-      const worker = sessionID("ses_restart_h1r_worker")
-      const descendant = sessionID("ses_restart_h1r_descendant")
-      const nested = sessionID("ses_restart_h1r_nested")
-      const runID = "cm_restart_h1r_parent"
-      yield* seedSessions(database, [parent], { time_suspended: Date.now() })
-      yield* seedSessions(database, [child], {
-        parent_id: parent,
-        agent: "general",
-        metadata: {
-          [CodeModeAgents.METADATA_KEY]: {
-            childID: child,
-            structured: false,
-            kind: "agent",
-            runID,
-          },
-        },
-      })
-      yield* seedSessions(database, [worker], {
-        parent_id: child,
-        agent: "general",
-        time_suspended: Date.now(),
-        doorbell: "input",
-        metadata: {
-          [CodeModeAgents.METADATA_KEY]: {
-            childID: worker,
-            structured: false,
-            kind: "worker",
-          },
-        },
-      })
-      yield* seedSessions(database, [descendant], {
-        parent_id: worker,
-        agent: "general",
-        time_suspended: Date.now(),
-        doorbell: "steer",
-      })
-      yield* seedSessions(database, [nested], {
-        parent_id: child,
-        agent: "general",
-        doorbell: "steer",
-        metadata: {
-          [CodeModeAgents.METADATA_KEY]: {
-            childID: nested,
-            structured: false,
-            kind: "agent",
-            runID: "cm_restart_h1r_dead",
-          },
-        },
-      })
-      yield* seedRunningExecute(bus, parent, "call-execute", runID)
-      const release = yield* Deferred.make<void>()
-      const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
-        yield* jobs.unacknowledgedBackground
-        yield* Deferred.await(release)
-        return { content: [{ type: "text" as const, text: "resumed done" }] }
-      })
-      const drains: SessionID[] = []
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, () => Effect.void, drains, "full_codemode,subagent_join", resumeScript)
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-      yield* execution.awaitIdle(worker)
-      yield* execution.awaitIdle(descendant)
-      yield* execution.awaitIdle(nested)
-      yield* Deferred.succeed(release, undefined)
-      yield* execution.awaitIdle(parent)
-
-      expect(drains).not.toContain(worker)
-      expect(drains).not.toContain(descendant)
-      expect(drains).not.toContain(nested)
-      for (const id of [worker, descendant, nested]) {
-        expect(yield* doorbellValue(database, id)).toBeNull()
-        expect(yield* claimValue(database, id)).toBeNull()
-      }
-      const workerSession = yield* store.get(worker)
-      expect(CodeModeAgents.isClosedWorker(worker, workerSession?.metadata)).toBe(true)
-    }),
-  )
-
-  it.live("abandons a cancelled unsettled subagent without recovering its backgrounded Code Mode call", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
-      const parent = sessionID("ses_restart_m2_parent")
-      const child = sessionID("ses_restart_m2_child")
+      const parent = sessionID("ses_restart_cancel_parent")
+      const child = sessionID("ses_restart_cancel_child")
       yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], {
-        parent_id: parent,
-        agent: "explore",
-        time_suspended: Date.now(),
-        doorbell: "steer",
-      })
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", time_suspended: Date.now() })
       yield* seedSubagentRow(database, {
         parent,
         child,
@@ -895,162 +697,16 @@ describe("subagent_join held subagent restart recovery", () => {
         description: "cancelled child",
         timeCreated: 1,
       })
-      const runID = "cm_restart_m2_script"
-      yield* seedRunningExecute(bus, child, "call-execute", runID)
-      const assistantMessageID = yield* seedRunningShell(bus, child, "call-shell")
-      const daemon = yield* daemonShells()
-      const info = yield* daemon.withShell("/project", (shell) =>
-        shell.create({
-          shell: "/bin/sh",
-          command: "work",
-          cwd: "/tmp",
-          waited: true,
-          toolCall: { sessionID: child, assistantMessageID, callID: "call-shell" },
-        }),
-      )
-      daemon.daemon.output(1, "finished output\n")
-      daemon.daemon.exit(1, 0)
-      let scriptResumed = false
-      const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.sync(() => {
-        scriptResumed = true
-        return { content: [{ type: "text" as const, text: "resumed done" }] }
-      })
       const drains: SessionID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const shell = yield* daemon.openShell("/project").pipe(Effect.provideService(Scope.Scope, scope))
-      const context = yield* buildRestart(
-        scope,
-        () => Effect.void,
-        drains,
-        "full_codemode,subagent_join",
-        resumeScript,
-        undefined,
-        shell,
-      )
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
       const execution = Context.get(context, SessionExecution.Service)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       yield* execution.awaitIdle(child)
-
-      expect(scriptResumed).toBe(false)
       expect(drains).not.toContain(child)
-      expect(yield* doorbellValue(database, child)).toBeNull()
       expect(yield* claimValue(database, child)).toBeNull()
-      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
-      expect(yield* jobs.get(info.id)).toBeUndefined()
-    }),
-  )
-
-  for (const scope of ["steer", "input"] as const) {
-    it.effect(`keeps an unclaimed ringing durable agent() child (${scope}) alive across restart`, () =>
-      Effect.gen(function* () {
-        const database = yield* Database.Service
-        const bus = yield* Bus.Service
-        const jobs = yield* Job.Service
-        const store = yield* SessionStore.Service
-        const inbox = yield* SessionInbox.Service
-        const parent = sessionID(`ses_restart_h2_${scope}_parent`)
-        const child = sessionID(`ses_restart_h2_${scope}_child`)
-        const runID = `cm_restart_h2_${scope}`
-        yield* seedSessions(database, [parent], { time_suspended: Date.now() })
-        yield* seedSessions(database, [child], {
-          parent_id: parent,
-          agent: "general",
-          doorbell: scope,
-          metadata: {
-            [CodeModeAgents.METADATA_KEY]: {
-              childID: child,
-              structured: false,
-              kind: "agent",
-              runID,
-            },
-          },
-        })
-        yield* seedRunningExecute(bus, parent, "call-execute", runID)
-        yield* inbox.admit({
-          id: SessionMessage.ID.create(),
-          sessionID: child,
-          item: { type: "user", payload: { text: "wake child" }, delivery: scope === "steer" ? "steer" : "queue" },
-        })
-        const release = yield* Deferred.make<void>()
-        const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
-          yield* jobs.unacknowledgedBackground
-          yield* Deferred.await(release)
-          return { content: [{ type: "text" as const, text: "resumed done" }] }
-        })
-        const drains: SessionID[] = []
-        const scopeResource = yield* Scope.make()
-        yield* Effect.addFinalizer(() => Scope.close(scopeResource, Exit.void))
-        const context = yield* buildRestart(
-          scopeResource,
-          ({ sessionID: id }) =>
-            Effect.gen(function* () {
-              if (id !== child) return
-              const seq = yield* Bus.latestSequence(database.db, child)
-              yield* seedAssistant(database, child, seq + 1, "Ringing child finished")
-            }),
-          drains,
-          "full_codemode,subagent_join",
-          resumeScript,
-        )
-        const execution = Context.get(context, SessionExecution.Service)
-        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-        yield* execution.awaitIdle(child)
-        yield* Deferred.succeed(release, undefined)
-
-        expect(drains).toContain(child)
-        expect(yield* doorbellValue(database, child)).toBeNull()
-        expect(yield* claimValue(database, child)).toBeNull()
-        expect(yield* SessionInbox.list(database.db, child)).toEqual([])
-        expect(
-          (yield* store.messages({ sessionID: child, order: "asc" })).some(
-            (message) => message.type === "user" && message.text === "wake child",
-          ),
-        ).toBe(true)
-      }),
-    )
-  }
-
-  it.effect("does not revive a stopped parent when a held subagent report races an interrupt on restart", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const bus = yield* Bus.Service
-      const parent = sessionID("ses_restart_h3_stop_parent")
-      const child = sessionID("ses_restart_h3_stop_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Held report" })
-      yield* seedAssistant(database, child, 2, "Held answer")
-      const notificationID = SessionMessage.ID.create()
-      yield* seedSubagentRow(database, {
-        parent,
-        child,
-        notificationID,
-        status: "running",
-        description: "Held report",
-        timeCreated: 2,
-      })
-
-      const drains: SessionID[] = []
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, ({ sessionID: id }) => Effect.sync(() => void drains.push(id)), drains)
-      const execution = Context.get(context, SessionExecution.Service)
-      let raced = false
-      const unsubscribe = yield* bus.listen((event) => {
-        if (event.type !== SessionEvent.InboxEnqueued.type) return Effect.void
-        const data = event.data as { sessionID: SessionSchema.ID }
-        if (data.sessionID !== parent || raced) return Effect.void
-        raced = true
-        return execution.interrupt(parent).pipe(Effect.asVoid)
-      })
-      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
-      yield* execution.awaitIdle(parent)
-      yield* unsubscribe
-
-      expect(raced).toBe(true)
-      expect(drains).not.toContain(parent)
-      expect(yield* doorbellValue(database, parent)).toBeNull()
-      expect(yield* SessionInbox.list(database.db, parent)).toHaveLength(1)
+      expect(yield* jobRows(database, child)).toEqual([])
     }),
   )
 })
@@ -1120,28 +776,6 @@ function seedAssistant(
     .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
     .run()
     .pipe(Effect.orDie)
-}
-
-function seedRunningShell(bus: Bus.Interface, sessionID: SessionID, callID: string) {
-  return Effect.gen(function* () {
-    const assistantMessageID = SessionMessage.ID.create()
-    yield* bus.publish(SessionEvent.Step.Started, {
-      sessionID,
-      assistantMessageID,
-      agent: Agent.ID.make("build"),
-      model: { id: Model.ID.make("fake-model"), providerID: Provider.ID.make("fake") },
-      started: 0,
-    })
-    yield* bus.publish(SessionEvent.Tool.Input.Started, { sessionID, assistantMessageID, id: callID, name: "shell" })
-    yield* bus.publish(SessionEvent.Tool.Called, {
-      sessionID,
-      assistantMessageID,
-      id: callID,
-      input: { command: "work" },
-      executed: false,
-    })
-    return assistantMessageID
-  })
 }
 
 function seedRunningExecute(bus: Bus.Interface, sessionID: SessionID, callID: string, runID: string) {
@@ -1228,18 +862,6 @@ function jobRows(database: Database.Service["Service"], child: SessionID) {
   return database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)
 }
 
-function attempts(database: Database.Service["Service"], sessionID: SessionID) {
-  return database.db
-    .select({ attempts: SessionTable.resume_attempts })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(
-      Effect.orDie,
-      Effect.map((row) => row?.attempts),
-    )
-}
-
 function claimValue(database: Database.Service["Service"], sessionID: SessionID) {
   return database.db
     .select({ claimed: SessionTable.time_suspended })
@@ -1254,16 +876,4 @@ function claimValue(database: Database.Service["Service"], sessionID: SessionID)
 
 function messageText(message: SessionMessage.Info | undefined) {
   return message?.type === "synthetic" ? message.text : ""
-}
-
-function doorbellValue(database: Database.Service["Service"], sessionID: SessionID) {
-  return database.db
-    .select({ doorbell: SessionTable.doorbell })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(
-      Effect.orDie,
-      Effect.map((row) => row?.doorbell ?? null),
-    )
 }

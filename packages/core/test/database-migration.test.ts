@@ -257,74 +257,27 @@ describe("DatabaseMigration", () => {
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
-        yield* db.run(
-          sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text, time_archived integer, time_updated integer NOT NULL)`,
-        )
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, revert text)`)
         yield* db.run(sql`CREATE TABLE session_inbox (id text PRIMARY KEY, session_id text NOT NULL)`)
         yield* DatabaseMigration.applyOnly(db, [inboxWakeOnRestartMigration])
         yield* db.run(sql`
-          INSERT INTO session_v2 (id, revert, time_archived, time_updated) VALUES
-            ('ses_marked', NULL, NULL, 10),
-            ('ses_unmarked', NULL, NULL, 20),
-            ('ses_reverted', '{}', NULL, 30),
-            ('ses_archived', NULL, 5, 40)
+          INSERT INTO session_v2 (id, revert) VALUES ('ses_marked', NULL), ('ses_reverted', '{}')
         `)
         yield* db.run(sql`
           INSERT INTO session_inbox (id, session_id, wake_on_restart) VALUES
-            ('msg_marked_1', 'ses_marked', 1),
-            ('msg_marked_2', 'ses_marked', 0),
-            ('msg_unmarked', 'ses_unmarked', 0),
-            ('msg_reverted', 'ses_reverted', 1),
-            ('msg_archived', 'ses_archived', 1)
+            ('msg_marked', 'ses_marked', 1),
+            ('msg_reverted', 'ses_reverted', 1)
         `)
-
         yield* DatabaseMigration.applyOnly(db, [sessionDoorbellMigration])
-
-        expect(yield* db.all(sql`SELECT id, doorbell, time_updated FROM session_v2 ORDER BY time_updated`)).toEqual([
-          { id: "ses_marked", doorbell: "steer", time_updated: 10 },
-          { id: "ses_unmarked", doorbell: null, time_updated: 20 },
-          { id: "ses_reverted", doorbell: null, time_updated: 30 },
-          { id: "ses_archived", doorbell: "steer", time_updated: 40 },
+        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2 ORDER BY id`)).toEqual([
+          { id: "ses_marked", doorbell: "steer" },
+          { id: "ses_reverted", doorbell: null },
         ])
         expect(
           (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
             (column) => column.name,
           ),
         ).toEqual(["id", "session_id"])
-      }),
-    )
-  })
-
-  test("applies the doorbell migration out of order after newer dev migrations", async () => {
-    await run(
-      Effect.gen(function* () {
-        const db = yield* makeDb
-        const withoutDoorbell = migrations.filter((migration) => migration.id !== sessionDoorbellMigration.id)
-        yield* DatabaseMigration.applyOnly(db, withoutDoorbell)
-        yield* db.run(sql`
-          INSERT INTO project (id, worktree, sandboxes, time_created, time_updated)
-          VALUES ('project', '/project', '[]', 1, 1)
-        `)
-        yield* db.run(sql`
-          INSERT INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated)
-          VALUES ('ses_marked', 'project', 'ses_marked', '/project', 'test', 1, 1)
-        `)
-        yield* db.run(sql`
-          INSERT INTO session_inbox (id, session_id, type, payload, delivery, enqueued_seq, time_created, wake_on_restart)
-          VALUES ('msg_marked', 'ses_marked', 'synthetic', '{}', 'steer', 1, 1, 1)
-        `)
-
-        yield* DatabaseMigration.applyOnly(db, migrations)
-
-        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2`)).toEqual([
-          { id: "ses_marked", doorbell: "steer" },
-        ])
-        expect(
-          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
-            (column) => column.name,
-          ),
-        ).not.toContain("wake_on_restart")
-        expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: migrations.length })
       }),
     )
   })

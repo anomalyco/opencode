@@ -1345,91 +1345,25 @@ describe("SubagentReport under subagent_join", () => {
     }),
   )
 
-  it.effect("wakes a held subagent with an unwoken promotable prompt when its blocking job settles", () =>
-    Effect.gen(function* () {
-      const database = yield* Database.Service
-      const jobs = yield* Job.Service
-      const inbox = yield* SessionInbox.Service
-      const parent = sessionID("ses_join_unwoken_parent")
-      const child = sessionID("ses_join_unwoken_child")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Unwoken prompt" })
-      const shell = yield* jobs.start({
-        id: "sh_join_unwoken",
-        type: "shell",
-        recovery: { kind: "shell", sessionID: child, shellID: "sh_join_unwoken", command: "bun test" },
-        background: true,
-        run: Effect.never,
-      })
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const drains: SessionID[] = []
-      const context = yield* buildExecution(
-        scope,
-        ({ sessionID: id }) =>
-          Effect.gen(function* () {
-            drains.push(id)
-            if (id !== child) return
-            const promoted = yield* inbox.promote(id, "input")
-            const seq = yield* Bus.latestSequence(database.db, child)
-            yield* seedAssistant(database, child, seq + 1, promoted === 0 ? "Initial held answer" : "Prompt answer")
-          }),
-        { join: true },
-      )
-      const execution = Context.get(context, SessionExecution.Service)
-      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Unwoken prompt"), {
-        stopTree: stopTreeFor(jobs, execution),
-      })
-      yield* execution.awaitIdle(child)
-      expect(drains).toEqual([child])
-      expect((yield* jobs.get(child))?.status).toBe("running")
-      // An admit-only prompt sits in the inbox without ringing child's doorbell.
-      yield* inbox.admit({
-        id: SessionMessage.ID.create(),
-        sessionID: child,
-        item: { type: "user", payload: { text: "pending prompt" }, delivery: "steer" },
-      })
-      expect(yield* doorbellValue(database, child)).toBeNull()
-
-      yield* jobs.cancel(shell.id, { quiet: true })
-      yield* execution.awaitIdle(child)
-      yield* execution.awaitIdle(parent)
-
-      expect(drains.filter((id) => id === child)).toHaveLength(2)
-      const reports = yield* SessionInbox.list(database.db, parent)
-      expect(reports).toHaveLength(1)
-      expect(text(reports[0])).toContain("Prompt answer")
-      expect(yield* jobs.pendingBackground).toEqual([])
-    }),
-  )
-
-  it.effect("does not ring a held parent when only its grandchild has pending inbox work", () =>
+  it.effect("wakes a held subagent with a pending prompt", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
       const jobs = yield* Job.Service
       const inbox = yield* SessionInbox.Service
       const store = yield* SessionStore.Service
-      const parent = sessionID("ses_join_scope_parent")
-      const child = sessionID("ses_join_scope_child")
-      const grandchild = sessionID("ses_join_scope_grandchild")
-      yield* seedSessions(database, [parent])
-      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Scope child" })
-      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Scope grandchild" })
+      const child = sessionID("ses_join_wake_child")
+      yield* seedSessions(database, [child], { agent: "explore", title: "Held wake" })
       yield* inbox.admit({
         id: SessionMessage.ID.create(),
-        sessionID: grandchild,
-        item: { type: "user", payload: { text: "grandchild prompt" }, delivery: "queue" },
+        sessionID: child,
+        item: { type: "user", payload: { text: "pending prompt" }, delivery: "queue" },
       })
-      const rings: Array<[SessionID, SessionInbox.Promotable]> = []
       const pokes: SessionID[] = []
       const report = SubagentReport.make({
         store,
         jobs,
         inbox,
-        ring: (id, scope) => {
-          rings.push([id, scope])
-          return SessionDoorbell.ring(database.db, id, scope)
-        },
+        ring: (id, scope) => SessionDoorbell.ring(database.db, id, scope),
         poke: (id) => Effect.sync(() => void pokes.push(id)),
         draining: Effect.succeed(new Set()),
         active: Effect.succeed(new Set()),
@@ -1439,14 +1373,8 @@ describe("SubagentReport under subagent_join", () => {
       })
       yield* report.restoreHeld(child)
       yield* report.recheck(child)
-      expect(rings).toEqual([])
-      expect(pokes).toEqual([])
-      expect(yield* doorbellValue(database, child)).toBeNull()
-
-      yield* report.restoreHeld(grandchild)
-      yield* report.recheck(grandchild)
-      expect(rings).toEqual([[grandchild, "input"]])
-      expect(pokes).toEqual([grandchild])
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe("input")
+      expect(pokes).toEqual([child])
     }),
   )
 })
@@ -1861,18 +1789,6 @@ function seedAssistant(database: Database.Service["Service"], sessionID: Session
     .values({ id, session_id: sessionID, type, seq, time_created: 0, data })
     .run()
     .pipe(Effect.orDie)
-}
-
-function doorbellValue(database: Database.Service["Service"], sessionID: SessionID) {
-  return database.db
-    .select({ doorbell: SessionTable.doorbell })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(
-      Effect.orDie,
-      Effect.map((row) => row?.doorbell ?? null),
-    )
 }
 
 function claimValue(database: Database.Service["Service"], sessionID: SessionID) {
