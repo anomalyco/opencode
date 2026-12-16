@@ -17,14 +17,13 @@ use opencode_servers::health::{Health, ProbeResult};
 use rune::Tracked;
 use serde_json::{Map, Value, json};
 
-use super::archive::{arch, platform, read_small_file_nofollow};
+use super::archive::{arch, platform};
+use super::crash::build_crash_json;
 use super::perf_export::pacing_str;
 use super::perf_v1::build_perf_pair;
 use super::redact::Redactor;
 use crate::App;
-use crate::launch::last_exit::{
-    self, FLAG_HEAP_ALLOC, FLAG_OS_EXCEPTION, FLAG_PANIC, Previous, RECORD_BYTES, Reason,
-};
+use crate::launch::last_exit::{self, Previous};
 use crate::plugin_host::{Life, Tier};
 
 const MAX_PLUGIN_CONSOLE_ERRORS: usize = 200;
@@ -654,102 +653,8 @@ fn fault_json(fault: &Fault) -> Value {
     }
 }
 
-fn build_crash_json(
-    previous_in_memory: Option<Previous>,
-    iso: &str,
-    data_dir: Option<&Path>,
-    logs_dir: Option<&Path>,
-) -> Value {
-    let from_disk = || -> Option<Previous> {
-        let path = data_dir?.join("last-exit.bin");
-        let bytes = read_small_file_nofollow(&path, RECORD_BYTES as u64)?;
-        let arr: [u8; RECORD_BYTES] = bytes.as_slice().try_into().ok()?;
-        last_exit::decode_record(&arr, false).map(|(p, _)| p)
-    };
-    let holds = opencode_storage::holds_profile();
-    let holds_profile = holds == Some(true);
-    let (source, previous) = match previous_in_memory {
-        Some(prev) => ("in_memory", Some(prev)),
-        None => ("disk_fallback", from_disk()),
-    };
-    let last_fault_present = logs_dir.is_some_and(|d| d.join("last-fault.txt").is_file());
-    // When this process does NOT hold the profile lease and reads a live `Running` record on disk,
-    // label it as `active_peer_running` / `liveCurrentProcess` instead of a false `interrupted`.
-    let peer_running =
-        source == "disk_fallback" && !holds_profile && matches!(previous, Some(Previous::Interrupted { .. }));
-    let (record_kind, live_current, previous_exit) = if peer_running
-        && let Some(Previous::Interrupted { pid: _, seq }) = previous
-    {
-        (
-            "active_peer_running",
-            json!({ "status": "running", "seq": seq }),
-            Value::Null,
-        )
-    } else {
-        // Explicitly omit raw PIDs (`pid`) and `session_hash` from exported crash metadata.
-        let record = match previous {
-            None => json!({ "status": "none" }),
-            Some(Previous::Clean) => json!({ "status": "clean" }),
-            Some(Previous::Interrupted { pid: _, seq }) => json!({
-                "status": "interrupted",
-                "seq": seq,
-            }),
-            Some(Previous::Ended {
-                reason,
-                flags,
-                code,
-                pid: _,
-                requested_bytes,
-                avail_commit_bytes,
-                seq,
-                session_hash: _,
-                consecutive,
-                opened_home,
-            }) => {
-                let reason_str = match reason {
-                    Reason::OutOfMemory => "out_of_memory",
-                    Reason::StackOverflow => "stack_overflow",
-                    Reason::Fatal => "fatal",
-                };
-                let flag_kind = match flags {
-                    FLAG_HEAP_ALLOC => "heap_alloc",
-                    FLAG_OS_EXCEPTION => "os_exception",
-                    FLAG_PANIC => "panic",
-                    _ => "unknown",
-                };
-                json!({
-                    "status": "ended",
-                    "reason": reason_str,
-                    "flagKind": flag_kind,
-                    "code": code,
-                    "requestedBytes": requested_bytes,
-                    "availCommitBytes": (avail_commit_bytes != u64::MAX).then_some(avail_commit_bytes),
-                    "seq": seq,
-                    "consecutive": consecutive,
-                    "openedHome": opened_home,
-                })
-            }
-        };
-        let kind = if source == "in_memory" { "previous_exit" } else { "disk_record" };
-        (kind, Value::Null, record)
-    };
-    json!({
-        "schema": "opencode.export.crash.v1",
-        "capturedAt": iso,
-        "version": crate::updater::build_version(),
-        "channel": crate::updater::build_channel(),
-        "commit": crate::updater::build_commit(),
-        "holdsProfile": holds_profile,
-        "source": source,
-        "recordKind": record_kind,
-        "lastFaultLogPresent": last_fault_present,
-        "liveCurrentProcess": live_current,
-        "previousExit": previous_exit,
-    })
-}
-
 /// Validates a bounded semver string (e.g. `1.2.3-beta.1+abc1234`) or 7..=40-char hex commit hash.
-fn sanitize_version_str(raw: &str) -> Option<String> {
+pub(super) fn sanitize_version_str(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 40 {
         return None;

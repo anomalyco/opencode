@@ -40,7 +40,7 @@ static PANIC_LOGS: AtomicU32 = AtomicU32::new(0);
 /// Formats Unix epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` into `buf` without heap allocation,
 /// locks, or panics (async-signal-safe). Returns `0` when `ms == 0` or outside `1970..=9999` so
 /// callers omit `at=`.
-pub(super) fn format_utc_iso(ms: u64, buf: &mut [u8; 20]) -> usize {
+pub(crate) fn format_utc_iso(ms: u64, buf: &mut [u8; 20]) -> usize {
     if ms == 0 {
         return 0;
     }

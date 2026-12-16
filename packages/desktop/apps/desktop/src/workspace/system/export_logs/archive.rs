@@ -383,7 +383,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
 
 /// Opens a regular, non-symlink file once without following final-component links (`O_NOFOLLOW |
 /// O_NONBLOCK` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` + handle reparse check on Windows).
-fn open_regular_nofollow(path: &Path) -> std::io::Result<Option<(File, u64)>> {
+pub(super) fn open_regular_nofollow(path: &Path) -> std::io::Result<Option<(File, u64)>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]

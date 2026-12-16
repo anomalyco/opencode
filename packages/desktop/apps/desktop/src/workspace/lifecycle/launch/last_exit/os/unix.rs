@@ -1,9 +1,9 @@
 //! Async-signal-safe POSIX `sigaction` fault handlers and allocation-free raw file I/O for
 //! `last_exit` on macOS and Linux.
 //!
-//! All NUL-terminated path byte buffers, process PID, main-thread stack bounds, and the baseline
-//! 64-byte `last-exit.bin` payload are pre-computed into static storage once during `init_hooks()`
-//! before `sigaction` arms `on_fatal_signal`. The signal handler performs zero heap allocations,
+//! All NUL-terminated path byte buffers, process PID, and main-thread stack bounds are
+//! pre-computed into static storage once during `init_hooks()` before `sigaction` arms
+//! `on_fatal_signal`. The signal handler performs zero heap allocations,
 //! zero mutex locks, zero Rust formatting, zero `pthread_*` or `flock` calls, and only strictly
 //! POSIX async-signal-safe syscalls (`open` with `O_NOFOLLOW | O_CLOEXEC`, `lseek`, `read`,
 //! `write`, `ftruncate`, `close`, `clock_gettime`, `kill`, `sigaction`, `sigprocmask`, `raise`,
@@ -65,40 +65,6 @@ impl StaticPathBuf {
     }
 }
 
-/// Pre-computed 64-byte baseline `last-exit.bin` payload (`TAG_FATAL`, `FLAG_OS_EXCEPTION`, PID,
-/// valid CRC32) initialized once in `init_hooks()`.
-struct StaticRecordBuf {
-    ready: AtomicBool,
-    buf: UnsafeCell<[u8; RECORD_BYTES]>,
-}
-
-// SAFETY: written once during `init_hooks()` before `ready` is published with `Ordering::Release`
-// and only read immutably after `ready.load(Ordering::Acquire)` observes `true`.
-unsafe impl Sync for StaticRecordBuf {}
-
-impl StaticRecordBuf {
-    const fn new() -> Self {
-        Self { ready: AtomicBool::new(false), buf: UnsafeCell::new([0u8; RECORD_BYTES]) }
-    }
-
-    fn init(&self, bytes: [u8; RECORD_BYTES]) {
-        // SAFETY: called once during `init_hooks()` before `ready` is published and before
-        // `install_os_hooks()` arms any signal handler.
-        unsafe {
-            *self.buf.get() = bytes;
-        }
-        self.ready.store(true, Ordering::Release);
-    }
-
-    fn get(&self) -> Option<[u8; RECORD_BYTES]> {
-        if !self.ready.load(Ordering::Acquire) {
-            return None;
-        }
-        // SAFETY: `ready` was published with `Ordering::Release` after `buf` was frozen.
-        Some(unsafe { *self.buf.get() })
-    }
-}
-
 static RECORD_PATH: StaticPathBuf = StaticPathBuf::new();
 static SKIP_PATH: StaticPathBuf = StaticPathBuf::new();
 static LEASE_PATH: StaticPathBuf = StaticPathBuf::new();
@@ -106,7 +72,6 @@ static FAULT_LOG_PATH: StaticPathBuf = StaticPathBuf::new();
 static LOGS_DIR_PATH: StaticPathBuf = StaticPathBuf::new();
 static LOGS_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static FAULT_LOG_WROTE: AtomicBool = AtomicBool::new(false);
-static FALLBACK_RECORD: StaticRecordBuf = StaticRecordBuf::new();
 static CACHED_PID: AtomicU32 = AtomicU32::new(0);
 
 static mut ALT_STACK: [u8; 65_536] = [0; 65_536];
@@ -125,17 +90,6 @@ impl EncodedPaths {
         LEASE_PATH.init(&lease);
         let pid = raw_pid_syscall();
         CACHED_PID.store(pid, Ordering::Release);
-        FALLBACK_RECORD.init(encode_record(
-            TAG_FATAL,
-            FLAG_OS_EXCEPTION,
-            0,
-            pid,
-            0,
-            u64::MAX,
-            1,
-            0,
-            1,
-        ));
         Self { record, skip }
     }
 }
@@ -144,6 +98,9 @@ pub(in super::super) fn is_valid_raw_fd(fd: isize) -> bool {
     fd >= 0
 }
 
+/// Encodes the fault record directly on the stack via `encode_record` (pure 64-byte stack math,
+/// zero allocations, locks, or syscalls; strictly async-signal-safe) so `recorded_at_ms` is always
+/// populated live rather than returning a startup-frozen fallback buffer.
 #[allow(clippy::too_many_arguments)]
 pub(in super::super) fn encode_fault_record(
     tag: u8,
@@ -155,19 +112,8 @@ pub(in super::super) fn encode_fault_record(
     seq: u64,
     session_hash: u64,
     consecutive: u32,
+    recorded_at_ms: u64,
 ) -> [u8; RECORD_BYTES] {
-    if tag == TAG_FATAL
-        && flags == FLAG_OS_EXCEPTION
-        && code == 0
-        && requested_bytes == 0
-        && avail_commit_bytes == u64::MAX
-        && seq == 1
-        && session_hash == 0
-        && consecutive == 1
-        && let Some(precomputed) = FALLBACK_RECORD.get()
-    {
-        return precomputed;
-    }
     encode_record(
         tag,
         flags,
@@ -178,6 +124,7 @@ pub(in super::super) fn encode_fault_record(
         seq,
         session_hash,
         consecutive,
+        recorded_at_ms,
     )
 }
 
