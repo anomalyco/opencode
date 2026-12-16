@@ -60,7 +60,7 @@ pub(crate) fn retire_index(index: Arc<Index>) {
     let Index { source, letters, ends, rendered, by_key } = index;
     let (owned_source, source_bytes) = take_owned_source(source);
     let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
-    if remaining == 0 || index_body_bytes_capped(&letters, &ends, &rendered, &by_key, remaining) >= remaining {
+    if remaining == 0 || index_body_bytes_capped(&letters, &ends, &rendered, &by_key, remaining, true) >= remaining {
         retire((owned_source, letters, ends, rendered, by_key));
     }
 }
@@ -96,7 +96,7 @@ pub(crate) fn retire_pipeline_parts<T: Send + 'static>(
         let Index { source, letters, ends, rendered, by_key } = index;
         index_source = Some(source);
         if bytes < RETIRE_MIN_BYTES {
-            let added = index_body_bytes_capped(&letters, &ends, &rendered, &by_key, RETIRE_MIN_BYTES - bytes);
+            let added = index_body_bytes_capped(&letters, &ends, &rendered, &by_key, RETIRE_MIN_BYTES - bytes, true);
             bytes = bytes.saturating_add(added);
         }
         owned_index = Some((letters, ends, rendered, by_key));
@@ -117,12 +117,16 @@ pub(crate) fn retire_pipeline_parts<T: Send + 'static>(
     retire_if_large((extra, owned_sources, owned_index, owned_results), bytes);
 }
 
+/// Shared heap-byte estimator for [`Index`] body fields (excluding `source`), stopping at `cap`.
+/// Pass `usize::MAX` for an uncapped total and `unique_rendered_only = true` when sizing a retired
+/// index so still-shared `Arc<Rendered>` entries are excluded.
 fn index_body_bytes_capped(
     letters: &str,
     ends: &[usize],
     rendered: &[Option<Arc<Rendered>>],
     by_key: &HashMap<Box<str>, u32>,
     cap: usize,
+    unique_rendered_only: bool,
 ) -> usize {
     let mut total = letters
         .len()
@@ -143,7 +147,7 @@ fn index_body_bytes_capped(
         }
     }
     for r in rendered.iter().flatten() {
-        if Arc::strong_count(r) > 1 {
+        if unique_rendered_only && Arc::strong_count(r) > 1 {
             continue;
         }
         total = total.saturating_add(std::mem::size_of::<Rendered>());
@@ -163,6 +167,8 @@ fn index_body_bytes_capped(
     total
 }
 
+/// Shared heap-byte estimator for [`Results`] body fields (excluding `source`), stopping at `cap`.
+/// Pass `usize::MAX` for an uncapped total.
 fn results_body_bytes_capped(hits: &[RowHit], by_key: &HashMap<Box<str>, usize>, cap: usize) -> usize {
     let mut total = hits.len().saturating_mul(std::mem::size_of::<RowHit>()).saturating_add(
         by_key
@@ -484,27 +490,7 @@ impl Index {
     /// Approximate owned heap bytes retained by this index excluding its `Arc<Source>`
     /// (for callers deduplicating a separately held `Arc<Source>` handle).
     pub(crate) fn estimated_bytes_without_source(&self) -> usize {
-        let rendered_slots = self.rendered.len().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>());
-        let rendered_entries = self.rendered.iter().flatten().fold(0usize, |acc, r| {
-            let blocks = r.texts().fold(0usize, |b, t| {
-                b.saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
-                    .saturating_add(t.len())
-                    .saturating_add(32)
-            });
-            acc.saturating_add(std::mem::size_of::<Rendered>()).saturating_add(blocks)
-        });
-        let by_key_table = self
-            .by_key
-            .capacity()
-            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1);
-        let by_key_strs = self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len()));
-        self.letters
-            .len()
-            .saturating_add(self.ends.len().saturating_mul(std::mem::size_of::<usize>()))
-            .saturating_add(rendered_slots)
-            .saturating_add(rendered_entries)
-            .saturating_add(by_key_table)
-            .saturating_add(by_key_strs)
+        index_body_bytes_capped(&self.letters, &self.ends, &self.rendered, &self.by_key, usize::MAX, false)
     }
 }
 
@@ -602,21 +588,6 @@ impl Results {
 
     /// Approximate owned heap bytes retained by these match results.
     pub fn estimated_bytes(&self) -> usize {
-        let hits = self.hits.iter().fold(
-            self.hits.len().saturating_mul(std::mem::size_of::<RowHit>()),
-            |acc, h| {
-                let ranges = h.ranges.iter().fold(
-                    h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()),
-                    |a, r| a.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>())),
-                );
-                acc.saturating_add(h.key.len()).saturating_add(ranges)
-            },
-        );
-        let by_key = self
-            .by_key
-            .capacity()
-            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1)
-            .saturating_add(self.by_key.keys().fold(0usize, |a, k| a.saturating_add(k.len())));
-        hits.saturating_add(by_key)
+        results_body_bytes_capped(&self.hits, &self.by_key, usize::MAX)
     }
 }

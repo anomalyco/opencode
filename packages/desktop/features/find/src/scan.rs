@@ -419,16 +419,15 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
     let q = s.find().query().to_owned();
     let indexed = s.find().open().is_some_and(|o| o.index.as_ref().is_some_and(|i| i.source.shape == shape));
     let waiting = s.find().open().is_some_and(|o| matches!(o.answer, Answer::Waiting { .. }));
-    let copying = copy_advanced || s.find().open().is_some_and(|o| !matches!(o.copying, Copying::Idle));
-    let ready = indexed && !copying;
+    let copying = s.find().open().is_some_and(|o| !matches!(o.copying, Copying::Idle));
     if q.is_empty() {
         clear_empty_query(s, tx, false);
-    } else if s.find().answered() != Some(q.as_str()) || (ready && waiting) {
+    } else if s.find().answered() != Some(q.as_str()) || (indexed && waiting) {
         let query_changed = s.find().answered() != Some(q.as_str());
         let (lit, prev_lit) = capture_lit(s);
         let preview_lit = (!query_changed).then(|| s.find().preview_lit()).flatten();
         let fold = search_fold(s);
-        let current_index = ready.then(|| s.find().open().and_then(|o| o.index.clone())).flatten();
+        let current_index = indexed.then(|| s.find().open().and_then(|o| o.index.clone())).flatten();
         let answer = match current_index {
             Some(index) => match index.candidates_within(&q, KEY_BUDGET) {
                 Some(rows) => Answer::Complete { query: q.clone(), shape, results: Arc::new(index.search(&rows, &q, fold)) },
@@ -439,8 +438,6 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
                     results: Arc::new(index.search(&rows_on_screen(s, &current, &index), &q, fold)),
                 },
             },
-            // While an incremental copy runs, `find_shape` returns the prior shape; keep the
-            // query waiting instead of emitting an answer against the stale index.
             None => Answer::Waiting { query: q.clone() },
         };
         let is_complete = matches!(answer, Answer::Complete { .. });
@@ -481,7 +478,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
     }
     // Every match of the query, when a key couldn't match it all (or matched it on the last
     // shape), once the index for this shape is in.
-    if !q.is_empty() && ready {
+    if !q.is_empty() && indexed {
         let job = Matching::Running { shape, query: q.clone() };
         let should_match = {
             let Some(open) = s.find().open() else { return false };
@@ -756,11 +753,6 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             retire_results(results);
             return false;
         };
-        if !matches!(open.copying, Copying::Idle) {
-            retire_query(query);
-            retire_results(results);
-            return changed;
-        }
         let source_id = open.source_id;
         let session = open.session.clone();
         retire_answer(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
