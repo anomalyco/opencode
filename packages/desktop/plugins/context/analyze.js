@@ -215,6 +215,7 @@ function finalizeSnapshot(o, win, limit, prevSnap) {
         cacheMissCount: o.cacheMissCount, cacheStepCount: o.cacheStepCount,
         limit, compactionTrigger,
         usagePct: limit && measured > 0 ? Math.round((measured / limit) * 100) : null,
+        estPct: limit && limit > 0 && measured <= 0 && estTotal > 0 ? Math.round((estTotal / limit) * 100) : null,
         overflow: limit != null && measured > limit,
         compacted: !!o.compacted, baseEstTok: o.baseEstTok || 0,
         estTotal, reconcile, buckets, unattributedTok, media: o.media, steps: o.steps,
@@ -328,7 +329,7 @@ function snapshotFromServer(sid, srv, limit, prevSnap) {
         lastIn, lastRead, lastWrite,
         sessIn: num(cs.input, lastIn), sessRead: num(cs.cacheRead, lastRead), sessWrite: num(cs.cacheWrite, lastWrite),
         cacheMissCount: num(c.misses, 0), cacheStepCount: steps.length,
-        compacted: !!srv.compacted,
+        compacted: !!srv.compacted, baseEstTok: estTotal,
     }, w, limit, prevSnap);
 }
 

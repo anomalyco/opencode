@@ -8,7 +8,8 @@ const indicator = {};
 
 indicator.usage = function (env, s) {
     const u = s.usage;
-    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : 0;
+    const unmeasured = !u && ((s.messages ?? 0) > 0 || s.cost > 0);
+    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : unmeasured ? null : 0;
     let percent = null;
     if (u && s.usageProviderId && s.usageModelId) {
         const limit = env.Models.Get(s.usageProviderId, s.usageModelId).contextLimit;
@@ -85,11 +86,11 @@ indicator.menu = function (env, view, _props) {
             }),
         ]);
     }
-    const rows = [line(env.I18n.T("usage.tokens"), env.I18n.Number(usage.total))];
+    const rows = [line(env.I18n.T("usage.tokens"), usage.total != null ? env.I18n.Number(usage.total) : "\u2014")];
     if (usage.showCost) {
         rows.push(line(env.I18n.T("usage.cost"), env.I18n.Number(usage.cost, { style: "currency" })));
     }
-    rows.push(line(env.I18n.T("usage.usage"), `${usage.percent ?? 0}%`));
+    rows.push(line(env.I18n.T("usage.usage"), usage.percent != null ? `${usage.percent}%` : "\u2014"));
     rows.push(ui.box({ w: "full", py: 2 }, [ui.box({ w: "full", h: 1, fill: "border-weak" })]));
     rows.push(
         ui.row(

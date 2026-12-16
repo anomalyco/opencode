@@ -109,7 +109,7 @@ function getMapLayout(state, snap, pal, innerW) {
     const c = state._mapCache;
     if (c && c.snap === snap && c.palKey === pal.key && c.innerW === innerW) return c;
 
-    const mapDenom = Math.max(1, snap.measured);
+    const mapDenom = Math.max(1, snap.measured > 0 ? snap.measured : snap.estTotal);
     const knownItems = [];
     let unattrTok = 0;
     let smallSum = 0;
