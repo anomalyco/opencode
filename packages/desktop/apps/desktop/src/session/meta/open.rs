@@ -407,13 +407,21 @@ impl App {
             return;
         }
         let root = self.root_of(id).to_owned();
+        self.open_background_root(root, "", "");
+    }
+
+    /// A creation event can reach the window before the new root joins the recent sessions page.
+    pub(crate) fn open_background_root(&mut self, root: String, title: &str, directory: &str) -> bool {
         let here = crate::servers::runtime::active(self);
         if self.tabs.iter().any(|t| t.is(here, &root) && !t.is_draft()) {
-            return;
+            return false;
         }
-        let (title, directory) = self.session(&root).map(|s| (s.title.clone(), s.directory.clone())).unwrap_or_default();
-        self.tabs.push(Tab::session(root, title, directory));
+        let (title, directory) = self.session(&root)
+            .map_or((title, directory), |s| (s.title.as_ref(), s.directory.as_str()));
+        let tab = Tab::session_on(root, here.clone(), title, directory);
+        self.tabs.push(tab);
         self.save_tabs();
+        true
     }
 
     /// Leaving the Inbox layout opens a tab for the currently routed session's root

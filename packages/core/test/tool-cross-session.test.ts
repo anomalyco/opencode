@@ -65,6 +65,18 @@ const setup = Effect.gen(function* () {
 })
 
 describe("cross-session tools", () => {
+  it.effect("create records the caller on an independent session without a prompt", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const caller = yield* root()
+      const created = JSON.parse(yield* run(caller.id, `tools.opencode.session.create({ title: "Review changes" })`))
+      const sessions = yield* Session.Service
+      const session = yield* sessions.get(created.sessionID)
+      expect(session.parentID).toBeUndefined()
+      expect(session.metadata).toEqual({ [CrossSessionTools.originKey]: { sessionID: caller.id } })
+    }),
+  )
+
   it.effect("create delivers its prompt with the calling session as the origin", () =>
     Effect.gen(function* () {
       const { root, run } = yield* setup
@@ -72,6 +84,10 @@ describe("cross-session tools", () => {
       const caller = yield* root()
       const created = JSON.parse(yield* run(caller.id, `tools.opencode.session.create({ prompt: "hi" })`))
       expect(created.directory).toBe(ref.directory)
+      const sessions = yield* Session.Service
+      expect((yield* sessions.get(created.sessionID)).metadata).toEqual({
+        [CrossSessionTools.originKey]: { sessionID: caller.id },
+      })
       expect(yield* SessionInbox.list(db, created.sessionID)).toMatchObject([
         { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
       ])

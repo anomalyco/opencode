@@ -16,7 +16,7 @@ import { Session } from "../../session.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { toolFailure } from "../runtime.js"
 
-/** Message metadata key naming the session a prompt was sent from. */
+/** The session that created this independent session or sent this prompt. */
 export const originKey = "sessionOrigin"
 
 const Origin = Schema.Struct({ [originKey]: Schema.Struct({ sessionID: Session.ID }) })
@@ -113,6 +113,7 @@ export const Plugin = {
                     )
               const session = yield* sessions.create({
                 location: Location.Ref.make({ directory }),
+                metadata: metadata(from.id),
                 agent: agent.id,
                 ...(input.title === undefined ? {} : { title: input.title }),
                 ...(model === undefined ? {} : { model }),
