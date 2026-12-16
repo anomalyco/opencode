@@ -110,12 +110,17 @@ pub(crate) fn encode_component(s: &str) -> String {
         .collect()
 }
 
+/// Splits `base` at `#` and `?` after trimming surrounding whitespace.
+pub(crate) fn split_base_query(base: &str) -> (&str, &str) {
+    let without_frag = base.trim().split('#').next().unwrap_or("");
+    without_frag.split_once('?').unwrap_or((without_frag, ""))
+}
+
 /// Splits `base` at `#` and `?`, returning a lowercase `ws://` or `wss://` prefix without
 /// trailing slashes and any existing query string. Scheme-less inputs default to `ws://`; any
 /// other scheme returns `Err(scheme)`.
 pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
-    let without_frag = base.trim().split('#').next().unwrap_or("");
-    let (raw_base, existing_query) = without_frag.split_once('?').unwrap_or((without_frag, ""));
+    let (raw_base, existing_query) = split_base_query(base);
     let ws_base = match raw_base.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") => {
             format!("wss://{}", rest.trim_end_matches('/'))
@@ -320,6 +325,22 @@ impl Server {
     pub fn anonymous(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
         Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
+    }
+
+    /// Joins `self.base` (without surrounding whitespace, `#fragment`, or trailing `/`) with
+    /// `path`, preserving any query string carried on `self.base`.
+    pub(crate) fn endpoint_url(&self, path: &str) -> String {
+        let base = self.base.trim();
+        let (raw_base, base_query) = if base.contains(['?', '#']) { split_base_query(base) } else { (base, "") };
+        let clean_base = raw_base.trim_end_matches('/');
+        if base_query.is_empty() {
+            return format!("{clean_base}{path}");
+        }
+        match path.split_once('?') {
+            Some((route, q)) if !q.is_empty() => format!("{clean_base}{route}?{base_query}&{q}"),
+            Some((route, _)) => format!("{clean_base}{route}?{base_query}"),
+            None => format!("{clean_base}{path}?{base_query}"),
+        }
     }
 
     /// Binds this connection to server scope `scope` (typically `ServerKey::as_str()`) so

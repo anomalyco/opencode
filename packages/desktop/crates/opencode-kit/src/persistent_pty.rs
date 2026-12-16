@@ -180,18 +180,8 @@ impl Server {
         let path = format!("/api/experimental/persistent-pty/{id}/connect-token");
         let (ws, existing_query) = ws_base_and_query(&self.base)
             .map_err(|scheme| WireError::new("POST", &path, WireKind::Other(format!("unsupported URL scheme: {scheme}"))))?;
-        let without_frag = self.base.trim().split('#').next().unwrap_or("");
-        let clean_base = without_frag.split_once('?').map_or(without_frag, |(b, _)| b).trim_end_matches('/');
-        let post_path = if existing_query.is_empty() { path.clone() } else { format!("{path}?{existing_query}") };
-        let normalized = (clean_base != self.base.as_str()).then(|| {
-            let mut s = self.clone();
-            s.base = clean_base.to_owned();
-            s.agent = std::sync::Arc::new(std::sync::OnceLock::new());
-            s
-        });
-        let target = normalized.as_ref().unwrap_or(self);
-        let (v, ..) = target
-            .exchange("POST", &post_path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])?
+        let (v, ..) = self
+            .exchange("POST", &path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])?
             .json("POST", &path)?;
         let ticket = v["data"]["ticket"]
             .as_str()
