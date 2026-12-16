@@ -455,19 +455,25 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
 }
 
 /// Like [`rename`], returning `Ok(false)` immediately when `from` does not exist.
-/// Uses fast 10 ms retries (500 ms total) so transient scanner blips clear quickly while a
-/// persistent open directory handle falls back to in-place replacement without stalling.
+/// Retries for 10 s total (50 × 10 ms = 500 ms fast polling for quick exits, then 38 × 250 ms =
+/// 9.5 s for slower exit or Defender holds) so normal transient holds still take the whole-folder
+/// rename path and only persistent open directory handles fall back to in-place replacement.
 fn rename_if_present(from: &Path, to: &Path) -> std::io::Result<bool> {
-    let mut last = None;
-    for _ in 0..50 {
+    const FAST_SLEEPS: usize = 50;
+    const SLOW_SLEEPS: usize = 38;
+    const TOTAL_SLEEPS: usize = FAST_SLEEPS + SLOW_SLEEPS;
+    for attempt in 0..=TOTAL_SLEEPS {
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => last = Some(e),
+            Err(e) if attempt == TOTAL_SLEEPS => return Err(e),
+            Err(_) => {
+                let delay = if attempt < FAST_SLEEPS { 10 } else { 250 };
+                std::thread::sleep(Duration::from_millis(delay));
+            }
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
-    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    Err(std::io::Error::other("rename failed"))
 }
 
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
