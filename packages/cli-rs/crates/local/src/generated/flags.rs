@@ -38,7 +38,6 @@ pub const FLAGS: &[&str] = &[
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "codemode_wait",
-    "subagent_join",
     "env_secrets",
     "model_speeds",
     "idle_compaction",
