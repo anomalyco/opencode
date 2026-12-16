@@ -370,7 +370,7 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
                 false
             }
         };
-        if changed { review.clear_asked(); }
+        if changed { review.clear_asked_for(sid); }
         changed
     };
     if changed { host.on_review_changed(sid); }
