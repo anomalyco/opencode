@@ -139,6 +139,7 @@ impl SessionReview {
             drop_off_ui(old_diffs.into_send_drop());
         }
         let _ = self.narrow.release_heavy_diffs();
+        self.file_text_failures.clear();
         self.payloads.step(DiffPayloadsEvent::ReleaseHeavy);
         self.stamp += 1;
         true
@@ -187,7 +188,6 @@ impl ReviewPane {
         }
         let mut released = false;
         if let Some(sr) = self.sessions.get_mut(session_id) {
-            let old_ptr = sr.diffs.files_ptr();
             if sr.release_heavy_diffs() {
                 released = true;
             }
@@ -195,7 +195,7 @@ impl ReviewPane {
                 sr.clear_full_texts();
                 released = true;
             }
-            crate::engine::forget_file_text_state(old_ptr, session_id);
+            sr.file_text_failures.clear();
         }
         if released {
             self.clear_asked_for(session_id);
@@ -446,7 +446,6 @@ impl ReviewPane {
             self.clear_asked_for(&id);
             self.clear_file_fetch_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) {
-                crate::engine::forget_file_text_state(evicted.diffs.files_ptr(), &id);
                 evicted.drop_heavy_off_ui();
             }
         }
@@ -466,11 +465,9 @@ impl ReviewPane {
             self.clear_file_fetch_for(&id);
             if !kept_ids.contains(id.as_str()) && ctx.active_session != Some(id.as_str()) {
                 if let Some(evicted) = self.sessions.remove(&id) {
-                    crate::engine::forget_file_text_state(evicted.diffs.files_ptr(), &id);
                     evicted.drop_heavy_off_ui();
                 }
             } else if let Some(sr) = self.sessions.get_mut(&id) {
-                crate::engine::forget_file_text_state(sr.diffs.files_ptr(), &id);
                 let _ = sr.release_heavy_diffs();
             }
         }
@@ -483,12 +480,17 @@ impl ReviewPane {
         for id in clear_ids {
             if let Some(sr) = self.sessions.get_mut(&id) {
                 sr.clear_full_texts();
-                crate::engine::forget_file_text_state(sr.diffs.files_ptr(), &id);
             }
         }
-        for (id, sr) in &self.sessions {
-            if !self.is_heavy_pinned(id, ctx, mode) {
-                crate::engine::clear_deferred_file_text(sr.diffs.files_ptr(), id);
+        let unpinned_deferred: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(id, sr)| sr.file_text_failures.is_deferred() && !self.is_heavy_pinned(id, ctx, mode))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in unpinned_deferred {
+            if let Some(sr) = self.sessions.get_mut(&id) {
+                sr.file_text_failures.clear_deferred();
             }
         }
         let active_dir_key = ctx.active_dir.filter(|d| !d.is_empty()).map(dir_key);
@@ -560,7 +562,6 @@ impl ReviewPane {
             self.clear_asked_for(&id);
             self.clear_file_fetch_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) {
-                crate::engine::forget_file_text_state(evicted.diffs.files_ptr(), &id);
                 evicted.drop_heavy_off_ui();
             }
         }
@@ -593,7 +594,7 @@ impl ReviewPane {
                 !keep_sessions.contains(sid.as_str())
                     && sr.has_full_texts()
                     && !self.is_session_in_flight(sid)
-                    && !crate::engine::is_file_text_deferred(sr.diffs.files_ptr(), sid)
+                    && !sr.file_text_failures.is_deferred()
             })
     }
 
@@ -614,10 +615,9 @@ impl ReviewPane {
                 || file_fetch_id == Some(id)
                 || self.waiting.contains(id)
                 || sr.folders.values().any(|l| matches!(l, Listing::Loading))
-                || crate::engine::is_file_text_deferred(sr.diffs.files_ptr(), id);
+                || sr.file_text_failures.is_deferred();
             if !in_flight {
                 sr.clear_full_texts();
-                crate::engine::forget_file_text_state(sr.diffs.files_ptr(), id);
             }
         }
         if self.cache.capacity() > self.cache.len().max(REVIEW_CACHE_CAP) * 2 { self.cache.shrink_to(self.cache.len()); }
@@ -715,6 +715,7 @@ pub(crate) fn session_extra_bytes(sid_cap: usize, sr: &SessionReview, seen: &mut
         .saturating_add(sr.folders.keys().fold(0usize, |b, k| b.saturating_add(k.capacity())));
     sid_cap
         .saturating_add(sr.diffs.estimated_bytes_dedup(seen))
+        .saturating_add(sr.file_text_failures.estimated_bytes())
         .saturating_add(sr.narrow.estimated_bytes_dedup(seen))
         .saturating_add(meta_slice_bytes(&sr.meta, seen))
         .saturating_add(string_slice_bytes(&sr.listed, seen))
