@@ -56,7 +56,7 @@ pub(crate) fn panel(s: &App, p: &Pal) -> El {
                 .min_w(0.0)
                 .gap(4.0)
                 .child(text(title).key("location-title").role("status").font(TITLE).color(p.text).wrap())
-                .child(text(subject.directory.clone()).key("location-path").font(PATH).color(p.faint).wrap_anywhere().selectable(true).selection_style(p.field_selection))
+                .child(text(subject.directory.clone()).key("location-missing-path").font(PATH).color(p.faint).wrap_anywhere().selectable(true).selection_style(p.field_selection))
                 .child(text(description.clone()).key("location-description").font(COPY).color(p.muted).wrap()),
         );
     let body = col().key("location-body").w_full().padding(8.0).radius(10.0).fill(p.bg_base).elevate(p.raised).child(status);

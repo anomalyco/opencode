@@ -278,16 +278,22 @@ fn answered(s: &mut App, location: &sync::Location, attempt: Attempt, answer: An
         Answer::Failed => sync::Event::Failed { attempt, now },
     };
     if step_sync(s, event, tx) && was_missing && !off_page_server(s) {
-        recover_location(s, location, tx);
+        recover_location(s, location);
     }
 }
 
-/// Re-requests directory-scoped catalogs and metadata that failed while `location` was missing,
-/// so restoring a folder brings back models, agents, and branch without waiting for a reconnect.
-fn recover_location(s: &mut App, location: &sync::Location, tx: &mut Tx) {
-    crate::connect::picker_reads::ensure_active(s, &crate::connect::PickerList::ALL, true, tx);
-    let server = crate::servers::runtime::active(s).clone();
+/// Refreshes active catalogs (including integrations) and directory-scoped metadata after
+/// `location` resolves again, superseding any in-flight pre-recovery reads and failed slots
+/// without waiting for a reconnect (matching `Incoming::Reconnected`).
+fn recover_location(s: &mut App, location: &sync::Location) {
     let dir = (!location.directory.is_empty()).then_some(location.directory.as_str());
+    if s.live() {
+        crate::connect::picker_reads::refresh(s);
+        if s.settings_open() {
+            crate::connect::invalidate_catalogs(s, dir);
+        }
+    }
+    let server = crate::servers::runtime::active(s).clone();
     s.sidebar_inbox.branches.enqueue(&server, [location.directory.clone()]);
     s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, dir);
     s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, dir);
