@@ -20,6 +20,46 @@ pub(super) use dock::{
     composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
+thread_local! {
+    /// Set while building a stamped composer body (`dock::composer` / `dock::composer_retained`)
+    /// so `App`'s attachment-queue `ComposerHost` getters do not subscribe the enclosing
+    /// `region_with` to the window-wide `queue_tracked()` cell, while every external caller
+    /// (`ready`, `stopping`, `touch::bar`, and unstamped `composer_in`) stays tracked.
+    static ATTACH_QUEUE_UNTRACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[must_use]
+struct AttachQueueUntrackedGuard(bool);
+
+impl AttachQueueUntrackedGuard {
+    #[inline]
+    fn enter() -> Self {
+        Self(ATTACH_QUEUE_UNTRACKED.replace(true))
+    }
+}
+
+impl Drop for AttachQueueUntrackedGuard {
+    #[inline]
+    fn drop(&mut self) {
+        ATTACH_QUEUE_UNTRACKED.set(self.0);
+    }
+}
+
+#[inline]
+fn attach_queue_untracked() -> bool {
+    ATTACH_QUEUE_UNTRACKED.get()
+}
+
+#[inline]
+fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
+    let cell = app.composer_ext.attach.queue_tracked();
+    if attach_queue_untracked() {
+        rune::Tracked::untracked(cell)
+    } else {
+        std::ops::Deref::deref(cell)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
 
@@ -205,7 +245,7 @@ impl ComposerHost for App {
         crate::stop::press(self, tx);
     }
     fn composer_attachments(&self) -> &[Attachment] {
-        &self.composer_ext.attach.files
+        &attach_queue(self).files
     }
     fn composer_queue_card_key(&self, file: &str) -> Option<String> {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
@@ -342,7 +382,7 @@ impl ComposerHost for App {
         self.pick_attachment(tx);
     }
     fn composer_path_attachments(&self) -> &[PathAttachment] {
-        &self.composer_ext.attach.paths
+        &attach_queue(self).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
@@ -351,13 +391,30 @@ impl ComposerHost for App {
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        self.composer_ext.attach.upload_cards().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
+        let (server, route) = if attach_queue_untracked() {
+            (self.checkout.active_untracked(), rune::Tracked::untracked(&self.route))
+        } else {
+            (crate::servers::runtime::active(self), &*self.route)
+        };
+        let draft = match route {
+            Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+            Route::Home | Route::Automations => None,
+        };
+        attach_queue(self)
+            .upload_cards_for(server, draft)
+            .map(|u| (u.id.clone(), u.name.clone(), u.percent()))
+            .collect()
     }
     fn composer_cancel_upload(&mut self, id: &str) {
         self.cancel_upload(id);
     }
     fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
-        crate::quote_cards::chips(self, p).into_iter().chain(crate::add_selection::chips(self, p)).collect()
+        let mut chips = crate::quote_cards::chips(self, p);
+        if !attach_queue(self).context.is_empty() {
+            let _paused = attach_queue_untracked().then(rune::tracked::Paused::new);
+            chips.extend(crate::add_selection::chips(self, p));
+        }
+        chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
         crate::session::composer::secrets::chips(self, p)
