@@ -533,6 +533,8 @@ export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
 
+export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
 export type ConfigModelReasoning =
   | { supported: false }
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
@@ -3104,6 +3106,7 @@ export type ConfigEntry =
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
             identity?: string
+            discovery?: { format: ConfigProviderDiscoveryFormat; path?: string }
             models?: {
               [x: string]: {
                 modelID?: string
@@ -3185,6 +3188,7 @@ export type ConfigEntry =
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
+          gateway_discovery?: boolean
           identity_status?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
