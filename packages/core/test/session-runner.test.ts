@@ -2003,6 +2003,17 @@ describe("SessionRunnerLLM", () => {
     },
   )
 
+  scenario("forks a full session without the messages its staged revert hides", function* (s) {
+    yield* s.runPrompt("First")
+    const second = yield* s.runPrompt("Second")
+    yield* s.session.revert.stage({ sessionID, messageID: second.id, files: false })
+
+    const forked = yield* s.session.fork({ sessionID })
+    const messages = yield* s.session.messages({ sessionID: forked.id })
+    const users = messages.filter((message) => message.type === "user")
+    expect(users.map((message) => message.text)).toEqual(["First"])
+  })
+
   scenario("rebuilds the same fork instructions when its fork event is projected again", function* (s) {
     yield* s.runPrompt("First")
     s.systemBaseline = "Changed context"
