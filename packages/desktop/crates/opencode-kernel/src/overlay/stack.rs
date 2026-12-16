@@ -140,13 +140,21 @@ impl OverlayStack {
 /// Pure transition function for [`OverlayStack`].
 pub fn step(stack: &mut OverlayStack, event: OverlayEvent) -> Vec<OverlayEffect> {
     match event {
-        OverlayEvent::Push(entry) => {
+        OverlayEvent::Push(mut entry) => {
             match &mut stack.state {
                 OverlayState::Empty => {
                     stack.state = OverlayState::Active(vec![entry]);
                 }
                 OverlayState::Active(entries) => {
+                    let kept_focus = entries
+                        .iter()
+                        .rev()
+                        .find(|existing| existing.id == entry.id)
+                        .and_then(|existing| existing.return_focus.clone());
                     entries.retain(|existing| existing.id != entry.id);
+                    if kept_focus.is_some() {
+                        entry.return_focus = kept_focus;
+                    }
                     entries.push(entry);
                 }
             }
