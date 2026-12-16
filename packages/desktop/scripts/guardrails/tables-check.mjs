@@ -364,7 +364,10 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
       }
     }
     const enPluralStems = new Set(
-      enKeys.filter((k) => PLURAL_SUFFIX.test(k)).map((k) => k.replace(PLURAL_SUFFIX, "")),
+      enKeys
+        .filter((k) => k.endsWith(".one"))
+        .map((k) => k.slice(0, -4))
+        .filter((stem) => enSet.has(`${stem}.other`)),
     );
 
     const mergedByLocale = new Map();
@@ -415,9 +418,7 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
             if (pm !== null) {
               const stem = k.slice(0, -pm[0].length);
               if (enPluralStems.has(stem)) {
-                refKey = enSet.has(`${stem}.other`)
-                  ? `${stem}.other`
-                  : enKeys.find((ek) => ek.startsWith(`${stem}.`)) ?? null;
+                refKey = `${stem}.other`;
               }
             }
             if (!refKey) {

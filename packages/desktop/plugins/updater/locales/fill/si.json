@@ -3,7 +3,7 @@
   "autoCheck.description": "OpenCode ආරම්භ වන විට සහ ක්‍රියාත්මක වන අතරතුර සෑම මිනිත්තු 10කට වරක්ම පරීක්ෂා කරන්න",
   "autoCheck.title": "යාවත්කාලීන ස්වයංක්‍රීයව පරීක්ෂා කරන්න",
   "check.isolated": "මෙම හුදකලා ධාවනයේදී (RUNE_DIRS_ROOT) යාවත්කාලීන අක්‍රිය කර ඇත.",
-  "check.unavailable": "මෙම build එක OpenCode වලින් පිටත යාවත්කාලීන වේ, උදාහරණයක් ලෙස ඔබේ package manager මගින්.",
+  "check.unavailable": "මෙම ගොඩනැගීම OpenCode වලින් පිටත යාවත්කාලීන වේ, උදාහරණයක් ලෙස ඔබේ පැකේජ කළමනාකරු මගින්.",
   "dialog.available.message": "OpenCode {{version}} බාගැනීමට තිබේ.",
   "dialog.available.title": "යාවත්කාලීනයක් තිබේ",
   "installOnQuit.description": "OpenCode වසා දමන විට බාගත් යාවත්කාලීන ස්වයංක්‍රීයව ස්ථාපනය කරන්න",
