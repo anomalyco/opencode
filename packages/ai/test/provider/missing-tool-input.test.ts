@@ -1,6 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
+import { BedrockConverse } from "../../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../../src/protocols/cohere-chat.js"
 import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
@@ -104,6 +106,58 @@ for (const [name, api] of [
       )
       const assistant = prepared.body.messages.find((message: { role: string }) => message.role === "assistant")
       expect(assistant.tool_calls[0].function.arguments).toBe("{}")
+    }),
+  )
+}
+
+for (const [name, api, id] of [
+  ["anthropic-messages", AnthropicMessages.api, "claude-sonnet-4-5"],
+  ["bedrock-converse", BedrockConverse.api, "anthropic.claude-sonnet-4-5"],
+] as const) {
+  const model = languageModel({
+    id,
+    provider: name,
+    api: api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
+  })
+  const toolUse = (body: { messages: Array<{ role: string; content: Array<Record<string, unknown>> }> }) => {
+    const block = body.messages.find((message) => message.role === "assistant")?.content[0]
+    return (block?.toolUse ?? block) as Record<string, unknown>
+  }
+
+  it.effect(`${name} serializes schema-valid undefined historical tool input as an empty object`, () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Look up the value."),
+            Schema.decodeUnknownSync(Message)({
+              role: "assistant",
+              content: [{ type: "tool-call", id: "call12345", name: "lookup", input: undefined }],
+            }),
+            Message.tool({ id: "call12345", name: "lookup", result: "Missing input", resultType: "error" }),
+          ],
+        }),
+      )
+      expect(toolUse(prepared.body).input).toEqual({})
+    }),
+  )
+
+  it.effect(`${name} preserves defined historical tool inputs`, () =>
+    Effect.gen(function* () {
+      for (const input of [null, [], 42, "invalid", { value: "original" }]) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model,
+            messages: [
+              Message.user("Look up the value."),
+              Message.assistant([ToolCallPart.make({ id: "call12345", name: "lookup", input })]),
+              Message.tool({ id: "call12345", name: "lookup", result: "Invalid input", resultType: "error" }),
+            ],
+          }),
+        )
+        expect(toolUse(prepared.body).input).toEqual(input)
+      }
     }),
   )
 }
