@@ -101,7 +101,7 @@ import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
 import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
-import { useRichMedia } from "../../config/flag"
+import { useMediaJobs, useRichMedia } from "../../config/flag"
 import { useMedia } from "../../context/media"
 import { serverFileExists } from "../../component/media/file"
 import { viewerMedia } from "../../component/media/model"
@@ -260,7 +260,9 @@ export function Session(props: {
       item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
     ),
   )
-  const openingTab = () => busyTab(busyCounts({ data, sessionID: route.sessionID, location: location() }))
+  const mediaJobs = useMediaJobs()
+  const openingTab = () =>
+    busyTab(busyCounts({ data, sessionID: route.sessionID, location: location(), media: mediaJobs() }))
   const mediaSources = useMediaSources()
   const client = useClient()
   const visible = createMemo(() =>
@@ -1712,7 +1714,7 @@ export function Session(props: {
       id: "session.child.first",
       group: "Session",
       run: (tab?: string) => {
-        if (tab === "shell" || tab === "subagents" || tab === "scripts") setComposer({ open: true, tab })
+        if (tab === "shell" || tab === "subagents" || tab === "jobs") setComposer({ open: true, tab })
         else if (composer.open || session()?.parentID) setComposer("open", false)
         else setComposer({ open: true, tab: openingTab() })
         dialog.clear()

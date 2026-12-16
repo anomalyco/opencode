@@ -8,6 +8,7 @@ import { stringWidth } from "../../util/string-width"
 import { createGoal, GoalStatus } from "./goal"
 import { busyCounts, busyTab } from "../../routes/session/composer/tabs"
 import { useConfig } from "../../config"
+import { useMediaJobs } from "../../config/flag"
 
 const money = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -20,15 +21,24 @@ export function PromptFooter(props: {
   mode: "normal" | "shell"
   showDetails: boolean
   hints?: boolean
+  /** The `media_jobs` flag: count the session's running image and video generations. */
+  mediaJobs?: boolean
 }) {
   const dimensions = useTerminalDimensions()
   const [liveHovered, setLiveHovered] = createSignal(false)
   const counts = createMemo(() =>
     props.sessionID
-      ? busyCounts({ data: props.context.data, sessionID: props.sessionID, location: props.context.location })
-      : { scripts: 0, subagents: 0, shells: 0 },
+      ? busyCounts({
+          data: props.context.data,
+          sessionID: props.sessionID,
+          location: props.context.location,
+          media: props.mediaJobs === true,
+        })
+      : { scripts: 0, images: 0, videos: 0, subagents: 0, shells: 0 },
   )
   const scripts = createMemo(() => label(counts().scripts, "script"))
+  const images = createMemo(() => label(counts().images, "image"))
+  const videos = createMemo(() => label(counts().videos, "video"))
   const subagents = createMemo(() => label(counts().subagents, "subagent"))
   const shells = createMemo(() => label(counts().shells, "shell"))
   const status = createMemo(() => {
@@ -46,7 +56,9 @@ export function PromptFooter(props: {
       cost > 0 ? money.format(cost) : undefined,
     ].filter((item): item is string => Boolean(item))
   })
-  const live = createMemo(() => [scripts(), subagents(), shells()].filter((item): item is string => Boolean(item)))
+  const live = createMemo(() =>
+    [scripts(), images(), videos(), subagents(), shells()].filter((item): item is string => Boolean(item)),
+  )
   const goal = createGoal(props.context, () => props.sessionID)
   // Prompt hints read as disabled while the session does not own input, e.g. while a side panel is focused.
   const interactive = useInteractivity()
@@ -144,6 +156,7 @@ export default Plugin.define({
       append: "prompt.footer",
       render: (props) => {
         const config = useConfig().data
+        const mediaJobs = useMediaJobs()
         return (
           <PromptFooter
             context={context}
@@ -151,6 +164,7 @@ export default Plugin.define({
             mode={props.mode}
             showDetails={props.showDetails}
             hints={config.prompt?.hints}
+            mediaJobs={mediaJobs()}
           />
         )
       },

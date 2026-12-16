@@ -352,3 +352,57 @@ test("prompt footer counts scripts, subagents with jobs, and shells and opens th
     app.renderer.destroy()
   }
 })
+
+test("prompt footer counts running image and video jobs behind media_jobs", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const [mediaJobs, setMediaJobs] = createSignal(true)
+  const job = (kind: string, id: string) => ({ kind, id, sessionID: "session" })
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: {
+      shortcuts: (id: string) => (id === "session.child.first" ? ["ctrl+j"] : []),
+      dispatch: () => {},
+    },
+    client: { rpc: () => ({ get: () => Promise.resolve(null), events: { on: () => () => {} } }) },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => "idle",
+        get: () => ({ id: "session", location: { directory: "/workspace" } }),
+        cost: () => 0,
+        message: { list: () => [] },
+      },
+      job: {
+        list: () => [
+          job("codemode", "cm_1"),
+          job("image", "image_1"),
+          job("video", "video_1"),
+          job("video", "video_2"),
+        ],
+      },
+      shell: { list: () => [] },
+      location: { model: { list: () => [] } },
+    },
+  } as unknown as Context
+  const app = await testRender(
+    () => (
+      <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} mediaJobs={mediaJobs()} />
+    ),
+    { width: 80, height: 2 },
+  )
+
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 script · 1 image · 2 videos")
+
+    setMediaJobs(false)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("ctrl+j 1 script")
+    expect(app.captureCharFrame()).not.toContain("image")
+    expect(app.captureCharFrame()).not.toContain("video")
+  } finally {
+    app.renderer.destroy()
+  }
+})
