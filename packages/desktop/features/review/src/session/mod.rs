@@ -12,7 +12,7 @@ use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 use rune::Tx;
-use rune_kit::diff::{DiffMode, FileDiff, Side};
+use rune_kit::diff::{DiffMode, FileDiff, FileStatus, Side};
 use rune_kit::{FileNode, TreeModel};
 
 use crate::{
@@ -190,84 +190,110 @@ fn drop_review_parts_off_ui(
     }
 }
 
+type PendingNarrow = (String, usize, Option<Arc<str>>);
+
+/// Probes `Side::New` texts for `targets` (and retains `restore_only` when given) before trimming.
+/// Since `opencode-code-view` keeps `deferred` crate-private and strips `FileDiff` sources on the
+/// worker, this reads already-attached entries first, then probes via `show_only` in ascending
+/// `(last_line, idx)` order so smaller entries are captured before larger ones can evict deferred.
+fn probe_deferred_texts(diffs: &mut DiffDocState, targets: &mut [PendingNarrow], restore_only: Option<Option<usize>>) {
+    let want_only = restore_only.flatten();
+    let mut active_text = want_only.and_then(|i| diffs.state.attached_text(i).cloned());
+    let mut order = Vec::new();
+    for (_, idx, slot) in targets.iter_mut() {
+        if slot.is_none() {
+            *slot = diffs.state.attached_text(*idx).cloned();
+            if slot.is_none() { order.push(*idx); }
+        }
+    }
+    if let Some(wi) = want_only && active_text.is_none() { order.push(wi); }
+    order.sort_unstable_by_key(|&i| (diffs.files().get(i).map_or(u32::MAX, FileDiff::last_line), i));
+    order.dedup();
+    for idx in order {
+        if diffs.state.attached_text(idx).is_none() && diffs.only() != Some(idx) { diffs.show_only(Some(idx)); }
+        let found = diffs.state.attached_text(idx).cloned();
+        if want_only == Some(idx) && active_text.is_none() { active_text.clone_from(&found); }
+        if let Some(text) = found {
+            for (_, t_idx, slot) in targets.iter_mut() {
+                if *t_idx == idx && slot.is_none() { *slot = Some(Arc::clone(&text)); }
+            }
+        }
+    }
+    if let Some(restore) = restore_only {
+        if diffs.only() != restore { diffs.show_only(restore); }
+        if let (Some(i), Some(text)) = (restore, active_text)
+            && diffs.state.attached_text(i).is_none()
+            && let Some(path) = diffs.files().get(i).map(|f| f.path().to_owned())
+        { diffs.attach_file_text(&path, &text); }
+    }
+}
+
+fn attach_narrow_texts(narrow: &mut mobile::NarrowReview, texts: Vec<PendingNarrow>) -> bool {
+    let mut updated = false;
+    for (path, _, text) in texts {
+        if let Some(text) = text && let Some(doc) = narrow.diff_mut(&path) && doc.state.attached_text(0).is_none() {
+            updated |= doc.attach_file_text(&path, &text);
+        }
+    }
+    updated
+}
+
+fn hydrate_unchanged_narrow(
+    live_narrow: &mut mobile::NarrowReview, live_diffs: &DiffDocState,
+    diffs: PreparedDiffDoc, mut prepared_narrow: Vec<(String, PreparedDiffDoc)>, prepared: PreparedReview,
+) -> bool {
+    let mut missing: Vec<PendingNarrow> = live_narrow.open_diffs().iter()
+        .filter(|(_, d)| !d.can_expand(0) && d.files().first().is_some_and(|f| f.status != FileStatus::Deleted && !f.binary && !f.hunks.is_empty()))
+        .filter_map(|(p, _)| {
+            let idx = live_diffs.files().iter().position(|f| f.path() == p.as_str())?;
+            Some((p.clone(), idx, live_diffs.state.attached_text(idx).cloned()))
+        })
+        .collect();
+    if missing.is_empty() { drop_off_ui((prepared, diffs, prepared_narrow)); return false; }
+    for (path, _, slot) in &mut missing {
+        if slot.is_none() && let Some(pos) = prepared_narrow.iter().position(|(p, _)| p.as_str() == path.as_str()) {
+            let state = prepared_narrow.swap_remove(pos).1.into_state();
+            *slot = state.state.attached_text(0).cloned();
+            drop_off_ui(state.into_send_drop());
+        }
+    }
+    if missing.iter().any(|(_, _, t)| t.is_none()) {
+        let mut incoming = diffs.into_state_reusing(Some(&live_diffs.shared_files()));
+        probe_deferred_texts(&mut incoming, &mut missing, None);
+        drop_off_ui((prepared, incoming.into_send_drop(), prepared_narrow));
+    } else {
+        drop_off_ui((prepared, diffs, prepared_narrow));
+    }
+    attach_narrow_texts(live_narrow, missing)
+}
+
 fn reconcile_narrow(
-    live_narrow: &mobile::NarrowReview,
-    had_meta: bool,
-    narrow: Vec<(String, PreparedDiffDoc)>,
-    diffs: &mut DiffDocState,
-    want_only: Option<usize>,
+    live_narrow: &mobile::NarrowReview, had_meta: bool, narrow: Vec<(String, PreparedDiffDoc)>,
+    diffs: &mut DiffDocState, want_only: Option<usize>,
 ) -> mobile::NarrowReview {
     let live_open = live_narrow.open_paths();
-    if !had_meta && live_open.is_empty() {
-        return mobile::NarrowReview::from_prepared(narrow);
-    }
-    let desired: Vec<String> = live_open
-        .into_iter()
-        .filter(|path| diffs.files().iter().any(|f| f.path() == path.as_str()))
-        .collect();
+    if !had_meta && live_open.is_empty() { return mobile::NarrowReview::from_prepared(narrow); }
+    let desired: Vec<String> = live_open.into_iter().filter(|p| diffs.files().iter().any(|f| f.path() == p.as_str())).collect();
     if desired.len() == narrow.len() && desired.iter().zip(&narrow).all(|(a, (b, _))| a == b) {
         return mobile::NarrowReview::from_prepared(narrow);
     }
-    let mut available = HashMap::with_capacity(narrow.len());
-    let mut unused = Vec::new();
-    for (path, doc) in narrow {
-        if let Some(prev) = available.insert(path, doc) {
-            unused.push(prev);
-        }
-    }
-    let mut merged = Vec::with_capacity(desired.len());
-    let mut missing: Vec<(String, usize, Option<Arc<str>>)> = Vec::new();
+    let (mut available, mut unused) = (HashMap::with_capacity(narrow.len()), Vec::new());
+    for (path, doc) in narrow { if let Some(prev) = available.insert(path, doc) { unused.push(prev); } }
+    let (mut merged, mut missing) = (Vec::with_capacity(desired.len()), Vec::new());
     for path in desired {
         if let Some(doc) = available.remove(&path) {
             merged.push((path, doc));
         } else if let Some((idx, file)) = diffs.files().iter().enumerate().find(|(_, f)| f.path() == path.as_str()) {
             let text = diffs.state.attached_text(idx).cloned();
             merged.push((path.clone(), DiffDocState::inline_prepared(file.clone())));
-            if text.is_some() || file.text(Side::New).is_none() {
-                missing.push((path, idx, text));
-            }
+            if text.is_some() || file.text(Side::New).is_none() { missing.push((path, idx, text)); }
         }
     }
-    if missing.iter().any(|(_, _, text)| text.is_none()) {
-        // Promote and retain `want_only` before probing deferred texts for newly opened accordions
-        // so `MAX_FULL_TEXT_BYTES` eviction never drops the live selected file's source text.
-        if diffs.only() != want_only {
-            diffs.show_only(want_only);
-        }
-        let active_text = want_only.and_then(|i| diffs.state.attached_text(i).cloned());
-        missing.sort_unstable_by_key(|(_, idx, _)| *idx);
-        for (_, idx, text) in &mut missing {
-            if text.is_some() {
-                continue;
-            }
-            if diffs.state.attached_text(*idx).is_none() && diffs.only() != Some(*idx) {
-                diffs.show_only(Some(*idx));
-            }
-            *text = diffs.state.attached_text(*idx).cloned();
-        }
-        if diffs.only() != want_only {
-            diffs.show_only(want_only);
-        }
-        if let (Some(i), Some(text)) = (want_only, active_text)
-            && diffs.state.attached_text(i).is_none()
-            && let Some(path) = diffs.files().get(i).map(|f| f.path().to_owned())
-        {
-            diffs.attach_file_text(&path, &text);
-        }
-    }
+    if missing.iter().any(|(_, _, t)| t.is_none()) { probe_deferred_texts(diffs, &mut missing, Some(want_only)); }
     unused.extend(available.into_values());
-    if !unused.is_empty() {
-        drop_off_ui(unused);
-    }
+    if !unused.is_empty() { drop_off_ui(unused); }
     let mut out = mobile::NarrowReview::from_prepared(merged);
-    for (path, _, text) in missing {
-        if let Some(text) = text
-            && let Some(doc) = out.diff_mut(&path)
-            && doc.state.attached_text(0).is_none()
-        {
-            doc.attach_file_text(&path, &text);
-        }
-    }
+    attach_narrow_texts(&mut out, missing);
     out
 }
 
@@ -366,9 +392,7 @@ impl SessionReview {
 
     fn clear_deferred_focus(&mut self) {
         self.pending_focus = None;
-        if let Load::Loading { focus } = &mut self.load {
-            *focus = None;
-        }
+        if let Load::Loading { focus } = &mut self.load { *focus = None; }
     }
 
     fn show_inner(&mut self, path: &str) {
@@ -497,8 +521,9 @@ impl SessionReview {
                 folders: std::mem::take(&mut prepared.folders),
                 count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             });
-            drop_off_ui((prepared, diffs, narrow));
-            return AppliedPrepared { changed: false, within_budget, reopen: Vec::new(), cache, focus };
+            let changed = hydrate_unchanged_narrow(&mut self.narrow, &self.diffs, diffs, narrow, prepared);
+            if changed { self.stamp += 1; }
+            return AppliedPrepared { changed, within_budget, reopen: Vec::new(), cache, focus };
         }
         self.branch_current.clone_from(&branch_current);
         self.branch_default.clone_from(&branch_default);
@@ -608,37 +633,18 @@ impl SessionReview {
         }
     }
 
-    fn resolve_active_path(
-        &self,
-        tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>,
-        listed: &[String],
-        prepared_active: Option<&str>,
-    ) -> Option<String> {
+    fn resolve_active_path(&self, tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>, listed: &[String], prepared_active: Option<&str>) -> Option<String> {
         let is_file = |p: &&str| tree.get(*p).is_some_and(|n| !n.dir);
-        self.active_path
-            .as_deref()
-            .filter(is_file)
-            .or_else(|| prepared_active.filter(is_file))
-            .map(str::to_owned)
-            .or_else(|| listed.first().cloned())
+        self.active_path.as_deref().filter(is_file).or_else(|| prepared_active.filter(is_file)).map(str::to_owned).or_else(|| listed.first().cloned())
     }
 
-    fn reconcile_tree(
-        &self,
-        tree: &mut TreeModel<FileNode<Arc<ReviewFileMeta>>>,
-        resolved_active: Option<&str>,
-    ) {
+    fn reconcile_tree(&self, tree: &mut TreeModel<FileNode<Arc<ReviewFileMeta>>>, resolved_active: Option<&str>) {
         if !self.tree.is_empty() {
             let live_collapsed = collapsed_folders(&self.tree);
             tree.expand_all();
-            for id in &live_collapsed {
-                tree.set_expanded(id, false);
-            }
+            for id in &live_collapsed { tree.set_expanded(id, false); }
         }
-        match resolved_active {
-            Some(path) => tree.select(path),
-            None => tree.clear_selection(),
-        }
+        match resolved_active { Some(path) => tree.select(path), None => tree.clear_selection() }
     }
 
     fn matches_summary(
