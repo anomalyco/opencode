@@ -26,12 +26,10 @@ import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionDoorbell } from "@opencode/core/session/doorbell"
-import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionInboxTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
-import { SessionSynthetic } from "@opencode/core/session/synthetic"
 import { Shell } from "@opencode/core/shell"
 import path from "node:path"
 import { BlobStore } from "@opencode/core/blob-store"
@@ -1633,6 +1631,7 @@ describe("SessionRestart background recovery", () => {
         const bus = yield* Bus.Service
         const jobs = yield* Job.Service
         const sessions = yield* Session.Service
+        const inbox = yield* SessionInbox.Service
         const sessionID = Session.ID.make("ses_shell_notification_retry")
         yield* seedSessions(database, [sessionID])
         yield* seedBackground(jobs, sessionID, [
@@ -1640,15 +1639,25 @@ describe("SessionRestart background recovery", () => {
         ])
         const background = (yield* jobs.pendingBackground)[0]
         if (!background) return yield* Effect.die("background record missing")
-        // The notice was admitted, but the server stopped before its wake ran.
-        const synthetic = yield* SessionSynthetic.make(() => Effect.void)
-        yield* synthetic({
+        // The notice was admitted and rang the doorbell, but the server stopped before its poke ran.
+        yield* inbox.admit({
           id: background.notificationID,
           sessionID,
-          text: "Command already completed",
-          metadata: { source: "shell", shellID: "sh_notified", state: "completed" },
+          item: {
+            type: "synthetic",
+            delivery: "steer",
+            payload: SessionInbox.SyntheticPayload.make({
+              text: "Command already completed",
+              metadata: { source: "shell", shellID: "sh_notified", state: "completed" },
+            }),
+          },
+          wake: "steer",
         })
-        if (delivered) yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+        if (delivered) {
+          // A real drain took the doorbell when it started and then promoted the notice.
+          yield* SessionDoorbell.take(database.db, sessionID)
+          yield* SessionInbox.promote(database.db, bus, sessionID, "steer")
+        }
 
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
@@ -2655,7 +2664,9 @@ describe("SessionDoorbell", () => {
           drains++
           if (drains > 1)
             return Effect.fail(
-              new AIError({ reason: new TransportError({ message: "down", transport: "http", operation: "request" }) }),
+              new AIError({
+                reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
+              }),
             )
           return Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(gate)))
         }),
@@ -3442,7 +3453,7 @@ describe("SessionExecution failed drain settlement", () => {
           Effect.forkScoped({ startImmediately: true }),
         )
       const failure = new AIError({
-        reason: new TransportError({ message: "Invalid request", transport: "http", operation: "request" }),
+        reason: new AIError.Network({ message: "Invalid request", transport: "http", operation: "request" }),
       })
       let drains = 0
       const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), () =>
@@ -3487,7 +3498,7 @@ describe("SessionExecution failed drain settlement", () => {
       const firstGate = yield* Deferred.make<void>()
       const drains: Array<{ promotable?: SessionInbox.Promotable; promoted: number | undefined }> = []
       const failure = new AIError({
-        reason: new TransportError({ message: "down", transport: "http", operation: "request" }),
+        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
       })
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))

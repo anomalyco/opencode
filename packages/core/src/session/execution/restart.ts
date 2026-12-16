@@ -1546,7 +1546,17 @@ export const layer = (options?: Options) =>
           )
           yield* Effect.forEach([...joinScripts].reverse(), resumeScript, { discard: true })
           const pokeHeld = (sessionID: SessionSchema.ID) =>
-            state.defer ? Effect.void : execution.poke(sessionID)
+            SessionDoorbell.peek(db, sessionID).pipe(
+              Effect.flatMap((scope) =>
+                scope === undefined
+                  ? SessionDoorbell.ring(db, sessionID, "input").pipe(
+                      Effect.andThen(state.defer ? Effect.void : execution.poke(sessionID)),
+                    )
+                  : state.defer
+                    ? Effect.void
+                    : execution.poke(sessionID),
+              ),
+            )
           yield* Effect.forEach(
             heldSubagents,
             Effect.fnUntraced(function* ({ recovery }) {
@@ -1574,6 +1584,7 @@ export const layer = (options?: Options) =>
               }),
             ),
           )
+        })
       })
     }),
   )

@@ -818,10 +818,16 @@ it.effect("plain prompt events stay distinct and quote untrusted fields; an over
     const { db } = yield* Database.Service
     const inbox = yield* db.select().from(SessionInboxTable).all()
     expect(inbox.map((row) => row.session_id)).toEqual([sessionID, sessionID])
+    expect(
+      yield* db
+        .select({ doorbell: SessionTable.doorbell })
+        .from(SessionTable)
+        .where(eq(SessionTable.id, sessionID))
+        .get(),
+    ).toMatchObject({ doorbell: "steer" })
     expect(inbox[1]).toMatchObject({
       type: "synthetic",
       delivery: "steer",
-      wake_on_restart: true,
       id: `msg_${a.id}_2`,
       payload: {
         description: 'Automation "Watch build" · ci/build.changed',
