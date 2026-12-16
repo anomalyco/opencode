@@ -472,7 +472,7 @@ pub(crate) fn view_state<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &st
     if failed {
         head = head.child(text(opencode_i18n::t!("ui.sessionTurn.diffs.failed")).key("turn-diff-error").font(NOTE).color(p.faint).truncate().shrink().min_w(0.0));
     }
-    let overflow = count > LIMIT;
+    let overflow = ready.as_ref().is_some_and(|(_, summary)| summary.unique > LIMIT);
     if failed || overflow {
         let (session, from) = (session.to_owned(), from.to_owned());
         let retry = failed.then(|| text(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).key("turn-diff-retry").role("button").label_static(opencode_i18n::t!("ui.sessionTurn.diffs.retry")).font(ACTION).color(p.accent).radius(4.0).focus_default(p)

@@ -133,8 +133,8 @@ fn maybe_shrink_states(states: &mut FxHashMap<Key, State>) {
 pub struct TurnDiffs {
     states: FxHashMap<Key, State>,
     seq: Cell<u64>,
-    /// Incremented by `poll_turn_diffs` only when at least one `view()` ran since the previous
-    /// poll, so idle ticks and async completions never age out still-mounted rows.
+    /// Incremented by `evict_stale_turn_diffs` only when at least one `view()` ran since the
+    /// previous eviction pass, so idle ticks and async completions never age out still-mounted rows.
     epoch: Cell<u64>,
     view_stamp: Cell<u64>,
     last_poll_view_stamp: Cell<u64>,
@@ -566,25 +566,32 @@ fn same_diff_path(a: &str, b: &str, dir: Option<&str>, raw_a: &str, raw_b: &str)
 }
 
 impl App {
-    /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
-    /// Avoids mutating `Tracked<TurnDiffs>` on no-change polls.
-    pub fn poll_turn_diffs(&mut self) -> bool {
+    /// Evicts cold ready entries past the cache budget, mutating `Tracked<TurnDiffs>` only after
+    /// an untracked read confirms eviction is needed.
+    fn evict_stale_turn_diffs(&mut self) {
         let should_evict = {
             let td = rune::Tracked::untracked(&self.turn_diffs);
             td.advance_epoch() && td.needs_evict_ready()
         };
-        if should_evict {
-            let mut evicted = Vec::new();
-            let mut evicted_bytes = 0usize;
-            self.turn_diffs.evict_ready(None, &mut evicted, &mut evicted_bytes);
-            if !evicted.is_empty() {
-                maybe_shrink_states(&mut self.turn_diffs.states);
-                retire_diffs(evicted, evicted_bytes);
-            }
+        if !should_evict {
+            return;
         }
+        let mut evicted = Vec::new();
+        let mut evicted_bytes = 0usize;
+        self.turn_diffs.evict_ready(None, &mut evicted, &mut evicted_bytes);
+        if !evicted.is_empty() {
+            maybe_shrink_states(&mut self.turn_diffs.states);
+            retire_diffs(evicted, evicted_bytes);
+        }
+    }
+
+    /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
+    /// Returns immediately without mutating `Tracked<TurnDiffs>` when `wanted` is empty.
+    pub fn poll_turn_diffs(&mut self) -> bool {
         if rune::Tracked::untracked(&self.turn_diffs).wanted.borrow().is_empty() {
             return false;
         }
+        self.evict_stale_turn_diffs();
         let wanted = std::mem::take(&mut *rune::Tracked::untracked(&self.turn_diffs).wanted.borrow_mut());
         let mut changed = false;
         for key in wanted {
