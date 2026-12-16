@@ -14,7 +14,7 @@ mod stories;
 
 pub use machine::{FAILED, Starts};
 pub(crate) use machine::Place;
-use machine::{Effect, Event, HeaderEvent, Held, Start, Why};
+use machine::{Effect, Event, HeaderEvent, Held, ParkedStamp, Start, Why, has_non_user};
 
 use crate::pickers::PickerHost as _;
 use opencode_kit::client::{Incoming, Prompt, Request, Write};
@@ -36,10 +36,7 @@ impl App {
 
     /// Whether `id` already has confirmed server execution or a non-user reply in its transcript.
     pub(crate) fn has_server_turn(&self, id: &str) -> bool {
-        Tracked::untracked(&self.running).contains(id)
-            || Tracked::untracked(&self.transcripts)
-                .get(id)
-                .is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })))
+        Tracked::untracked(&self.running).contains(id) || has_non_user(Tracked::untracked(&self.transcripts).get(id))
     }
 
     /// Drops pre-ack rollback retention once actual server turn/reply activity or `PromptAccepted`
@@ -203,75 +200,82 @@ impl App {
     }
 
     /// Each frame: reconciles pending starts against outbox/transcript state and rolls back any
-    /// phase whose timer ran out.
+    /// phase whose timer ran out. Parked servers swap only when a deadline is due or their
+    /// read-only watch inputs changed since the last reconcile.
     pub(crate) fn start_timers(&mut self, tx: &mut Tx) {
         // Fixture starts have no rollback. Keep every layout pass of the first view armed.
         if Tracked::untracked(&self.queue.starts).header_armed() {
             let view_run = self.view_runs();
             self.queue.starts.step_header(HeaderEvent::Poll { view_run });
         }
-        if !Tracked::untracked(&self.queue.starts).has_any_rollback() { return; }
+        let starts_u = Tracked::untracked(&self.queue.starts);
+        if !starts_u.has_any_rollback() { starts_u.retain_parked(&[]); return; }
         let now = *self.clock;
-        let servers = Tracked::untracked(&self.queue.starts).servers_with_rollback();
+        let servers = starts_u.servers_with_rollback();
+        starts_u.retain_parked(&servers);
         let active = crate::servers::runtime::active(self).clone();
         for srv in servers {
             let is_active = srv == active;
-            if !is_active && !self.checkout.keys_untracked_ref().any(|k| *k == srv) {
-                self.queue.starts.drop_server(&srv);
-                continue;
-            }
+            if is_active { Tracked::untracked(&self.queue.starts).forget_parked(&srv); }
+            else if !self.checkout.keys_untracked_ref().any(|k| *k == srv) { self.queue.starts.drop_server(&srv); continue; }
             let starts_ref = Tracked::untracked(&self.queue.starts);
-            let watching = starts_ref.watching_for(&srv);
+            let watch_sig = starts_ref.watching_sig_for(&srv);
             let has_due = starts_ref.due_for(&srv).is_some_and(|d| now + 1e-9 >= d);
-            if watching.is_empty() && !has_due {
-                continue;
+            match watch_sig {
+                Some(sig) if !is_active && !has_due && self.parked_start_stamp(&srv, starts_ref, sig).is_some_and(|st| starts_ref.parked_matches(&srv, st)) => continue,
+                None => { starts_ref.forget_parked(&srv); if !has_due { continue; } }
+                Some(_) => {}
             }
-            if is_active {
-                self.tick_starts_for(&srv, watching, has_due, now, tx);
-            } else if crate::servers::runtime::with_server(self, &srv, |s| {
-                s.tick_starts_for(&srv, watching, has_due, now, tx);
-            })
-            .is_none()
-            {
-                self.queue.starts.drop_server(&srv);
-            }
+            let watching = if watch_sig.is_some() { starts_ref.watching_for(&srv) } else { Vec::new() };
+            if is_active { self.tick_starts_for(&srv, watching, has_due, now, tx); }
+            else { self.tick_parked_starts(&srv, watching, has_due, now, tx); }
         }
         if let Some(due) = Tracked::untracked(&self.queue.starts).due().filter(|d| d.is_finite()) {
             tx.wake_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
         }
     }
 
-    fn tick_starts_for(&mut self, srv: &ServerKey, watching: Vec<(String, Option<String>, bool)>, has_due: bool, now: f64, tx: &mut Tx) {
-        if !watching.is_empty() {
-            self.reconcile_starts(watching, tx);
-        }
-        if has_due {
-            for id in Tracked::untracked(&self.queue.starts).due_ids_for(srv, now) {
-                self.step_start(&id, Event::Tick { now }, tx);
-            }
-        }
+    fn tick_parked_starts(&mut self, srv: &ServerKey, watching: Vec<(String, Option<String>, bool)>, has_due: bool, now: f64, tx: &mut Tx) {
+        use crate::servers::runtime::{with_server, with_server_no_snap};
+        let ran = if has_due {
+            with_server(self, srv, |s| { s.tick_starts_for(srv, watching, true, now, tx); }).is_some()
+        } else if let Some(snap) = with_server_no_snap(self, srv, |s| s.tick_starts_for(srv, watching, false, now, tx)) {
+            !snap || with_server(self, srv, |_| {}).is_some()
+        } else { false };
+        if !ran { self.queue.starts.drop_server(srv); return; }
+        let starts_ref = Tracked::untracked(&self.queue.starts);
+        starts_ref.set_parked_stamp(srv, starts_ref.watching_sig_for(srv).and_then(|sig| self.parked_start_stamp(srv, starts_ref, sig)));
+    }
+
+    fn parked_start_stamp(&self, srv: &ServerKey, starts: &Starts, watch_sig: u64) -> Option<ParkedStamp> {
+        self.checkout.with_parked_nav(srv, |link, _, _, _, _| {
+            starts.parked_stamp_for(srv, link, watch_sig).or_else(|| {
+                crate::servers::runtime::same_peer_key(self.checkout.active_untracked(), srv).then(|| {
+                    starts.shared_stamp_for(srv, (Tracked::id(&self.running), Tracked::version(&self.running)), Tracked::version(&self.unsent), Tracked::untracked(&self.transcripts), watch_sig)
+                })
+            })
+        }).flatten()
+    }
+
+    fn tick_starts_for(&mut self, srv: &ServerKey, watching: Vec<(String, Option<String>, bool)>, has_due: bool, now: f64, tx: &mut Tx) -> bool {
+        let mut changed = !watching.is_empty() && self.reconcile_starts(watching, tx);
+        if has_due { for id in Tracked::untracked(&self.queue.starts).due_ids_for(srv, now) { changed |= self.step_start(&id, Event::Tick { now }, tx); } }
+        changed
     }
 
     /// Reconciles `Start::Creating` and pre-ack `AwaitingAck::Promoted` entries against
-    /// already-arrived server truth and outbox state so a lost create ack or outbox rejection
-    /// neither strands `"Starting session"` nor leaks rollback state.
-    fn reconcile_starts(&mut self, watching: Vec<(String, Option<String>, bool)>, tx: &mut Tx) {
+    /// already-arrived server truth and outbox state; returns whether a promotion or rollback
+    /// mutated session/tab state (so a parked checkout needs `snap::snap`).
+    fn reconcile_starts(&mut self, watching: Vec<(String, Option<String>, bool)>, tx: &mut Tx) -> bool {
+        let mut changed = false;
         for (id, held_id, is_creating) in watching {
             if self.has_server_turn(&id) {
-                if is_creating {
-                    self.promote_start(&id, None, tx);
-                }
+                if is_creating { changed |= self.promote_start(&id, None, tx); }
                 self.confirm_start_turn(&id);
                 continue;
             }
             let Some(prompt_id) = held_id else { continue };
-            enum Action {
-                None,
-                PromoteOnly,
-                Confirm,
-                Failed(String),
-                Probe,
-            }
+            enum Action { None, PromoteOnly, Confirm, Failed(String), Probe }
             let action = match Tracked::untracked(&self.unsent).get(&prompt_id) {
                 Some(sent) if sent.phase == Phase::Accepted => Action::Confirm,
                 Some(sent) if matches!(sent.phase, Phase::Failed { .. }) => Action::Failed(crate::send_failed::reason::localize(sent.why()).to_owned()),
@@ -282,25 +286,21 @@ impl App {
             };
             match action {
                 Action::None => {}
-                Action::PromoteOnly => {
-                    self.promote_start(&id, None, tx);
-                }
+                Action::PromoteOnly => { changed |= self.promote_start(&id, None, tx); }
                 Action::Confirm => {
-                    if is_creating {
-                        self.promote_start(&id, None, tx);
-                    }
+                    if is_creating { changed |= self.promote_start(&id, None, tx); }
                     self.confirm_start_turn(&id);
                 }
                 Action::Failed(message) => {
-                    let effects = self.queue.starts.step(&id, Event::Failed);
-                    if let Some(Effect::Rollback { directory, draft, held, worktree, .. }) = effects.into_iter().next() {
-                        let why = Why::Failed { title: FAILED, message };
-                        self.roll_back_start(&id, directory, draft, held, worktree, why, tx);
+                    if let Some(Effect::Rollback { directory, draft, held, worktree, .. }) = self.queue.starts.step(&id, Event::Failed).into_iter().next() {
+                        self.roll_back_start(&id, directory, draft, held, worktree, Why::Failed { title: FAILED, message }, tx);
+                        changed = true;
                     }
                 }
                 Action::Probe => { self.step_start(&id, Event::Probe { force: false }, tx); }
             }
         }
+        changed
     }
 
     /// Reconnect / stream open: quietly probes the server (`Request::Lookup`) for every pending

@@ -7,8 +7,11 @@
 //! falling through to `App::open` (`tx.settle()`), while preserving rollback to `Route::Draft` if
 //! `POST /api/session/{id}/prompt` is rejected or `session.deleted` arrives before `CreateAck`.
 
-use std::collections::VecDeque;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 
+use opencode_kit::model::{Message, Transcript};
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rustc_hash::FxHashMap;
@@ -34,7 +37,7 @@ pub(super) struct Held { pub(super) id: String }
 
 /// Whether a quiet `Request::Lookup` probe is already in flight to reconcile a `Start::Creating`
 /// whose create ack may have been dropped (e.g. during a service restart or reconnect).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Reconcile { Idle, Probing }
 
 /// A session on screen that the server may not have yet (`NewSessionStartState`). It shows
@@ -179,12 +182,27 @@ impl HeaderLaunch {
     }
 }
 
+/// Last reconciled read-only inputs for a parked server with watched pending/promoted starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ParkedStamp {
+    watch_sig: u64,
+    running: (u64, u64),
+    state: u64,
+    has_reply: bool,
+    shared_peer: bool,
+}
+
+pub(super) fn has_non_user(t: Option<&Transcript>) -> bool {
+    t.is_some_and(|t| t.messages.iter().any(|m| !matches!(m, Message::User { .. })))
+}
+
 #[derive(Default)]
 pub struct Starts {
     /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
     pub(super) starts: FxHashMap<String, (ServerKey, Start)>,
     awaiting_ack: VecDeque<(String, ServerKey, AwaitingAck)>,
     launches: VecDeque<(String, Box<str>)>,
+    parked_stamps: RefCell<Vec<(ServerKey, ParkedStamp)>>,
     header: HeaderLaunch,
     seq: Seq,
 }
@@ -243,6 +261,90 @@ impl Starts {
         out
     }
 
+    /// Order-independent signature of `server`'s watched `Creating` / `Promoted` entries (`None`
+    /// when empty) so parked servers skip checkout swaps while their inputs stay unchanged.
+    pub(super) fn watching_sig_for(&self, server: &ServerKey) -> Option<u64> {
+        let (mut xor, mut count) = (0u64, 0u64);
+        let mut mix = |id: &str, held: Option<&Held>, reconcile: Reconcile, creating: bool| {
+            let mut h = DefaultHasher::new();
+            (id, held.map(|h| h.id.as_str()), reconcile, creating).hash(&mut h);
+            xor ^= h.finish();
+            count += 1;
+        };
+        for (id, (srv, start)) in &self.starts {
+            if *srv == *server
+                && let Start::Creating { held, reconcile, .. } = start
+            {
+                mix(id, held.as_ref(), *reconcile, true);
+            }
+        }
+        for (id, srv, kind) in &self.awaiting_ack {
+            if *srv == *server
+                && let AwaitingAck::Promoted(rb) = kind
+            {
+                mix(id, rb.held.as_ref(), Reconcile::Idle, false);
+            }
+        }
+        (count > 0).then_some(xor ^ count.rotate_left(17))
+    }
+
+    fn any_watching_reply(&self, server: &ServerKey, transcripts: &HashMap<String, Transcript>) -> bool {
+        let replied = |id: &str| has_non_user(transcripts.get(id));
+        self.starts.iter().any(|(id, (srv, s))| *srv == *server && matches!(s, Start::Creating { .. }) && replied(id))
+            || self.awaiting_ack.iter().any(|(id, srv, k)| *srv == *server && matches!(k, AwaitingAck::Promoted(_)) && replied(id))
+    }
+
+    /// Captures `server`'s read-only watch stamp from a parked peer link without swapping checkouts.
+    /// Returns `None` when the peer vault is currently checked out (`At::Out`).
+    pub(super) fn parked_stamp_for(&self, server: &ServerKey, link: &crate::windows::peer::Link, watch_sig: u64) -> Option<ParkedStamp> {
+        let cells = link.parked_vault_cells()?;
+        let has_reply = link.with_home_data(|_, _, t, _, _| self.any_watching_reply(server, t)).unwrap_or(true);
+        Some(ParkedStamp { watch_sig, running: cells.running, state: link.hibernate_data_stamp(), has_reply, shared_peer: false })
+    }
+
+    /// Fallback stamp when a parked alias shares the active checkout's peer vault (`At::Out`).
+    pub(super) fn shared_stamp_for(
+        &self,
+        server: &ServerKey,
+        running: (u64, u64),
+        unsent_ver: u64,
+        transcripts: &HashMap<String, Transcript>,
+        watch_sig: u64,
+    ) -> ParkedStamp {
+        let has_reply = self.any_watching_reply(server, transcripts);
+        ParkedStamp { watch_sig, running, state: unsent_ver, has_reply, shared_peer: true }
+    }
+
+    pub(super) fn parked_matches(&self, server: &ServerKey, stamp: ParkedStamp) -> bool {
+        self.parked_stamps.borrow().iter().any(|(k, s)| *k == *server && *s == stamp)
+    }
+
+    pub(super) fn set_parked_stamp(&self, server: &ServerKey, stamp: Option<ParkedStamp>) {
+        let Some(stamp) = stamp else { self.forget_parked(server); return; };
+        let mut stamps = self.parked_stamps.borrow_mut();
+        if let Some((_, cur)) = stamps.iter_mut().find(|(k, _)| *k == *server) {
+            *cur = stamp;
+        } else {
+            stamps.push((server.clone(), stamp));
+        }
+    }
+
+    pub(super) fn forget_parked(&self, server: &ServerKey) {
+        let empty = self.parked_stamps.borrow().is_empty();
+        if empty { return; }
+        let mut stamps = self.parked_stamps.borrow_mut();
+        stamps.retain(|(k, _)| *k != *server);
+        if stamps.is_empty() && stamps.capacity() > 4 { stamps.shrink_to_fit(); }
+    }
+
+    pub(super) fn retain_parked(&self, keep: &[ServerKey]) {
+        let empty = self.parked_stamps.borrow().is_empty();
+        if empty { return; }
+        let mut stamps = self.parked_stamps.borrow_mut();
+        stamps.retain(|(k, _)| keep.contains(k));
+        if stamps.is_empty() && stamps.capacity() > 4 { stamps.shrink_to_fit(); }
+    }
+
     pub(super) fn watching_for(&self, server: &ServerKey) -> Vec<(String, Option<String>, bool)> {
         let mut out = Vec::new();
         for (id, (srv, start)) in &self.starts {
@@ -284,6 +386,7 @@ impl Starts {
     }
 
     pub(super) fn drop_server(&mut self, server: &ServerKey) {
+        self.forget_parked(server);
         self.starts.retain(|id, (srv, _)| {
             let keep = *srv != *server;
             if !keep {
