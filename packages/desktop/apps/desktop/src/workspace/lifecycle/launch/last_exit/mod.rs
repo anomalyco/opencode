@@ -714,11 +714,15 @@ mod imp {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let on_main = MAIN_TID.get().is_some_and(|&tid| tid == std::thread::current().id());
+            // Only let a worker panic start a fresh `last-fault.txt` when the previous session
+            // exited cleanly so it cannot overwrite an unexported fault log left by an interrupted
+            // (`TAG_RUNNING`) or fatal prior session; once this process has already written
+            // `last-fault.txt`, worker panics may still append.
             let allow_fault_log = !is_blocked_by_peer(opencode_storage::holds_profile())
                 && (on_main
                     || super::os::fault_log_written_this_process()
                     || (PREV_LOADED.load(Ordering::Acquire)
-                        && matches!(PREV_TAG.load(Ordering::Acquire), TAG_CLEAN | TAG_RUNNING)));
+                        && PREV_TAG.load(Ordering::Acquire) == TAG_CLEAN));
             if allow_fault_log {
                 super::fault_log::write_panic(info, on_main);
             }

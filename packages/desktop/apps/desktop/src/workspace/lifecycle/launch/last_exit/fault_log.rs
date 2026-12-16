@@ -12,7 +12,8 @@ use std::sync::atomic::AtomicU32;
 const MAX_LINE_BYTES: usize = 384;
 const MAX_FILE_BYTES: usize = 128;
 const MAX_THREAD_NAME_BYTES: usize = 32;
-const MAX_PANIC_LOGS: u32 = 8;
+const MAX_MAIN_PANIC_LOGS: u32 = 8;
+const MAX_WORKER_PANIC_LOGS: u32 = 4;
 
 /// `9999-12-31` in days since `1970-01-01`; bounds `format_utc_iso` to a 4-digit UTC year.
 const MAX_ISO_DAYS: u64 = 2_932_896;
@@ -35,7 +36,8 @@ const SAFE_THREAD_PREFIXES: &[&str] = &[
     "drive-",
 ];
 
-static PANIC_LOGS: AtomicU32 = AtomicU32::new(0);
+static MAIN_PANIC_LOGS: AtomicU32 = AtomicU32::new(0);
+static WORKER_PANIC_LOGS: AtomicU32 = AtomicU32::new(0);
 
 /// Formats Unix epoch milliseconds as `YYYY-MM-DDTHH:MM:SSZ` into `buf` without heap allocation,
 /// locks, or panics (async-signal-safe). Returns `0` when `ms == 0` or outside `1970..=9999` so
@@ -290,7 +292,14 @@ fn is_safe_thread_name(name: &str) -> bool {
 }
 
 pub(super) fn write_panic(info: &std::panic::PanicHookInfo<'_>, on_main: bool) {
-    if !super::fetch_increment_below(&PANIC_LOGS, MAX_PANIC_LOGS) {
+    // Keep main-thread and worker panic budgets separate so caught worker panics cannot starve
+    // a later fatal main-thread panic (or vice versa).
+    let (counter, limit) = if on_main {
+        (&MAIN_PANIC_LOGS, MAX_MAIN_PANIC_LOGS)
+    } else {
+        (&WORKER_PANIC_LOGS, MAX_WORKER_PANIC_LOGS)
+    };
+    if !super::fetch_increment_below(counter, limit) {
         return;
     }
     let (payload_kind, message) = if let Some(s) = info.payload().downcast_ref::<&str>() {
