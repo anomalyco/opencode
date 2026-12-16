@@ -19,7 +19,6 @@ use crate::surfaces::browser::preview_pool::PreviewFetchPool;
 struct BoundFetch {
     server_id: String,
     server: opencode_kit::client::Server,
-    directory: Option<String>,
     generation: u64,
     alive: Arc<AtomicBool>,
     abort: PreviewAbort,
@@ -45,25 +44,11 @@ impl App {
             self.workspace_panes.browser.next_preview_gen =
                 self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
             let generation = self.workspace_panes.browser.next_preview_gen;
-            let active = crate::servers::runtime::active(self);
-            let directory = sid.and_then(|id| {
-                self.tabs
-                    .iter()
-                    .find(|t| t.id == id && t.server == server_key)
-                    .map(|t| t.directory.clone())
-                    .filter(|d| !d.is_empty())
-                    .or_else(|| {
-                        (server_key == *active)
-                            .then(|| self.link_directory(id))
-                            .filter(|d| !d.is_empty())
-                    })
-            });
             self.workspace_panes.browser.preview_bindings.insert(
                 tab_id,
                 PreviewTabBinding {
                     server_key,
                     server,
-                    directory,
                     generation,
                     alive: Arc::new(AtomicBool::new(true)),
                     abort: PreviewAbort::new(),
@@ -148,7 +133,6 @@ impl App {
                 .map(|b| BoundFetch {
                     server_id: b.server_key.as_str().to_owned(),
                     server: b.server.clone(),
-                    directory: b.directory.clone(),
                     generation: b.generation,
                     alive: Arc::clone(&b.alive),
                     abort: b.abort.clone(),
@@ -220,10 +204,9 @@ fn dispatch_preview_fetch(
                     encode_rel_path(&decoded_tail)
                 };
                 let encoded_entry = if entry_path.is_empty() { String::new() } else { encode_rel_path(&entry_path) };
-                // Match official `packages/gui-plugins/src/browser/artifact-preview.ts:14-16`.
-                let query = opencode_kit::integration::location_query(bound.directory.as_deref());
+                // No location: the server reads the artifact from the project that created it.
                 (
-                    [expected_prefix.as_str(), rebuilt_tail.as_str(), query.as_str()].concat(),
+                    [expected_prefix.as_str(), rebuilt_tail.as_str()].concat(),
                     MAX_ARTIFACT_BYTES,
                     true,
                     rebuilt_tail.clone(),
