@@ -1,7 +1,7 @@
 //! List options menu for New navigation's Sessions sidebar
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`).
 
-use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowWindow};
+use opencode_feature_settings::new_navigation::{GroupBy, RowDetails, ShowWindow, SortBy};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -77,6 +77,11 @@ fn build_menu(s: &App) -> Menu {
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
+    let sort_by = SortBy::ALL.iter().fold(
+        Menu::new(t!("sidebar.recent.view.sortBy")).min_width(160.0),
+        |m, &o| m.item(Item::new(format!("navv:sortBy:{}", o.name()), o.label()).radio(o == nav.sort_by)),
+    );
+
     let mut row_details = RowDetails::ALL.iter().fold(
         Menu::new(t!("navigation.setting.rowDetails.title")).min_width(160.0),
         |m, &d| m.item(Item::new(format!("navv:rowDetails:{}", d.name()), d.label()).radio(d == nav.row_details)),
@@ -106,6 +111,7 @@ fn build_menu(s: &App) -> Menu {
         .min_width(220.0)
         .gap(4.0)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
+        .submenu_value("navv:sortBy", t!("sidebar.recent.view.sortBy"), nav.sort_by.label(), sort_by)
         .submenu_value(
             "navv:rowDetails",
             t!("navigation.setting.rowDetails.title"),
@@ -121,6 +127,11 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     if let Some(v) = rest.strip_prefix("groupBy:") {
         let next = GroupBy::parse(Some(v));
         s.change_settings(|x| x.new_navigation.group_by = next);
+        return;
+    }
+    if let Some(v) = rest.strip_prefix("sortBy:") {
+        let next = SortBy::parse(Some(v));
+        s.change_settings(|x| x.new_navigation.sort_by = next);
         return;
     }
     if rest == "rowDetails:custom" || rest == "editLayout" {
