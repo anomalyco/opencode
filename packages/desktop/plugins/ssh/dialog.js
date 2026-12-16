@@ -133,8 +133,7 @@ dialog.transition = function transition(s, e) {
             !item ||
             !item.prompt ||
             item.prompt.id !== challenge.prompt.id ||
-            isWaiting(s, e.snapshot) ||
-            (!challenge.prompt.confirm && challenge.response.length === 0)
+            isWaiting(s, e.snapshot)
         ) {
             return [s, []];
         }
@@ -200,7 +199,7 @@ dialog.view = function view(s, snapshot) {
     if (challenge) {
         primary = {
             action: "respond",
-            disabled: waiting || (!challenge.prompt.confirm && challenge.response.length === 0),
+            disabled: waiting,
             label: waiting ? "stage.connecting" : challenge.prompt.confirm ? "trust" : "continue",
         };
     } else {
