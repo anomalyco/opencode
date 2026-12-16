@@ -85,7 +85,7 @@ pub fn sanitize_and_attach_console() {
     };
     use windows_sys::Win32::System::Console::{
         ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE,
-        STD_OUTPUT_HANDLE, SetStdHandle,
+        STD_OUTPUT_HANDLE, SetStdHandle, WriteConsoleW,
     };
 
     fn zero_byte_write_ok(handle: HANDLE) -> bool {
@@ -117,10 +117,27 @@ pub fn sanitize_and_attach_console() {
             }
             FILE_TYPE_CHAR => {
                 let mut mode = 0u32;
-                // SAFETY: queries console mode on a character-device handle; non-console character
-                // devices (such as `NUL`) fall back to a zero-byte `WriteFile` probe.
+                // SAFETY: queries console mode on a character-device handle. Because
+                // `GetConsoleMode` also succeeds on console input and read-only handles, always
+                // verify writability via zero-char `WriteConsoleW` (consoles) or zero-byte
+                // `WriteFile` (non-console character devices such as `NUL`).
                 let is_console = unsafe { GetConsoleMode(handle, &raw mut mode) != 0 };
-                is_console || zero_byte_write_ok(handle)
+                if is_console {
+                    let probe = 0u16;
+                    let mut written = 0u32;
+                    // SAFETY: zero-character console write probe to confirm output writability.
+                    unsafe {
+                        WriteConsoleW(
+                            handle,
+                            &raw const probe,
+                            0,
+                            &raw mut written,
+                            std::ptr::null(),
+                        ) != 0
+                    }
+                } else {
+                    zero_byte_write_ok(handle)
+                }
             }
             FILE_TYPE_PIPE | FILE_TYPE_DISK => zero_byte_write_ok(handle),
             _ => true,

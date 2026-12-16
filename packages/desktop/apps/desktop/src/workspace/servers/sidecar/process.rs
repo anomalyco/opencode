@@ -668,22 +668,18 @@ mod win {
             Some(other)
         };
 
-        let saved_std = restore_pid.is_none().then(|| {
-            // SAFETY: reads this process's own standard handles before attaching to the sidecar.
-            unsafe {
-                [
-                    (STD_INPUT_HANDLE, GetStdHandle(STD_INPUT_HANDLE)),
-                    (STD_OUTPUT_HANDLE, GetStdHandle(STD_OUTPUT_HANDLE)),
-                    (STD_ERROR_HANDLE, GetStdHandle(STD_ERROR_HANDLE)),
-                ]
-            }
-        });
-        let restore_std = |saved: Option<[(u32, *mut std::ffi::c_void); 3]>| {
-            if let Some(handles) = saved {
-                for (slot, handle) in handles {
-                    // SAFETY: restores the standard handle slot captured before `AttachConsole`.
-                    unsafe { SetStdHandle(slot, handle) };
-                }
+        // SAFETY: reads this process's own standard handles before touching console attachment.
+        let saved_std = unsafe {
+            [
+                (STD_INPUT_HANDLE, GetStdHandle(STD_INPUT_HANDLE)),
+                (STD_OUTPUT_HANDLE, GetStdHandle(STD_OUTPUT_HANDLE)),
+                (STD_ERROR_HANDLE, GetStdHandle(STD_ERROR_HANDLE)),
+            ]
+        };
+        let restore_std = || {
+            for (slot, handle) in saved_std {
+                // SAFETY: restores the standard handle slot captured before console manipulation.
+                unsafe { SetStdHandle(slot, handle) };
             }
         };
 
@@ -695,7 +691,7 @@ mod win {
         // SAFETY: attaches to the sidecar's private `CREATE_NO_WINDOW` console.
         let attached = unsafe { AttachConsole(pid) } != 0;
         let signaled = if attached {
-            restore_std(saved_std);
+            restore_std();
             let sent = {
                 let mut guard = CtrlBreakGuard::arm();
                 send_ctrl_break_in_current_console(pid, true, &mut guard)
@@ -703,7 +699,6 @@ mod win {
             // SAFETY: detaches only from the sidecar console we just attached to, after
             // `CtrlBreakGuard` drained (if group 0 was used) and removed its control handler.
             unsafe { FreeConsole() };
-            restore_std(saved_std);
             sent
         } else {
             false
@@ -711,8 +706,9 @@ mod win {
 
         if let Some(parent) = restore_pid {
             // SAFETY: best-effort re-attach to our original terminal console.
-            let _ = unsafe { AttachConsole(parent) };
+            unsafe { AttachConsole(parent) };
         }
+        restore_std();
         signaled
     }
 
