@@ -5,11 +5,9 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
-import { Permission } from "../../permission.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
-import { QuestionTool } from "../../tool/plugin/question.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
@@ -109,7 +107,7 @@ export const make = Effect.gen(function* () {
     let endsTurn = false
     const toolRuns: Array<{
       readonly call: ToolCall
-      readonly fiber: Fiber.Fiber<void, Permission.DeclinedError | QuestionTool.CancelledError>
+      readonly fiber: Fiber.Fiber<void, SessionModelRequest.InteractionError>
       readonly cancel: Cancel
     }> = []
     const interruptTools = Effect.suspend(() => Fiber.interruptAll(toolRuns.map((run) => run.fiber)))
@@ -217,9 +215,9 @@ export const make = Effect.gen(function* () {
         // stopping its siblings would take them down mid-save. Outside one, it fails the step as it always has.
         const joined =
           fibers.length === 0
-            ? yield* restore(
-                Effect.succeed<Array<Exit.Exit<void, Permission.DeclinedError | QuestionTool.CancelledError>>>([]),
-              ).pipe(Effect.exit)
+            ? yield* restore(Effect.succeed<Array<Exit.Exit<void, SessionModelRequest.InteractionError>>>([])).pipe(
+                Effect.exit,
+              )
             : yield* restore(
                 Effect.raceAll([
                   Fiber.awaitAll(fibers),
@@ -364,11 +362,7 @@ export const make = Effect.gen(function* () {
         for (const decline of tools.declines)
           yield* publisher.failTool(decline.call.id, {
             type: "aborted",
-            message: input.isLocationClosed()
-              ? "Interaction cancelled because the location shut down"
-              : decline.reason._tag === "QuestionTool.CancelledError"
-                ? decline.reason.message
-                : "The user declined this tool call",
+            message: interactionMessage(decline.reason, input.isLocationClosed()),
           })
         const interrupted = tools.declines.length > 0 || streamInterrupted || tools.interrupted
         const toolFailure = interrupted
@@ -443,6 +437,13 @@ export const make = Effect.gen(function* () {
   return { attempt }
 })
 
+function interactionMessage(error: SessionModelRequest.InteractionError, closed: boolean) {
+  if (error._tag === "Permission.CancelledError") return error.message
+  if (closed) return "Interaction cancelled because the location shut down"
+  if (error._tag === "QuestionTool.CancelledError") return error.message
+  return "The user declined this tool call"
+}
+
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
 const sendsEmptySignature = (request: LLMRequest, key: string) =>
   request.model.compatibility?.requireSignature === undefined &&
@@ -460,9 +461,9 @@ const isInterruptedStream = (failure: AIError) => {
   return false
 }
 
-/** Tool.Error settles in each fiber; only user declines remain in the typed error channel. */
+/** Tool.Error settles in each fiber; only interaction errors remain in the typed error channel. */
 const classifyToolExits = (
-  exits: ReadonlyArray<Exit.Exit<void, Permission.DeclinedError | QuestionTool.CancelledError>>,
+  exits: ReadonlyArray<Exit.Exit<void, SessionModelRequest.InteractionError>>,
   runs: ReadonlyArray<{ readonly call: ToolCall }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,

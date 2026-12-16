@@ -52,6 +52,12 @@ const pluginSupervisor = makeLocationNode({
   name: "test/session-permission-decline-plugins",
   layer: Layer.effectDiscard(
     Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      yield* agents.transform((editor) => {
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.permissions = [{ action: "shell", resource: "*", effect: "ask" }]
+        })
+      })
       const hooks = yield* PluginHooks.Service
       yield* registerToolPlugin(ShellTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
     }),
@@ -128,16 +134,9 @@ const harness = Effect.fnUntraced(function* () {
     ]),
     yield* Effect.scope,
   )
-  const services = Context.get(context, LocationServiceMap.Service).get(location)
+  const locations = Context.get(context, LocationServiceMap.Service)
+  const services = locations.get(location)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
-  // The shell tool asks the user before running anything.
-  yield* Agent.Service.use((agents) =>
-    agents.transform((editor) => {
-      editor.update(Agent.ID.make("build"), (agent) => {
-        agent.permissions = [{ action: "shell", resource: "*", effect: "ask" }]
-      })
-    }),
-  ).pipe(Effect.provide(services))
   const sessions = Context.get(context, Session.Service)
   const parent = yield* sessions.create({
     location,
@@ -145,6 +144,7 @@ const harness = Effect.fnUntraced(function* () {
   })
   return {
     sessions,
+    locations,
     parent,
     services,
     bus: Context.get(context, Bus.Service),
@@ -188,6 +188,47 @@ const row = (h: Harness) =>
       Effect.orDie,
       Effect.map((value) => value!),
     )
+
+describe("location reload during a model request", () => {
+  for (const effect of ["allow", "ask"] as const) {
+    e2e.live(`handles a Code Mode shell call with ${effect} permission`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        const sessionID = h.parent.id
+        yield* h.sessions.setPermissions({
+          sessionID,
+          permissions: [{ action: "shell", resource: "*", effect }],
+        })
+        const gate = yield* h.llm.gate()
+        yield* h.llm.push(
+          TestLLM.toolCall("call-shell", "execute", {
+            code: 'return (await tools.shell({command:"echo hello"})).output.trim()',
+          }),
+          TestLLM.text("done", "answer"),
+        )
+        yield* h.sessions.prompt({ sessionID, text: "Run it" })
+        yield* gate.started
+        yield* h.locations.reload
+        yield* gate.release
+        yield* h.sessions.wait(sessionID)
+
+        const requests = yield* h.llm.requests()
+        expect(requests).toHaveLength(2)
+        expect(requests[1].messages.at(-1)).toMatchObject({
+          role: "tool",
+          content: [
+            {
+              result: {
+                type: "text",
+                value: effect === "allow" ? "hello" : expect.stringContaining("location shut down"),
+              },
+            },
+          ],
+        })
+      }),
+    )
+  }
+})
 
 describe("declining a permission", () => {
   e2e.live("settles as a user interruption and releases the execution claim", () =>
