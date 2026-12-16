@@ -275,13 +275,28 @@ async fn read(client: &Client, cwd: &str) -> Result<Catalog, Failure> {
     }
     .ok_or(Failure::CatalogNotReady(NotReady::Models))?;
     let modes: Vec<Mode> = agents
-        .into_iter()
+        .iter()
         .filter(|agent| agent.mode != AgentInfoMode::Subagent && !agent.hidden)
-        .map(|agent| Mode { id: agent.id.0, name: agent.name, description: agent.description })
+        .map(|agent| Mode {
+            id: agent.id.0.clone(),
+            name: agent.name.clone(),
+            description: agent.description.clone(),
+        })
         .collect();
     // Core lists its resolved default agent first, the same one a new session runs.
     let default_mode_id =
         modes.first().map(|mode| mode.id.clone()).ok_or(Failure::CatalogNotReady(NotReady::Agents))?;
+    // A fresh session runs the default agent's pinned model when it names one, then the server's
+    // default (`SessionRunnerModel::select`); the pinned variant is the effort in effect, and
+    // with none pinned ACP reports the model's own "default" variant.
+    let default_agent = agents.iter().find(|agent| agent.id.0 == default_mode_id);
+    let pinned = default_agent.and_then(|agent| agent.model.as_ref()).and_then(|model| find_model(&models, model));
+    let default_model = pinned.unwrap_or(default_model);
+    let default_variant = if pinned.is_some() {
+        default_agent.and_then(|agent| agent.model.as_ref()).and_then(|model| model.variant.clone())
+    } else {
+        default_model.variants.iter().find(|variant| variant.id == "default").map(|variant| variant.id.clone())
+    };
     let commands: Vec<CommandInfo> = commands.into_iter().filter(|command| builtin(&command.name).is_none()).collect();
     let command_names: HashSet<&str> = commands.iter().map(|command| command.name.as_str()).collect();
     let skills = skills
@@ -293,11 +308,7 @@ async fn read(client: &Client, cwd: &str) -> Result<Catalog, Failure> {
         default_model: ModelRef {
             id: default_model.id.clone(),
             provider_id: default_model.provider_id.clone(),
-            variant: default_model
-                .variants
-                .iter()
-                .find(|variant| variant.id == "default")
-                .map(|variant| variant.id.clone()),
+            variant: default_variant,
         },
         models,
         modes,
