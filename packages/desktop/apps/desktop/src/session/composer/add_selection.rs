@@ -57,7 +57,7 @@ impl App {
 
 /// The context cards, after the quotes and before the attachments, each with its hover remove.
 pub fn chips(s: &App, p: &Pal) -> Vec<El> {
-    s.composer_ext.attach.context.iter().map(|f| chip(p, f)).collect()
+    rune::Tracked::untracked(s.composer_ext.attach.queue_tracked()).context.iter().map(|f| chip(p, f)).collect()
 }
 
 fn chip(p: &Pal, f: &ContextFile) -> El {
