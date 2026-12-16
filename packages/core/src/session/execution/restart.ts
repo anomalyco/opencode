@@ -36,7 +36,7 @@ import { SessionHistory } from "../history.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
-import { SessionInboxTable, SessionPartTable } from "../sql.js"
+import { SessionInboxTable, SessionPartTable, SessionTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
 import { waitOffered } from "../../tool/wait-guidance.js"
@@ -1175,10 +1175,52 @@ export const layer = (options?: Options) =>
             .all()
             .pipe(Effect.orDie)
           const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
+          // Undelivered user prompts this boot wakes. A terminal keeps their wake, so the restart-driven run spends
+          // it instead: once that run settles with its claim released, a prompt it did not deliver is not retried on
+          // every later boot. A host that exits before the run, or a shutdown that keeps the claim, leaves it marked.
+          const prompts = new Map<SessionSchema.ID, SessionMessage.ID[]>()
+          if (wakes.size > 0) {
+            const rows = yield* db
+              .select({ id: SessionInboxTable.id, sessionID: SessionInboxTable.session_id })
+              .from(SessionInboxTable)
+              .where(
+                and(
+                  inArray(SessionInboxTable.session_id, [...wakes]),
+                  eq(SessionInboxTable.type, "user"),
+                  eq(SessionInboxTable.wake_on_restart, true),
+                ),
+              )
+              .all()
+              .pipe(Effect.orDie)
+            for (const row of rows) prompts.set(row.sessionID, [...(prompts.get(row.sessionID) ?? []), row.id])
+          }
+          const spendPromptWakes = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, ids: SessionMessage.ID[]) {
+            if (!(yield* execution.isActive(sessionID))) return
+            yield* execution.awaitIdle(sessionID)
+            const session = yield* db
+              .select({ suspended: SessionTable.time_suspended })
+              .from(SessionTable)
+              .where(eq(SessionTable.id, sessionID))
+              .get()
+              .pipe(Effect.orDie)
+            if (!session || session.suspended !== null) return
+            yield* db
+              .update(SessionInboxTable)
+              .set({ wake_on_restart: false })
+              .where(and(inArray(SessionInboxTable.id, ids), eq(SessionInboxTable.wake_on_restart, true)))
+              .run()
+              .pipe(Effect.orDie)
+          })
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false
               yield* Effect.forEach(wakes, (sessionID) => Effect.ignoreCause(wake(sessionID)), { discard: true })
+              yield* Effect.forEach(
+                prompts,
+                ([sessionID, ids]) =>
+                  Effect.ignoreCause(spendPromptWakes(sessionID, ids)).pipe(Effect.interruptible, Effect.forkIn(scope)),
+                { discard: true },
+              )
               suspended.clear()
             }),
           )
@@ -1536,8 +1578,7 @@ export const layer = (options?: Options) =>
           yield* Effect.forEach(
             heldSubagents,
             Effect.fnUntraced(function* ({ recovery }) {
-              if (execution.recheckSubagent)
-                yield* execution.recheckSubagent(recovery.childSessionID, wakeHeld)
+              if (execution.recheckSubagent) yield* execution.recheckSubagent(recovery.childSessionID, wakeHeld)
             }),
             { discard: true },
           )

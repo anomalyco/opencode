@@ -127,7 +127,12 @@ describe("SessionExecution lifecycle", () => {
         })
         .run()
         .pipe(Effect.orDie)
-      yield* database.db.update(SessionInboxTable).set({ wake_on_restart: true }).where(eq(SessionInboxTable.id, user!.id)).run().pipe(Effect.orDie)
+      yield* database.db
+        .update(SessionInboxTable)
+        .set({ wake_on_restart: true })
+        .where(eq(SessionInboxTable.id, user!.id))
+        .run()
+        .pipe(Effect.orDie)
 
       // A turn that failed before promotion releases its claim through the terminal's sequence.
       yield* store.release(sessionID, 10)
@@ -142,6 +147,62 @@ describe("SessionExecution lifecycle", () => {
         { type: "user", wake: true },
         { type: "synthetic", wake: false },
       ])
+    }),
+  )
+
+  it.live("spends an undelivered user prompt's restart wake only on a restart-driven run that settles", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_boot_user_wake")
+      yield* seedSessions(database, [sessionID])
+      yield* seedInbox(database, sessionID, ["steer"])
+      yield* database.db.update(SessionInboxTable).set({ wake_on_restart: true }).run().pipe(Effect.orDie)
+      const wake = database.db
+        .select({ wake: SessionInboxTable.wake_on_restart })
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.session_id, sessionID))
+        .get()
+        .pipe(
+          Effect.orDie,
+          Effect.map((row) => row?.wake),
+        )
+      const drained: Session.ID[] = []
+
+      // A host that shuts down before the restart-driven run settles keeps the claim, and the wake with it.
+      const running = yield* Deferred.make<void>()
+      const shortLived = yield* Scope.make()
+      const first = yield* buildExecution(shortLived, ({ sessionID }) =>
+        Effect.sync(() => void drained.push(sessionID)).pipe(
+          Effect.andThen(Deferred.succeed(running, undefined)),
+          Effect.andThen(Effect.never),
+        ),
+      )
+      yield* Context.get(first, SessionRestart.Service).resumeSuspendedSessions
+      yield* Deferred.await(running)
+      yield* Scope.close(shortLived, Exit.void)
+      expect(yield* wake).toBe(true)
+      // Drop the kept claim so the next boot wakes the session instead of resuming the interrupted turn.
+      yield* database.db.update(SessionTable).set({ time_suspended: null }).run().pipe(Effect.orDie)
+
+      // A restart-driven run that settles without promoting the prompt, as a turn failing before promotion
+      // would, spends its wake.
+      const boot = Effect.gen(function* () {
+        const context = yield* buildExecution(yield* Scope.fork(yield* Effect.scope), ({ sessionID }) =>
+          Effect.sync(() => void drained.push(sessionID)),
+        )
+        yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+        yield* Context.get(context, SessionExecution.Service).awaitIdle(sessionID)
+      })
+      yield* boot
+      yield* wake.pipe(
+        Effect.repeat({ until: (value) => value === false, schedule: Schedule.spaced("5 millis") }),
+        Effect.timeout("10 seconds"),
+      )
+
+      // The next boot does not retry it.
+      yield* boot
+      expect(drained).toEqual([sessionID, sessionID])
+      expect(yield* wake).toBe(false)
     }),
   )
 
