@@ -209,7 +209,17 @@ pub(crate) fn save(s: &App) {
     // session would start with.
     let mut wanted: Vec<ModelRef> = Vec::new();
     let mut want = |m: ModelRef| {
-        if !m.id.is_empty() && !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
+        if m.id.is_empty() {
+            return;
+        }
+        if let Some(sp) = catalog.models.speed(&m.key())
+            && !sp.base.is_empty()
+            && !wanted.iter().any(|w| w.id == sp.base && w.provider == m.provider)
+            && catalog.models.find_ref(&m.provider, &sp.base).is_some()
+        {
+            wanted.push(ModelRef { id: sp.base.clone(), provider: m.provider.clone(), variant: String::new() });
+        }
+        if !wanted.iter().any(|w| w.id == m.id && w.provider == m.provider) {
             wanted.push(m);
         }
     };
@@ -243,6 +253,9 @@ pub(crate) fn save(s: &App) {
             });
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
+            }
+            if let Some(sp) = catalog.models.speed(&m.key) {
+                v["speed"] = json!({ "base": sp.base, "id": sp.id, "faster": sp.faster });
             }
             v
         })

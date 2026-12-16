@@ -128,6 +128,7 @@ pub trait PickerHost: ComposerHost {
             .get(&agent)
             .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
             .cloned()
+            .map(|m| pk.with_remembered_speed(m))
             .or_else(|| self.picker_fallback_model())
             .unwrap_or_default();
         self.with_inherited(Selection { model, agent, effort: Effort::Inherited })
