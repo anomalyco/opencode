@@ -169,6 +169,15 @@ pub struct PickerCatalog {
     pub(crate) cache: cache::ParsedCache,
 }
 
+/// An unconfirmed client-initiated `switchModel` recorded for a session. Tracked switches carry
+/// an `Arc<()>` identity token so rollback checks allocation identity via `Arc::ptr_eq` and a
+/// delayed failure cannot overwrite a newer switch (even to the same model).
+#[derive(Clone, Debug)]
+pub struct SwitchedModel {
+    pub(crate) model: ModelRef,
+    pub(crate) token: Option<Arc<()>>,
+}
+
 /// Window-scoped composer picker UI state (open overlay, search, highlight, picks, hover, prefs).
 #[derive(Default)]
 pub struct PickersState {
@@ -185,7 +194,7 @@ pub struct PickersState {
     pub selections: Selections,
     /// Last model this client asked the server to switch each session to, until a matching
     /// `session.model.selected` echoes it (`packages/app/src/composer/submit.ts` `switched`).
-    pub(crate) last_switched: HashMap<String, ModelRef>,
+    pub(crate) last_switched: HashMap<String, SwitchedModel>,
     /// The model each agent last had, by session ("draft" for a new one) then agent, so
     /// switching back to an agent brings its model back ([`choices`]).
     pub(crate) choices: HashMap<String, HashMap<String, Choice>>,
@@ -248,30 +257,43 @@ impl Pickers {
         Tracked::untracked(&self.catalog)
     }
 
-    /// Returns the last unconfirmed model switch recorded for `session`, if any.
-    pub fn last_switched(&self, session: &str) -> Option<&ModelRef> {
-        self.last_switched.get(session)
-    }
-
     /// Records that this client sent `switchModel` for `session` to `model`
     /// (`packages/app/src/composer/submit.ts` `switched`).
     pub fn note_switched(&mut self, session: &str, model: ModelRef) {
-        self.last_switched.insert(session.to_owned(), model);
+        self.last_switched.insert(session.to_owned(), SwitchedModel { model, token: None });
     }
 
-    /// Restores the cached local switch for `session` to `previous` only while it still matches
-    /// `expected`, so a failed `switchModel` does not mask SSE lag while leaving any newer switch
-    /// or server confirmation untouched.
+    /// Records a tracked `switchModel` for `session`, returning its allocation-identity token and
+    /// the prior entry so [`Self::restore_switched`] rolls back only this exact request.
+    pub fn note_switched_tracked(
+        &mut self,
+        session: &str,
+        model: ModelRef,
+    ) -> (Arc<()>, Option<SwitchedModel>) {
+        let token = Arc::new(());
+        let prev = self.last_switched.insert(
+            session.to_owned(),
+            SwitchedModel { model, token: Some(Arc::clone(&token)) },
+        );
+        (token, prev)
+    }
+
+    /// Restores the cached local switch for `session` to `previous` only while the stored entry
+    /// still carries `failed_token`'s exact allocation identity, so a failed `switchModel` does not
+    /// mask SSE lag while leaving any newer switch (even to the same model) or server confirmation
+    /// untouched.
     pub fn restore_switched(
         &mut self,
         session: &str,
-        expected: &ModelRef,
-        previous: Option<ModelRef>,
+        failed_token: &Arc<()>,
+        previous: Option<SwitchedModel>,
     ) {
         let should_restore = Tracked::untracked(&self.state)
             .last_switched
             .get(session)
-            .is_some_and(|cur| same_model(cur, expected) && previous.as_ref() != Some(cur));
+            .is_some_and(|entry| {
+                entry.token.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, failed_token))
+            });
         if !should_restore {
             return;
         }

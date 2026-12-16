@@ -23,6 +23,12 @@ struct GoalResumeChoice {
     on_switch_failed: Option<Box<dyn FnOnce() + Send>>,
 }
 
+enum DispatchPlan {
+    ProceedNoSwitch,
+    SwitchAndProceed(GoalResumeChoice),
+    Abort(&'static str),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_server_response(
     app_half: bool,
@@ -96,7 +102,14 @@ pub(super) fn dispatch_server_response(
                     // than via `note_pick`, because plugin requests bypass `App::unsent` and
                     // `settle_picks` would cancel a `SENT_PICKS` entry before switch echoes land.
                     app.later(Box::new(move |s: &mut App, _| {
-                        let choice = prepare_goal_resume(s, &session, &server_id);
+                        let choice = match prepare_goal_resume(s, &session, &server_id) {
+                            DispatchPlan::ProceedNoSwitch => None,
+                            DispatchPlan::SwitchAndProceed(choice) => Some(choice),
+                            DispatchPlan::Abort(error) => {
+                                done.complete(server_err(error.into()));
+                                return;
+                            }
+                        };
                         crate::plugin_host::tasks::run(move || {
                             finish_server_request(
                                 &srv, &method, &path, body, &params, done, None, choice,
@@ -162,16 +175,18 @@ fn goal_resume_target(
     Some((sid.to_owned(), srv_id))
 }
 
-fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> Option<GoalResumeChoice> {
-    if !app.live()
-        || app.active_session_id() != Some(sid)
+fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
+    if !app.live() {
+        return DispatchPlan::Abort("This window has no server");
+    }
+    if app.active_session_id() != Some(sid)
         || super::super::session::server_id(crate::servers::runtime::active(app)) != srv_id
     {
-        return None;
+        return DispatchPlan::Abort("Active session or server changed before goal resume");
     }
     let (agent, model) = PickerHost::picked_choice(app);
     if agent.is_none() && model.is_none() {
-        return None;
+        return DispatchPlan::ProceedNoSwitch;
     }
     let agent_enabled = PickerHost::picker_agent_enabled(app) || app.subagent_page().is_some();
     let pickers = &mut app.composer_ext.pickers;
@@ -190,11 +205,7 @@ fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> Option<GoalRes
             CommitTarget { agent: target_agent, model: target_model },
         );
     }
-    let switched = model.as_ref().map(|m| {
-        let prev = pickers.last_switched(sid).cloned();
-        pickers.note_switched(sid, m.clone());
-        (m.clone(), prev)
-    });
+    let switched = model.as_ref().map(|m| pickers.note_switched_tracked(sid, m.clone()));
     let on_switch_failed =
         (edit.is_some() || switched.is_some()).then(|| -> Box<dyn FnOnce() + Send> {
             let deliver = app.deliverer();
@@ -204,13 +215,18 @@ fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> Option<GoalRes
                     if let Some(edit) = edit {
                         s.composer_ext.pickers.selections.cancel_commit(&scope, &edit);
                     }
-                    if let Some((failed, prev)) = switched {
-                        s.composer_ext.pickers.restore_switched(&scope, &failed, prev);
+                    if let Some((token, prev)) = switched {
+                        s.composer_ext.pickers.restore_switched(&scope, &token, prev);
                     }
                 }));
             })
         });
-    Some(GoalResumeChoice { session: sid.to_owned(), agent, model, on_switch_failed })
+    DispatchPlan::SwitchAndProceed(GoalResumeChoice {
+        session: sid.to_owned(),
+        agent,
+        model,
+        on_switch_failed,
+    })
 }
 
 fn apply_goal_resume_choice(

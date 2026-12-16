@@ -267,7 +267,7 @@ impl Pickers {
             .saturating_add(
                 s.last_switched
                     .capacity()
-                    .saturating_mul(size_of::<String>() + size_of::<opencode_kit::model::ModelRef>() + 1),
+                    .saturating_mul(size_of::<String>() + size_of::<super::SwitchedModel>() + 1),
             )
             .saturating_add(
                 s.choices
@@ -279,8 +279,8 @@ impl Pickers {
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<String>() + 1),
             );
-        for (k, m) in &s.last_switched {
-            total = total.saturating_add(k.capacity()).saturating_add(model_bytes(m));
+        for (k, entry) in &s.last_switched {
+            total = total.saturating_add(k.capacity()).saturating_add(model_bytes(&entry.model));
         }
         for (scope, map) in &s.choices {
             total = total.saturating_add(scope.capacity()).saturating_add(
