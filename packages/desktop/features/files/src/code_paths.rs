@@ -102,6 +102,7 @@ fn candidates(src: &str) -> Vec<String> {
         let mut parts = line.split('`');
         parts.next();
         while let (Some(code), Some(_)) = (parts.next(), parts.next()) {
+            let code = code.trim();
             if reads_as_path(code) && !out.iter().any(|c| c == code) {
                 out.push(code.to_owned());
             }
