@@ -12,7 +12,10 @@ use rune_kit::search::Fold;
 use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
 use crate::machine::Anchor;
 use crate::preview::PreviewEvent;
-use crate::transcript_index::{Index, KEY_BUDGET, Kind, Results, Source, retire};
+use crate::transcript_index::{
+    Index, KEY_BUDGET, Kind, Results, Source, retire, retire_arc_source, retire_if_large,
+    retire_index, retire_results, retire_source,
+};
 use crate::{Effect, Event, FindHost, State, apply_event};
 
 /// What the matches are: none; waiting for the transcript's index to land; provisional matches on
@@ -100,6 +103,75 @@ fn capture_lit(s: &dyn FindHost) -> (Option<LitSnapshot>, Option<(Box<str>, usiz
     (lit, f.lit_start())
 }
 
+fn retire_query(query: String) {
+    let cap = query.capacity();
+    retire_if_large(query, cap);
+}
+
+fn retire_answer(answer: Answer) {
+    match answer {
+        Answer::None => {}
+        Answer::Waiting { query } => retire_query(query),
+        Answer::Partial { query, results } | Answer::Complete { query, results, .. } => {
+            retire_query(query);
+            retire_results(results);
+        }
+    }
+}
+
+fn retire_copying(copying: Copying) {
+    match copying {
+        Copying::Idle => {}
+        Copying::Running { session, first_id, last_copied_id, next, .. } => {
+            let bytes = next
+                .estimated_bytes()
+                .saturating_add(session.capacity())
+                .saturating_add(first_id.as_ref().map_or(0, String::capacity))
+                .saturating_add(last_copied_id.as_ref().map_or(0, String::capacity));
+            retire_if_large((session, first_id, last_copied_id, next), bytes);
+        }
+        Copying::Done(source) => retire_source(source),
+    }
+}
+
+fn retire_landed(index: Option<Arc<Index>>, matched: Option<(u64, String, Arc<Results>)>) {
+    if let Some(index) = index {
+        retire_index(index);
+    }
+    if let Some((_, query, results)) = matched {
+        retire_query(query);
+        retire_results(results);
+    }
+}
+
+fn clear_empty_query(s: &mut dyn FindHost, tx: Option<&mut Tx>, drop_copying: bool) {
+    let (has_answer, has_copying, preview_open, unsettled) = match s.find().open() {
+        Some(open) => (
+            !matches!(open.answer, Answer::None),
+            drop_copying && !matches!(open.copying, Copying::Idle),
+            open.preview.is_open(),
+            !matches!(open.anchor, Anchor::Settled),
+        ),
+        None => return,
+    };
+    if (has_answer || has_copying)
+        && let Some(open) = s.find_mut().open_mut()
+    {
+        if has_answer {
+            retire_answer(std::mem::take(&mut open.answer));
+        }
+        if has_copying {
+            retire_copying(std::mem::take(&mut open.copying));
+        }
+    }
+    if preview_open {
+        crate::preview::dispatch(s, PreviewEvent::Close, tx);
+    }
+    if unsettled {
+        drop(s.find_mut().state.step(Event::AnchorSettled { active: 0, scroll: false }));
+    }
+}
+
 fn clear_answer_and_probe(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     let (has_answer, preview_open, has_pending_anchor) = match s.find().open() {
         Some(open) => (
@@ -112,7 +184,7 @@ fn clear_answer_and_probe(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
     if has_answer
         && let Some(open) = s.find_mut().open_mut()
     {
-        retire(std::mem::take(&mut open.answer));
+        retire_answer(std::mem::take(&mut open.answer));
     }
     if preview_open {
         crate::preview::dispatch(s, PreviewEvent::Close, tx);
@@ -259,10 +331,7 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
         f.indexer.cancel();
         f.matcher.cancel();
         if let Some(open) = f.open_mut() {
-            let prev_copy = std::mem::take(&mut open.copying);
-            if !matches!(prev_copy, Copying::Idle) {
-                retire(prev_copy);
-            }
+            retire_copying(std::mem::take(&mut open.copying));
         }
         for effect in f.state.step(Event::SessionChanged { source_id, session: &id }) {
             match effect {
@@ -300,6 +369,18 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
         clear_answer_and_probe(s, tx);
         return false;
     }
+    let skip_empty_rebuild = {
+        let f = s.find();
+        f.query().is_empty()
+            && f.open().is_some_and(|o| o.index.is_some() || matches!(o.indexing, Indexing::Running { .. }))
+    };
+    if skip_empty_rebuild {
+        // Keep the existing (or in-flight) index warm without re-copying or re-indexing on every
+        // streaming delta; `open.checked` remains at its last copied key so typing a non-empty
+        // query immediately detects the newer revision in `find_shape` and rebuilds.
+        clear_empty_query(s, tx, true);
+        return false;
+    }
     let (shape, copy_advanced) = find_shape(s, &current);
     let Some(shape) = shape else {
         clear_answer_and_probe(s, tx);
@@ -310,17 +391,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
     let waiting = s.find().open().is_some_and(|o| matches!(o.answer, Answer::Waiting { .. }));
     let copying = s.find().open().is_some_and(|o| !matches!(o.copying, Copying::Idle));
     if q.is_empty() {
-        if s.find().open().is_some_and(|o| !matches!(o.answer, Answer::None))
-            && let Some(open) = s.find_mut().open_mut()
-        {
-            retire(std::mem::take(&mut open.answer));
-        }
-        if s.find().preview_open() {
-            crate::preview::dispatch(s, PreviewEvent::Close, tx);
-        }
-        if s.find().open().is_some_and(|o| !matches!(o.anchor, Anchor::Settled)) {
-            drop(s.find_mut().state.step(Event::AnchorSettled { active: 0, scroll: false }));
-        }
+        clear_empty_query(s, tx, false);
     } else if s.find().answered() != Some(q.as_str()) || (indexed && waiting) {
         let query_changed = s.find().answered() != Some(q.as_str());
         let (lit, prev_lit) = capture_lit(s);
@@ -341,7 +412,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
         };
         let is_complete = matches!(answer, Answer::Complete { .. });
         if let Some(open) = s.find_mut().open_mut() {
-            retire(std::mem::replace(&mut open.answer, answer));
+            retire_answer(std::mem::replace(&mut open.answer, answer));
         }
         if is_complete {
             resolve_complete(s, !copying, lit, prev_lit, tx.as_deref_mut());
@@ -377,25 +448,27 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
     }
     // Every match of the query, when a key couldn't match it all (or matched it on the last
     // shape), once the index for this shape is in.
-    let job = Matching::Running { shape, query: q.clone() };
-    let should_match = {
-        let Some(open) = s.find().open() else { return false };
-        let stale = matches!(&open.answer, Answer::Complete { shape: ans_shape, .. } if *ans_shape != shape);
-        let wanted = !q.is_empty() && (matches!(open.answer, Answer::Partial { .. }) || stale);
-        indexed && wanted && open.matching != job && open.index.is_some()
-    };
-    if should_match {
-        let fold = search_fold(s);
-        let f = s.find_mut();
-        if let State::Open(open) = &mut f.state
-            && let Some(index) = open.index.clone()
-        {
-            open.matching = job;
-            f.matcher.request((index, q), move |(index, q): (Arc<Index>, String)| {
-                let rows = index.candidates(&q);
-                let results = Arc::new(index.search(&rows, &q, fold));
-                (index.source.shape, q, results)
-            });
+    if !q.is_empty() {
+        let job = Matching::Running { shape, query: q.clone() };
+        let should_match = {
+            let Some(open) = s.find().open() else { return false };
+            let stale = matches!(&open.answer, Answer::Complete { shape: ans_shape, .. } if *ans_shape != shape);
+            let wanted = matches!(open.answer, Answer::Partial { .. }) || stale;
+            indexed && wanted && open.matching != job && open.index.is_some()
+        };
+        if should_match {
+            let fold = search_fold(s);
+            let f = s.find_mut();
+            if let State::Open(open) = &mut f.state
+                && let Some(index) = open.index.clone()
+            {
+                open.matching = job;
+                f.matcher.request((index, q), move |(index, q): (Arc<Index>, String)| {
+                    let rows = index.candidates(&q);
+                    let results = Arc::new(index.search(&rows, &q, fold));
+                    (index.source.shape, q, results)
+                });
+            }
         }
     }
     copy_advanced
@@ -432,7 +505,7 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
     let copying = std::mem::take(&mut open.copying);
     let copying = copy_rows(s, current, &key, copying, live, outlines, user_md);
     let Some(open) = s.find_mut().open_mut() else {
-        retire(copying);
+        retire_copying(copying);
         return (None, false);
     };
     let before = open.checked.as_ref().map(|c| c.1).filter(|_| open.source.as_ref().is_some_and(|src| src.shape != 0));
@@ -440,9 +513,11 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         Copying::Done(source) => {
             let shape = source.shape;
             if open.source.as_ref().is_none_or(|src| src.shape != shape) {
-                retire(open.source.replace(Arc::new(source)));
+                if let Some(prev) = open.source.replace(Arc::new(source)) {
+                    retire_arc_source(prev);
+                }
             } else {
-                retire(source);
+                retire_source(source);
             }
             open.checked = Some((key, shape));
             (Some(shape), false)
@@ -490,9 +565,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
             (next, done, hash, last_prompt)
         }
         other => {
-            if !matches!(other, Copying::Idle) {
-                retire(other);
-            }
+            retire_copying(other);
             let mut hash = DefaultHasher::new();
             (live, outlines, user_md).hash(&mut hash);
             (Source::new(0), 0, hash, None)
@@ -591,11 +664,11 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         let active_source = s.transcript_source_id();
         let active_sid = s.active_session_id();
         let Some(open) = s.find().open() else {
-            retire((index, matched));
+            retire_landed(index, matched);
             return false;
         };
         if open.source_id != active_source || active_sid != Some(open.session.as_str()) {
-            retire((index, matched));
+            retire_landed(index, matched);
             return false;
         }
         let accept_index = index
@@ -607,7 +680,7 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         (accept_index, accept_match)
     };
     if !accept_index && !accept_match {
-        retire((index, matched));
+        retire_landed(index, matched);
         return false;
     }
     let (lit, prev_lit) = capture_lit(s);
@@ -619,34 +692,36 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             if accept_index
                 && let Some(open) = f.open_mut()
             {
-                retire(open.index.replace(index));
+                if let Some(prev) = open.index.replace(index) {
+                    retire_index(prev);
+                }
                 open.indexing = Indexing::Idle;
                 changed = true;
             } else {
-                retire(index);
+                retire_index(index);
             }
         }
         let Some((shape, query, results)) = matched else {
             return changed;
         };
         if !accept_match {
-            retire(results);
+            retire_results(results);
             return changed;
         }
         if let Some(open) = f.open_mut() {
             open.matching = Matching::Idle;
         }
         if f.query() != query {
-            retire(results);
+            retire_results(results);
             return true;
         }
         let Some(open) = f.open_mut() else {
-            retire(results);
+            retire_results(results);
             return false;
         };
         let source_id = open.source_id;
         let session = open.session.clone();
-        retire(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
+        retire_answer(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
         (source_id, session, shape)
     };
     let (source_id, session, shape) = landed;

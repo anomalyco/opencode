@@ -13,13 +13,146 @@ use std::sync::Arc;
 use rune_kit::markdown::{Case, Rendered};
 use rune_kit::search::Fold;
 
-/// Frees `x` on another thread: a dense query's matches or a large index take tens of
-/// milliseconds to free, which a key's frame mustn't spend.
+/// Minimum estimated heap bytes before handing a retired value to [`retire`]; smaller buffers drop
+/// inline without boxing or touching the shared off-UI drop queue.
+const RETIRE_MIN_BYTES: usize = 64 * 1024;
+
+/// Frees `x` on the shared off-UI drop queue (`opencode_ui::drop_off_ui`): a dense query's matches
+/// or a large index take tens of milliseconds to free, which a key's frame mustn't spend.
 pub fn retire<T: Send + 'static>(x: T) {
-    #[cfg(not(target_arch = "wasm32"))]
-    drop(std::thread::Builder::new().name("find-free".into()).spawn(move || drop(x)));
-    #[cfg(target_arch = "wasm32")]
-    drop(x);
+    if std::mem::needs_drop::<T>() {
+        opencode_ui::drop_off_ui(x);
+    }
+}
+
+/// Frees `x` via [`retire`] only when `estimated_bytes >= RETIRE_MIN_BYTES`; otherwise drops it
+/// inline.
+pub(crate) fn retire_if_large<T: Send + 'static>(x: T, estimated_bytes: usize) {
+    if estimated_bytes >= RETIRE_MIN_BYTES {
+        retire(x);
+    }
+}
+
+fn take_owned_source(source: Arc<Source>) -> (Option<Source>, usize) {
+    let Some(inner) = Arc::into_inner(source) else { return (None, 0) };
+    let bytes = std::mem::size_of::<Source>().saturating_add(inner.estimated_bytes());
+    (Some(inner), bytes)
+}
+
+/// Frees a [`Source`] off-UI only when its owned capacity reaches [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_source(source: Source) {
+    let bytes = source.estimated_bytes();
+    retire_if_large(source, bytes);
+}
+
+/// Frees a shared [`Source`] off-UI only when this handle is the sole remaining strong owner and
+/// its retained bytes reach [`RETIRE_MIN_BYTES`]; shared clones drop inline via [`Arc::into_inner`].
+pub(crate) fn retire_arc_source(source: Arc<Source>) {
+    if let (Some(inner), bytes) = take_owned_source(source) {
+        retire_if_large(inner, bytes);
+    }
+}
+
+/// Frees a shared [`Index`] off-UI only when this handle is the sole remaining strong owner and
+/// its unshared retained bytes reach [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_index(index: Arc<Index>) {
+    let Some(index) = Arc::into_inner(index) else { return };
+    let Index { source, letters, ends, rendered, by_key } = index;
+    let (owned_source, source_bytes) = take_owned_source(source);
+    let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
+    if remaining == 0 || index_body_reaches(&letters, &ends, &rendered, &by_key, remaining) {
+        retire((owned_source, letters, ends, rendered, by_key));
+    }
+}
+
+/// Frees shared [`Results`] off-UI only when this handle is the sole remaining strong owner and
+/// its unshared retained bytes reach [`RETIRE_MIN_BYTES`].
+pub(crate) fn retire_results(results: Arc<Results>) {
+    let Some(results) = Arc::into_inner(results) else { return };
+    let Results { source, hits, by_key, total: _ } = results;
+    let (owned_source, source_bytes) = take_owned_source(source);
+    let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
+    if remaining == 0 || results_body_reaches(&hits, &by_key, remaining) {
+        retire((owned_source, hits, by_key));
+    }
+}
+
+fn index_body_reaches(
+    letters: &str,
+    ends: &[usize],
+    rendered: &[Option<Arc<Rendered>>],
+    by_key: &HashMap<Box<str>, u32>,
+    min_bytes: usize,
+) -> bool {
+    let mut total = letters
+        .len()
+        .saturating_add(ends.len().saturating_mul(std::mem::size_of::<usize>()))
+        .saturating_add(rendered.len().saturating_mul(std::mem::size_of::<Option<Arc<Rendered>>>()))
+        .saturating_add(
+            by_key
+                .capacity()
+                .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1),
+        );
+    if total >= min_bytes {
+        return true;
+    }
+    for k in by_key.keys() {
+        total = total.saturating_add(k.len());
+        if total >= min_bytes {
+            return true;
+        }
+    }
+    for r in rendered.iter().flatten() {
+        if Arc::strong_count(r) > 1 {
+            continue;
+        }
+        total = total.saturating_add(std::mem::size_of::<Rendered>());
+        if total >= min_bytes {
+            return true;
+        }
+        for t in r.texts() {
+            total = total
+                .saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
+                .saturating_add(t.len())
+                .saturating_add(32);
+            if total >= min_bytes {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn results_body_reaches(hits: &[RowHit], by_key: &HashMap<Box<str>, usize>, min_bytes: usize) -> bool {
+    let mut total = hits.len().saturating_mul(std::mem::size_of::<RowHit>()).saturating_add(
+        by_key
+            .capacity()
+            .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1),
+    );
+    if total >= min_bytes {
+        return true;
+    }
+    for h in hits {
+        total = total
+            .saturating_add(h.key.len())
+            .saturating_add(h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()));
+        if total >= min_bytes {
+            return true;
+        }
+        for r in &h.ranges {
+            total = total.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()));
+            if total >= min_bytes {
+                return true;
+            }
+        }
+    }
+    for k in by_key.keys() {
+        total = total.saturating_add(k.len());
+        if total >= min_bytes {
+            return true;
+        }
+    }
+    false
 }
 
 /// Rows a key matches itself; past this, the rows on screen now and the rest on the worker.
