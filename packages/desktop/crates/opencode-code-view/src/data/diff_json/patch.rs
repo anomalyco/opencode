@@ -11,8 +11,54 @@ impl<'a> JsonPatchBytes<'a> {
     #[inline]
     fn new(raw: &'a str) -> Self { Self { bytes: raw.as_bytes(), pos: 0 } }
 
+    /// Returns the next decoded ASCII byte (collapsing non-ASCII to `0x80`), skipping ANSI CSI
+    /// (`ESC [ ...`) and two-byte Fe (`ESC 0x40..=0x5f`) sequences to match
+    /// `rune_kit::diff::strip_ansi` without allocating.
     #[inline]
     fn next_ascii(&mut self) -> Option<u8> {
+        let b = self.next_raw_ascii()?;
+        if b != 0x1b {
+            return Some(b);
+        }
+        self.skip_ansi_after_esc()
+    }
+
+    #[cold]
+    fn skip_ansi_after_esc(&mut self) -> Option<u8> {
+        loop {
+            let after_esc = self.pos;
+            match self.next_raw_ascii() {
+                Some(b'[') => {
+                    let mut saved = self.pos;
+                    let mut cur = self.next_raw_ascii();
+                    while cur.is_some_and(|c| (0x30..=0x3f).contains(&c)) {
+                        saved = self.pos;
+                        cur = self.next_raw_ascii();
+                    }
+                    while cur.is_some_and(|c| (0x20..=0x2f).contains(&c)) {
+                        saved = self.pos;
+                        cur = self.next_raw_ascii();
+                    }
+                    if cur.is_some_and(|c| !(0x40..=0x7e).contains(&c)) {
+                        self.pos = saved;
+                    }
+                }
+                Some(0x40..=0x5f) => {}
+                None => return None,
+                Some(_) => {
+                    self.pos = after_esc;
+                    return Some(0x1b);
+                }
+            }
+            let next = self.next_raw_ascii()?;
+            if next != 0x1b {
+                return Some(next);
+            }
+        }
+    }
+
+    #[inline]
+    fn next_raw_ascii(&mut self) -> Option<u8> {
         let &b = self.bytes.get(self.pos)?;
         if b != b'\\' {
             self.pos += 1;
@@ -39,7 +85,8 @@ impl<'a> JsonPatchBytes<'a> {
 
     #[inline]
     fn skip_to_eol(&mut self) {
-        while let Some(b) = self.next_ascii() {
+        // `b'\n'` (`0x0a`) never appears inside an ANSI CSI or two-byte Fe sequence.
+        while let Some(b) = self.next_raw_ascii() {
             if b == b'\n' { break; }
         }
     }
