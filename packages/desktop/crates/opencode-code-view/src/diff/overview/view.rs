@@ -161,7 +161,7 @@ pub(crate) fn build_rail<S: 'static>(
         .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
             let doc = (gm_move)(s);
             let frac = norm_frac(ev.y, ev.h);
-            let marker_h = marker_layout_height(ev.h);
+            let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
             let row = if marker_h > 0.0 {
                 doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
             } else {
@@ -219,6 +219,14 @@ fn marker_layout_height(rail_h: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Bucketed marker height for pointer hit-testing derived from the last recorded layout height
+/// `known_h` (matching the currently painted markers even when `on_layout_tx` suppresses a
+/// `<= 0.5 pt` bucket-crossing resize), falling back to `live_h` only when `known_h <= 0.0`.
+#[inline]
+fn painted_marker_height(known_h: f32, live_h: f32) -> f32 {
+    marker_layout_height(if known_h > 0.0 { known_h } else { live_h })
 }
 
 #[inline]
@@ -445,12 +453,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
         0.0
     };
     let rail_h = match d.phase {
-        Phase::Down => {
-            if fallback_h > 1.0 && (fallback_h - known_h).abs() >= 0.5 {
-                doc.overview.viewport.rail_h.set(fallback_h);
-            }
-            fallback_h
-        }
+        Phase::Down => fallback_h,
         Phase::Move => match doc.overview.scrub {
             Some(s) if known_h.is_finite() && known_h > 1.0 && (known_h - s.rail_h).abs() >= 0.5 => {
                 known_h
@@ -472,6 +475,9 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
                 doc.overview.scrub = None;
                 tx.live_only();
                 return;
+            }
+            if (rail_h - known_h).abs() >= 0.5 {
+                doc.overview.viewport.rail_h.set(rail_h);
             }
             let travel = (rail_h - thumb_h).max(0.0);
             let y = d.y.clamp(0.0, rail_h);
@@ -496,8 +502,11 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
             }
 
             let grab = thumb_h * 0.5;
-            let marker_frac = norm_frac(y, marker_layout_height(rail_h));
-            if let Some(anchor_row) = doc.overview.resolve_marker_row(doc, marker_frac) {
+            let marker_h = painted_marker_height(known_h, rail_h);
+            if marker_h > 0.0
+                && let Some(anchor_row) =
+                    doc.overview.resolve_marker_row(doc, norm_frac(y, marker_h))
+            {
                 let total = doc.row_count();
                 let row_frac = if total > 1 {
                     (anchor_row as f32 / (total - 1) as f32).clamp(0.0, 1.0)
