@@ -3,12 +3,15 @@
 
 mod reads;
 
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
 use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_live_file_text};
 use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
 use rune::Tx;
 use rune::time::Instant;
-use rune_kit::diff::{DiffMode, FileStatus, Side};
+use rune_kit::diff::{DiffMode, FileDiff, FileStatus, Side};
 use serde_json::Value;
 
 use crate::focus::{Anchor, focus_change};
@@ -78,6 +81,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
     }
     let mut drained_file_sid = None;
+    let mut drained_file_checked = false;
     if let Some(fetched) = host.review().file_fetch.take() {
         let same_server = host.live_server().is_some_and(|s| s.base == fetched.server_base);
         let clear_session =
@@ -92,6 +96,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                 && host
                     .session_directory(&fetched.session_id)
                     .is_some_and(|d| crate::dir_key(d) == fetched.dir_key);
+            let just_refreshed = pending_diff_action.as_ref().is_some_and(|(sid, _)| sid == &fetched.session_id);
             // Only attach text while server and directory still match; otherwise fail waiting
             // folds on the matching session so switching back does not leave them stuck.
             let content = fetched.content.filter(|_| same_dir);
@@ -113,9 +118,11 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                     && sr.diffs.expand_mode() == ExpandMode::Expand)
                     .then(|| count_missing_file_texts(sr));
                 // The ranges waiting on this file's text open as asked, or fold again without it.
+                let mut did_attach = false;
                 match &content {
                     Some(text) => {
                         if sr.diffs.attach_file_text(&fetched.path, text) {
+                            did_attach = true;
                             attached = before.is_none_or(|n| count_missing_file_texts(sr) < n);
                         }
                         if let Some(nd) = sr.narrow.diff_mut(&fetched.path) {
@@ -129,12 +136,13 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                         }
                     }
                 }
-                if !was_missing
-                    && same_dir
-                    && before.is_none_or(|n| count_missing_file_texts(sr) <= n)
-                    && sr.diffs.file_index(&fetched.path).is_none_or(|f| !needs_file_text(sr, f))
-                {
+                let still_missing = sr.diffs.file_index(&fetched.path).is_some_and(|f| needs_file_text(sr, f));
+                if !was_missing && same_dir && before.is_none_or(|n| count_missing_file_texts(sr) <= n) && !still_missing {
                     attached = true;
+                }
+                if same_dir && !attached && !just_refreshed && sr.diffs.expand_mode() == ExpandMode::Expand && (did_attach || still_missing) {
+                    let failed = (!did_attach).then_some(fetched.path.as_str());
+                    record_failed_file_text(sr, &fetched.session_id, &fetched.server_base, &fetched.dir_key, failed);
                 }
                 sr.stamp += 1;
                 true
@@ -145,6 +153,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             }
             if attached {
                 request_missing_file_texts(host, &fetched.session_id);
+                drained_file_checked = true;
             }
         }
         drained_file_sid = Some(fetched.session_id);
@@ -159,10 +168,14 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     if let Some(drained) = drained_file_sid
         && !host.review().file_fetch.is_busy()
     {
+        let skip_drained = drained_file_checked.then_some(drained.as_str());
         let active =
-            host.active_session_id().filter(|&id| id != drained.as_str()).map(str::to_owned);
-        if let Some(active) = active {
-            request_missing_file_texts(host, &active);
+            host.active_session_id().filter(|&id| skip_drained != Some(id)).map(str::to_owned);
+        if let Some(active) = active.as_deref() {
+            request_missing_file_texts(host, active);
+        }
+        if !host.review().file_fetch.is_busy() {
+            request_next_missing_file_text(host, skip_drained, active.as_deref());
         }
     }
     if !host.review().waiting.is_empty() {
@@ -446,10 +459,17 @@ pub fn set_expand_mode(host: &mut dyn ReviewHost, mode: ExpandMode) {
         sr.diffs.set_expand_mode(mode);
         sr.narrow.set_expand_mode(mode);
     });
-    if mode == ExpandMode::Expand
-        && let Some(sid) = host.active_session_id().map(str::to_owned)
-    {
-        request_missing_file_texts(host, &sid);
+    if mode == ExpandMode::Expand {
+        let review = host.review();
+        clear_failed_file_texts(|e| {
+            review.sessions.get(&e.sid).is_none_or(|sr| {
+                let shared = sr.diffs.shared_files();
+                !e.same_session(Rc::as_ptr(&shared), &e.sid)
+            })
+        });
+        if let Some(sid) = host.active_session_id().map(str::to_owned) {
+            request_missing_file_texts(host, &sid);
+        }
     }
 }
 
@@ -523,9 +543,103 @@ fn matches_server(sr: &SessionReview, server_base: &str) -> bool {
     sr.server_base.is_empty() || sr.server_base == server_base
 }
 
+const MAX_FAILED_PER_EPOCH: usize = 64;
+type FileTextEpoch = (ChangeMode, u64, Option<u64>, Option<usize>);
+fn file_text_epoch(sr: &SessionReview) -> FileTextEpoch {
+    (sr.mode, sr.generation, sr.load.loaded_revision().map(|(_, r)| r), sr.diffs.only())
+}
+struct FailedFileText {
+    files: Weak<Vec<FileDiff>>,
+    sid: String,
+    server: String,
+    dir_key: String,
+    epoch: FileTextEpoch,
+    /// `None` stalls the session for this epoch (e.g. an attach evicted another file under budget).
+    path: Option<String>,
+}
+impl FailedFileText {
+    fn same_session(&self, ptr: *const Vec<FileDiff>, sid: &str) -> bool {
+        self.files.strong_count() > 0 && std::ptr::eq(self.files.as_ptr(), ptr) && self.sid == sid
+    }
+    fn matches(&self, ptr: *const Vec<FileDiff>, sid: &str, srv: &str, dkey: &str, epoch: FileTextEpoch) -> bool {
+        self.same_session(ptr, sid) && self.server == srv && self.dir_key == dkey && self.epoch == epoch
+    }
+}
+thread_local! {
+    static FAILED_FILE_TEXTS: RefCell<Vec<FailedFileText>> = const { RefCell::new(Vec::new()) };
+    static FAILED_FILE_TEXTS_REST: Cell<bool> = const { Cell::new(false) };
+}
+
+fn record_failed_file_text(sr: &SessionReview, sid: &str, srv: &str, dkey: &str, path: Option<&str>) {
+    FAILED_FILE_TEXTS_REST.with(|done| {
+        if !done.replace(true) {
+            rune::register_thread_rest_hook(|| {
+                let _ = FAILED_FILE_TEXTS.try_with(|c| {
+                    if let Ok(mut v) = c.try_borrow_mut() { v.clear(); v.shrink_to_fit(); }
+                });
+            });
+        }
+    });
+    let (shared, epoch) = (sr.diffs.shared_files(), file_text_epoch(sr));
+    let ptr = Rc::as_ptr(&shared);
+    FAILED_FILE_TEXTS.with_borrow_mut(|entries| {
+        entries.retain(|e| e.files.strong_count() > 0 && (!e.same_session(ptr, sid) || e.matches(ptr, sid, srv, dkey, epoch)));
+        let mut count = 0usize;
+        for e in &*entries {
+            if e.same_session(ptr, sid) {
+                if e.path.is_none() || e.path.as_deref() == path { return; }
+                count += 1;
+            }
+        }
+        let path = path.filter(|_| count < MAX_FAILED_PER_EPOCH).map(str::to_owned);
+        if path.is_none() { entries.retain(|e| !e.same_session(ptr, sid)); }
+        entries.push(FailedFileText { files: Rc::downgrade(&shared), sid: sid.to_owned(), server: srv.to_owned(), dir_key: dkey.to_owned(), epoch, path });
+    });
+}
+
+fn clear_failed_file_texts(mut keep: impl FnMut(&FailedFileText) -> bool) {
+    FAILED_FILE_TEXTS.with_borrow_mut(|entries| {
+        if !entries.is_empty() { entries.retain(|e| e.files.strong_count() > 0 && keep(e)); }
+    });
+}
+
+fn first_missing_file_text<'a>(sr: &'a SessionReview, sid: &str, srv: &str, dir: &str) -> Option<&'a str> {
+    if sr.diffs.expand_mode() != ExpandMode::Expand || !matches_server(sr, srv) { return None; }
+    let files = sr.diffs.files();
+    if FAILED_FILE_TEXTS.with_borrow(Vec::is_empty) {
+        return missing_file_range(sr).find(|&f| needs_file_text(sr, f)).map(|f| files[f].path());
+    }
+    let (shared, epoch, dkey) = (sr.diffs.shared_files(), file_text_epoch(sr), crate::dir_key(dir));
+    let ptr = Rc::as_ptr(&shared);
+    FAILED_FILE_TEXTS.with_borrow(|entries| {
+        let blocked = |p: Option<&str>| entries.iter().any(|e| e.path.as_deref() == p && e.matches(ptr, sid, srv, &dkey, epoch));
+        if blocked(None) { return None; }
+        missing_file_range(sr).find(|&f| needs_file_text(sr, f) && !blocked(Some(files[f].path()))).map(|f| files[f].path())
+    })
+}
+
+fn request_next_missing_file_text(host: &mut dyn ReviewHost, skip_a: Option<&str>, skip_b: Option<&str>) {
+    let Some(srv) = host.live_server() else { return };
+    let review = host.review();
+    if review.file_fetch.is_busy() { return; }
+    let mut best: Option<(&str, &str, &str)> = None;
+    for (sid, sr) in &review.sessions {
+        let id = sid.as_str();
+        if skip_a == Some(id) || skip_b == Some(id) || best.is_some_and(|(b, ..)| id >= b)
+            || sr.diffs.expand_mode() != ExpandMode::Expand || !matches_server(sr, &srv.base)
+        { continue; }
+        let Some(dir) = host.session_directory(id).filter(|d| !d.is_empty()) else { continue };
+        if let Some(path) = first_missing_file_text(sr, id, &srv.base, dir) { best = Some((id, dir, path)); }
+    }
+    let Some((id, dir, path)) = best else { return };
+    let (srv, sid, dir, path) = (srv.clone(), id.to_owned(), dir.to_owned(), path.to_owned());
+    spawn_file_text_fetch(host, srv, sid, dir, path);
+}
+
 /// When `ExpandMode::Expand` is active on `session_id` and a shown file lacks whole-file text
 /// (and has expandable non-deleted, non-binary hunks with hidden/unknown context gaps), fetches it
-/// on demand from the session's matching live server.
+/// on demand from the session's matching live server, skipping files that already failed in this
+/// diff epoch.
 pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
     let Some(srv) = host.live_server() else { return };
     let Some(dir) = host.session_directory(session_id).filter(|d| !d.is_empty()) else { return };
@@ -535,15 +649,11 @@ pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
     {
         return;
     }
-    let missing = review.sessions.get(session_id).and_then(|sr| {
-        if sr.diffs.expand_mode() != ExpandMode::Expand || !matches_server(sr, &srv.base) {
-            return None;
-        }
-        let files = sr.diffs.files();
-        missing_file_range(sr)
-            .find(|&f| needs_file_text(sr, f))
-            .map(|f| files[f].path().to_owned())
-    });
+    let missing = review
+        .sessions
+        .get(session_id)
+        .and_then(|sr| first_missing_file_text(sr, session_id, &srv.base, dir))
+        .map(str::to_owned);
     if let Some(path) = missing {
         let (srv, dir) = (srv.clone(), dir.to_owned());
         spawn_file_text_fetch(host, srv, session_id.to_owned(), dir, path);
@@ -578,6 +688,11 @@ pub fn request_file_text(host: &mut dyn ReviewHost, f: usize) {
         }
         return;
     };
+    if let Some(sr) = host.review().sessions.get(&sid) {
+        let shared = sr.diffs.shared_files();
+        let ptr = Rc::as_ptr(&shared);
+        clear_failed_file_texts(|e| !(e.same_session(ptr, &sid) && e.path.as_deref() == Some(path.as_str())));
+    }
     spawn_file_text_fetch(host, srv, sid, dir, path);
 }
 
