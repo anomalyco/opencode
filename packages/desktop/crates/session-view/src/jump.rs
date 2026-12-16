@@ -530,15 +530,6 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    let top_mask = (top > 0.0).then(|| {
-        el().key("timeline-top-mask")
-            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .h(top)
-            .corners([10.0, 10.0, 0.0, 0.0])
-            .fill(p.bg_base)
-            .inert()
-            .a11y_hidden()
-    });
     // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
     // when this session has an active or default-open sticky disclosure header.
     let top_fade = (top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id)).then(|| {
@@ -567,13 +558,17 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
             .inert()
             .a11y_hidden()
     });
+    // Matched images inherit the stage clip as they lift and land. Keep the scrollport
+    // full-height so its header spacer, scroll anchors and scrollbar stay in place.
     let stage = col()
         .key(format!("timeline-stage-{id}"))
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .child(scroll);
+        .mt(top)
+        .clip_soft(0.0)
+        .child(scroll.mt(-top));
     let fade = col()
         .key(format!("timeline-fade-{id}"))
         .grow(1.0)
@@ -583,7 +578,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .fill(p.bg_base)
         .clip_soft(0.0);
     let fade = if top > 0.0 { fade.corners([10.0, 10.0, 0.0, 0.0]) } else { fade };
-    fade.child(stage).children(top_mask).children(top_fade).children(bottom_fade)
+    fade.child(stage).children(top_fade).children(bottom_fade)
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)
