@@ -15,6 +15,9 @@ pub(super) const PAD: f32 = 12.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const ANCHOR_GAP: f32 = 6.0;
 pub(super) const INNER_W: f32 = W - 2.0 * PAD;
+/// Transparent pad around the native popup card so shared `--v2-elevation-floating` drops
+/// (far y=8 / blur=16) paint inside the `PopupHost` panel, which clips outer shadows.
+pub(super) const NATIVE_ELEVATION_PAD: f32 = 16.0;
 // The card's `font-variant-numeric: tabular-nums` reaches every line.
 pub(super) const PROJECT: TextStyle = TextStyle::new(13.0, 440.0)
     .lh(19.5)

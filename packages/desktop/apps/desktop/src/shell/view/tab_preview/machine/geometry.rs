@@ -5,7 +5,9 @@ use rune::popup::{
 };
 use rune::Direction;
 
-use super::super::card::{ANCHOR_GAP, CardContent, GAP, INNER_W, PAD, PROJECT, SERVER, TITLE, W};
+use super::super::card::{
+    ANCHOR_GAP, CardContent, GAP, INNER_W, NATIVE_ELEVATION_PAD, PAD, PROJECT, SERVER, TITLE, W,
+};
 
 pub(in super::super) fn build_spec(placement: PopupPlacement) -> PopupSpec {
     PopupSpec::new(placement)
@@ -39,7 +41,9 @@ pub(in super::super) fn measure_card_view_size(content: &CardContent, dir: Direc
     if let Some(server) = &content.server {
         total_h += GAP + rune::text::measure(server, &[], SERVER, None).1;
     }
-    (W, total_h.max(1.0))
+    // Include the transparent elevation pad so outer floating drops fit inside the panel.
+    let pad = NATIVE_ELEVATION_PAD * 2.0;
+    (W + pad, total_h.max(1.0) + pad)
 }
 
 pub(in super::super) fn build_placement(
@@ -68,7 +72,9 @@ pub(in super::super) fn build_placement(
         (card_view_size.0 * zoom).ceil().max(1.0),
         (card_view_size.1 * zoom).ceil().max(1.0),
     );
-    let gap = (ANCHOR_GAP * zoom).max(0.0);
+    // The measured size already includes NATIVE_ELEVATION_PAD on the anchor-facing edge; keep
+    // the visible gap near ANCHOR_GAP by subtracting that pad from the placement gap.
+    let gap = ((ANCHOR_GAP - NATIVE_ELEVATION_PAD) * zoom).max(0.0);
     let rtl = dir.is_rtl();
     let mut placement = match (vertical, rtl) {
         (true, false) => PopupPlacement::right_of(anchor_rect, size, gap),
