@@ -613,7 +613,7 @@ fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o755));
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).map_err(|e| format!("Failed setting CLI permissions: {e}"))?;
         }
         if let Err(e) = fs::rename(&temp, &destination) {
             // Another instance/window may have won the rename race.
