@@ -531,20 +531,29 @@ impl App {
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
                 || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                // `workspace_panes` browser ownership is keyed by bare session ID (window-wide),
-                // while `ancestors` resolves subagents against the checked-out server; fall back
-                // when the window holds no active or parked half for `server`.
-                let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                    || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
-                let ran_with_server = crate::servers::runtime::with_server(self, &server, |s| {
+                #[cfg(target_arch = "wasm32")]
+                crate::servers::runtime::with_server(self, &server, |s| {
                     s.leave_session_queue_edit_local(&id);
-                    if !any_server_still_open {
-                        s.hibernate_browser_tabs_for_session(&id);
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide),
+                    // while `ancestors` resolves subagents against the checked-out server. Run
+                    // family resolution and hibernation while `server` is checked out when a half
+                    // exists; otherwise hibernate only the exact bare `id` so we never consult
+                    // another server's `ancestors`.
+                    let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                        || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+                    let ran_with_server = crate::servers::runtime::with_server(self, &server, |s| {
+                        s.leave_session_queue_edit_local(&id);
+                        if !any_server_still_open {
+                            s.hibernate_browser_tabs_for_session(&id);
+                        }
+                    })
+                    .is_some();
+                    if !ran_with_server && !any_server_still_open {
+                        self.hibernate_browser_tabs_for_exact_session(&id);
                     }
-                })
-                .is_some();
-                if !ran_with_server && !any_server_still_open {
-                    self.hibernate_browser_tabs_for_session(&id);
                 }
             }
         }

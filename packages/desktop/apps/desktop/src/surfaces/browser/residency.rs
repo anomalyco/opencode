@@ -206,21 +206,37 @@ impl App {
         true
     }
 
+    fn hibernate_browser_tab_candidates(&mut self, candidates: Vec<u64>) {
+        for tab_id in candidates {
+            if can_hibernate_tab(self, tab_id, true) {
+                self.hibernate_browser_tab(tab_id);
+            }
+        }
+    }
+
+    fn is_bare_browser_owner_open_or_routed(&self, owner: &str) -> bool {
+        self.tabs.iter().any(|t| !t.is_draft() && t.id == owner)
+            || matches!(&*self.route, crate::Route::Session { id, .. } if id == owner)
+    }
+
     fn is_browser_owner_open_or_routed(&self, owner: &str) -> bool {
+        if self.is_bare_browser_owner_open_or_routed(owner) {
+            return true;
+        }
         let in_open_tab = self.tabs.iter().any(|t| {
-            !t.is_draft() && (t.id == owner || self.ancestors(owner).any(|a| a == t.id))
+            !t.is_draft() && self.ancestors(owner).any(|a| a == t.id)
         });
         let is_routed = matches!(&*self.route, crate::Route::Session { id, .. }
-            if id == owner
-                || self.ancestors(id).any(|a| a == owner)
+            if self.ancestors(id).any(|a| a == owner)
                 || self.ancestors(owner).any(|a| a == id.as_str())
         );
         in_open_tab || is_routed
     }
 
     /// Hibernates eligible live browser tabs belonging to session `sid` and its subagent family
-    /// (matching official `pane-machine.ts` `session.presence { listed: false }` -> `release-pages`),
-    /// skipping any child subagent whose own tab or family route is still open.
+    /// on the currently checked-out server (matching official `pane-machine.ts`
+    /// `session.presence { listed: false }` -> `release-pages`), skipping any child subagent
+    /// whose own tab or family route is still open.
     /// Preserves `BrowserTab` metadata and strip entries so `reopen_tab` and Undo Archive restore them.
     pub fn hibernate_browser_tabs_for_session(&mut self, sid: &str) {
         let candidates: Vec<u64> = self
@@ -234,11 +250,20 @@ impl App {
             })
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect();
-        for tab_id in candidates {
-            if can_hibernate_tab(self, tab_id, true) {
-                self.hibernate_browser_tab(tab_id);
-            }
+        self.hibernate_browser_tab_candidates(candidates);
+    }
+
+    /// Hibernates eligible live browser tabs owned directly by the exact bare session ID `sid`
+    /// without consulting the currently checked-out server's `ancestors`, skipping when `sid`
+    /// is still directly open in a non-draft tab or currently routed.
+    pub(crate) fn hibernate_browser_tabs_for_exact_session(&mut self, sid: &str) {
+        if self.is_bare_browser_owner_open_or_routed(sid) {
+            return;
         }
+        let Some(candidates) = self.workspace_panes.browser.session_tabs.get(sid).cloned() else {
+            return;
+        };
+        self.hibernate_browser_tab_candidates(candidates);
     }
 
     /// Called from `App::rest`: hibernates any remaining live browser tabs whose owning session
