@@ -513,7 +513,20 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     effort_trigger_wrap(button, shown)
 }
 
-type PickerWidthKey = (u8, usize, u64, u64, u16);
+/// Invalidation key for `picker_menu_width`. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, sanitized display scale, and readability stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickerWidthKey {
+    kind: u8,
+    len: usize,
+    labels_hash: u64,
+    locale: &'static str,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+    readability: u16,
+}
 
 #[inline(never)]
 fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
@@ -529,13 +542,17 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
     for item in items {
         item.label.hash(&mut h);
     }
-    let key: PickerWidthKey = (
-        kind as u8,
-        items.len(),
-        h.finish(),
-        rune::text::font_epoch(),
-        opencode_ui::readability::stamp(),
-    );
+    let scale = crate::scroller::device_scale();
+    let key = PickerWidthKey {
+        kind: kind as u8,
+        len: items.len(),
+        labels_hash: h.finish(),
+        locale: opencode_i18n::locale().id(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+        readability: opencode_ui::readability::stamp(),
+    };
     if let Some((cached_key, width)) = CACHE.get()
         && cached_key == key
     {

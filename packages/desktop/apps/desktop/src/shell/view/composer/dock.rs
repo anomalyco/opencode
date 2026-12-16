@@ -18,6 +18,7 @@ pub(crate) struct ComposerEditorRegion {
     pub(crate) last_chrome_stamp: Cell<Option<u64>>,
     pub(crate) draft_region: RetainedRegion,
     pub(crate) last_draft_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) last_draft_title_hash: Cell<Option<u64>>,
 }
 
 pub(crate) static COMPOSER_EDITOR_REGION: Slot<ComposerEditorRegion> = Slot::new();
@@ -182,6 +183,25 @@ pub(in crate::shell::view) fn composer_launch_token(s: &App) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// Allocation-free hash of the draft title (`crate::tabs::draft_title` / `inbox::drafts`) derived
+/// from `s.composer`'s first non-empty line, so `composer_on_change` falls back to a full rebuild
+/// whenever a visible sidebar draft title would change.
+pub(in crate::shell::view) fn draft_title_hash(s: &App) -> u64 {
+    let text = rune::Tracked::untracked(&s.composer).text.as_str();
+    let first = text
+        .split(opencode_ui::style::is_line_break)
+        .map(str::trim)
+        .find(|l| !l.is_empty());
+    let mut h = DefaultHasher::new();
+    first.is_some().hash(&mut h);
+    if let Some(line) = first {
+        for word in line.split_whitespace() {
+            word.hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// Structural chrome stamp for `s.composer`: tracks only flags that affect outer dock/toolbar

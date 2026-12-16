@@ -129,10 +129,26 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, w
 }
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
-    if !s.suggest().state.is_history() {
+    let suggest = s.suggest();
+    if !suggest.state.is_open() {
+        let height = if s.has_composer() {
+            cx.layout_with("composer", |r| {
+                (r[3].is_finite() && r[3] > 0.0).then(|| r[3].round().to_bits())
+            })
+            .flatten()
+            .map(f32::from_bits)
+            .filter(|&h| h > 0.0)
+        } else {
+            None
+        };
+        suggest.composer_height.set(height);
+    }
+    if !suggest.state.is_history() {
         return None;
     }
-    let width = cx.layout_with("composer", |r| r[2].round()).unwrap_or(0.0);
+    let width = cx
+        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
+        .map_or(0.0, f32::from_bits);
     let prepared = prepare_history_view(s, p, boundary(cx))?;
     let total_h = prepared.rows.len() as f32 * ROW_H;
     let window = (prepared.rows.len() > WINDOW_THRESHOLD)

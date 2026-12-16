@@ -17,11 +17,22 @@ use opencode_i18n::t;
 /// Desktop's global `workspace-onboarding` key.
 const ONBOARDING: &str = "workspace-onboarding";
 
+/// Text-shaping invalidation key for [`PathFit`]. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, readability stamp, and sanitized display scale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathFitKey {
+    locale: &'static str,
+    readability: u16,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+}
+
 /// Pre-shaped `(threshold_w, candidate)` breakpoints for one draft directory, ordered widest-first.
 struct PathFit {
     dir: String,
-    readability: u16,
-    font_epoch: u64,
+    key: PathFitKey,
     breakpoints: Rc<[(f32, String)]>,
     minimum: f32,
 }
@@ -132,7 +143,7 @@ fn folder(p: &Pal, dir: &str) -> El {
     } else {
         let breakpoints = Rc::clone(&fit.breakpoints);
         rune::memo::layout_with("location-path", move |r| {
-            if !r[2].is_finite() {
+            if !r[2].is_finite() || r[2] < 0.0 {
                 return 0;
             }
             let avail = r[2] - 6.0;
@@ -147,13 +158,21 @@ fn folder(p: &Pal, dir: &str) -> El {
         .unwrap_or(0)
     };
     let shown = fit.breakpoints[idx].1.clone();
-    let min_cap = fit.minimum.ceil() + 6.0;
+    let min_cap = if fit.minimum.is_finite() && fit.minimum > 0.0 {
+        fit.minimum.ceil() + 6.0
+    } else {
+        6.0
+    };
+    let min_cap_bits = min_cap.to_bits();
     let min_w = f32::from_bits(
         rune::memo::layout_with("location", move |r| {
-            let capped = if r[2].is_finite() { (0.5 * r[2]).round().min(min_cap) } else { min_cap };
-            capped.to_bits()
+            if !r[2].is_finite() || r[2] < 0.0 {
+                return min_cap_bits;
+            }
+            let capped = (0.5 * r[2]).round().min(min_cap);
+            (if capped == 0.0 { 0.0_f32 } else { capped }).to_bits()
         })
-        .unwrap_or_else(|| min_cap.to_bits()),
+        .unwrap_or(min_cap_bits),
     );
     let path = row()
         .key("location-path-ltr")
@@ -176,17 +195,22 @@ fn folder(p: &Pal, dir: &str) -> El {
 }
 
 fn path_fit(dir: &str) -> Rc<PathFit> {
-    let readability = opencode_ui::readability::stamp();
-    let font_epoch = rune::text::font_epoch();
+    let scale = session_view::scroller::device_scale();
+    let key = PathFitKey {
+        locale: opencode_i18n::locale().id(),
+        readability: opencode_ui::readability::stamp(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+    };
     PATH_FIT.with_borrow_mut(|slot| {
         if let Some(cached) = slot.as_ref()
-            && cached.readability == readability
-            && cached.font_epoch == font_epoch
+            && cached.key == key
             && cached.dir == dir
         {
             return Rc::clone(cached);
         }
-        let built = Rc::new(build_path_fit(dir, readability, font_epoch));
+        let built = Rc::new(build_path_fit(dir, key));
         *slot = Some(Rc::clone(&built));
         built
     })
@@ -207,7 +231,7 @@ fn write_candidate(buf: &mut String, parts: &[&str], lead: usize, sep: &str) {
 
 /// Desktop's `fitPath` (`view.tsx:251-272`): pre-shapes every candidate breakpoint from the full
 /// path down to the shortest `lead/…/parent/leaf` cut, plus the shortest cut's width.
-fn build_path_fit(value: &str, readability: u16, font_epoch: u64) -> PathFit {
+fn build_path_fit(value: &str, key: PathFitKey) -> PathFit {
     let sep = if value.contains('/') { "/" } else { "\\" };
     let parts: Vec<&str> = value.split(sep).collect();
     let w = |t: &str| super::narrow::text_w(t, UI);
@@ -217,8 +241,7 @@ fn build_path_fit(value: &str, readability: u16, font_epoch: u64) -> PathFit {
     if n <= 2 + first {
         return PathFit {
             dir: value.to_owned(),
-            readability,
-            font_epoch,
+            key,
             breakpoints: Rc::from(vec![(full_w, value.to_owned())]),
             minimum: full_w,
         };
@@ -233,8 +256,7 @@ fn build_path_fit(value: &str, readability: u16, font_epoch: u64) -> PathFit {
     let minimum = breakpoints.last().map_or(full_w, |(cand_w, _)| *cand_w);
     PathFit {
         dir: value.to_owned(),
-        readability,
-        font_epoch,
+        key,
         breakpoints: Rc::from(breakpoints),
         minimum,
     }

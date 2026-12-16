@@ -473,7 +473,11 @@ const COMPOSER_WINDOW_THRESHOLD: usize = 24;
 /// The timeline's height over the composer, which the popover keeps some of in view
 /// (`editor.tsx:1271-1279`); none without one.
 pub fn composer_boundary<S: 'static>(cx: &rune::Cx<S>) -> Option<f32> {
-    cx.layout_with("timeline-area", |r| (r[3] > 0.0).then_some(r[3].round())).flatten()
+    cx.layout_with("timeline-area", |r| {
+        (r[3].is_finite() && r[3] > 0.0).then(|| r[3].round().to_bits())
+    })
+    .flatten()
+    .map(f32::from_bits)
 }
 
 fn composer_row_h() -> f32 {

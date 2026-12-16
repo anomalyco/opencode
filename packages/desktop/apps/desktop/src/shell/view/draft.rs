@@ -18,9 +18,14 @@ pub(super) fn egg_live(s: &App) -> bool {
 pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
     let missing = crate::location_missing::replaces_composer(s);
-    let retained = !missing
-        && !egg_live(s)
-        && s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION).is_some();
+    let slot = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION);
+    let retained = !missing && !egg_live(s) && slot.is_some();
+    // Refresh during every `Route::Draft` full view pass (including `draft_region` cache hits)
+    // so `composer_on_change` re-arms `retained_only` once the sidebar has rendered the new title.
+    if let Some(slot) = slot {
+        slot.last_draft_title_hash
+            .set(retained.then(|| super::composer::draft_title_hash(s)));
+    }
     // When falling back to a plain inline composer (egg active or region slot absent), keep
     // stamping raw `s.composer` version because `composer_edit` reads it untracked.
     let fallback_edit_ver = (!missing && !retained).then(|| rune::Tracked::version(&s.composer));
@@ -92,6 +97,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     {
         if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
             slot.last_draft_chrome_stamp.set(None);
+            slot.last_draft_title_hash.set(None);
         }
         return col()
             .key("draft")

@@ -17,7 +17,7 @@ pub(crate) use dock::composer_in;
 pub(crate) use dock::COMPOSER_EDITOR_REGION;
 pub(super) use dock::{
     composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with,
-    composer_draft_body_hash, composer_launch_token, selected_model_badge,
+    composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -450,7 +450,12 @@ impl ComposerHost for App {
                 Route::Draft(_)
                     if !super::draft::egg_live(self)
                         && slot.last_draft_chrome_stamp.get()
-                            == Some(dock::composer_chrome_stamp_hash(self)) =>
+                            == Some(dock::composer_chrome_stamp_hash(self))
+                        && (!self.shows_sidebar()
+                            || (!*rune::Tracked::untracked(&self.sidebar_open)
+                                && !self.peek_state().shown())
+                            || slot.last_draft_title_hash.get()
+                                == Some(dock::draft_title_hash(self))) =>
                 {
                     slot.draft_region.mount_token()
                 }
