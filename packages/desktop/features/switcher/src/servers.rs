@@ -345,15 +345,43 @@ pub(crate) fn remotes_searching(host: &dyn SwitcherHost, q: &str) -> bool {
 
 /// Each poll: their answers land, a due debounce or timeout steps, and a new query goes out.
 pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
+    if host.switcher().remotes.is_empty() {
+        return false;
+    }
+    let h: &dyn SwitcherHost = host;
+    let q = h.switcher().query();
+    let ask_base = asks_sessions(h, q);
+    let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
+    let mut needs_mut = false;
+    for (idx, r) in h.switcher().remotes.iter().enumerate() {
+        if let Some(reply) = r.fetch.take() {
+            landed.push((idx, reply));
+            needs_mut = true;
+        }
+        if let Some(due) = r.source.next_due() {
+            if now + 1e-9 >= due {
+                needs_mut = true;
+            } else {
+                tx.wake_at(due);
+            }
+        }
+        if !needs_mut {
+            let ask = ask_base && !h.server_health_failed(&r.server);
+            needs_mut = r.source.query() != Some(q) || (!ask && r.source.loading());
+        }
+    }
+    if !needs_mut {
+        return false;
+    }
     let mut changed = false;
-    let q = host.switcher().query().to_owned();
-    let ask_base = asks_sessions(host, &q);
+    let q = q.to_owned();
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
-    for (r, ok) in sw.remotes.iter_mut().zip(healthy) {
+    let mut landed = landed.into_iter().peekable();
+    for (idx, (r, ok)) in sw.remotes.iter_mut().zip(healthy).enumerate() {
         let before = r.source.status();
-        if let Some(reply) = r.fetch.take() {
+        if let Some((_, reply)) = landed.next_if(|(i, _)| *i == idx) {
             let exact_id = crate::parse_session_id(&q);
             let event = match reply.items {
                 Ok(sessions) => {
