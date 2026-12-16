@@ -305,7 +305,7 @@ fn step_argv_state(state: &mut ArgvState, token: &str) -> ArgvEffect {
         *state = ArgvState::NextPosixC;
         return ArgvEffect::KeepFlag;
     }
-    if matches!(token, "-lc" | "-ic" | "-ilc" | "-xc" | "-e" | "--eval" | "--print") {
+    if matches!(token, "-lc" | "-ic" | "-ilc" | "-lic" | "-xc" | "-e" | "--eval" | "--print") {
         *state = ArgvState::NextCommand;
         return ArgvEffect::KeepFlag;
     }

@@ -568,8 +568,11 @@ fn match_ci_prefix(bytes: &[u8], prefixes: &[&[u8]]) -> Option<usize> {
 }
 
 #[inline]
-fn starts_with_ci(s: &str, prefix: &str) -> bool {
-    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+fn matches_app_prefix(seg: &str, prefix: &str) -> bool {
+    let (sb, pb) = (seg.as_bytes(), prefix.as_bytes());
+    sb.len() >= pb.len()
+        && sb[..pb.len()].eq_ignore_ascii_case(pb)
+        && matches!(sb.get(pb.len()), None | Some(b'.' | b'-'))
 }
 
 fn strip_scrubbed_win_user_prefix(raw: &str) -> Option<&str> {
@@ -610,15 +613,13 @@ fn match_scrubbed_home_path(
 }
 
 fn is_allowlisted_home_subpath(subpath: &str) -> bool {
-    const WIN_APPS: &[&str] =
-        &["rune-opencode", "opencode", "co.anomaly.opencode", "ai.opencode.desktop"];
-    const MAC_APPS: &[&str] = &[
+    const APP_IDS: &[&str] = &[
+        "opencode",
         "rune-opencode",
         "opencode-rune",
         "co.anomaly.opencode",
         "ai.opencode.desktop",
         "anomaly.opencode-rune",
-        "opencode",
     ];
     if subpath.split(['/', '\\']).any(|s| s == "..") {
         return false;
@@ -627,38 +628,54 @@ fn is_allowlisted_home_subpath(subpath: &str) -> bool {
     let Some(s0) = segs.next() else {
         return false;
     };
-    if starts_with_ci(s0, ".opencode") {
-        return true;
-    }
-    let Some(s1) = segs.next() else {
-        return false;
+    let is_app = |seg: &str| APP_IDS.iter().any(|p| matches_app_prefix(seg, p));
+    let matched_root = if matches_app_prefix(s0, ".opencode") {
+        true
+    } else if let Some(s1) = segs.next() {
+        if (s0.eq_ignore_ascii_case(".config") || s0.eq_ignore_ascii_case(".cache")) && is_app(s1) {
+            true
+        } else if let Some(s2) = segs.next() {
+            let valid_parent = (s0.eq_ignore_ascii_case(".local")
+                && (s1.eq_ignore_ascii_case("share") || s1.eq_ignore_ascii_case("state")))
+                || (s0.eq_ignore_ascii_case("appdata")
+                    && (s1.eq_ignore_ascii_case("roaming") || s1.eq_ignore_ascii_case("local")))
+                || (s0.eq_ignore_ascii_case("library")
+                    && ["application support", "caches", "logs", "preferences"]
+                        .iter()
+                        .any(|d| s1.eq_ignore_ascii_case(d)));
+            valid_parent && is_app(s2)
+        } else {
+            false
+        }
+    } else {
+        false
     };
-    if (s0.eq_ignore_ascii_case(".config") || s0.eq_ignore_ascii_case(".cache"))
-        && starts_with_ci(s1, "opencode")
-    {
+    matched_root && is_allowlisted_app_tail(segs)
+}
+
+fn is_allowlisted_app_tail<'a>(mut rest: impl Iterator<Item = &'a str>) -> bool {
+    let Some(first) = rest.next() else {
         return true;
-    }
-    let Some(s2) = segs.next() else {
-        return false;
     };
-    if s0.eq_ignore_ascii_case(".local")
-        && (s1.eq_ignore_ascii_case("share") || s1.eq_ignore_ascii_case("state"))
-        && starts_with_ci(s2, "opencode")
+    if first.eq_ignore_ascii_case("cache") {
+        // `dirs::updates()` places Windows updates under `<LocalAppData>/<app>/Cache/Updates`.
+        let Some(second) = rest.next() else {
+            return true;
+        };
+        if !second.eq_ignore_ascii_case("updates") {
+            return is_safe_filename(second) && rest.next().is_none();
+        }
+    } else if first.eq_ignore_ascii_case("opencode") {
+        if !rest.next().is_some_and(|s| s.eq_ignore_ascii_case("log")) {
+            return false;
+        }
+    } else if !["log", "logs", "caches", "updates", "bin"]
+        .iter()
+        .any(|d| first.eq_ignore_ascii_case(d))
     {
-        return true;
+        return false;
     }
-    if s0.eq_ignore_ascii_case("appdata")
-        && (s1.eq_ignore_ascii_case("roaming") || s1.eq_ignore_ascii_case("local"))
-        && WIN_APPS.iter().any(|p| starts_with_ci(s2, p))
-    {
-        return true;
-    }
-    s0.eq_ignore_ascii_case("library")
-        && (s1.eq_ignore_ascii_case("application support")
-            || s1.eq_ignore_ascii_case("caches")
-            || s1.eq_ignore_ascii_case("logs")
-            || s1.eq_ignore_ascii_case("preferences"))
-        && MAC_APPS.iter().any(|p| starts_with_ci(s2, p))
+    rest.next().is_none_or(|leaf| is_safe_filename(leaf) && rest.next().is_none())
 }
 
 fn format_home_redacted_path(subpath: &str) -> String {
