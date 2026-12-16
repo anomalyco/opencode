@@ -42,6 +42,8 @@ pub(in crate::timeline) const FLAG_VIDEO: u16 = 1 << 8;
 pub(in crate::timeline) const FLAG_PIPE: u16 = 1 << 9;
 pub(in crate::timeline) const FLAG_INDENT_FENCE: u16 = 1 << 10;
 pub(in crate::timeline) const FLAG_SES_RAW: u16 = 1 << 11;
+// Bits 12..=14 are internal monotonic helpers in `text_scan_bytes`.
+pub(in crate::timeline) const FLAG_DISPLAY_MATH: u16 = 1 << 15;
 
 const TEXT_SCAN_KEPT: usize = 512;
 

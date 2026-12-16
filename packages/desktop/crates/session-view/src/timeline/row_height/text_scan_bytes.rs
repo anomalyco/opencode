@@ -3,8 +3,8 @@
 use std::hash::{DefaultHasher, Hasher};
 
 use super::text_scan::{
-    FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
-    FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan,
+    FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH,
+    FLAG_MERMAID, FLAG_PIPE, FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan,
 };
 
 // Internal monotonic helper bits kept only in `IncrementalCursor::mono_flags`.
@@ -21,7 +21,8 @@ const PUBLIC_MONO_MASK: u16 = FLAG_UI
     | FLAG_VIDEO
     | FLAG_PIPE
     | FLAG_INDENT_FENCE
-    | FLAG_SES_RAW;
+    | FLAG_SES_RAW
+    | FLAG_DISPLAY_MATH;
 
 /// Longest monotonic ASCII needle (`"session-raw:"`, 12 bytes) minus 1.
 const MAX_OVERLAP: usize = 11;
@@ -36,10 +37,14 @@ fn finish_str_hash(hasher: &DefaultHasher) -> u64 {
 }
 
 #[inline]
-fn finalize_flags(mono: u16, has_mermaid: bool) -> u16 {
+fn finalize_flags(mono: u16, has_mermaid: bool, has_display_dollar: bool) -> u16 {
     let mut flags = mono & PUBLIC_MONO_MASK;
-    if mono & MONO_INLINE_MATH != 0 || (mono & FLAG_FENCE != 0 && mono & MONO_MATH_WORD != 0) {
+    let math_fence = mono & FLAG_FENCE != 0 && mono & MONO_MATH_WORD != 0;
+    if mono & MONO_INLINE_MATH != 0 || math_fence {
         flags |= FLAG_MATH;
+    }
+    if math_fence || has_display_dollar {
+        flags |= FLAG_DISPLAY_MATH;
     }
     if has_mermaid {
         flags |= FLAG_MERMAID;
@@ -75,7 +80,12 @@ fn scan_mono_bytes(bytes: &[u8]) -> u16 {
     while i < len {
         match bytes[i] {
             b'|' => flags |= FLAG_PIPE,
-            b'$' => flags |= MONO_INLINE_MATH,
+            b'$' => {
+                flags |= MONO_INLINE_MATH;
+                if i + 1 < len && bytes[i + 1] == b'$' {
+                    flags |= FLAG_DISPLAY_MATH;
+                }
+            }
             b'`' => {
                 flags |= FLAG_TICK;
                 if i + 3 <= len && bytes[i + 1] == b'`' && bytes[i + 2] == b'`' {
@@ -94,8 +104,12 @@ fn scan_mono_bytes(bytes: &[u8]) -> u16 {
                 }
             }
             b'\\' => {
-                if i + 1 < len && matches!(bytes[i + 1], b'(' | b'[') {
-                    flags |= MONO_INLINE_MATH;
+                if i + 1 < len {
+                    match bytes[i + 1] {
+                        b'(' => flags |= MONO_INLINE_MATH,
+                        b'[' => flags |= MONO_INLINE_MATH | FLAG_DISPLAY_MATH,
+                        _ => {}
+                    }
                 }
             }
             b'!' => {
@@ -223,60 +237,80 @@ fn is_indented_fence_line(raw: &str) -> bool {
     }
 }
 
-/// Scans lines in `body[old_last_nl..]` for mermaid and indented fence openers, searching only the
-/// newly appended slice `body[prev_len..]` for the latest `\n`.
+fn is_standalone_dollar_line(raw: &str) -> bool {
+    let line = raw.strip_suffix('\r').unwrap_or(raw);
+    strip_container_prefix(line)
+        .strip_prefix('$')
+        .is_some_and(|rest| rest.trim_start().is_empty())
+}
+
+/// Scans lines in `body[old_last_nl..]` for mermaid/indented fence openers and standalone `$`
+/// display-math lines, searching only the newly appended slice `body[prev_len..]` for the
+/// latest `\n`. Completed lines latch into `mono_flags`; the trailing incomplete line stays
+/// non-monotonic so streaming `"$"` followed by `"5"` never sticks `FLAG_DISPLAY_MATH`.
 fn scan_fence_lines(
     body: &str,
     old_last_nl: usize,
     prev_len: usize,
     mono_flags: &mut u16,
     settled_mermaid: &mut bool,
-) -> (usize, bool) {
+) -> (usize, bool, bool) {
     let new_last_nl = body[prev_len..]
         .rfind('\n')
         .map_or(old_last_nl, |rel| prev_len + rel + 1);
-    if *mono_flags & FLAG_FENCE == 0 {
-        return (new_last_nl, false);
-    }
-    let want_mermaid = !*settled_mermaid && (*mono_flags & MONO_MERMAID_WORD != 0);
-    let want_indent = *mono_flags & FLAG_INDENT_FENCE == 0;
-    if !want_mermaid && !want_indent {
-        return (new_last_nl, false);
+    let has_fence = *mono_flags & FLAG_FENCE != 0;
+    let want_mermaid = has_fence && !*settled_mermaid && (*mono_flags & MONO_MERMAID_WORD != 0);
+    let want_indent = has_fence && *mono_flags & FLAG_INDENT_FENCE == 0;
+    let want_dollar = *mono_flags & FLAG_DISPLAY_MATH == 0 && *mono_flags & MONO_INLINE_MATH != 0;
+    if !want_mermaid && !want_indent && !want_dollar {
+        return (new_last_nl, false, false);
     }
     if old_last_nl < new_last_nl {
         for line in body[old_last_nl..new_last_nl - 1].split('\n') {
             if !*settled_mermaid && want_mermaid && is_mermaid_fence_line(line) {
                 *settled_mermaid = true;
             }
-            if *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(line) {
+            if want_indent && *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(line) {
                 *mono_flags |= FLAG_INDENT_FENCE;
             }
-            if (*settled_mermaid || !want_mermaid) && *mono_flags & FLAG_INDENT_FENCE != 0 {
+            if want_dollar && *mono_flags & FLAG_DISPLAY_MATH == 0 && is_standalone_dollar_line(line) {
+                *mono_flags |= FLAG_DISPLAY_MATH;
+            }
+            if (*settled_mermaid || !want_mermaid)
+                && (!want_indent || *mono_flags & FLAG_INDENT_FENCE != 0)
+                && (!want_dollar || *mono_flags & FLAG_DISPLAY_MATH != 0)
+            {
                 break;
             }
         }
     }
     let tail = &body[new_last_nl..];
-    let trailing_mermaid = if !tail.is_empty() {
-        if *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(tail) {
+    let (trailing_mermaid, trailing_dollar) = if !tail.is_empty() {
+        if want_indent && *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(tail) {
             *mono_flags |= FLAG_INDENT_FENCE;
         }
-        !*settled_mermaid && want_mermaid && is_mermaid_fence_line(tail)
+        (
+            !*settled_mermaid && want_mermaid && is_mermaid_fence_line(tail),
+            want_dollar
+                && new_last_nl > 0
+                && *mono_flags & FLAG_DISPLAY_MATH == 0
+                && is_standalone_dollar_line(tail),
+        )
     } else {
-        false
+        (false, false)
     };
-    (new_last_nl, trailing_mermaid)
+    (new_last_nl, trailing_mermaid, trailing_dollar)
 }
 
 pub(super) fn compute_full_parts(body: &str) -> (TextScan, DefaultHasher, u16, bool, usize) {
     let mut mono_flags = scan_mono_bytes(body.as_bytes());
     let mut settled_mermaid = false;
-    let (last_nl, trailing_mermaid) =
+    let (last_nl, trailing_mermaid, trailing_dollar) =
         scan_fence_lines(body, 0, 0, &mut mono_flags, &mut settled_mermaid);
     let mut hasher = DefaultHasher::new();
     hasher.write(body.as_bytes());
     let scan = TextScan {
-        flags: finalize_flags(mono_flags, settled_mermaid || trailing_mermaid),
+        flags: finalize_flags(mono_flags, settled_mermaid || trailing_mermaid, trailing_dollar),
         hash: finish_str_hash(&hasher),
     };
     (scan, hasher, mono_flags, settled_mermaid, last_nl)
@@ -302,11 +336,11 @@ pub(super) fn advance_incremental(
         let win_start = prev_len.saturating_sub(MAX_OVERLAP);
         *mono_flags |= scan_mono_bytes(&body.as_bytes()[win_start..]);
     }
-    let (new_last_nl, trailing_mermaid) =
+    let (new_last_nl, trailing_mermaid, trailing_dollar) =
         scan_fence_lines(body, *last_nl, prev_len, mono_flags, settled_mermaid);
     *last_nl = new_last_nl;
     TextScan {
-        flags: finalize_flags(*mono_flags, *settled_mermaid || trailing_mermaid),
+        flags: finalize_flags(*mono_flags, *settled_mermaid || trailing_mermaid, trailing_dollar),
         hash: finish_str_hash(hasher),
     }
 }
