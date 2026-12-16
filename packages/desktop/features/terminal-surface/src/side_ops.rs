@@ -12,7 +12,7 @@ use terminal::ScrollOp;
 
 use crate::{
     PaneTarget, TAB_UI, TerminalKeyIntercept, TerminalSurfaceHost, calls, find, grid, input, ops,
-    panel_key, persist, poll, rename, touch_keys,
+    panel_key, paste, persist, poll, rename, touch_keys,
 };
 
 /// Every terminal tab's key starts so: `terminal:{pty id}`.
@@ -295,6 +295,13 @@ pub fn ime_terminal(host: &mut dyn TerminalSurfaceHost, ime: &Ime) -> bool {
             let pane = host.terminal_mut();
             drop(pane.ctrl_latch.step(touch_keys::CtrlEvent::Consume));
             pane.reset_blink(now);
+            true
+        }
+        input::ImeOutcome::Paste(text) => {
+            if ctrl_latched {
+                drop(host.terminal_mut().ctrl_latch.step(touch_keys::CtrlEvent::Consume));
+            }
+            paste::paste_into_terminal(host, &wk, &id, text, &mut Tx::default());
             true
         }
     }
