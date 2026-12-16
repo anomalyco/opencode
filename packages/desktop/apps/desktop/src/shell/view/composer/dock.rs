@@ -11,11 +11,14 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kernel::Slot;
 use rune::{El, RetainedRegion, Transition, col};
 
-/// Per-window isolated [`RetainedRegion`] handle for the session composer body.
+/// Per-window isolated [`RetainedRegion`] handles for the session and draft composer bodies.
 #[derive(Default)]
 pub(crate) struct ComposerEditorRegion {
     pub(crate) region: RetainedRegion,
     pub(crate) last_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) draft_region: RetainedRegion,
+    pub(crate) last_draft_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) last_draft_title_hash: Cell<Option<u64>>,
 }
 
 pub(crate) static COMPOSER_EDITOR_REGION: Slot<ComposerEditorRegion> = Slot::new();
@@ -182,11 +185,30 @@ pub(in crate::shell::view) fn composer_launch_token(s: &App) -> Option<&str> {
     }
 }
 
+/// Allocation-free hash of the draft title (`crate::tabs::draft_title` / `inbox::drafts`) derived
+/// from `s.composer`'s first non-empty line, so `composer_on_change` falls back to a full rebuild
+/// whenever a visible sidebar draft title would change.
+pub(in crate::shell::view) fn draft_title_hash(s: &App) -> u64 {
+    let text = rune::Tracked::untracked(&s.composer).text.as_str();
+    let first = text
+        .split(opencode_ui::style::is_line_break)
+        .map(str::trim)
+        .find(|l| !l.is_empty());
+    let mut h = DefaultHasher::new();
+    first.is_some().hash(&mut h);
+    if let Some(line) = first {
+        for word in line.split_whitespace() {
+            word.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Structural chrome stamp for `s.composer`: tracks only flags that affect outer dock/toolbar
 /// chrome (`empty`, `blank`, `composing`, `focused`, `has_pills`, `has_newline`) rather than
 /// every raw character edit, so `"composer-dock-{id}"` hits cache across plain typing while
 /// `"composer-body"`'s [`rune::RetainedRegion`] refreshes the editor.
-pub(super) fn composer_chrome_stamp_hash(s: &App) -> u64 {
+pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let id = rune::Tracked::id(&s.composer);
     let e = rune::Tracked::untracked(&s.composer);
     let empty = e.text.is_empty();
@@ -203,7 +225,8 @@ pub(super) fn composer_chrome_stamp_hash(s: &App) -> u64 {
 /// O(1)-when-empty stamp for composer attachments, uploads, quotes, context selections, and
 /// per-scope secret bars/chips. Returns `0` when all are empty so clean tabs hash identically.
 fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
-    let attach = &*s.composer_ext.attach;
+    let queue_cell = s.composer_ext.attach.queue_tracked();
+    let attach = rune::Tracked::untracked(queue_cell);
     let uploads = attach.uploads.list();
     let quote_any = s.kernel.slots.untracked(&crate::quote::QUOTE).any();
     let secrets_ver = s.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS);
@@ -219,6 +242,8 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     let mut h = DefaultHasher::new();
     (
         1u8,
+        rune::Tracked::id(queue_cell),
+        rune::Tracked::version(queue_cell),
         rune::Tracked::id(&s.composer_ext.attach.store),
         rune::Tracked::version(&s.composer_ext.attach.store),
     )
@@ -228,35 +253,9 @@ fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     if !attach.files.is_empty() || !attach.paths.is_empty() {
         s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).card.generation().hash(&mut h);
     }
-    attach.files.len().hash(&mut h);
-    for f in &attach.files {
-        (
-            crate::attachments::identity(f),
-            opencode_kit::prompt::inline_attachment_key(f),
-            f.name.as_str(),
-            f.mime.as_str(),
-            f.bytes.len(),
-            f.media.as_deref(),
-        )
-            .hash(&mut h);
-    }
-    attach.paths.len().hash(&mut h);
-    for p in &attach.paths {
-        (
-            opencode_kit::prompt::path_attachment_key(&p.path),
-            p.name.as_str(),
-            p.path.as_str(),
-            p.mime.as_str(),
-        )
-            .hash(&mut h);
-    }
-    attach.context.len().hash(&mut h);
-    for c in &attach.context {
-        (c.path.as_str(), c.start, c.end).hash(&mut h);
-    }
     uploads.len().hash(&mut h);
     for u in uploads {
-        (u.id.as_str(), u.name.as_str(), u.percent()).hash(&mut h);
+        (u.id.as_str(), u.percent()).hash(&mut h);
     }
     if quote_any {
         (true, s.kernel.slots.version(&crate::quote::QUOTE)).hash(&mut h);
@@ -344,7 +343,7 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         (
             *s.kernel.slots.untracked(&crate::attachments::SHIFT_HELD),
             *s.kernel.slots.untracked(&crate::attachments::ALT_HELD),
-            crate::mentions::active(s),
+            crate::mentions::MentionsHost::mention_active(s),
             active_option,
         ),
         (
@@ -380,6 +379,14 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
     h.finish()
 }
 
+/// Complete visual input hash for the `Route::Draft` composer body, pairing
+/// [`composer_chrome_stamp_hash`] and [`pending_requests_stamp`] with [`composer_body_hash`] so
+/// launch flights, attachments, model/agent selection, and composer controls invalidate the
+/// draft region while plain character edits hit cache.
+pub(in crate::shell::view) fn composer_draft_body_hash(s: &App, p: &Pal) -> u64 {
+    composer_body_hash(s, p, pending_requests_stamp(s), composer_chrome_stamp_hash(s))
+}
+
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
 /// region so global edge-slot updates (4 Hz `window.bottom` / `window.right`) reuse the whole
 /// session subtree without double-hashing `composer_surfaces_version`.
@@ -397,7 +404,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         _ => (None, false),
     };
     let missing = !is_child && crate::location_missing::replaces_composer(s);
-    let free_limited = !is_child && !missing && crate::free_limit::replaces_composer(s);
+    let free_limited = !is_child && !missing && crate::free_limit::shown(s);
     // Only child/subagent docks (`SubagentBar`) and missing-location cards depend on per-session
     // `session_chrome_stamp` (`id`/`title`/`dir`); normal root sessions feed their visible
     // composer dependencies via `composer_body_hash` so clean-to-clean tab switches hit cache.
@@ -419,7 +426,7 @@ pub(in crate::shell::view) fn composer_dock_hash(
         })
         .flatten();
     let pending_stamp = pending_requests_stamp(s);
-    let chrome_stamp = (!is_child && !missing && !free_limited)
+    let chrome_stamp = (!is_child && !missing)
         .then(|| composer_chrome_stamp_hash(s));
     let body_hash = chrome_stamp.map(|cs| composer_body_hash(s, p, pending_stamp, cs));
     // `composer_body_hash` already reads and hashes `selected.model`, `presets`, and
@@ -501,8 +508,6 @@ pub(in crate::shell::view) fn composer_dock_with(
             };
             let body = if missing {
                 crate::location_missing::panel(s, p)
-            } else if free_limited {
-                crate::free_limit::panel(s, p)
             } else if let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION) {
                 col()
                     .key("composer-body")
@@ -542,23 +547,20 @@ pub(in crate::shell::view) fn composer_dock_with(
                 .pb(super::super::DOCK_SIDE)
                 .children(queue)
                 .children(go_tray)
+                .children(free_limited.then(|| crate::free_limit::panel(p).mb(8.0)))
                 .child(body)
         };
         col().transition(Transition::none()).w_full().child(inner)
     })
 }
 
-/// The composer. A timeline image dragged onto it attaches, as a file from Finder does; the page
-/// takes every other drop (`dropzone`).
+/// Timeline images dragged out of the page may only reattach on the composer.
 pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
-    session_view::composer::composer(s, p)
-        .on_drop_files(crate::dropzone::drop)
-        .accepts_files(session_view::images::drag::is_own)
-        .on_drop_hover(crate::dropzone::hover)
+    crate::dropzone::composer(session_view::composer::composer(s, p))
 }
 
 /// The composer, keyed `{scope}-composer` when `scope` isn't empty (copies on one stage).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn composer_in(s: &App, p: &Pal, scope: &str) -> El {
     session_view::composer::composer_in(s, p, scope)
 }

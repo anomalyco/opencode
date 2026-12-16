@@ -157,7 +157,7 @@ pub struct BrowserRpcState {
     /// Single buffered worker completion peeked when a bounded poll slice hits its budget.
     pub(super) held_worker_msg: Option<WorkerMsg>,
     /// Reusable reconcile scratch maps avoiding per-reconcile `BTreeMap`/`String` churn.
-    pub(super) reconcile_scratch: std::cell::RefCell<reconcile::ReconcileScratch>,
+    reconcile_scratch: std::cell::RefCell<reconcile::ReconcileScratch>,
     waker: Option<Waker>,
     next_diag_scope: u64,
     ref_counter: u64,
@@ -166,7 +166,7 @@ pub struct BrowserRpcState {
     pub(super) active_trace_host: Option<u64>,
     router: router::EventRouter,
     holds: hold::RpcHoldManager,
-    pub(super) agent_tabs: agent_tabs::AgentTabTracker,
+    agent_tabs: agent_tabs::AgentTabTracker,
     wake: std::cell::Cell<hold::RpcWake>,
     idle_sweep: std::cell::Cell<idle_prune::IdleSweepState>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
@@ -734,6 +734,7 @@ impl BrowserRpcState {
     }
 
     /// Approximate `(captures, diagnostics)` heap bytes retained across all live and preserved sessions.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> (usize, usize) {
         let mut captures = 0usize;
         let mut diagnostics = 0usize;
@@ -750,6 +751,7 @@ impl BrowserRpcState {
     }
 
     /// Approximate heap bytes retained by reusable reconcile scratch buffers.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn reconcile_scratch_bytes(&self) -> usize {
         self.reconcile_scratch.borrow().retained_bytes()
     }

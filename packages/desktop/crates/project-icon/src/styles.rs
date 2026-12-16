@@ -168,8 +168,16 @@ impl Look {
     }
 }
 
+fn fnv_step(seed: u64, b: &[u8]) -> u64 {
+    b.iter().fold(seed, |h, &c| (h ^ c as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
 pub(crate) fn fnv(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x0100_0000_01b3))
+    fnv_step(0xcbf2_9ce4_8422_2325u64, b)
+}
+
+pub(crate) fn fnv_pair(a: &[u8], b: &[u8]) -> u64 {
+    fnv_step(fnv(a), b)
 }
 
 pub(crate) fn hash(s: &str) -> u64 {

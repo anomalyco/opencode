@@ -18,6 +18,28 @@ pub mod slots;
 
 use std::fmt;
 
+/// Writes a formatted diagnostic line to stderr, ignoring I/O errors so a detached or broken
+/// standard error handle (such as on Windows GUI launches) never panics.
+#[doc(hidden)]
+#[inline]
+pub fn __diag_eprintln(args: fmt::Arguments<'_>) {
+    let mut out = std::io::stderr().lock();
+    if std::io::Write::write_fmt(&mut out, args).is_ok() {
+        std::io::Write::write_all(&mut out, b"\n").ok();
+    }
+}
+
+/// Writes a diagnostic line to stderr without panicking on broken or detached standard handles.
+#[macro_export]
+macro_rules! diag_eprintln {
+    () => {{
+        ::std::io::Write::write_all(&mut ::std::io::stderr(), b"\n").ok();
+    }};
+    ($($arg:tt)*) => {
+        $crate::__diag_eprintln(::std::format_args!($($arg)*))
+    };
+}
+
 pub use commands::{CommandEntry, CommandRegistry, CommandTitle, SlashComplete};
 pub use feature::Feature;
 pub use host::{AppEnv, AppFeedback, AppOverlays};
@@ -79,6 +101,20 @@ impl<S> Kernel<S> {
     /// Registers a dismiss callback invoked when overlay `id` is dismissed through the kernel.
     pub fn register_overlay_dismiss(&mut self, id: &'static str, on_dismiss: OverlayDismissFn<S>) {
         self.overlay_dispatcher.register(id, on_dismiss);
+    }
+
+    /// Approximate heap bytes owned by the kernel's own tables and registries (disjoint from
+    /// per-feature state values stored inside `slots`), deduplicating shared `Arc` tables against
+    /// `seen`.
+    pub fn estimated_bytes(&self, seen: &mut std::collections::HashSet<usize>) -> usize {
+        self.features
+            .capacity()
+            .saturating_mul(size_of::<&'static str>())
+            .saturating_add(self.slots.estimated_bytes())
+            .saturating_add(self.overlays.estimated_bytes())
+            .saturating_add(self.overlay_dispatcher.estimated_bytes(seen))
+            .saturating_add(self.scheduler.estimated_bytes(seen))
+            .saturating_add(self.commands.estimated_bytes())
     }
 }
 

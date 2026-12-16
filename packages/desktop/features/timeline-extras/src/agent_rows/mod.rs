@@ -2,6 +2,9 @@
 //! and how it ended (`session_view::subagent_card` draws it).
 
 pub mod calls;
+pub use calls::has_shown_running_subagent_row;
+
+mod bytes;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -21,6 +24,12 @@ const KEEP: usize = 3;
 const LOG: usize = 64;
 /// Ends a subagent's log keeps.
 const ENDS: usize = 16;
+/// Expiry window for ended subagent records and tracked tool-call timestamps (1 hour).
+const EXPIRY_MS: i64 = 3_600_000;
+/// Max tracked `called` entries retained across long soaks.
+const CALLED_CAP: usize = 2_048;
+/// Max per-session entries retained across `runs`/`steps`/`began`/`ends`.
+const SESSIONS_CAP: usize = 512;
 
 /// Object-safe host boundary for live subagent row tracking, steered-call windowing, and
 /// shared whole-second run-clock ticking.
@@ -56,16 +65,8 @@ enum RunOutcome {
 }
 
 impl RunOutcome {
-    fn is_failed(&self) -> bool {
-        matches!(self, Self::Failed { .. })
-    }
-
-    fn error(&self) -> Option<&str> {
-        match self {
-            Self::Succeeded | Self::Interrupted => None,
-            Self::Failed { error } => error.as_deref(),
-        }
-    }
+    fn is_failed(&self) -> bool { matches!(self, Self::Failed { .. }) }
+    fn error(&self) -> Option<&str> { match self { Self::Failed { error } => error.as_deref(), _ => None } }
 }
 
 /// Live-observed execution state of a subagent session (absence means no live run observed or
@@ -91,28 +92,15 @@ enum ClockWake {
     /// A rendered view read [`run_clock`] while idle and woke the host once so [`poll`] can arm
     /// the next whole-second deadline.
     Requested,
-    Armed {
-        armed_at: f64,
-        armed_sec: i64,
-        due_ms: i64,
-        due_clock: f64,
-    },
+    Armed { armed_at: f64, armed_sec: i64, due_ms: i64, due_clock: f64 },
 }
 
 /// Interior-mutable steady-state poll cache avoiding `SystemTime::now()`, string allocations,
 /// and 32-deep ancestor walks when a subagent clock is armed within the same second OR when
 /// no running subagent clock is currently visible (including scrolled-offscreen subagent tiles).
 enum PollFastState {
-    Armed {
-        active_sid: String,
-        witness: String,
-        bar_running: bool,
-    },
-    Quiet {
-        stamp: Option<[(u64, u64); 3]>,
-        active_sid: String,
-        running_fp: (u64, usize),
-    },
+    Armed { active_sid: String, witness: String, bar_running: bool },
+    Quiet { stamp: Option<[(u64, u64); 3]>, active_sid: String, running_fp: (u64, usize) },
 }
 
 /// What the event stream says about subagents beyond running or not.
@@ -175,9 +163,7 @@ impl Live {
 
     /// True when subagent `id` currently has a `LiveRun::Running` observation.
     #[inline]
-    pub fn is_child_running(&self, id: &str) -> bool {
-        matches!(self.runs.get(id), Some(LiveRun::Running { .. }))
-    }
+    pub fn is_child_running(&self, id: &str) -> bool { matches!(self.runs.get(id), Some(LiveRun::Running { .. })) }
 
     /// Narrow stamp of live subagent step logs, start/end records, and run state for `id`.
     pub fn child_stamp(&self, id: &str) -> u64 {
@@ -210,9 +196,7 @@ impl Live {
     }
 
     #[inline]
-    fn has_expired_ended(&self, now_ms: i64) -> bool {
-        self.earliest_ended_at.is_some_and(|at| now_ms - at >= 3_600_000)
-    }
+    fn has_expired_ended(&self, now_ms: i64) -> bool { self.earliest_ended_at.is_some_and(|at| now_ms.saturating_sub(at) >= EXPIRY_MS) }
 
     fn recompute_earliest_ended(&mut self) {
         let mut count = 0usize;
@@ -269,16 +253,106 @@ impl Live {
                 }
                 true
             }
-            LiveEvent::PruneExpired { now_ms } => {
-                let before = self.runs.len();
-                self.runs.retain(|_, r| {
-                    !matches!(r, LiveRun::Ended { ended_at, .. } if now_ms - *ended_at >= 3_600_000)
-                });
-                self.recompute_earliest_ended();
-                self.runs.len() != before
-            }
+            LiveEvent::PruneExpired { now_ms } => self.prune_expired(now_ms),
         }
     }
+
+    fn session_last_at(&self, sid: &str) -> Option<i64> {
+        let ended = match self.runs.get(sid) { Some(LiveRun::Ended { ended_at, .. }) => Some(*ended_at), _ => None };
+        let step_at = self.steps.get(sid).and_then(|l| l.list.back().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
+        [self.began.get(sid).copied(), ended, self.ends.get(sid).and_then(VecDeque::back).map(|(at, _)| *at), step_at].into_iter().flatten().max()
+    }
+
+    fn is_orphan_expired(&self, sid: &str, now_ms: i64) -> bool {
+        !self.runs.contains_key(sid) && self.session_last_at(sid).is_none_or(|at| now_ms.saturating_sub(at) >= EXPIRY_MS)
+    }
+
+    fn cap_called(&mut self) {
+        if self.called.len() <= CALLED_CAP { return; }
+        let keep = CALLED_CAP - 256;
+        let mut times: Vec<i64> = self.called.values().copied().collect();
+        let cut = self.called.len() - keep;
+        let (_, &mut threshold, _) = times.select_nth_unstable(cut);
+        self.called.retain(|_, at| *at >= threshold);
+        if self.called.len() > keep {
+            let drop_n = self.called.len() - keep;
+            let keys: Vec<String> = self.called.iter().filter(|&(_, &t)| t == threshold).take(drop_n).map(|(k, _)| k.clone()).collect();
+            for k in keys { self.called.remove(&k); }
+        }
+    }
+
+    fn cap_sessions(&mut self) -> bool {
+        if self.steps.len().max(self.began.len()).max(self.ends.len()).max(self.runs.len()) <= SESSIONS_CAP { return false; }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut candidates: Vec<(i64, String)> = self.runs.keys().chain(self.steps.keys()).chain(self.began.keys()).chain(self.ends.keys())
+            .filter(|sid| seen.insert(sid.as_str()) && !self.is_child_running(sid.as_str()))
+            .map(|sid| (self.session_last_at(sid).unwrap_or(i64::MIN), sid.clone())).collect();
+        let keep = SESSIONS_CAP - 64;
+        if candidates.len() <= keep { return false; }
+        let drop_n = candidates.len() - keep;
+        candidates.select_nth_unstable_by_key(drop_n, |c| c.0);
+        for (_, sid) in candidates.into_iter().take(drop_n) {
+            self.runs.remove(&sid); self.steps.remove(&sid); self.began.remove(&sid); self.ends.remove(&sid);
+        }
+        true
+    }
+
+    fn shrink_tables(&mut self) {
+        shrink_map(&mut self.steps); shrink_map(&mut self.began); shrink_map(&mut self.runs);
+        shrink_map(&mut self.ends); shrink_map(&mut self.called);
+    }
+
+    /// True when any expired record exists or a table exceeds its hard cap.
+    pub fn has_prunable(&self, now_ms: i64) -> bool {
+        self.has_expired_ended(now_ms)
+            || self.called.len() > CALLED_CAP
+            || self.steps.len() > SESSIONS_CAP || self.began.len() > SESSIONS_CAP
+            || self.ends.len() > SESSIONS_CAP || self.runs.len() > SESSIONS_CAP
+            || self.called.values().any(|&at| now_ms.saturating_sub(at) >= EXPIRY_MS)
+            || self.steps.keys().chain(self.began.keys()).chain(self.ends.keys()).any(|s| self.is_orphan_expired(s, now_ms))
+    }
+
+    /// Ages out expired runs, steps, starts, ends, and call timestamps, enforces table caps, and
+    /// shrinks excess map capacity without dropping recent finished subagents on open parent tabs.
+    pub fn prune_expired(&mut self, now_ms: i64) -> bool {
+        let (runs_before, called_before) = (self.runs.len(), self.called.len());
+        let mut expired = Vec::new();
+        self.runs.retain(|sid, r| {
+            let drop_it = matches!(r, LiveRun::Ended { ended_at, .. } if now_ms.saturating_sub(*ended_at) >= EXPIRY_MS);
+            if drop_it { expired.push(sid.clone()); }
+            !drop_it
+        });
+        for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        let orphans: Vec<String> = self.steps.keys().chain(self.began.keys()).chain(self.ends.keys())
+            .filter(|sid| self.is_orphan_expired(sid.as_str(), now_ms)).cloned().collect();
+        let had_orphans = !orphans.is_empty();
+        for sid in &orphans { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        self.called.retain(|_, at| now_ms.saturating_sub(*at) < EXPIRY_MS);
+        self.cap_called();
+        let capped = self.cap_sessions();
+        let changed = !expired.is_empty() || had_orphans || capped || self.called.len() != called_before;
+        if self.runs.len() != runs_before { self.recompute_earliest_ended(); }
+        if changed { self.shrink_tables(); }
+        changed
+    }
+
+    /// True when any per-session live subagent table holds state for `sid`.
+    pub fn has_session_data(&self, sid: &str) -> bool {
+        self.steps.contains_key(sid) || self.began.contains_key(sid) || self.runs.contains_key(sid) || self.ends.contains_key(sid)
+    }
+
+    /// Immediately drops live subagent records belonging to closed session `sid`.
+    pub fn forget_session(&mut self, sid: &str) {
+        self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid);
+        let removed_ended = matches!(self.runs.remove(sid), Some(LiveRun::Ended { .. }));
+        if removed_ended { self.recompute_earliest_ended(); }
+        self.shrink_tables();
+    }
+}
+
+fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
+    if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
+    else if m.capacity() > m.len().saturating_mul(2).saturating_add(16) { m.shrink_to(m.len()); }
 }
 
 /// One session's latest steps and when each came, newest last, and the steps it let go of.
@@ -345,7 +419,9 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
         && let Some(id) = data["id"].as_str()
         && !host.agent_rows().called.contains_key(id)
     {
-        host.agent_rows_mut().called.insert(id.to_owned(), now_ms);
+        let rows = host.agent_rows_mut();
+        rows.called.insert(id.to_owned(), now_ms);
+        if rows.called.len() > CALLED_CAP { rows.cap_called(); }
     }
     // A session we don't know yet may be a subagent that started while the link was down.
     if sid.is_empty() || host.session_info(sid).is_some_and(|i| i.parent.is_none()) {
@@ -431,6 +507,14 @@ fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
         xor ^= h.finish();
     }
     (xor, running.len())
+}
+
+fn quiet_cache(poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>) -> Option<PollFastState> {
+    match (poll_stamp, fallback) {
+        (Some(s), _) => Some(PollFastState::Quiet { stamp: Some(s), active_sid: String::new(), running_fp: (0, 0) }),
+        (None, Some((active_sid, running_fp))) => Some(PollFastState::Quiet { stamp: None, active_sid, running_fp }),
+        (None, None) => None,
+    }
 }
 
 fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
@@ -551,44 +635,15 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         let fallback = (poll_stamp.is_none() && host.session_info(active_sid).is_some())
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        let next_cache = match (poll_stamp, fallback) {
-            (Some(s), _) => Some(PollFastState::Quiet {
-                stamp: Some(s),
-                active_sid: String::new(),
-                running_fp: (0, 0),
-            }),
-            (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                stamp: None,
-                active_sid: sid,
-                running_fp: fp,
-            }),
-            (None, None) => None,
-        };
-        *host.agent_rows().poll_cache.borrow_mut() = next_cache;
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
-    let (witness, all_loaded) = find_shown_running_subagent(host, active_sid);
+    let (witness, all_loaded) = calls::find_shown_running_subagent(host, active_sid, true);
     let Some(witness) = witness else {
         let fallback = (poll_stamp.is_none() && all_loaded)
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = if all_loaded {
-            match (poll_stamp, fallback) {
-                (Some(s), _) => Some(PollFastState::Quiet {
-                    stamp: Some(s),
-                    active_sid: String::new(),
-                    running_fp: (0, 0),
-                }),
-                (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                    stamp: None,
-                    active_sid: sid,
-                    running_fp: fp,
-                }),
-                (None, None) => None,
-            }
-        } else {
-            None
-        };
+        *host.agent_rows().poll_cache.borrow_mut() = all_loaded.then(|| quiet_cache(poll_stamp, fallback)).flatten();
         return false;
     };
     let witness_owned = witness.to_owned();
@@ -625,46 +680,19 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
             .is_none()
             .then(|| (active_owned, running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = match (poll_stamp, fallback) {
-            (Some(s), _) => Some(PollFastState::Quiet {
-                stamp: Some(s),
-                active_sid: String::new(),
-                running_fp: (0, 0),
-            }),
-            (None, Some((sid, fp))) => Some(PollFastState::Quiet {
-                stamp: None,
-                active_sid: sid,
-                running_fp: fp,
-            }),
-            (None, None) => None,
-        };
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(poll_stamp, fallback);
         return false;
     }
     let next_due_ms = (second + 1) * 1000;
     let wake_cell = &host.agent_rows().wake;
-    if !matches!(
-        wake_cell.get(),
-        ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
-            if armed_sec == second
-                && due_clock > now_clock + 1e-6
-                && due_clock - now_clock <= 1.5
-                && due_ms <= next_due_ms
-    ) {
-        let wait_ms = (next_due_ms - now).max(1) as u64;
-        let due_clock = now_clock + wait_ms as f64 / 1000.0;
-        wake_cell.set(ClockWake::Armed {
-            armed_at: now_clock,
-            armed_sec: second,
-            due_ms: next_due_ms,
-            due_clock,
-        });
+    if !matches!(wake_cell.get(), ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
+        if armed_sec == second && due_clock > now_clock + 1e-6 && due_clock - now_clock <= 1.5 && due_ms <= next_due_ms)
+    {
+        let due_clock = now_clock + (next_due_ms - now).max(1) as f64 / 1000.0;
+        wake_cell.set(ClockWake::Armed { armed_at: now_clock, armed_sec: second, due_ms: next_due_ms, due_clock });
         tx.wake_at_key(AGENT_ROWS_WAKE_KEY, due_clock);
     }
-    *host.agent_rows().poll_cache.borrow_mut() = Some(PollFastState::Armed {
-        active_sid: active_owned,
-        witness: witness_owned,
-        bar_running,
-    });
+    *host.agent_rows().poll_cache.borrow_mut() = Some(PollFastState::Armed { active_sid: active_owned, witness: witness_owned, bar_running });
     ticked
 }
 
@@ -730,7 +758,7 @@ fn ancestors<'a>(host: &'a dyn AgentRowsHost, id: &'a str) -> impl Iterator<Item
 }
 
 /// Whether `id` is `ancestor` or a session below it (up to 32 steps).
-fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
+pub(super) fn descends(host: &dyn AgentRowsHost, id: &str, ancestor: &str) -> bool {
     ancestors(host, id).take(32).any(|cur| cur == ancestor)
 }
 
@@ -744,24 +772,4 @@ fn active_is_running_subagent(host: &dyn AgentRowsHost) -> bool {
     let Some(id) = host.active_session_id() else { return false };
     host.running_sessions().contains(id)
         && host.session_info(id).is_some_and(|i| i.parent.is_some())
-}
-
-/// Returns `(witness_subagent_id, all_running_loaded)` for `active_id`: checks `parent.is_some()`
-/// before walking ancestors so running root sessions never trigger 32-deep parent walks.
-fn find_shown_running_subagent<'a>(host: &'a dyn AgentRowsHost, active_id: &str) -> (Option<&'a str>, bool) {
-    let mut all_loaded = true;
-    for r in host.running_sessions() {
-        let Some(info) = host.session_info(r) else {
-            all_loaded = false;
-            continue;
-        };
-        if info.parent.is_some() && descends(host, r, active_id) {
-            return (Some(r.as_str()), all_loaded);
-        }
-    }
-    // A detached job can outlive both executions. A foreground call can also
-    // acquire its child ID before the child's execution.started is delivered.
-    let job = host.child_job_of(active_id);
-    let parent = host.running_sessions().get(active_id).map(String::as_str);
-    (job.or(parent), all_loaded)
 }

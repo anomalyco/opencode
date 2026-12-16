@@ -24,7 +24,7 @@ struct ScriptSummary {
     has_call_result: bool,
 }
 
-fn outcome_label(outcome: Outcome) -> String {
+pub(crate) fn outcome_label(outcome: Outcome) -> String {
     match outcome {
         Outcome::Error => opencode_i18n::t!("ui.sessionTimeline.notice.failed", actor = "Script"),
         Outcome::Cancelled => opencode_i18n::t!("ui.sessionTimeline.notice.cancelled", actor = "Script"),
@@ -158,10 +158,9 @@ fn extract_call_result(
     is_err: bool,
 ) -> Option<(String, bool)> {
     let call = crate::tools::Call::from_payload(cid, "execute", status, payload);
-    if *status == ToolStatus::Error
-        && let Some(err) = call.summary().error().and_then(|e| clean_text(e, job_id))
-    {
-        return Some((err.into_owned(), true));
+    // Includes Completed + metadata.error, where script_output_text suppresses the report.
+    if let Some(error) = crate::tools::execute_error(&call) {
+        return clean_text(&error, job_id).map(|text| (text.into_owned(), true));
     }
     let out = crate::tools::script_output_text(&call);
     let text = match clean_text(&out, job_id)? {
@@ -341,10 +340,11 @@ fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &
             (tiles::hoverable_row_line(p, "trigger", slot_el, left, right), false)
         }
         NoticeStyle::Classic => {
-            let (m, ink) = match ctx.outcome {
-                Outcome::Error => (Mark::Failed, p.danger),
-                Outcome::Cancelled => (Mark::Stopped, p.cancelled),
-                Outcome::Completed => (Mark::Completed, p.v2.text_code_accent),
+            let ink = super::notice_glyph::outcome_ink(p, ctx.outcome);
+            let m = match ctx.outcome {
+                Outcome::Error => Mark::Failed,
+                Outcome::Cancelled => Mark::Stopped,
+                Outcome::Completed => Mark::Completed,
             };
             // The label keeps its width; a long command gives way, cut by its fade.
             let mut kids = vec![text(full_label).key("label").font(UI_MED).color(ink)];

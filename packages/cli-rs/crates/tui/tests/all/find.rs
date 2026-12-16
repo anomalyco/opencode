@@ -8,6 +8,7 @@ use std::sync::Arc;
 use opencode_api::generated::V2Event;
 use opencode_local::cli_config::{Info, Markdown as MarkdownMode, Session as SessionConfig, Tabs, TabsMode};
 use opencode_tui::Deps;
+use opencode_tui::dialogs::settings;
 use opencode_tui_ui::markdown::{CodeBlockKind, CodeBlockRenderers, MarkdownParser, ShownBlock};
 use opentui::style::Color;
 use serde_json::{Value, json};
@@ -244,6 +245,43 @@ fn narrow_terminal_hides_next_and_previous_hints_and_keeps_esc_close() {
     assert!(screen.contains("esc close"), "{screen}");
     assert!(!screen.contains("shift+enter previous"), "{screen}");
     assert!(!screen.contains("enter next"), "{screen}");
+}
+
+/// Find counts a folded summary's matches on its line, also of one that completes meanwhile. It opens the one that holds
+/// the current match, folds it again as it moves on, and leaves the last one open when it closes. One that showed
+/// already still folds with the settings.
+#[test]
+fn find_opens_the_compaction_that_holds_the_match() {
+    let messages = [("m1", "First needle, needle", 1), ("m2", "Second needle", 2)].map(|(id, summary, created)| {
+        json!({
+            "id": id, "type": "compaction", "status": "completed", "reason": "auto", "summary": summary,
+            "time": { "created": created },
+        })
+    });
+    let h = mount_session(100, 30, messages.to_vec(), true);
+    h.wait_for("+ Compaction");
+    h.leader("f");
+    h.wait_for("Find in session...");
+    h.app.type_text("needle");
+    h.wait_for_all(&["1 of 3", "− Compaction ─", "First needle", "+ Compaction · 1 match ─"]);
+    let ended = json!({ "sessionID": SESSION, "reason": "auto", "text": "Needle needle needle" });
+    h.tui.data.apply(vec![support::event(SESSION, "session.compaction.ended", 1, ended)]);
+    h.wait_for_all(&["1 of 6", "+ Compaction · 3 matches ─"]);
+    h.app.press("enter");
+    h.app.press("enter");
+    h.wait_for_all(&["3 of 6", "+ Compaction · 2 matches ─", "− Compaction ─", "Second needle"]);
+    h.app.press("escape");
+    h.wait_for_all(&["+ Compaction ─", "− Compaction ─", "Second needle"]);
+    let verbosity =
+        |value| settings::update(&h.tui, move |draft| settings::set_path(draft, &["session", "verbosity"], value));
+    verbosity(json!("high"));
+    h.leader("f");
+    h.app.type_text("first");
+    h.wait_for_all(&["1 of 1", "First needle"]);
+    h.app.press("escape");
+    verbosity(json!("low"));
+    h.wait_gone("First needle");
+    assert!(h.app.text().contains("Second needle"), "{}", h.app.text());
 }
 
 #[test]

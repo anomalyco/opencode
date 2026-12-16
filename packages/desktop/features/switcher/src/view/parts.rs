@@ -70,7 +70,7 @@ pub(super) fn row_button<H: SwitcherHost + 'static>(s: &H, p: &Pal, e: &Entry) -
 /// A session's project avatar, with the open-tab bar 6 before it and the unread dot on its corner,
 /// and its age, or the activity ring while it works (`PaletteSessionRow`).
 pub(super) fn session_parts(s: &dyn SwitcherHost, p: &Pal, e: &Entry, id: &str, project: Option<&Project>, remote: Option<&SessionInfo>) -> (Option<El>, Option<(El, f32)>) {
-    let marks = s.session_marks(id);
+    let marks = crate::cached_session_marks(s, id);
     // The open session reads itself, so only a request waiting in it marks it. Another server's
     // session is unread as its server last said.
     let unread = match remote {

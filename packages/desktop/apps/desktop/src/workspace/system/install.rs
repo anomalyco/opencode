@@ -419,7 +419,7 @@ pub fn library() -> Option<PathBuf> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
     let mut name = [0u16; 1024];
     // SAFETY: the image's base is its module handle; the buffer is `name` with its length.
-    let len = unsafe { GetModuleFileNameW(crate::launch::image_pages::base() as _, name.as_mut_ptr(), name.len() as u32) } as usize;
+    let len = unsafe { GetModuleFileNameW(crate::launch::pe_module_base() as _, name.as_mut_ptr(), name.len() as u32) } as usize;
     if len == 0 || len >= name.len() {
         return None;
     }

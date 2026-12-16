@@ -316,6 +316,10 @@ pub struct Restore {
     pub parked: HashMap<String, Parked>,
     /// Which draft the host's composer holds.
     pub shown: Option<String>,
+    /// Display-only owning server for [`Self::shown`] when on a session route.
+    pub(crate) shown_server: Option<ServerKey>,
+    /// Display-only owning server captured for parked session drafts (sidebar indicator).
+    pub(crate) draft_owners: HashMap<String, ServerKey>,
     pub inbox: InboxUi,
     /// Per-server inbox cutoff timestamps in epoch ms (`sidebar.inbox.serverCutoffs`, `opencode#67442`).
     /// `None` until first initialized; `0` means no cutoff (already-connected server).
@@ -338,6 +342,8 @@ pub struct Restore {
     pub(crate) debounce: Cell<PersistDebounce>,
     /// Debounce phase coalescing active-composer draft journaling (`Cell`: zero slot bumps).
     pub(crate) draft_debounce: Cell<DraftPersistDebounce>,
+    /// Server owning the pending debounced active draft so cross-server flushes never miskey it.
+    pub(crate) pending_draft_server: RefCell<Option<ServerKey>>,
     /// Debounce phase coalescing route-driven draft stamps during rapid tab switching (`Cell`).
     pub(crate) route_draft_debounce: Cell<RouteDraftDebounce>,
     /// Last observed `route` version in `flush_drafts_immediate` (`Cell`), independent of
@@ -438,16 +444,30 @@ impl Restore {
         self.draft_debounce.get().is_pending()
     }
 
+    /// Whether route-switch-driven draft reconciliation is waiting on its trailing debounce deadline.
+    #[inline]
+    pub fn has_pending_route_draft_debounce(&self) -> bool {
+        self.route_draft_debounce.get().is_pending()
+    }
+
+    /// Whether a pending debounced draft belongs to a different server than `server`.
+    #[inline]
+    pub fn pending_draft_server_differs(&self, server: &ServerKey) -> bool {
+        self.pending_draft_server.borrow().as_ref().is_some_and(|s| s != server)
+    }
+
     /// Clears any pending active-composer draft debounce (used when discarding the shown draft).
     #[inline]
     pub fn reset_draft_debounce(&self) {
         DraftPersistDebounce::reset(&self.draft_debounce);
+        *self.pending_draft_server.borrow_mut() = None;
     }
 
     /// Replaces parked draft text for `key` (removing blank entries).
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
             self.drafts.remove(&key);
+            self.draft_owners.remove(&key);
         } else {
             self.drafts.insert(key, DraftText::live(text));
         }
@@ -460,8 +480,22 @@ impl Restore {
         self.drafts.remove(key);
         self.parked.remove(key);
         self.edits.remove(key);
+        self.draft_owners.remove(key);
         self.blobs.clear_draft(key);
         self.note_parked_drafts_changed();
+    }
+
+    #[inline]
+    pub fn shown_server(&self) -> Option<&ServerKey> { self.shown_server.as_ref() }
+
+    #[inline]
+    pub fn draft_owner(&self, key: &str) -> Option<&ServerKey> { self.draft_owners.get(key) }
+
+    /// Records the display-only owning server for an existing-session draft already in `drafts`.
+    pub fn set_draft_owner(&mut self, key: String, server: ServerKey) {
+        if !key.starts_with("draft_") && self.drafts.contains_key(&key) {
+            self.draft_owners.insert(key, server);
+        }
     }
 
     /// Whether draft `key` has in-flight SQLite attachment blob reads (guards Send/Queue/Steer).
@@ -516,6 +550,7 @@ impl Restore {
         map_has_slack(&self.drafts)
             || map_has_slack(&self.parked)
             || map_has_slack(&self.edits)
+            || map_has_slack(&self.draft_owners)
             || self
                 .written
                 .try_borrow()
@@ -548,6 +583,7 @@ impl Restore {
         self.versions.set(None);
         self.debounce.set(PersistDebounce::Clean);
         self.draft_debounce.set(DraftPersistDebounce::Clean);
+        *self.pending_draft_server.borrow_mut() = None;
         self.route_draft_debounce.set(RouteDraftDebounce::Clean);
         self.last_seen_route.set(None);
         self.preview_debounce.set(PreviewRouteDebounce::Unseen);
@@ -658,7 +694,13 @@ impl Restore {
                 self.edits
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<rune::TextEdit>() + 1),
+            )
+            .saturating_add(
+                self.draft_owners
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<ServerKey>() + 1),
             );
+        for k in self.draft_owners.keys() { total = total.saturating_add(k.capacity()); }
         for ((_, id), bytes) in &self.boot_previews {
             total = total
                 .saturating_add(id.capacity())

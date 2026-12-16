@@ -2,7 +2,7 @@
 
 pub use opencode_feature_inbox::send_failed::*;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod stories;
 
 use std::collections::HashMap;
@@ -264,7 +264,11 @@ impl SendFailedHost for App {
     }
 
     fn composer_has_context_or_uploads(&self) -> bool {
-        !self.composer_ext.attach.context.is_empty() || !self.composer_ext.attach.uploads.is_empty()
+        let draft = crate::restore::draft_key(&self.route);
+        let server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.context.is_empty()
+            || self.composer_ext.attach.has_pending_uploads_for(server, draft.as_deref())
+            || self.composer_ext.attach.has_pending_reads_for(server, draft.as_deref())
     }
 
     fn composer_quotes(&self) -> Vec<PromptComment> {
@@ -334,7 +338,7 @@ impl SendFailedHost for App {
 }
 
 impl App {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn step_send(&mut self, id: &str, event: machine::Event) -> bool {
         step_send(self, id, event)
     }

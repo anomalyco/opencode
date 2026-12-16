@@ -26,8 +26,12 @@ opencode-i18n = { path = "../../crates/opencode-i18n" }
 opencode-kit = { path = "../../crates/opencode-kit" }
 opencode-storage = { path = "../../crates/opencode-storage" }
 opencode-ui = { path = "../../crates/opencode-ui" }
-# `jspi` enables JS Promise Integration task fibers (`rune::task::start_runners`, `wait`, `sleep`).
-rune = { workspace = true, features = ["jspi"] }
+# `jspi` enables JS Promise Integration task fibers (`rune::task::start_runners`, `wait`, `sleep`);
+# `web-browser` enables browser JS bindings in `rune-image` (URL fetches, `createImageBitmap`,
+# WebCodecs `ImageDecoder`, Canvas 2D SVG rasterization) and `rune-text` (`document.fonts`
+# fallback, `Intl.Collator`, `Intl.Segmenter`, and Canvas 2D color SVG icons, anomalyco/rune#7227);
+# `web-video` enables browser `<video>`/`<audio>` playback (`Player`) for video previews.
+rune = { workspace = true, features = ["jspi", "web-browser", "web-video"] }
 rune-kit = { workspace = true, features = ["mermaid"] }
 rune-theme-opencode = { workspace = true, features = ["slim-web-icons"] }
 wasm-bindgen = "0.2"

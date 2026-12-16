@@ -60,6 +60,27 @@ pub struct Recovery {
     state: State,
 }
 
+#[cfg(feature = "perf-monitor")]
+impl Recovery {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let reason_bytes = |r: &Reason| match r {
+            Reason::Failed(msg) => msg.capacity(),
+            Reason::TimedOut | Reason::Running => 0,
+        };
+        let state_bytes = match &self.state {
+            State::Moving { dialog: Some(Dialog::Open { reason, .. }), .. }
+            | State::Removing { dialog: Dialog::Open { reason, .. }, .. }
+            | State::Recovering { reason, .. } => reason_bytes(reason),
+            State::Moving { .. } | State::Removing { .. } => 0,
+        };
+        self.session
+            .capacity()
+            .saturating_add(self.project.capacity())
+            .saturating_add(self.directory.capacity())
+            .saturating_add(state_bytes)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Event {
     MoveSucceeded { attempt: Attempt },

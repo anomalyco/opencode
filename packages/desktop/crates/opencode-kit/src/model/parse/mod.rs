@@ -9,17 +9,20 @@ pub use wire::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json
 use serde_json::Value;
 
 use super::{
-    Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptTimestamp,
+    Assistant, AssistantCold, BrowserGrant, Compaction, Message, ModelRef, OptParentId, OptTimestamp,
     PackedTokens, Part, Project, ProseText, ReasoningText, Retry, SessionCold, SessionInfo, SessionOutcome,
     SharedStr, StepError, TextPhase, Tokens, ToolPayload, ToolStatus, i, inbox, intern_agent,
     intern_agent_opt, intern_directory, intern_model_opt, intern_parent_opt, intern_project, model_of, notice,
-    parse_attachments, parse_user_attachments, s, set_user_comments, set_user_created,
-    set_user_files, strings, tool,
+    parse_attachments, s, set_user_comments, set_user_created, strings, tool,
 };
 
 pub fn parse_projects(v: &Value) -> Vec<Project> {
     let list = v.as_array().or_else(|| v["data"].as_array());
     list.into_iter().flatten().filter_map(crate::project::parse_project).collect()
+}
+
+pub(super) fn parse_fork_source(v: &Value) -> OptParentId {
+    intern_parent_opt(v["sessionID"].as_str().filter(|s| !s.is_empty()))
 }
 
 pub fn parse_session(p: &Value) -> SessionInfo {
@@ -41,7 +44,7 @@ pub fn parse_session(p: &Value) -> SessionInfo {
         agent: intern_agent_opt(p["agent"].as_str().unwrap_or("")),
         created: i(&p["time"]["created"]),
         outcome,
-        cold: SessionCold::pack(revert, custom_outcome, archived),
+        cold: SessionCold::pack(revert, custom_outcome, archived, parse_fork_source(&p["fork"])),
         browser: BrowserGrant::of(&p["permissions"]),
     }
 }
@@ -121,10 +124,7 @@ pub fn parse_message(m: &Value) -> Option<Message> {
     Some(match m["type"].as_str()? {
         "user" => {
             inbox::forget_inbox_payload(&id);
-            let files = parse_user_attachments(&m["files"]);
-            if !files.is_empty() {
-                set_user_files(&id, files);
-            }
+            super::attachment::record_user_files(&id, &m["files"]);
             let secrets = super::parse_attached_secrets(&m["metadata"]);
             if !secrets.is_empty() {
                 super::set_user_secrets(&id, secrets);

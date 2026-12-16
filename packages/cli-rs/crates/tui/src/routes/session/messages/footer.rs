@@ -3,7 +3,7 @@
 use opencode_api::generated::{
     ModelRef, SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantFinish,
 };
-use opencode_store::MessageKey;
+use opencode_store::{MessageKey, Transcript};
 use opencode_tui_ui::locale::{duration, titlecase};
 
 use super::errors::StepError;
@@ -44,7 +44,8 @@ impl Footer {
         let interrupted = message.error.as_ref().is_some_and(|error| error.message == "Step interrupted");
         self.error.update(cx, message);
         let index = cx.lookup.key(message.id.as_str()).and_then(|key| cx.lookup.position(key));
-        let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy);
+        let front = cx.state.transcript(cx.session).and_then(Transcript::front_start);
+        let duration = turn_duration(cx.lookup.visible, message, index, cx.legacy, front);
         let width = cx.width;
         let agent = if message.error.is_some() { theme.text.muted } else { cx.agent_color(message.agent.as_str()) };
         let mut spans = vec![Span::styled(titlecase(message.agent.as_str()), Style::new().fg(agent))];
@@ -397,16 +398,21 @@ fn summarize(input: &[(&str, &serde_json::Value)]) -> String {
 }
 
 /// `SessionTurn.duration`: milliseconds from the prompt that started the turn until `message`
-/// completed, or 0 while it runs.
+/// completed, or 0 while it runs. `front` is when the turn of the oldest messages started, once a
+/// trim dropped its prompt.
 pub fn turn_duration(
     messages: &[SessionMessageInfo],
     message: &SessionMessageAssistant,
     index: Option<usize>,
     legacy: bool,
+    front: Option<f64>,
 ) -> f64 {
     let Some(completed) = message.time.completed else { return 0.0 };
-    let input = input_index(messages, index.unwrap_or(messages.len()), legacy);
-    let start = input.and_then(|input| messages.get(input)).map_or(message.time.created, created);
+    let end = index.unwrap_or(messages.len()).min(messages.len());
+    let input = input_index(messages, end, legacy).and_then(|input| messages.get(input)).map(created);
+    // The oldest turn is the one no idle marker precedes.
+    let front = front.filter(|_| !messages[..end].iter().any(|item| matches!(item, SessionMessageInfo::Idle(_))));
+    let start = input.into_iter().chain(front).reduce(f64::min).unwrap_or(message.time.created);
     (completed - start).max(0.0)
 }
 

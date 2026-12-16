@@ -244,7 +244,7 @@ pub fn pill_views(app: &App, p: &Pal, session: &str) -> Vec<El> {
     if !sync_answer_vms!(plugins, composer_pills, pill_vms, pill_answers, (k, _), k) {
         return Vec::new();
     }
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
     let mut out = Vec::new();
     for (i, pl) in plugins.listed() {
         let c = pl.half.contribs.borrow();

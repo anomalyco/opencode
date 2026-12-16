@@ -74,9 +74,11 @@ fn disclosure_box(p: &Pal, hang_x: f32, collapsed: bool, interactive: bool) -> E
     el().key("disclosure").pin(Some(hang_x), Some((H - 12.0) / 2.0), None, None).size(12.0, 12.0).center().a11y_hidden().child(tri)
 }
 
-fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide: bool) -> (Option<El>, El) {
+fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide: bool) -> (Option<El>, Option<El>, El, bool) {
     let mut slot = el().key("end").size(super::row::SLOT, super::row::SLOT);
     let mut beside = None;
+    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, tabs);
+    let draft_el = hidden_draft.then(|| super::super::pins::draft_mark(p));
     if collapsed {
         let count = text(tabs.len().to_string()).key("count").font(COUNT).color(p.faint);
         let wrap = |inner: El| if hover_hide { super::row::in_slot(inner).group_opacity(1.0, 0.0) } else { super::row::in_slot(inner) };
@@ -85,7 +87,7 @@ fn collapsed_tail(s: &App, p: &Pal, tabs: &[usize], collapsed: bool, hover_hide:
             None => slot = slot.child(wrap(count)),
         }
     }
-    (beside, slot)
+    (draft_el, beside, slot, hidden_draft)
 }
 
 /// Visual-only Whisper header for the floating section drag preview in `preview.rs`.
@@ -94,9 +96,9 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let disclosure = disclosure_box(p, -HANG, collapsed, false).opacity(if collapsed && !lifted { 1.0 } else { 0.0 });
     let label = text(section.name.clone()).key("name").font(LABEL).color(if lifted { p.text } else { p.faint })
         .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
-    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, false);
+    let (draft_el, beside, slot, _) = collapsed_tail(s, p, tabs, collapsed, false);
     row().key("head").w_full().h(H).pl(8.0).pr(4.0).gap(8.0).center_y().radius(6.0).motion(super::GLIDE)
-        .child(disclosure).child(label).child(row().key("tail").gap(3.0).center_y().children(beside).child(slot))
+        .child(disclosure).child(label).child(row().key("tail").gap(3.0).center_y().children(draft_el).children(beside).child(slot))
 }
 
 /// Accent `(wash, ring_alpha)` when a dragged tab targets a section directly or via a member row.
@@ -117,13 +119,18 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
     let hd = HeaderDrag::of(st, section);
     let target = hd.direct || hd.member;
+    let focus_head = format!("head:{}", section.id);
+    let head_anchor = format!("sec-head-{}", section.id);
     let head = track_header_layout(
-        row().key(format!("sec-head-{}", section.id)).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
+        row().key(head_anchor.clone()).role("button").label(header_a11y(section, tabs.len())).expanded(!collapsed)
             .w_full().h(H).center_y().radius(radius).focus_inset(p)
             .hover(if target || hidden_sec || editing.is_some() { Color::TRANSPARENT } else { p.hover })
             .hover_group_focus().hover_motion(INSTANT, INSTANT)
             .motion(super::GLIDE).offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
-            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0)))),
+            .transition(rune::Transition::opacity().springs(rune::SpringPair::new(super::GLIDE, Spring::new(0.16, 0.0))))
+            .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
+                sec::on_band_focus(s, &focus_head, &head_anchor, focused, tx);
+            }),
         &section.id,
     );
     if let Some(field) = editing {
@@ -139,15 +146,16 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     };
     let label = text(section.name.clone()).key("name").font(LABEL).color(if target { p.text } else { p.faint })
         .group_color(p.text).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto);
-    let (beside, slot) = collapsed_tail(s, p, tabs, collapsed, true);
+    let (draft_el, beside, slot, hidden_draft) = collapsed_tail(s, p, tabs, collapsed, true);
     let id = section.id.clone();
     let remove = row().key("remove").role("button").label_static(t!("rune.sections.remove")).help(t!("rune.sections.remove"))
         .absolute(0.0, 0.0).size(super::row::SLOT, super::row::SLOT).center().radius(4.0)
         .focus_inset(p).hover(p.hover).press(p.pressed)
         .on_press(move |s: &mut App, tx: &mut Tx| sec::remove_section(s, &id, tx))
         .child(icon(&ic::XMARK_SMALL, 14.0).color(p.icon_muted));
-    let end = row().key("tail").gap(3.0).center_y().children(beside).child(slot.child(session_view::style::hover_reveal(remove)));
+    let end = row().key("tail").gap(3.0).center_y().children(draft_el).children(beside).child(slot.child(session_view::style::hover_reveal(remove)));
     let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
+    let head = if hidden_draft { head.description_static(t!("rune.sidebar.unsentDraft")) } else { head };
     wire_header_actions(
         head.pl(pad_l).pr(4.0).gap(8.0).child(disclosure).child(label).child(end).fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))),
         &section.id,

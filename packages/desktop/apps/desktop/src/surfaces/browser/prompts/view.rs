@@ -73,7 +73,7 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
                 &ui.prompt_input, t!("rune.browser.prompt.value"), false,
                 |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).prompt_input,
                 move |app: &mut App, _: &mut Tx| answer_dialog_if_armed(app, tab_id, dialog_id, true, true),
-                k, PROMPT_INPUT_KEY,
+                (p, k), PROMPT_INPUT_KEY,
             ));
         }
 
@@ -163,13 +163,13 @@ pub fn view_modal(s: &App, p: &Pal, tab_id: u64) -> Option<El> {
             &ui.auth_user, t!("rune.browser.prompt.auth.username"), false,
             |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).auth_user,
             |_: &mut App, tx: &mut Tx| tx.focus(AUTH_PASS_KEY, true),
-            k, AUTH_USER_KEY,
+            (p, k), AUTH_USER_KEY,
         );
         let pass_field = prompt_input(
             &ui.auth_pass, t!("rune.browser.prompt.auth.password"), true,
             |app: &mut App| &mut app.kernel.slots.get_mut(&BROWSER_PROMPTS).auth_pass,
             move |app: &mut App, _: &mut Tx| answer_auth_if_armed(app, tab_id, auth_id, true),
-            k, AUTH_PASS_KEY,
+            (p, k), AUTH_PASS_KEY,
         );
         let start = row().gap(8.0).center_y().grow(1.0).shrink().min_w(0.0).children(waiting_badge(p, waiting));
         let footer = row()
@@ -205,10 +205,10 @@ fn prompt_input(
     secure: bool,
     on_edit: impl Fn(&mut App) -> &mut rune::TextEdit + 'static,
     on_submit: impl Fn(&mut App, &mut Tx) + 'static,
-    k: &rune_kit::Kit,
+    (p, k): (&Pal, &rune_kit::Kit),
     key: &'static str,
 ) -> El {
-    let input = TextInput::new(edit).large().width(None).placeholder(label.to_owned()).label(label.to_owned());
+    let input = TextInput::new(edit).large().width(None).placeholder(label.to_owned()).label(label.to_owned()).selection_style(p.field_selection);
     let input = if secure { input.secure() } else { input };
     input.on_edit(on_edit).on_submit(on_submit).build(k).key(key)
 }

@@ -1,7 +1,6 @@
 //! Bulk actions executed from the sidebar selection bar and bulk context menu
 //! (`packages/app/src/shell/titlebar/sidebar-selection.tsx`, `opencode#69476`).
 
-use opencode_i18n::t;
 use opencode_kernel::AppOverlays as _;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
@@ -199,55 +198,6 @@ pub(crate) fn execute_delete_selected(s: &mut App, tx: &mut Tx) {
     };
     s.on_overlay_closed(BULK_DELETE_OVERLAY_ID);
     clear(s, tx);
-
-    let mut gone = Vec::new();
-    for (server, id) in targets {
-        let recent_key = super::super::state::key(server.as_str(), &id);
-        s.project_state.recent.unpin(&recent_key);
-        let hidden = crate::servers::runtime::with_server(s, &server, |s| {
-            s.record_inbox_shown();
-            let mut tree = vec![id.clone()];
-            let mut at = 0;
-            while at < tree.len() {
-                let parent = tree[at].clone();
-                tree.extend(
-                    s.sessions
-                        .iter()
-                        .filter(|x| x.parent.as_deref() == Some(parent.as_str()))
-                        .map(|x| x.id.to_string()),
-                );
-                at += 1;
-            }
-            let mut hidden: Vec<_> = s
-                .sessions
-                .iter()
-                .filter(|x| tree.iter().any(|tid| tid == &x.id))
-                .cloned()
-                .collect();
-            s.sessions.retain(|x| !tree.iter().any(|tid| tid == &x.id));
-            if let Some(arch) = s.sidebar_inbox.archives.get_mut(&server) {
-                for a in &arch.list {
-                    if tree.iter().any(|tid| tid == &a.id) && !hidden.iter().any(|h| h.id == a.id) {
-                        hidden.push(a.clone());
-                    }
-                }
-                arch.list.retain(|a| !tree.iter().any(|tid| tid == &a.id));
-            }
-            s.hide_home_project_sessions(&server, &tree);
-            s.session_search.invalidate();
-            hidden
-        });
-        gone.push((server, id, hidden.unwrap_or_default()));
-    }
-    if gone.is_empty() {
-        return;
-    }
-    let n = gone.len();
-    let label = if n == 1 {
-        t!("rune.undo.sessionDeleted").to_owned()
-    } else {
-        t!("rune.undo.sessionsDeleted", count = n)
-    };
-    crate::undo::offer(s, &label, crate::undo::Undoable::DeletedMany(gone));
+    s.delete_sessions_bulk(targets, tx);
     tx.animated();
 }

@@ -148,13 +148,7 @@ fn restore_tabs(s: &mut App, snap: &ListSnapshot, tx: &mut Tx) {
         } else {
             (String::new(), String::new())
         };
-        s.tabs.push(Tab {
-            id: session_id.clone(),
-            kind: crate::tabs::TabKind::Session,
-            server: server.clone(),
-            title,
-            directory: dir,
-        });
+        s.tabs.push(Tab::session_on(session_id.clone(), server.clone(), title, dir));
         open.insert(key);
     }
 

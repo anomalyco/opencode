@@ -635,12 +635,13 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
             w();
         }
         if ask_home && healthy {
-            crate::plugin_host::tasks::run(move || {
-                let Ok(v) = server.get("/api/location") else { return };
-                let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
-                let home = Some(opencode_kit::path::infer_home(&dir(&v)))
+            crate::plugin_host::tasks::run_health(move || {
+                let Ok((dir, project_dir)) = server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes) else { return };
+                let home = dir
+                    .as_deref()
+                    .map(opencode_kit::path::infer_home)
                     .filter(|h| !h.is_empty())
-                    .unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
+                    .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.as_deref().unwrap_or_default()));
                 if send.send(Answer::Home { key, home }).is_ok() {
                     has_answers.store(true, Ordering::Release);
                 }
@@ -677,7 +678,7 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
     let wake = s.launch.inbox_wake.clone().or_else(|| (*s.waker).clone());
     let (send, has_answers) = HEALTH.with_borrow(|h| (h.answers.0.clone(), h.has_answers.clone()));
     let key = key.clone();
-    crate::plugin_host::tasks::run(move || {
+    crate::plugin_host::tasks::run_health(move || {
         let (mut sidecar_gen, mut notice_gen) =
             if key.is_sidecar() { super::sidecar::probe_tokens() } else { (0, 0) };
         let current = if discover_sidecar {
@@ -721,9 +722,15 @@ fn probe(s: &App, key: &ServerKey, attempt: Attempt) -> Option<ProbeResult> {
         if let Some(w) = &wake {
             w();
         }
-        let Some(v) = (ask_home && healthy).then(|| server.get("/api/location").ok()).flatten() else { return };
-        let dir = |v: &serde_json::Value| v["directory"].as_str().unwrap_or_default().to_owned();
-        let home = Some(opencode_kit::path::infer_home(&dir(&v))).filter(|h| !h.is_empty()).unwrap_or_else(|| opencode_kit::path::infer_home(&dir(&v["project"])));
+        let Some((dir, project_dir)) = (ask_home && healthy)
+            .then(|| server.get_json_with("/api/location", opencode_kit::project::parse_location_dirs_bytes).ok())
+            .flatten()
+        else { return };
+        let home = dir
+            .as_deref()
+            .map(opencode_kit::path::infer_home)
+            .filter(|h| !h.is_empty())
+            .unwrap_or_else(|| opencode_kit::path::infer_home(project_dir.as_deref().unwrap_or_default()));
         if send.send(Answer::Home { key, home }).is_ok() {
             has_answers.store(true, Ordering::Release);
         }

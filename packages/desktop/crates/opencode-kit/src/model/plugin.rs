@@ -4,6 +4,8 @@
 //! Intentionally never reads the temporary `ready` field removed in `anomalyco/opencode#64524`
 //! / `#64527`, and tolerates legacy flat plugin objects from older servers without dropping rows.
 
+mod wire;
+
 use serde_json::Value;
 
 /// Where a server plugin comes from (`Plugin.Source`).
@@ -79,6 +81,12 @@ impl PluginInfo {
             _ => None,
         }
     }
+
+    /// Streams `GET /api/plugin` JSON bytes directly into `Vec<PluginInfo>` without building an
+    /// intermediate `serde_json::Value` DOM.
+    pub fn parse_plugins_bytes(bytes: &[u8]) -> Result<Vec<PluginInfo>, String> {
+        wire::parse_plugins_bytes(bytes)
+    }
 }
 
 /// Labels for non-builtin plugins (`packages/app/src/providers/catalog/plugin.ts` `pluginLabels`).
@@ -106,6 +114,14 @@ pub struct SkillInfo {
     pub id: String,
     pub name: String,
     pub path: String,
+}
+
+impl SkillInfo {
+    /// Streams `GET /api/skill` JSON bytes directly into `Vec<SkillInfo>`, draining unread fields
+    /// (including multi-20 KiB `SKILL.md` `"content"`) without building a `serde_json::Value` DOM.
+    pub fn parse_skills_bytes(bytes: &[u8]) -> Result<Vec<SkillInfo>, String> {
+        wire::parse_skills_bytes(bytes)
+    }
 }
 
 fn str_field(v: &Value, key: &str) -> Option<String> {

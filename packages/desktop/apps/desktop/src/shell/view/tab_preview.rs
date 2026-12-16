@@ -33,7 +33,9 @@ use scroll::{ScrollGate, ScrollHoldEffect, ScrollHoldEvent, step_scroll_hold};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use floating::{PopupBridge, install, on_frame_drawn, on_window_focus};
-pub(crate) use floating::{estimated_bytes, on_visibility, trim_idle, wake_epoch};
+#[cfg(feature = "perf-monitor")]
+pub(crate) use floating::estimated_bytes;
+pub(crate) use floating::{on_visibility, trim_idle, wake_epoch};
 pub(crate) use scroll::{ScrollSurface, watch_scroll};
 
 /// Diagnostic surface policy for the session-tab hover preview card.

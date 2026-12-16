@@ -322,6 +322,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         .width(None)
         .placeholder(hint.clone())
         .label(hint.clone())
+        .selection_style(p.field_selection)
         .active_descendant((!active_key.is_empty()).then_some(active_key))
         .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&crate::projects::HOME_STATE).browser {
             Browser::Projects { search, .. } | Browser::History { search, .. } => Some(search),
@@ -343,6 +344,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
 }
 
 enum Start<'a> { Loading, Add, Reconnect, Checkout(String), New(&'a model::Project) }
+enum Start<'a> { Loading, Add, Reconnect, NoProject, Directory(String), New(&'a model::Project) }
 
 fn target(s: &App) -> Start<'_> {
     let server = runtime::active(s);
@@ -352,24 +354,47 @@ fn target(s: &App) -> Start<'_> {
     if view.is_some_and(|v| v.failed() || v.sign_in_required()) || offline { return Start::Reconnect; }
     if let Some(directory) = crate::projects::home::selected_checkout(s) {
         return Start::Checkout(directory);
+    if crate::projects::home::is_verifying(s) { return Start::Loading; }
+    let selected = || {
+        let p = s.home_selected()?;
+        let dir = crate::projects::home::selected_directory(s)
+            .filter(|d| opencode_servers::home::same_directory_key(d) != opencode_servers::home::same_directory_key(&p.directory));
+        Some(dir.map_or(Start::New(p), Start::Directory))
+    };
+    if crate::start_location::scratch_default(s) {
+        return selected().unwrap_or(Start::NoProject);
+    }
+    if crate::start_location::no_project(s) && let Some(dir) = crate::start_location::server_directory(s) {
+        return Start::Directory(dir.to_owned());
+    }
+    if let Some(start) = selected() {
+        return start;
     }
     let preferred = home.last_project.as_ref().filter(|(key, _)| key == server);
-    if let Some(p) = preferred
-        .and_then(|(_, dir)| {
-            let key = opencode_servers::home::same_directory_key(dir);
-            s.used_projects()
-                .into_iter()
-                .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
-                .or_else(|| {
-                    crate::projects::unique_projects(s)
-                        .into_iter()
-                        .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
-                })
-        })
-        .or_else(|| s.home_selected())
-        .or_else(|| s.last_used_project())
-        .or_else(|| s.used_projects().into_iter().next())
-    {
+    if let Some((_, dir)) = preferred {
+        let trimmed = opencode_kit::path::trim(dir.trim());
+        let key = opencode_servers::home::same_directory_key(trimmed);
+        let used = s.used_projects();
+        if let Some(p) = used
+            .iter()
+            .copied()
+            .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
+            .or_else(|| {
+                crate::projects::unique_projects(s)
+                    .into_iter()
+                    .find(|p| opencode_servers::home::same_directory_key(&p.directory) == key)
+            })
+        {
+            return Start::New(p);
+        }
+        if !trimmed.is_empty()
+            && (used.into_iter().any(|p| s.has_worktree_at(p, trimmed))
+                || crate::projects::unique_projects(s).into_iter().any(|p| s.has_worktree_at(p, trimmed)))
+        {
+            return Start::Directory(trimmed.to_owned());
+        }
+    }
+    if let Some(p) = s.last_used_project().or_else(|| s.used_projects().into_iter().next()) {
         return Start::New(p);
     }
     if s.live() && !view.is_some_and(|v| v.loaded) { Start::Loading } else { Start::Add }
@@ -384,6 +409,8 @@ pub(crate) fn can_start(s: &App) -> bool {
 pub(crate) fn start(s: &mut App, tx: &mut Tx) {
     match target(s) {
         Start::Loading => {}
+        Start::NoProject => s.start_scratch(crate::start_location::Scratch::New, tx),
+        Start::Directory(dir) => s.new_session_in(&dir, tx),
         Start::Add => super::servers::choose_project(s, &runtime::active(s).clone(), tx),
         Start::Reconnect => s.open_settings_page(crate::settings::pages::Page::Servers, tx),
         Start::Checkout(directory) => s.new_session_in(&directory, tx),
@@ -394,12 +421,16 @@ pub(crate) fn start(s: &mut App, tx: &mut Tx) {
 pub(super) fn landing(s: &App, p: &Pal) -> El {
     let target = target(s);
     let label = match target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::Checkout(_) | Start::New(_) => t!("command.session.new") };
+    let label = match &target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::NoProject | Start::Directory(_) | Start::New(_) => t!("command.session.new") };
     let kit = &crate::palette::kit(p);
     let key = runtime::active(s);
     let server = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key).map(|v| v.label.as_str()).unwrap_or(key.as_str());
     let caption = match &target {
         Start::Checkout(dir) => format!("{} · {server}", opencode_kit::path::basename(dir)),
         Start::New(p) => format!("{} · {server}", p.name),
+        Start::New(p) => format!("{} · {server}", p.name),
+        Start::Directory(dir) => format!("{} · {server}", opencode_kit::path::basename(dir)),
+        Start::NoProject => format!("{} · {server}", t!("navigation.section.noProject")),
         _ => server.to_owned(),
     };
     let home_main = crate::plugin_host::home_main_slots(s, p);

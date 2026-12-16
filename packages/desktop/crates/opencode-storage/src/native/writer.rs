@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::io::Write as _;
 use std::sync::mpsc::SyncSender;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -152,7 +153,7 @@ fn step_buffer<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, machine: &mut Writ
                 timers.insert(timer, None);
             }
             WriteBehindEffect::WriteBatch { attempt, batch } => out.push((attempt, batch)),
-            WriteBehindEffect::ReportError(e) => eprintln!("opencode-storage: {timer} write failed, retrying: {e}"),
+            WriteBehindEffect::ReportError(e) => { writeln!(std::io::stderr(), "opencode-storage: {timer} write failed, retrying: {e}").ok(); }
             WriteBehindEffect::RejectClosed => {}
         }
     }
@@ -209,9 +210,22 @@ impl Writer {
     fn previews_event(&mut self, event: WriteBehindEvent<PreviewKey, Option<Preview>>) { let out = step_buffer(&mut self.seq, &mut self.previews, event, PREVIEWS_MS, "previews", &mut self.timers); self.dispatch_buffer(out, Batch::Previews); }
     fn caches_event(&mut self, event: WriteBehindEvent<String, Option<CacheEntry>>) { let out = step_buffer(&mut self.seq, &mut self.caches, event, CACHES_MS, "caches", &mut self.timers); self.dispatch_buffer(out, Batch::Caches); }
 
+    fn prune_touched(&mut self, now_ms: i64) {
+        self.touched.retain(|_, t| now_ms.saturating_sub(*t) < draft_gc::BLOB_GRACE_MS / 2);
+        if self.touched.is_empty() && self.touched.capacity() > 0 {
+            self.touched = HashMap::new();
+        } else if self.touched.capacity() > self.touched.len().saturating_mul(2).saturating_add(16) {
+            self.touched.shrink_to(self.touched.len());
+        }
+    }
+
     fn step_gc(&mut self, event: DraftGcEvent) {
+        let timer_fired = matches!(event, DraftGcEvent::TimerFired { .. });
         let effects = draft_gc::step(&mut self.seq, &mut self.gc, event);
         self.gc_effects(effects);
+        if timer_fired {
+            self.prune_touched((self.clock)());
+        }
     }
 
     fn dispatch_buffer<K, V>(&mut self, out: Vec<(Attempt, IndexMap<K, V>)>, wrap: fn(Attempt, IndexMap<K, V>) -> Batch) {
@@ -288,6 +302,7 @@ impl Writer {
             Cmd::CommitSoon => return true,
             Cmd::ShrinkMemory => {
                 self.search_cache.clear_entries();
+                self.prune_touched((self.clock)());
                 rows::shrink_memory(&self.conn, &self.sqlite_bytes);
                 opencode_kit::model::release_tls_zstd_contexts();
             }

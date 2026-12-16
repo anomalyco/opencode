@@ -36,8 +36,8 @@ pub use menus::{
     LAUNCHER_POSE_SCROLL, PosePaneTarget, designated_pose_pane, launcher_pose_scroll, };
 pub use opencode_runtime::DockPlacement;
 pub use state::{
-    BackgroundOpen, BackgroundOpenEvent, CloseTabGuard, CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlight,
-    EdgeFlightEffect, EdgeFlightEvent, EmptySpan, FocusMode, NewTabEntry, ResolvedEntry, ResolvedRegion,
+    BackgroundOpen, BackgroundOpenEvent, CloseTabGuard, CloseTabGuardEffect, CloseTabGuardEvent,
+    EmptySpan, FocusMode, NewTabEntry, ResolvedEntry, ResolvedRegion,
     SavedKeyboardFocus, SessionSideState, SideFocus, SideFocusEvent, SideMenu, SideState, StripScroll, Visibility,
     adopt_child_strip, all_panels, bottom_open, bottom_stored_open, close_side_tab, dismiss_side_new_tab, find_panel,
     hide_side_tab,

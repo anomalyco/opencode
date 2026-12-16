@@ -1,6 +1,4 @@
-//! The list beside the inspector (`packages/app/src/automations/{route,view}.tsx`,
-//! `opencode#67373`): Active leads without a header, Paused has a quiet heading, Completed folds
-//! behind a disclosure triangle; each row shows its action icon with an optional live/failed dot.
+//! Status groups in the workbench index. Search reveals matching completed rows.
 
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTrigger};
@@ -12,7 +10,7 @@ use session_view::focus::FocusExt as _;
 
 use crate::App;
 
-use super::AUTOMATIONS;
+use super::{AUTOMATIONS, parts};
 use super::source::Entry;
 
 const GROUP_LABEL: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0).tracking(-0.04);
@@ -24,13 +22,13 @@ const STATUSES: [AutomationStatus; 3] = [AutomationStatus::Active, AutomationSta
 pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected: Option<&Entry>) -> El {
     let st = s.kernel.slots.get(&AUTOMATIONS);
     let has_query = !st.query.text.trim().is_empty();
-    let mut content = col().key("automations-list").w_full().gap(16.0);
+    let mut content = col().key("automations-list").w_full();
 
     if filtered.is_empty() {
         content = content.child(
             row()
                 .w_full()
-                .px(6.0)
+                .px(16.0)
                 .py(24.0)
                 .justify_center()
                 .child(text(t!("automations.empty.filtered")).font(BODY).color(p.faint).wrap()),
@@ -43,36 +41,41 @@ pub(super) fn pane(s: &App, p: &Pal, viewport: El, filtered: &[&Entry], selected
         }
         let done = status == AutomationStatus::Done;
         let open = !done || st.show_done || has_query;
-        let mut section = col().key(format!("auto-group-{}", status.as_str())).w_full().gap(4.0);
+        let mut section = col().key(format!("auto-group-{}", status.as_str())).w_full();
         if done {
-            section = section.child(done_toggle(p, open));
+            section = section.child(done_toggle(p, open, items.len()));
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             section = section.child(
                 row()
                     .w_full()
-                    .h(24.0)
-                    .px(6.0)
+                    .h(32.0)
+                    .px(16.0)
                     .center_y()
                     .role("heading")
                     .label(label)
-                    .child(text(label).font(GROUP_LABEL).color(p.muted)),
+                    .gap(6.0)
+                    .child(text(label).font(GROUP_LABEL).color(p.muted))
+                    .child(text(opencode_i18n::integer(items.len() as i64)).font(ROW_SUB).color(p.faint)),
             );
+        }
+        if status != AutomationStatus::Active {
+            section = section.child(parts::rule(p));
         }
         if open {
             for entry in items {
                 let is_selected = selected.is_some_and(|cur| cur.key == entry.key);
                 let running = super::source::is_running(s, entry);
-                section = section.child(list_row(p, entry, running, is_selected));
+                section = section.child(list_row(p, entry, running, is_selected)).child(parts::rule(p));
             }
         }
         content = content.child(section);
     }
 
-    session_view::scroller::scroller("automations-list-scroll").build::<App>(p, viewport, content)
+    session_view::scroller::scroller("automations-list-scroll").bar(session_view::scroller::Bar::ScrollView).build::<App>(p, viewport, content)
 }
 
-fn done_toggle(p: &Pal, open: bool) -> El {
+fn done_toggle(p: &Pal, open: bool, count: usize) -> El {
     let label = t!("automations.status.done");
     let triangle = icon(&ic::FILL_TRIANGLE_DOWN, 14.0)
         .color(p.icon_muted)
@@ -86,11 +89,10 @@ fn done_toggle(p: &Pal, open: bool) -> El {
         .label(label)
         .expanded(open)
         .w_full()
-        .h(24.0)
-        .px(6.0)
+        .h(32.0)
+        .px(16.0)
         .gap(6.0)
         .center_y()
-        .radius(6.0)
         .focus_inset(p)
         .hover_group()
         .on_press(|s: &mut App, tx: &mut Tx| {
@@ -99,10 +101,11 @@ fn done_toggle(p: &Pal, open: bool) -> El {
             st.show_done = !st.show_done;
         })
         .child(text(label).font(GROUP_LABEL).color(p.muted).group_color(p.text))
+        .child(text(opencode_i18n::integer(count as i64)).font(ROW_SUB).color(p.faint))
         .child(triangle)
 }
 
-fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
+pub(super) fn action_icon(action: &AutomationAction) -> &'static rune::Icon {
     match action {
         AutomationAction::Shell { .. } => &ic::TERMINAL,
         AutomationAction::Code { .. } => &ic::CODE_SLASH,
@@ -150,7 +153,7 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .gap(2.0)
+        .gap(4.0)
         .child(text(info.name.clone()).font(ROW_TITLE).color(name_ink).group_color(p.text).w_full().truncate().dir(Direction::Auto))
         .child(text(entry.trigger.clone()).font(ROW_SUB).color(sub_ink).w_full().truncate().dir(Direction::Auto));
 
@@ -168,17 +171,20 @@ fn list_row(p: &Pal, entry: &Entry, running: bool, selected: bool) -> El {
         .label(label)
         .focus_selected(selected)
         .w_full()
-        .px(6.0)
-        .py(6.0)
+        .px(16.0)
+        .py(11.0)
         .gap(8.0)
         .items_start()
-        .radius(6.0)
         .focus_inset(p)
         .hover_group()
         .fill(if selected { p.layer3 } else { Color::TRANSPARENT })
         .hover(if selected { Color::TRANSPARENT } else { p.layer1 })
         .on_press(move |s: &mut App, tx: &mut Tx| {
             tx.instant();
+            if !selected {
+                tx.scroll_to_instant("automations-detail-scroll", 0.0, 0.0);
+                tx.scroll_to_instant("automations-result-scroll", 0.0, 0.0);
+            }
             s.kernel.slots.get_mut(&AUTOMATIONS).selected = Some(key.clone());
         })
         .child(glyph_box)

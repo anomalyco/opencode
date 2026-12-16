@@ -137,6 +137,7 @@ impl ColdChunk {
     #[inline] pub fn raw_len(&self) -> usize { self.0.raw_len as usize }
     #[inline] pub fn raw_hash(&self) -> u64 { self.0.raw_hash }
     #[inline] pub fn stored_bytes(&self) -> usize { self.0.payload.len() }
+    #[inline] pub fn overhead_bytes(&self) -> usize { size_of::<ColdChunkInner>().saturating_add(self.0.ids_packed.len()) }
     #[inline] pub fn user_ids(&self) -> &[Box<str>] { &self.0.user_ids }
     /// Opaque allocation identity (`Arc::as_ptr`) for export-time deduplication of shared chunks.
     #[inline] pub fn ptr_id(&self) -> usize { Arc::as_ptr(&self.0) as usize }
@@ -384,24 +385,21 @@ impl Packing {
         }
     }
 
+    #[inline] pub fn vec_bytes(&self) -> usize { match self { Self::Hot => 0, Self::Tiered { cold, .. } => cold.capacity().saturating_mul(size_of::<ColdChunk>()) } }
+
     /// Total owned heap bytes retained by cold chunks plus the `id_index` directory (`0` when `Hot`).
     pub fn heap_bytes(&self) -> usize {
         match self {
             Self::Hot => 0,
             Self::Tiered { cold, .. } => {
-                let vec_bytes = cold.capacity().saturating_mul(size_of::<ColdChunk>());
                 let chunks: usize = cold.iter().fold(0usize, |acc, c| {
-                    acc.saturating_add(size_of::<ColdChunkInner>())
-                        .saturating_add(c.stored_bytes())
-                        .saturating_add(c.0.ids_packed.len())
-                        .saturating_add(c.0.first_id.len())
-                        .saturating_add(c.0.last_id.len())
-                        .saturating_add(c.0.min_id.len())
-                        .saturating_add(c.0.max_id.len())
+                    acc.saturating_add(c.overhead_bytes()).saturating_add(c.stored_bytes())
+                        .saturating_add(c.0.first_id.len()).saturating_add(c.0.last_id.len())
+                        .saturating_add(c.0.min_id.len()).saturating_add(c.0.max_id.len())
                         .saturating_add(c.0.user_ids.len().saturating_mul(size_of::<Box<str>>()))
                         .saturating_add(c.0.user_ids.iter().fold(0usize, |a, u| a.saturating_add(u.len())))
                 });
-                vec_bytes.saturating_add(chunks).saturating_add(self.id_index_bytes())
+                self.vec_bytes().saturating_add(chunks).saturating_add(self.id_index_bytes())
             }
         }
     }
@@ -687,35 +685,35 @@ impl Transcript {
         })
     }
 
-    /// Unpacks only the cold suffix that intersects or follows any message in `fresh`.
-    /// Normal newest-page refreshes (no message preceding `self.messages[0]`) do zero decompression.
+    /// Unpacks only the cold suffix that intersects or may precede/overlap any message in `fresh`.
+    /// Normal newest-page refreshes (zero cold-ID hits and every unanchored message strictly newer
+    /// than all timestamped cold chunks or anchored after a stamped hot head) do zero decompression.
     pub(super) fn unpack_for_merge(&mut self, fresh: &[Message]) -> usize {
+        use super::transcript::order;
         let chunks = self.cold.chunks();
         if chunks.is_empty() || fresh.is_empty() { return 0; }
+        let cold_all_stamped = chunks.iter().all(|c| !c.0.has_untimestamped && c.0.max_created > 0);
+        let cold_max_ts = if cold_all_stamped { chunks.iter().map(ColdChunk::max_created).max().unwrap_or(0) } else { 0 };
+        let hot_head_stamped = self.messages.first().and_then(order::own_created).is_some();
+        let mut anchored_hot = false;
         let mut earliest: Option<usize> = None;
         for m in fresh {
             let id = m.id();
-            let m_ts = super::transcript::order::own_created(m);
             if let Some(idx) = self.cold.chunk_index_of(id) {
                 earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
-            } else if let Some(ts) = m_ts
-                && let Some(idx) = chunks.iter().position(|c| c.0.max_created > 0 && ts <= c.0.max_created)
-            {
-                earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
-            } else if self.messages.is_empty() || super::transcript::order::precedes_at(m, &self.messages, 0) {
-                let idx = match m_ts {
-                    Some(ts) => chunks
-                        .iter()
-                        .position(|c| {
-                            c.0.has_untimestamped
-                                || c.0.max_created == 0
-                                || ts <= c.0.max_created
-                                || (c.0.min_created > 0 && ts < c.0.min_created)
-                        })
-                        .unwrap_or(chunks.len() - 1),
-                    None => 0,
-                };
-                earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
+            } else if self.hot_index_of(id).is_some() {
+                anchored_hot |= hot_head_stamped;
+            } else if !anchored_hot {
+                let m_ts = order::own_created(m);
+                if cold_all_stamped && m_ts.is_some_and(|ts| ts > cold_max_ts) {
+                    anchored_hot |= hot_head_stamped || self.messages.is_empty();
+                } else {
+                    let idx = match m_ts {
+                        Some(ts) => chunks.iter().position(|c| c.0.has_untimestamped || c.0.max_created == 0 || ts <= c.0.max_created || (c.0.min_created > 0 && ts < c.0.min_created)).unwrap_or(chunks.len() - 1),
+                        None => 0,
+                    };
+                    earliest = Some(earliest.map_or(idx, |e| e.min(idx)));
+                }
             }
         }
         earliest.map_or(0, |idx| self.unpack_from(idx))

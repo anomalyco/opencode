@@ -188,8 +188,8 @@ fn current_vm(vmx: &Vmx) -> Option<u64> {
 }
 
 fn remove_capture_level_signal(vmx: &Vmx, capture_id: u64) {
-    let key = (vmx.vm.get(), format!("Audio.Capture.{capture_id}.Level"));
-    if vmx.half.signals.borrow_mut().remove(&key).is_some() {
+    let name = format!("Audio.Capture.{capture_id}.Level");
+    if vmx.half.remove_signal(vmx.vm.get(), &name) {
         crate::plugin_host::bump_signal_epoch();
     }
 }

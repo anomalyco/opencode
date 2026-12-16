@@ -6,7 +6,8 @@
 //!
 //! Kept in the app's saved state (the boot record) with the saved session list (`saved_list`).
 
-use serde_json::{Value, json};
+use opencode_kit::json::lenient::{LenientString, seq_visitor, strict_drain_seq};
+use serde_json::json;
 
 use crate::App;
 
@@ -17,14 +18,34 @@ const KEY: &str = "rune.launch.gutters";
 /// left out, so the list doesn't grow with the sessions opened.
 const MOST: usize = 32;
 
+/// Streams up to [`MOST`] string keys from the persisted `rune.launch.gutters` JSON array
+/// without building an intermediate `serde_json::Value` DOM, draining any remaining entries.
+struct SavedGutters(Vec<String>);
+
+seq_visitor!('de, SavedGutters, SavedGutters(Vec::new()), |seq| {
+    let mut keys = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(MOST));
+    while keys.len() < MOST {
+        let Some(LenientString(key)) = seq.next_element::<LenientString>()? else {
+            return Ok(SavedGutters(keys));
+        };
+        if let Some(key) = key {
+            keys.push(key);
+        }
+    }
+    strict_drain_seq(seq)?;
+    Ok(SavedGutters(keys))
+});
+
 /// Before the first frame: the containers that overflowed start with their gutter.
 pub(crate) fn restore(s: &App) {
     if !s.persists() {
         return;
     }
-    let Some(saved) = crate::storage::json(GLOBAL, KEY) else { return };
-    let keys = saved.as_array().into_iter().flatten().filter_map(Value::as_str).take(MOST).map(str::to_owned);
-    session_view::scroller::expect_overflow(keys);
+    let Some(raw) = crate::storage::text(GLOBAL, KEY) else { return };
+    let Ok(SavedGutters(keys)) = serde_json::from_str(&raw) else { return };
+    if !keys.is_empty() {
+        session_view::scroller::expect_overflow(keys);
+    }
 }
 
 /// Keeps which containers overflow now, for the next launch.

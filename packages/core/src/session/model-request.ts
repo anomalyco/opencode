@@ -424,7 +424,11 @@ const bound = (
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
-    return index++ < cut ? removedNote(media) : undefined
+    const position = index++
+    if (position >= cut) return
+    // Remote media in the trimmed prefix only helps satisfy a count limit.
+    if (trigger.count === undefined && sizes[position] === 0) return
+    return removedNote(media)
   })
 }
 

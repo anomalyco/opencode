@@ -101,3 +101,29 @@ export function scriptLabel(messages: readonly SessionMessageInfo[], job: JobInf
     .find((item) => item.length > 0)
   return line ?? job.title ?? "Script"
 }
+
+type ListedJob = Extract<JobInfo, { kind: "codemode" | "image" | "video" }>
+
+// Subagents and shells have their own tabs.
+export function listedJobs(jobs: readonly JobInfo[], sessionID: string) {
+  return jobs.filter(
+    (job): job is ListedJob =>
+      job.sessionID === sessionID && (job.kind === "codemode" || job.kind === "image" || job.kind === "video"),
+  )
+}
+
+// What a listed job's row says: what it is, what it runs or the file it makes, and the model when the job names one.
+export function jobLabel(messages: readonly SessionMessageInfo[], job: ListedJob) {
+  if (job.kind === "codemode") return { kind: "Script", title: scriptLabel(messages, job) }
+  // The path may come from another machine, so either separator ends the directory.
+  const title = job.path.split(/[\\/]/).at(-1) || job.path
+  if (job.kind === "image") return { kind: "Image", title, detail: job.model }
+  return { kind: "Video", title }
+}
+
+// A job's progress as its row shows it: the share done when the job reports one, else the step it names.
+export function jobProgress(progress: JobInfo["progress"]) {
+  if (progress?.progress === undefined) return progress?.message ?? progress?.phase
+  const share = progress.total ? progress.progress / progress.total : progress.progress
+  return `${Math.round(Math.min(1, Math.max(0, share)) * 100)}%`
+}

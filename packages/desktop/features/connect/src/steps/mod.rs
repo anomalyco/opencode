@@ -134,10 +134,16 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
         Body::Screen(Screen::Browser) => auth::browser(s, p),
         Body::Picker => col(),
     };
+    let (viewport, body_el) = body_scroll_parts(console, frame, is_methods, content);
+    let inner = opencode_ui::scroller::scroller("connect-content").build::<H>(p, viewport, body_el);
+    body_outer(console, frame, inner)
+}
+
+#[inline(never)]
+fn body_scroll_parts(console: bool, frame: Frame, is_methods: bool, content: El) -> (El, El) {
     // Every step fits its content and scrolls in it past the dialog's height
     // (`provider-connect-content`: `flex min-h-0 flex-1 flex-col overflow-y-auto`, `dialog.tsx`),
     // with a plain `overflow-y-auto` box's bar and `pb-2` for non-methods provider steps.
-    let body = col().w_full().child(content.w_full());
     let pad = if console && frame != Frame::Accounts {
         16.0
     } else if frame == Frame::Provider && !is_methods {
@@ -145,7 +151,11 @@ pub fn body<H: ConnectHost + 'static>(s: &H, p: &Pal, frame: Frame) -> El {
     } else {
         0.0
     };
-    let inner = opencode_ui::scroller::scroller("connect-content").build::<H>(p, col().w_full().shrink().min_h(0.0).pb(pad), body);
+    (col().w_full().shrink().min_h(0.0).pb(pad), col().w_full().child(content.w_full()))
+}
+
+#[inline(never)]
+fn body_outer(console: bool, frame: Frame, inner: El) -> El {
     let (px, pb) = if frame == Frame::Accounts { (8.0, 8.0) } else { (8.0, if console { 0.0 } else { 8.0 }) };
     col().key("connect-body").w_full().grow(1.0).shrink().min_h(0.0).px(px).pb(pb).child(inner)
 }
@@ -159,34 +169,30 @@ fn method_icon(kind: MethodKind) -> &'static rune::Icon {
     }
 }
 
+#[inline(never)]
+fn method_row_face(p: &Pal, at: usize, title: String, kind: MethodKind) -> El {
+    // `MethodSelection` (`dialog.tsx:844-859`, `#63829`): 32 pt row, method icon, bold label,
+    // trailing chevron revealed on hover/focus, inset focus ring.
+    row().key(format!("connect-method-{at}")).role("button").label(title.clone())
+        .w_full().h(32.0).px(8.0).gap(8.0).center_y().radius(6.0)
+        .hover_group().hover(p.hover).press(p.pressed).focus_inset(p)
+        .child(icon(method_icon(kind), 16.0).color(p.icon_muted))
+        .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted).group_opacity(0.0, 1.0))
+}
+
+#[inline(never)]
+fn methods_frame(p: &Pal, description: String, rows: Vec<El>) -> El {
+    col().key("connect-methods").child(step_text(p, description).px(8.0).pb(12.0)).children(rows)
+}
+
 fn methods<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
     let list = conn::catalog(current(s)).map(|c| c.methods.clone()).unwrap_or_default();
     let description = opencode_i18n::t!("provider.connect.methods.description", provider = crate::provider_name(s, &provider_id(s)));
     let rows = list.into_iter().enumerate().map(|(at, m)| {
-        let title = m.title();
-        let glyph = method_icon(m.kind);
-        // `MethodSelection` (`dialog.tsx:844-859`, `#63829`): 32 pt row, method icon, bold label,
-        // trailing chevron revealed on hover/focus, inset focus ring.
-        row()
-            .key(format!("connect-method-{at}"))
-            .role("button")
-            .label(title.clone())
-            .w_full()
-            .h(32.0)
-            .px(8.0)
-            .gap(8.0)
-            .center_y()
-            .radius(6.0)
-            .hover_group()
-            .hover(p.hover)
-            .press(p.pressed)
-            .focus_inset(p)
-            .on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
-            .child(icon(glyph, 16.0).color(p.icon_muted))
-            .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
-            .child(icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted).group_opacity(0.0, 1.0))
-    });
-    col().key("connect-methods").child(step_text(p, description).px(8.0).pb(12.0)).children(rows)
+        method_row_face(p, at, m.title(), m.kind).on_press(move |s: &mut H, tx: &mut Tx| input(s, Input::MethodSelected(at), tx))
+    }).collect();
+    methods_frame(p, description, rows)
 }
 
 /// `ErrorRow` (`dialog.tsx:903-916`, `#63829`): ban sign, error message, right-aligned retry.
@@ -207,6 +213,7 @@ fn failed<H: ConnectHost + 'static>(s: &H, p: &Pal, console: bool) -> El {
     build_failed_layout(p, console, error, retry)
 }
 
+#[inline(never)]
 fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
     let words = if console { error } else { opencode_i18n::t!("provider.connect.status.failed", error = error) };
     col()
@@ -220,6 +227,17 @@ fn build_failed_layout(p: &Pal, console: bool, error: String, retry: El) -> El {
                 .child(text(words).role("alert").font(BODY).color(p.text).wrap().grow(1.0).shrink()),
         )
         .child(ui::step_actions().child(retry))
+}
+
+#[inline(never)]
+fn build_console_start_layout(p: &Pal, sign_in_btn: El, api_key_btn: Option<El>) -> El {
+    col().key("console-start").px(8.0).pt(8.0).gap(20.0)
+        .child(
+            col().w_full().gap(4.0)
+                .child(text(opencode_i18n::t!("provider.connect.console.start.title")).font(START_TITLE).color(p.text))
+                .child(step_text(p, opencode_i18n::t!("provider.connect.console.start.description").into())),
+        )
+        .child(col().w_full().items_center().gap(8.0).child(sign_in_btn).children(api_key_btn))
 }
 
 /// OpenCode's first screen (`ConsoleStart` in `packages/app/src/providers/connect/dialog.tsx:996-1022`,
@@ -238,19 +256,7 @@ fn console_start<H: ConnectHost + 'static>(p: &Pal, sign_in: usize, api_key: Opt
             .build(&kit(p))
             .key("console-api-key")
     });
-    col()
-        .key("console-start")
-        .px(8.0)
-        .pt(8.0)
-        .gap(20.0)
-        .child(
-            col()
-                .w_full()
-                .gap(4.0)
-                .child(text(opencode_i18n::t!("provider.connect.console.start.title")).font(START_TITLE).color(p.text))
-                .child(step_text(p, opencode_i18n::t!("provider.connect.console.start.description").into())),
-        )
-        .child(col().w_full().items_center().gap(8.0).child(sign_in_btn).children(api_key_btn))
+    build_console_start_layout(p, sign_in_btn, api_key_btn)
 }
 
 /// The Console's device sign-in (`console.tsx`, `opencode#66850`).
@@ -276,6 +282,7 @@ fn console_sign_in<H: ConnectHost + 'static>(s: &H, p: &Pal, copied: Option<bool
     build_console_sign_in_layout(p, failed, code, copied, copy_btn, open_btn)
 }
 
+#[inline(never)]
 fn build_console_sign_in_layout(p: &Pal, failed: bool, code: Option<String>, copied: Option<bool>, copy_btn: El, open_btn: El) -> El {
     let mut device = col().gap(8.0).child(text(opencode_i18n::t!("provider.connect.console.deviceCode")).font(BODY_MED).color(p.text));
     if let Some(code) = &code {
@@ -349,6 +356,7 @@ fn no_models<H: ConnectHost + 'static>(p: &Pal, pending: bool, refreshing: bool)
     build_no_models_layout(p, pending, open_again, refresh)
 }
 
+#[inline(never)]
 fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refresh: El) -> El {
     let about = if pending {
         opencode_i18n::t!("provider.connect.console.modelsLoading")
@@ -376,36 +384,38 @@ fn build_no_models_layout(p: &Pal, pending: bool, open_again: Option<El>, refres
         .child(actions)
 }
 
-fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: bool, timed_out: bool) -> El {
+#[inline(never)]
+fn claude_setup_info(s: &dyn ConnectHost, timed_out: bool) -> (Option<String>, bool, String) {
     let problem = catalog::integration_of(s, crate::connect_dir(s), dialog::CLAUDE)
         .and_then(|i| i.accounts().first().and_then(|a| a.status.clone()));
     let words = problem
         .as_ref()
         .map(|st| st.message.clone())
         .or_else(|| timed_out.then(|| opencode_i18n::t!("provider.connect.claudeAgent.timeout").to_owned()));
-    let mut e = col()
-        .key("claude-agent-setup")
-        .px(8.0)
-        .gap(20.0)
+    let again = crate::accounts_of(s, dialog::CLAUDE).count > 0;
+    let url = problem.and_then(|st| st.url).unwrap_or_else(|| "https://code.claude.com/docs/en/setup".into());
+    (words, again, url)
+}
+
+#[inline(never)]
+fn build_claude_layout(p: &Pal, words: Option<String>, cmd_field: El, install: El, primary: El) -> El {
+    let mut e = col().key("claude-agent-setup").px(8.0).gap(20.0)
         .child(step_text(p, opencode_i18n::t!("provider.connect.claudeAgent.description").into()));
     if let Some(w) = words {
         e = e.child(
-            row()
-                .gap(8.0)
+            row().gap(8.0)
                 .child(icon(&ic::CIRCLE_BAN_SIGN, 14.0).color(p.danger).mt(3.0))
                 .child(text(w).role("alert").font(BODY).color(p.text).wrap().grow(1.0).shrink()),
         );
     }
-    e = e.child(auth::copy_field::<H>(
-        p,
-        "claude-command",
-        None,
-        Some(opencode_i18n::t!("provider.connect.claudeAgent.signIn.command")),
-        None,
-        "claude auth login".into(),
-    ));
-    let again = crate::accounts_of(s, dialog::CLAUDE).count > 0;
-    let url = problem.and_then(|st| st.url).unwrap_or_else(|| "https://code.claude.com/docs/en/setup".into());
+    e.child(cmd_field).child(ui::step_actions().child(install).child(primary))
+}
+
+fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: bool, timed_out: bool) -> El {
+    let (words, again, url) = claude_setup_info(s, timed_out);
+    let cmd_field = auth::copy_field::<H>(
+        p, "claude-command", None, Some(opencode_i18n::t!("provider.connect.claudeAgent.signIn.command")), None, "claude auth login".into(),
+    );
     let install = ui::button(opencode_i18n::t!("provider.connect.claudeAgent.install"), ButtonVariant::Ghost)
         .on_press(move |s: &mut H, tx: &mut Tx| open_url(s, &url, tx))
         .build(&kit(p));
@@ -417,13 +427,16 @@ fn claude<H: ConnectHost + 'static>(s: &H, p: &Pal, checking: bool, can_check: b
         } else {
             opencode_i18n::t!("provider.connect.claudeAgent.connect")
         };
-        opencode_ui::widgets::not_allowed(ui::button(submit_label, ButtonVariant::Submit)
-            .disabled(!can_check)
-            .on_press(|s: &mut H, tx: &mut Tx| trigger_claude_check(s, tx))
-            .build(&kit(p))
-            .key("connect-submit"), !can_check)
+        opencode_ui::widgets::not_allowed(
+            ui::button(submit_label, ButtonVariant::Submit)
+                .disabled(!can_check)
+                .on_press(|s: &mut H, tx: &mut Tx| trigger_claude_check(s, tx))
+                .build(&kit(p))
+                .key("connect-submit"),
+            !can_check,
+        )
     };
-    e.child(ui::step_actions().child(install).child(primary))
+    build_claude_layout(p, words, cmd_field, install, primary)
 }
 
 fn trigger_claude_check(host: &mut dyn ConnectHost, tx: &mut Tx) {

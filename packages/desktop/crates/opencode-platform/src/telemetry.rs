@@ -9,6 +9,7 @@
 //! (`history`) and image decodes (`images.decode`).
 use std::cell::RefCell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use otlp_lite::{Ctx, Span, ms};
@@ -268,6 +269,7 @@ pub fn open_begin(id: &str, held: bool) {
 
 static LAUNCHED: OnceLock<Instant> = OnceLock::new();
 static FIRST_FRAME: OnceLock<(Instant, Option<String>, usize)> = OnceLock::new();
+static LAUNCH_CLOSED: AtomicBool = AtomicBool::new(false);
 static PHASES: std::sync::Mutex<Vec<(&'static str, Instant, Instant)>> = std::sync::Mutex::new(Vec::new());
 static LAUNCH_READS: std::sync::Mutex<Vec<(&'static str, Instant, Instant)>> = std::sync::Mutex::new(Vec::new());
 
@@ -283,12 +285,23 @@ pub fn launched() { LAUNCHED.get_or_init(Instant::now); }
 
 /// One of the first server reads at launch (any thread), for the restored session's trace.
 pub fn launch_read(path: &'static str, start: Instant) {
-    LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner()).push((path, start, Instant::now()));
+    if on() && !LAUNCH_CLOSED.load(Ordering::Relaxed) {
+        let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
+        if reads.len() < 64 {
+            reads.push((path, start, Instant::now()));
+        }
+    }
 }
 
 /// Launch reconnected to the session open at last quit; `cached` messages painted from disk.
 pub fn open_restored(id: &str, cached: usize) {
-    if !on() { return; }
+    LAUNCH_CLOSED.store(true, Ordering::Relaxed);
+    if !on() {
+        let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
+        reads.clear();
+        reads.shrink_to_fit();
+        return;
+    }
     let start = LAUNCHED.get().copied().unwrap_or_else(Instant::now);
     let root = Span::root("session.open").at(to_otlp(start)).attr("session.id", id).attr("restored", true).attr("cached_rows", cached as i64);
     let ctx = root.ctx();
@@ -296,7 +309,11 @@ pub fn open_restored(id: &str, cached: usize) {
     if let Some((end, shown, rows)) = FIRST_FRAME.get() {
         record(ctx, "launch.first_frame", (start, *end), vec![("restored_session", (shown.as_deref() == Some(id)).into()), ("rows", (*rows as i64).into())]);
     }
-    for (path, a, b) in LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner()).drain(..) { record(ctx, "launch.read", (a, b), vec![("path", path.into())]); }
+    {
+        let mut reads = LAUNCH_READS.lock().unwrap_or_else(|e| e.into_inner());
+        for (path, a, b) in reads.drain(..) { record(ctx, "launch.read", (a, b), vec![("path", path.into())]); }
+        reads.shrink_to_fit();
+    }
     // on_ready connects after the cached launch frame; an unchanged server page need not draw.
     let painted = PAINTED.with(|p| p.borrow().as_ref().is_some_and(|(shown, rows)| shown == id && *rows > 0));
     let _ = step_open(OpenEvent::BeginRestored { id: id.to_owned(), root, ctx, started: start, painted });
@@ -370,9 +387,10 @@ pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant,
         let end = Instant::now();
         drop(FIRST_FRAME.set((end, shown.map(|(id, _)| id.to_owned()), shown.map_or(0, |(_, rows)| rows))));
         if std::env::var_os("OPENCODE_RUNE_LAUNCH_REPORT").is_some() {
-            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { eprintln!("{name} {:.2}", ms(b - a)); }
+            use std::io::Write as _;
+            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { writeln!(std::io::stderr(), "{name} {:.2}", ms(b - a)).ok(); }
             let launched = LAUNCHED.get().copied().unwrap_or(end);
-            eprintln!("FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched));
+            writeln!(std::io::stderr(), "FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched)).ok();
         }
     }
     PAINTED.with(|p| {
@@ -403,11 +421,21 @@ thread_local! {
     static STREAMED: RefCell<std::collections::HashMap<String, (Instant, String)>> = RefCell::default();
 }
 
+/// Window `window` took a text delta of session `sid` that its view shows, heard by the hub at
+/// `heard` (`None` for local/fixture deltas without a hub timestamp).
+pub fn streamed_at(window: &str, sid: &str, heard: Option<Instant>) {
+    let Some(heard) = heard.filter(|_| on()) else { return };
+    STREAMED.with(|s| {
+        s.borrow_mut()
+            .entry(window.to_owned())
+            .or_insert_with(|| (heard, sid.to_owned()));
+    });
+}
+
 /// Window `window` took a text delta of session `sid` that its view shows (`data`, a stream
 /// event the hub stamped).
 pub fn streamed(window: &str, sid: &str, data: &Value) {
-    let Some(heard) = opencode_kit::client::heard_at(data).filter(|_| on()) else { return };
-    STREAMED.with(|s| { s.borrow_mut().entry(window.to_owned()).or_insert_with(|| (heard, sid.to_owned())); });
+    streamed_at(window, sid, opencode_kit::client::heard_at(data));
 }
 
 /// After window `window` drew a frame at `at`: `stream.paint` runs from the hub hearing the

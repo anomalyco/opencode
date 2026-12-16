@@ -310,6 +310,19 @@ pub fn current<S: TimelineHost>(s: &S) -> Vec<String> {
     keys.to_vec()
 }
 
+/// Shared O(1) snapshot of the copy buttons showing their ticks now (`poll` evicts expired entries
+/// before view), avoiding per-token `Vec<String>` clones across streaming Markdown rebuilds.
+#[inline]
+pub fn shared<S: TimelineHost>(s: &S) -> Rc<[String]> {
+    Rc::clone(&s.copied_state().keys)
+}
+
+/// Shared O(1) empty copy-tick key slice for Markdown call sites without code blocks.
+#[inline]
+pub fn empty() -> Rc<[String]> {
+    empty_keys()
+}
+
 /// The button's glyph, `size` pt in `color`: the copy icon, or the tick growing in.
 pub fn glyph<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color) -> El {
     glyph_of(s, key, size, color, &ic::OUTLINE_COPY)

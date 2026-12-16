@@ -201,6 +201,10 @@ pub trait TimelineHost: Sized + 'static {
     }
 
     fn active_session_id(&self) -> Option<&str>;
+    /// The outgoing timeline can stay on screen while the active session loads.
+    fn displayed_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
     /// Whether `active_session_id()`'s timeline is currently visible on screen (not covered by a
     /// full-page surface such as Settings), so streaming pacers pause wakes and snap unwatched
     /// bytes cleanly while occluded.
@@ -245,16 +249,9 @@ pub trait TimelineHost: Sized + 'static {
                 Ok(Some(path)) => {
                     let report = s.output_save_reporter();
                     if let Err(e) = rune::task::spawn("save-tool-output", move || {
-                        use std::io::Write;
-                        let write = || -> std::io::Result<()> {
-                            let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-                            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-                            temp.write_all(raw.as_bytes())?;
-                            temp.as_file().sync_all()?;
-                            temp.persist(path)?;
-                            Ok(())
-                        };
-                        if let Err(e) = write() { report(e.to_string()); }
+                        if let Err(e) = tools::save::write_atomic(&path, raw.as_bytes()) {
+                            report(e.to_string());
+                        }
                     }) { s.output_save_failed(e.to_string()); }
                 }
                 Err(e) => s.output_save_failed(e.to_string()),
@@ -268,8 +265,8 @@ pub trait TimelineHost: Sized + 'static {
         }
     }
 
-    fn output_save_failed(&mut self, reason: String) { eprintln!("save output: {reason}"); }
-    fn output_save_reporter(&mut self) -> Box<dyn FnOnce(String) + Send> { Box::new(|why| eprintln!("save output: {why}")) }
+    fn output_save_failed(&mut self, reason: String) { std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save output: {reason}\n")).ok(); }
+    fn output_save_reporter(&mut self) -> Box<dyn FnOnce(String) + Send> { Box::new(|why| { std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save output: {why}\n")).ok(); }) }
     fn session_title(&self, _session: &str) -> Option<String> {
         None
     }
@@ -311,9 +308,9 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// Short description of the work an explicit background wait is watching.
     fn background_wait_detail(&self, _session: &str) -> Option<String> { None }
-    fn session_revert(&self, _session: &str) -> Option<&str> {
-        None
-    }
+    fn session_revert(&self, _session: &str) -> Option<&str> { None }
+    fn session_fork(&self, _session: &str) -> Option<(i64, Option<usize>)> { None }
+    fn fork_source(&self, _session: &str) -> Option<timeline::ForkSource> { None }
     fn for_each_tracked_session(&self, mut f: impl FnMut(&str)) {
         if let Some(id) = Self::active_session_id(self) {
             f(id);
@@ -374,15 +371,16 @@ pub trait TimelineHost: Sized + 'static {
     fn reply_link_menu(&mut self, _url: &str, _press: rune::PointerPress, _tx: &mut Tx) -> bool { false }
     /// Settings › Experimental › Media in the timeline (`general.transcriptMedia`, `opencode#68464`).
     fn transcript_media(&self) -> bool { false }
+    fn sources_enabled(&self) -> bool { self.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5 }
     fn reply_video_source(&self, _session: &str, _url: &str) -> Option<String> { None }
     fn load_reply_video(&mut self, _key: &media::ClipKey, _token: u64, _url: &str, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
-    /// The display path of each video or audio file a gallery names in reply inline code (its
-    /// path and folder hint), in order, once the host knows the file is there; `None` while it
-    /// checks or when the path names nothing. The call itself does no disk or network I/O.
+    /// Display paths for a gallery's clips in order, or `None` while checking or missing.
+    /// This read performs no disk or network I/O.
     fn reply_media_sources(&self, _session: &str, _files: &[(&str, Option<&str>)], _lookup: bool) -> Vec<Option<String>> { Vec::new() }
-    /// Changes whenever a [`TimelineHost::reply_media_sources`] answer may have, so rows with media
-    /// galleries build again.
+    /// Changes when a gallery's sources or available width change.
     fn reply_media_version(&self, _session: &str) -> u64 { 0 }
+    fn reply_media_width(&self) -> f32 { self.content_width() }
+    fn reply_index(&self, _session: &str) -> Option<&media::index::ReplyIndex> { None }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
     fn load_reply_media(&mut self, _kind: media::ClipKind, _key: &media::ClipKey, _token: u64, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
 
@@ -488,6 +486,10 @@ pub trait TimelineHost: Sized + 'static {
     fn resolve_subagent<'a>(&'a self, _parent: &str, target: activity::events::SubagentTarget<'a>) -> Option<&'a str> {
         target.confirmed()
     }
+    /// The resolved child's model, used for its timeline tile even after the run finishes.
+    fn subagent_model_ref(&self, _child: &str) -> Option<&ModelRef> {
+        None
+    }
     fn subagent_run(&self, _parent: &str, _call: &str, _child: Option<&str>, status: &ToolStatus) -> subagent_card::Run {
         subagent_card::Run::from_status(status)
     }
@@ -574,11 +576,11 @@ pub trait TimelineHost: Sized + 'static {
     fn open_quote_more(&mut self, id: String) {
         Self::expanded_mut(self).insert(format!("quote-more:{id}"));
     }
-    /// The button in a prompt's top trailing corner (`timeline::user_menu_button`), which opens
-    /// its actions; `pending` for a steer the server hasn't delivered. `None` for none.
-    fn user_menu(&self, p: &palette::Pal, _session: &str, id: &str, body: &str, _pending: bool) -> Option<El> {
-        timeline::default_user_menu(self, p, id, body)
-    }
+    /// A delivered prompt's actions after Copy in its hover footer (`timeline::user_action_button`s,
+    /// such as Fork and Undo); its menu opens from a right-click. `None` for none.
+    fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
+    fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.

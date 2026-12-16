@@ -1,10 +1,10 @@
-//! Shared inspector pieces (`packages/app/src/automations/{view,code-block}.tsx`, `opencode#67373`):
-//! typography, metadata rows, session links, copyable path button, and code/prompt surface cards.
+//! Shared workbench sections, metadata and copy controls.
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
-use opencode_ui::palette::Pal;
-use rune::{Anim, Direction, El, TextStyle, Tx, col, icon, row, text};
+use opencode_ui::palette::{Pal, kit};
+use rune::{Anim, Direction, El, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::syntax::{Highlighter, SyntaxTheme};
 use rune_theme_opencode::icons as ic;
 use session_view::focus::FocusExt as _;
 
@@ -22,22 +22,19 @@ pub(super) const CODE: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0).mono();
 pub(super) const SHELL_CODE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).mono();
 pub(super) const TOKEN_CODE: TextStyle = TextStyle::new(11.5, 440.0).lh(16.0).mono();
 
-const LABEL_W: f32 = 88.0;
-const LABEL_GAP: f32 = 16.0;
+pub(super) fn rule(p: &Pal) -> El {
+    el().w_full().h(0.5).fill(p.border).a11y_hidden()
+}
 
 /// Single selectable text helper so `parts.rs` keeps its single allow-listed `.selectable(true)`.
 pub(super) fn selectable_text(body: String, style: TextStyle, color: rune::Color, dir: Direction) -> El {
     text(body).font(style).color(color).w_full().wrap_anywhere().selectable(true).dir(dir)
 }
 
-/// A labelled metadata row in the quiet footer (`grid-cols-[88px_minmax(0,1fr)]`).
-pub(super) fn field(p: &Pal, label: &str, font: TextStyle, values: El) -> El {
-    row()
-        .w_full()
-        .gap(LABEL_GAP)
-        .items_start()
-        .child(text(label).w(LABEL_W).font(font).color(p.faint))
-        .child(values.grow(1.0).shrink().min_w(0.0))
+pub(super) fn field(p: &Pal, label: &str, values: El) -> El {
+    col().w_full().gap(1.0)
+        .child(text(label).font(META).color(p.faint))
+        .child(values.w_full().min_w(0.0))
 }
 
 /// Inline `send` token badge (`view.tsx:156`).
@@ -116,37 +113,95 @@ pub(super) fn copy_path_button(s: &App, p: &Pal, id: &str, shown: String, full_p
         .child(row().size(16.0, 16.0).center().child(glyph))
 }
 
-/// Code/prompt surface card (`CodeSurface`, `code-block.tsx:37-46`): `layer-01` fill, 0.5 pt
-/// muted border, 6 pt corners, selectable content (folding past `fold::OVER` lines), and a top-right
-/// copy button with `automations.copy` / `automations.copied` feedback.
-pub(super) fn body_card(s: &App, p: &Pal, id: &str, slot: &'static str, body: &str, style: TextStyle, ltr: bool) -> El {
-    const INSET: f32 = 8.0;
-    const TEXT_X: f32 = 6.0;
-    const TEXT_Y: f32 = 2.0;
-    let clip_key = format!("{slot}-text");
-    let width = rune::memo::layout_with(&clip_key, |r| r[2]).unwrap_or(520.0);
-    let long = fold::lines(body, style, width) > fold::OVER;
-    let fold_key = fold_key(id, slot);
-    let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&fold_key) == Fold::Open;
+pub(super) enum Body {
+    Prompt,
+    Script,
+    Arguments,
+    Command,
+    Output,
+}
 
-    let words = selectable_text(body.to_owned(), style, p.text, if ltr { Direction::Ltr } else { Direction::Auto });
-    let mut clip = col().key(clip_key).w_full().child(words);
-    if long && !open {
-        clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+pub(super) struct Section<'a> {
+    pub slot: &'static str,
+    pub glyph: &'static rune::Icon,
+    pub title: &'static str,
+    pub description: Option<El>,
+    pub body: &'a str,
+    pub kind: Body,
+}
+
+impl Section<'_> {
+    pub fn render(self, s: &App, p: &Pal, id: &str) -> El {
+        let slot = self.slot;
+        let body = self.body;
+        let style = match self.kind {
+            Body::Prompt => BODY,
+            Body::Command => SHELL_CODE,
+            _ => CODE,
+        };
+        let language = match self.kind {
+            Body::Script => Some("javascript"),
+            Body::Arguments => Some("json"),
+            _ => None,
+        };
+        let clip_key = format!("{slot}-text");
+        let width = rune::memo::layout_with(&clip_key, |r| r[2]).unwrap_or(520.0);
+        let dir = if matches!(self.kind, Body::Prompt) { Direction::Auto } else { Direction::Ltr };
+        let mut words = selectable_text(body.to_owned(), style, p.text, dir);
+        let mut gutter = None;
+        // Keep one selectable text run, with numbers outside the copied text. Bound syntax
+        // work on the UI thread; large scripts still have full selection and copy.
+        if let Some(lang) = language && body.len() <= 65_536 {
+            let highlights = Highlighter::builtin().highlight(Some(lang), body);
+            let theme = p.syntax.syntax(SyntaxTheme::from_kit(&kit(p)), p.diff_add, p.diff_del);
+            words = words.spans(theme.spans(&highlights, 0));
+            gutter = Some(line_numbers(p, body, width));
+        }
+        let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
+            .children(gutter)
+            .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
+        let mut toggle = None;
+        if matches!(self.kind, Body::Prompt | Body::Output) && fold::lines(body, style, width) > fold::OVER {
+            let key = fold_key(id, slot);
+            let open = s.kernel.slots.get(&AUTOMATIONS).folds.get(&key) == Fold::Open;
+            if !open {
+                clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+            }
+            toggle = Some(fold_toggle(p, key, open));
+        }
+
+        col()
+            .key(slot)
+            .w_full()
+            .px(18.0)
+            .pt(16.0)
+            .pb(22.0)
+            .child(
+                row().w_full().center_y().gap(8.0)
+                    .child(icon(self.glyph, 16.0).color(p.icon_muted))
+                    .child(text(self.title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
+                    .child(copy_button(s, p, &format!("automation-copy:{id}:{slot}"), body)),
+            )
+            .children(self.description)
+            .child(clip.mt(12.0))
+            .children(toggle)
     }
-    let mut main = col().grow(1.0).shrink().min_w(0.0).pl(TEXT_X).pt(TEXT_Y).child(clip);
-    main = if long { main.child(fold_toggle(p, fold_key, open)) } else { main.pb(TEXT_Y) };
-    row()
-        .key(slot)
-        .w_full()
-        .items_start()
-        .gap(INSET)
-        .padding(INSET)
-        .radius(6.0)
-        .fill(p.layer1)
-        .border(0.5, p.border_muted)
-        .child(main)
-        .child(copy_button(s, p, &format!("automation-copy:{id}:{slot}"), body))
+}
+
+fn line_numbers(p: &Pal, body: &str, width: f32) -> El {
+    use std::fmt::Write;
+    let mut numbers = String::new();
+    for (i, line) in body.split('\n').enumerate() {
+        writeln!(numbers, "{}", i + 1).ok();
+        if line.len() as f32 * CODE.size > width {
+            let (_, height) = rune::text::measure_with(line, &[], CODE, Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere());
+            for _ in 1..(height / CODE.line_px()).round() as usize {
+                numbers.push('\n');
+            }
+        }
+    }
+    numbers.pop();
+    text(numbers).font(CODE).align(rune::Align::End).color(p.faint).a11y_hidden()
 }
 
 pub(super) fn fold_key(id: &str, slot: &str) -> String {

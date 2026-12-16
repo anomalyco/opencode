@@ -86,7 +86,7 @@ impl SessionRunState {
 }
 
 /// What the last turn's tail shows: the status line while the run works, then the reply's
-/// footer, Copy and its meta, with Interrupted after it when the run was stopped.
+/// footer, Copy and its meta, led by Interrupted when the run was stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TurnTailState {
     Live(LiveActivity),

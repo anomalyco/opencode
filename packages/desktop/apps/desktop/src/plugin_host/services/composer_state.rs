@@ -313,6 +313,8 @@ pub fn apply_attach_file(app: &mut App, plugin: &str, id: String, spec: Composer
     let key = app.kernel.slots.get_mut(&crate::quote::QUOTE).push(FileComment {
         path: spec.path,
         lines,
+        side: None,
+        end_side: None,
         comment: spec.comment.unwrap_or_default(),
         preview: spec.preview,
         origin,

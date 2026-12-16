@@ -71,6 +71,7 @@ pub(in super::super) fn payload_bytes(captures: &FxHashMap<u64, Vec<CapturedFile
 }
 
 /// Estimated total heap bytes retained by `captures` for `BrowserRpcState::estimated_bytes()`.
+#[cfg(feature = "perf-monitor")]
 pub(in super::super) fn captures_estimated_bytes(
     captures: &FxHashMap<u64, Vec<CapturedFile>>,
 ) -> usize {

@@ -17,6 +17,13 @@ describe("CodeMode.scanTools", () => {
     }
   })
 
+  test("reads programs with type annotations", () => {
+    const scanned = CodeMode.scanTools(
+      `const read = (path: string) => tools.files.read({ path })\nreturn read("a" as string)`,
+    )
+    expect(Result.isSuccess(scanned) && scanned.success).toEqual(["files.read"])
+  })
+
   test("ignores shadowed local tools bindings", () => {
     const scanned = CodeMode.scanTools(`
       function helper(tools) {

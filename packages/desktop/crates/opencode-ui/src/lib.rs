@@ -10,6 +10,7 @@
 
 pub mod dialog;
 pub mod drum;
+mod field_selection;
 pub mod find_bar;
 pub mod focus;
 pub mod go_meter;
@@ -39,6 +40,7 @@ pub mod themes;
 pub mod toast;
 pub mod tooltip;
 pub mod video_overlay;
+pub mod virtual_key;
 pub mod widgets;
 
 /// Sends a large old buffer to a serial background drop queue (`rune::task::queue`), borrowing

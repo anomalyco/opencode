@@ -74,7 +74,7 @@ fn memo_hash(
         }
     }
     if let Some((server, id, remote)) = session {
-        let marks = s.session_marks(id);
+        let marks = crate::cached_session_marks(s, id);
         (server, marks.busy, marks.attention, marks.unread, s.is_session_open(id), e.updated.map(|t| relative_time(s.now_minute_ms(), t))).hash(&mut v);
         s.avatar_memo_version().hash(&mut v);
         if let Some(remote) = remote {

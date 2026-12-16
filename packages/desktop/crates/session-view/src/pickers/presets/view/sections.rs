@@ -6,10 +6,12 @@ use rune_theme_opencode::icons as ic;
 use super::rows::memo_preset_row;
 use super::{HEADING, ROW_TEXT, SMALL, alt_label, heading_key, keys_label, speed_icon};
 use crate::palette::Pal;
-use crate::pickers::PickerHost;
 use crate::pickers::presets::reorder::{EDGE, Placement, ROW_H as PRESET_ROW_H};
 use crate::pickers::presets::state::{Entry, PresetView, Row, RowKind, row_offer};
-use crate::pickers::presets::{Preset, STAR, same_preset, speed_name, speed_query, tune};
+use crate::pickers::presets::{
+    Offer, Preset, STAR, Speed, same_preset, speed_name, speed_query, tune,
+};
+use crate::pickers::{PickerHost, Pickers};
 use crate::popover as pop;
 
 const PRESET_BANNER_EST_H: f32 = 34.0;
@@ -28,21 +30,39 @@ fn favorite(entry: &Entry<'_>) -> Option<usize> {
     None
 }
 
+struct RowRenderArgs<'a> {
+    row: &'a Row<'a>,
+    number: Option<usize>,
+    host: Option<&'a str>,
+    is_active: bool,
+    is_cur: bool,
+    highlight_q: &'a str,
+    show_effort: bool,
+    drag: Option<(usize, Placement)>,
+    offered: &'a [Speed],
+    offer: Option<&'a Offer>,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(super) fn list_section<S: PickerHost>(
-    s: &S,
+#[inline(never)]
+fn list_section_inner(
     p: &Pal,
+    pk: &Pickers,
     view: PresetView,
-    single: bool,
     query: &str,
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
     current: Option<&Preset>,
     max_h: f32,
+    render_row: &dyn Fn(RowRenderArgs<'_>) -> El,
+    wire_dismiss: &dyn Fn(El) -> El,
 ) -> El {
-    let pk = s.pickers();
     let (_, speed_rest) = speed_query(query);
-    let highlight_q = if speed_rest.is_empty() { query } else { speed_rest.as_str() };
+    let highlight_q = if speed_rest.is_empty() {
+        query
+    } else {
+        speed_rest.as_str()
+    };
     let mut body = col()
         .key("model-presets-list")
         .role("listbox")
@@ -57,13 +77,23 @@ pub(super) fn list_section<S: PickerHost>(
                 .w_full()
                 .px(10.0)
                 .py(7.0)
-                .child(text(opencode_i18n::t!("dialog.model.empty")).font(ROW_TEXT).color(p.faint)),
+                .child(
+                    text(opencode_i18n::t!("dialog.model.empty"))
+                        .font(ROW_TEXT)
+                        .color(p.faint),
+                ),
         );
     } else {
         let mut total_h = 8.0_f32;
         for (idx, entry) in entry_list.iter().enumerate() {
             total_h += match entry {
-                Entry::Heading { .. } => if idx == 0 { 24.0 } else { 30.0 },
+                Entry::Heading { .. } => {
+                    if idx == 0 {
+                        24.0
+                    } else {
+                        30.0
+                    }
+                }
                 Entry::Row { .. } => PRESET_ROW_H,
                 Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
             };
@@ -86,7 +116,11 @@ pub(super) fn list_section<S: PickerHost>(
         };
         for (idx, entry) in entry_list.iter().enumerate() {
             match entry {
-                Entry::Row { row: r, number, host } => {
+                Entry::Row {
+                    row: r,
+                    number,
+                    host,
+                } => {
                     let is_active = active.is_some_and(|a| a.id == r.id);
                     let is_cur = same_preset(Some(&r.preset), current);
                     let drag = if view == PresetView::Presets
@@ -99,28 +133,34 @@ pub(super) fn list_section<S: PickerHost>(
                         None
                     };
                     // Keep the pressed slot mounted while edge scrolling past it.
-                    if is_active || is_cur || matches!(drag, Some((_, Placement::Lifted(_)))) || window.contains(y, PRESET_ROW_H) {
+                    if is_active
+                        || is_cur
+                        || matches!(drag, Some((_, Placement::Lifted(_))))
+                        || window.contains(y, PRESET_ROW_H)
+                    {
                         body = flush_gap(body, &mut skipped);
-                        let offered = if r.preset.speed.is_some() { pk.speeds_for(&r.model.key) } else { Vec::new() };
+                        let offered = if r.preset.speed.is_some() {
+                            pk.speeds_for(&r.model.key)
+                        } else {
+                            Vec::new()
+                        };
                         let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
                         let show_effort = !r.is_offer_row()
-                            && (matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur);
-                        body = body.child(memo_preset_row::<S>(
-                            p,
-                            pk,
-                            r,
-                            *number,
-                            host.as_deref(),
-                            view,
-                            single,
+                            && (matches!(r.kind, RowKind::Preset(_))
+                                || r.preset.variant.is_some()
+                                || is_cur);
+                        body = body.child(render_row(RowRenderArgs {
+                            row: r,
+                            number: *number,
+                            host: host.as_deref(),
                             is_active,
                             is_cur,
                             highlight_q,
                             show_effort,
                             drag,
-                            &offered,
-                            offer.as_ref(),
-                        ));
+                            offered: &offered,
+                            offer: offer.as_ref(),
+                        }));
                     } else {
                         match &mut skipped {
                             Some((_, count)) => *count += 1,
@@ -142,8 +182,18 @@ pub(super) fn list_section<S: PickerHost>(
                             .gap(8.0)
                             .items_end()
                             .justify_between()
-                            .child(text(label.clone()).font(HEADING).color(p.faint).truncate_fade().shrink().min_w(0.0))
-                            .children(count.map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint))),
+                            .child(
+                                text(label.clone())
+                                    .font(HEADING)
+                                    .color(p.faint)
+                                    .truncate_fade()
+                                    .shrink()
+                                    .min_w(0.0),
+                            )
+                            .children(
+                                count
+                                    .map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint)),
+                            ),
                     );
                     y += h;
                 }
@@ -151,21 +201,18 @@ pub(super) fn list_section<S: PickerHost>(
                     body = flush_gap(body, &mut skipped);
                     let note = opencode_i18n::t!("model.presets.speeds.note");
                     let kbd = tune::kbd_chip(p, &keys_label(&[alt_label(), "F"]));
-                    let dismiss = el()
-                        .key("model-presets-dismiss")
-                        .role("button")
-                        .label_static(opencode_i18n::t!("common.dismiss"))
-                        .tab_index(-1)
-                        .preserve_focus_on_press(true)
-                        .size(20.0, 20.0)
-                        .radius(4.0)
-                        .center()
-                        .hover(p.hover)
-                        .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted))
-                        .on_press(|s: &mut S, tx: &mut Tx| {
-                            tx.instant();
-                            s.pickers_mut().presets_store.note_speeds();
-                        });
+                    let dismiss = wire_dismiss(
+                        el().key("model-presets-dismiss")
+                            .role("button")
+                            .label_static(opencode_i18n::t!("common.dismiss"))
+                            .tab_index(-1)
+                            .preserve_focus_on_press(true)
+                            .size(20.0, 20.0)
+                            .radius(4.0)
+                            .center()
+                            .hover(p.hover)
+                            .child(icon(&ic::CLOSE, 14.0).color(p.icon_muted)),
+                    );
                     body = body.child(
                         row()
                             .key("model-presets-moved")
@@ -196,7 +243,12 @@ pub(super) fn list_section<S: PickerHost>(
                                     .gaps(0.0, NOTE_WORD_GAP)
                                     .center_y()
                                     .children(note.split_whitespace().map(|word| {
-                                        text(word.to_owned()).font(SMALL).color(p.muted).wrap().shrink().min_w(0.0)
+                                        text(word.to_owned())
+                                            .font(SMALL)
+                                            .color(p.muted)
+                                            .wrap()
+                                            .shrink()
+                                            .min_w(0.0)
                                     }))
                                     .child(kbd),
                             )
@@ -213,11 +265,20 @@ pub(super) fn list_section<S: PickerHost>(
                     };
                     let sp_name = speed_name(Some(speed));
                     let msg = if *count > 0 {
-                        opencode_i18n::plural!("model.presets.speeds.found", *count, speed = sp_name)
+                        opencode_i18n::plural!(
+                            "model.presets.speeds.found",
+                            *count,
+                            speed = sp_name
+                        )
                     } else {
                         opencode_i18n::t!("model.presets.speeds.none", speed = sp_name)
                     };
-                    body = body.child(note_banner(p, "model-presets-found", speed_icon(p, bolts), msg));
+                    body = body.child(note_banner(
+                        p,
+                        "model-presets-found",
+                        speed_icon(p, bolts),
+                        msg,
+                    ));
                     y += PRESET_BANNER_EST_H;
                 }
                 Entry::Offered { free, count } => {
@@ -231,7 +292,12 @@ pub(super) fn list_section<S: PickerHost>(
                     } else {
                         opencode_i18n::t!("model.presets.offers.none").to_owned()
                     };
-                    body = body.child(note_banner(p, "model-presets-offered", icon(&STAR, 16.0).color(p.icon_muted), msg));
+                    body = body.child(note_banner(
+                        p,
+                        "model-presets-offered",
+                        icon(&STAR, 16.0).color(p.icon_muted),
+                        msg,
+                    ));
                     y += PRESET_BANNER_EST_H;
                 }
             }
@@ -246,8 +312,60 @@ pub(super) fn list_section<S: PickerHost>(
         .shrink()
         .min_h(0.0)
         .on_scroll_offset(|_| {})
-        .scroll_drag_auto_scroll(rune::DragAutoScroll::new(EDGE, 360.0).on_pointer_drag(pk.preset_menu.drag.can_scroll()));
+        .scroll_drag_auto_scroll(
+            rune::DragAutoScroll::new(EDGE, 360.0)
+                .on_pointer_drag(pk.preset_menu.drag.can_scroll()),
+        );
     crate::scroller::scroller("model-presets-scroll").hidden(viewport, body)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_section<S: PickerHost>(
+    s: &S,
+    p: &Pal,
+    view: PresetView,
+    single: bool,
+    query: &str,
+    entry_list: &[Entry<'_>],
+    active: Option<&Row<'_>>,
+    current: Option<&Preset>,
+    max_h: f32,
+) -> El {
+    let pk = s.pickers();
+    list_section_inner(
+        p,
+        pk,
+        view,
+        query,
+        entry_list,
+        active,
+        current,
+        max_h,
+        &|a| {
+            memo_preset_row::<S>(
+                p,
+                pk,
+                a.row,
+                a.number,
+                a.host,
+                view,
+                single,
+                a.is_active,
+                a.is_cur,
+                a.highlight_q,
+                a.show_effort,
+                a.drag,
+                a.offered,
+                a.offer,
+            )
+        },
+        &|btn| {
+            btn.on_press(|s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                s.pickers_mut().presets_store.note_speeds();
+            })
+        },
+    )
 }
 
 fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {
@@ -263,5 +381,12 @@ fn note_banner(p: &Pal, key: &'static str, glyph: El, msg: String) -> El {
         .radius(5.0)
         .fill(p.hover)
         .child(glyph)
-        .child(text(msg).font(SMALL).color(p.muted).wrap().grow(1.0).min_w(0.0))
+        .child(
+            text(msg)
+                .font(SMALL)
+                .color(p.muted)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }

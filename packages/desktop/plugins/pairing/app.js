@@ -102,12 +102,15 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         draining = true;
-        while (queue.length > 0) {
-            for (const effect of service.step(state, queue.shift())) {
-                run(effect);
+        try {
+            while (queue.length > 0) {
+                for (const effect of service.step(state, queue.shift())) {
+                    run(effect);
+                }
             }
+        } finally {
+            draining = false;
         }
-        draining = false;
         publish();
     }
 

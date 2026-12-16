@@ -10,13 +10,16 @@ use rune::render::residency::{
     GpuResourceBytes, GpuResourceUsage, LayerSurfacePools, OwnerResidency, ResidencySample,
     WindowResidency,
 };
-use rune::render::residency_ledger_snapshot;
+use rune::render::{residency_ledger_snapshot, residency_tracking_enabled};
 use rune::{FrameStage, Pacing, SurfaceCounts, SurfaceStats, Tracked};
 use rune_perf_monitor::ui::{
     BinMetrics, CacheMetrics, FrameDetail, FramePoint, LatencyMetrics, MemoryPoint, ProcessMetrics,
     StageBreakdown, WindowMetrics, launch_origin,
 };
-use rune_perf_monitor::{Activity, CacheCounts, FastPathsReport, Readiness, STAGE_NAMES};
+use rune_perf_monitor::{
+    Activity, CacheCounts, FastPathsReport, PoseDirtySubreason, PoseNoArmedReason, Readiness,
+    STAGE_NAMES,
+};
 use serde_json::{Map, Value, json};
 
 use crate::App;
@@ -24,31 +27,6 @@ use crate::shell::perf;
 
 const MAX_EXPORTED_FRAMES: usize = 120;
 const MAX_EXPORTED_MEM_SAMPLES: usize = 120;
-
-const ALL_POSE_REJECT_REASONS: [PoseRejectReason; PoseRejectReason::COUNT] = [
-    PoseRejectReason::NoArmedLayer,
-    PoseRejectReason::MultipleRetainedLayers,
-    PoseRejectReason::NonDirectCompositing,
-    PoseRejectReason::OutsidePaintedCoverage,
-    PoseRejectReason::AmbiguousOuterClip,
-    PoseRejectReason::FractionalOuterClip,
-    PoseRejectReason::EnclosingLayer,
-    PoseRejectReason::InnerLayersOrEffects,
-    PoseRejectReason::ResourceBudgetExceeded,
-    PoseRejectReason::UnrelatedDirtyOrCommit,
-    PoseRejectReason::ScrollChainHandoff,
-    PoseRejectReason::UnsupportedSubtree,
-    PoseRejectReason::GenerationMismatch,
-    PoseRejectReason::ViewportOrDpiChanged,
-    PoseRejectReason::AtlasOrBindingChanged,
-    PoseRejectReason::CompositorOrEffectPass,
-    PoseRejectReason::PostCompositeOverlay,
-    PoseRejectReason::SurfaceOrDeviceLost,
-    PoseRejectReason::SubmitFailed,
-    PoseRejectReason::EmptyOrClippedOut,
-    PoseRejectReason::DragOrResizeActive,
-    PoseRejectReason::WheelHandlerOrModifier,
-];
 
 /// Captures an always-populated, privacy-safe performance snapshot for `perf.json`.
 ///
@@ -246,7 +224,9 @@ fn residency_sample_json(sample: &ResidencySample) -> Value {
 
 fn ledger_json() -> Value {
     let ledger = residency_ledger_snapshot();
+    // `false` while no Perf Panel holds a sampling lease, making zeroed counters self-documenting.
     json!({
+        "trackingEnabled": residency_tracking_enabled(),
         "windowCount": ledger.window_count,
         "sharedHandleCount": ledger.shared_handle_count,
         "gpuLogical": owner_residency_json(ledger.gpu_logical),
@@ -428,10 +408,24 @@ fn readiness_json(r: Readiness) -> Value {
 
 pub(super) fn pose_telemetry_json(p: PoseTelemetry) -> Value {
     let mut rejections = Map::new();
-    for reason in ALL_POSE_REJECT_REASONS {
+    for reason in PoseRejectReason::ALL {
         let count = p.rejection_count(reason);
         if count > 0 {
             rejections.insert(reason.as_str().to_owned(), json!(count));
+        }
+    }
+    let mut no_armed_subreasons = Map::new();
+    for reason in PoseNoArmedReason::ALL {
+        let count = p.no_armed_subreason_count(reason);
+        if count > 0 {
+            no_armed_subreasons.insert(reason.as_str().to_owned(), json!(count));
+        }
+    }
+    let mut dirty_subreasons = Map::new();
+    for reason in PoseDirtySubreason::ALL {
+        let count = p.dirty_subreason_count(reason);
+        if count > 0 {
+            dirty_subreasons.insert(reason.as_str().to_owned(), json!(count));
         }
     }
     json!({
@@ -444,7 +438,12 @@ pub(super) fn pose_telemetry_json(p: PoseTelemetry) -> Value {
         "poseChromeBytesWritten": p.pose_chrome_bytes_written,
         "totalPosePayloadBytes": p.total_pose_payload_bytes(),
         "rejectedTotal": p.rejected_total,
+        "armsCommitted": p.arms_committed,
+        "zeroYieldSuppressions": p.zero_yield_suppressions,
+        "blockingAnimSourcesMask": p.blocking_anim_sources_mask,
         "rejections": rejections,
+        "noArmedSubreasons": no_armed_subreasons,
+        "dirtySubreasons": dirty_subreasons,
     })
 }
 

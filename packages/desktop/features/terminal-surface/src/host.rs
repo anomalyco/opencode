@@ -163,7 +163,7 @@ pub trait TerminalSurfaceHost: opencode_kernel::AppEnv + opencode_kernel::AppFee
         let _ = ns;
     }
     /// Returns every `(key, json_text)` row of namespace `ns` once loaded; `None` while pending.
-    fn storage_items(&self, ns: &str) -> Option<Vec<(String, String)>> {
+    fn storage_items(&self, ns: &str) -> Option<Vec<(String, Arc<str>)>> {
         let _ = ns;
         None
     }

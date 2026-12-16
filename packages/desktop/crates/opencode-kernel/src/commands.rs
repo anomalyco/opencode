@@ -394,6 +394,30 @@ impl<S> CommandRegistry<S> {
             }
         }
     }
+
+    /// Approximate heap bytes retained by the command registry vectors and lookup tables.
+    pub fn estimated_bytes(&self) -> usize {
+        fn map_bytes(cap: usize) -> usize {
+            if cap == 0 {
+                return 0;
+            }
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(&'static str, usize)>().saturating_add(1))
+                .saturating_add(16)
+        }
+        self.entries
+            .capacity()
+            .saturating_mul(size_of::<CommandEntry<S>>())
+            .saturating_add(
+                self.keybinds
+                    .capacity()
+                    .saturating_mul(size_of::<Option<rune::Keybind>>()),
+            )
+            .saturating_add(map_bytes(self.by_id.capacity()))
+            .saturating_add(map_bytes(self.by_slash.capacity()))
+    }
 }
 
 impl<S> fmt::Debug for CommandRegistry<S> {

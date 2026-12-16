@@ -7,7 +7,7 @@
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex};
 
-use opencode_kit::model::{OptParentId, SessionInfo};
+use opencode_kit::model::{OptParentId, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -28,8 +28,8 @@ pub(super) struct BaseEntry {
     parent: OptParentId,
 }
 
-/// Maps each session ID to its [`BaseEntry`].
-pub(super) type ParentsMap = FxHashMap<Arc<str>, BaseEntry>;
+/// Maps each session ID to its [`BaseEntry`] (inline-SSO [`SharedStr`] keys, 0 B heap for `<= 30 B`).
+pub(super) type ParentsMap = FxHashMap<SharedStr, BaseEntry>;
 
 /// Incremental per-session delta against [`KnownParents::base`], supporting both added/re-parented
 /// rows (`Set`) and small removals (`Removed` tombstones) without rebuilding the full base map.
@@ -47,7 +47,7 @@ struct OverlayEntry {
     state: ParentOverlay,
 }
 
-type ParentOverlayMap = FxHashMap<Arc<str>, OverlayEntry>;
+type ParentOverlayMap = FxHashMap<SharedStr, OverlayEntry>;
 
 /// Immutable shared snapshot of `(session_id -> parent_id)` pairs with a small indexed
 /// incremental overlay so spawning, re-parenting, or pruning a few sessions does not clone and
@@ -127,7 +127,7 @@ struct ScanScratch {
     /// Reusable slice-index scratch buffer for incremental overlay additions/re-parents (at most `MAX_OVERLAY`).
     pending: Vec<usize>,
     /// Reusable key scratch buffer for tombstoned `base` removals (at most `MAX_OVERLAY`; cleared on commit).
-    removed: Vec<Arc<str>>,
+    removed: Vec<SharedStr>,
 }
 
 #[derive(Default)]
@@ -230,7 +230,7 @@ pub(super) fn resolve(
                     let mut bit: u8 = 0;
                     for &i in &scratch.pending {
                         map.insert(
-                            sessions[i].id.clone_arc(),
+                            sessions[i].id.clone(),
                             OverlayEntry { bit, state: ParentOverlay::Set(sessions[i].parent.clone()) },
                         );
                         bit += 1;
@@ -378,7 +378,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
         {
             for (k, ov_entry) in prev_ov.iter() {
                 if matches!(ov_entry.state, ParentOverlay::Removed)
-                    && let Some(base_entry) = base.get(k.as_ref())
+                    && let Some(base_entry) = base.get(k)
                 {
                     let idx = base_entry.index;
                     let word = idx >> 6;
@@ -387,7 +387,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
                         seen_ov |= 1u64 << ov_entry.bit;
                         scratch.seen[word] |= bit;
                         matched_prev_removed += 1;
-                        scratch.removed.push(Arc::clone(k));
+                        scratch.removed.push(k.clone());
                     }
                 }
             }
@@ -399,7 +399,7 @@ fn diff(cached: &KnownParents, sessions: &[SessionInfo], scratch: &mut ScanScrat
                 let word = idx >> 6;
                 let bit = 1u64 << (idx & 63);
                 if scratch.seen[word] & bit == 0 {
-                    scratch.removed.push(Arc::clone(k));
+                    scratch.removed.push(k.clone());
                     if scratch.removed.len() == removed_base {
                         break;
                     }
@@ -426,7 +426,7 @@ fn build(sessions: &[SessionInfo]) -> KnownParents {
     let mut map: ParentsMap = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
     for info in sessions {
         let next_idx = map.len();
-        match map.entry(info.id.clone_arc()) {
+        match map.entry(info.id.clone()) {
             Entry::Occupied(mut e) => e.get_mut().parent = info.parent.clone(),
             Entry::Vacant(e) => {
                 e.insert(BaseEntry { index: next_idx, parent: info.parent.clone() });

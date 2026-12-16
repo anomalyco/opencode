@@ -97,6 +97,9 @@ impl LanguageProtocol for OpenRouterChatProtocol {
             request,
             &LoweringHooks {
                 enable_cache_control: true,
+                // OpenRouter accepts continuation details even if the upstream reads reasoning_content.
+                replay_reasoning_details: request.model.compatibility().reasoning_field.as_deref()
+                    == Some("reasoning_content"),
                 assistant_transform: Some(&assistant_transform),
                 ..LoweringHooks::default()
             },

@@ -33,6 +33,25 @@ impl Exports {
         self.0.keys().any(|(s, i)| s == server && i == id)
     }
 
+    pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
+        let cap = self.0.capacity();
+        let mut total = if cap == 0 {
+            0
+        } else {
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(ExportTarget, Phase)>().saturating_add(1))
+                .saturating_add(16)
+        };
+        for (srv, sid) in self.0.keys() {
+            total = total
+                .saturating_add(crate::bytes::server_key_bytes(srv, seen_bytes))
+                .saturating_add(sid.capacity());
+        }
+        total
+    }
+
     fn step(&mut self, target: &ExportTarget, event: Event) -> bool {
         match (self.0.get(target), event) {
             (None, Event::Request) => {
@@ -96,7 +115,8 @@ fn saved(host: &mut dyn SessionMenuHost, target: &ExportTarget, name: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn save(host: &mut dyn SessionMenuHost, tx: &mut Tx, target: ExportTarget, name: String, json: String) {
-    let opts = rune::FileDialogOptions { title: t!("desktop.dialog.saveFile").into(), file_name: Some(name.clone()), ..Default::default() };
+    let opts = rune::FileDialogOptions { title: t!("desktop.dialog.saveFile").into(), file_name: Some(name.clone()), ..Default::default() }
+        .filter("JSON", &["json"]);
     host.save_file(
         opts,
         tx,
@@ -109,11 +129,16 @@ fn save(host: &mut dyn SessionMenuHost, tx: &mut Tx, target: ExportTarget, name:
                 let Some(deliver) = h.deliverer() else {
                     return failed(h, &target, t!("toast.session.export.failed.description").to_owned());
                 };
+                let saved_name = path
+                    .file_name()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(name);
                 let job = target.clone();
                 if let Err(e) = rune::task::spawn("session-export-save", move || {
                     let result = std::fs::write(&path, json);
                     deliver(Box::new(move |h, _| match result {
-                        Ok(()) => saved(h, &job, &name),
+                        Ok(()) => saved(h, &job, &saved_name),
                         Err(e) => failed(h, &job, format!("{}: {e}", path.display())),
                     }));
                 }) {

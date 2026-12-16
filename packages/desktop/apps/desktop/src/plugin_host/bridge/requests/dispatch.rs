@@ -28,8 +28,7 @@ fn open_draft_with_prompt(
     if !directory.is_empty() {
         *app.default_dir = directory;
     }
-    let draft_id = app.open_draft_tab();
-    crate::shell::navigation::list::reveal_draft(app, &draft_id, tx);
+    app.new_draft_tab(tx);
     app.composer.replace_text(prompt);
     tx.settle();
 }

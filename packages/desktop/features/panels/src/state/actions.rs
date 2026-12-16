@@ -241,7 +241,6 @@ fn toggle_side_region_inner(host: &mut dyn PanelsHost, tx: &mut Tx, from_toggle:
         return;
     }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
-    let _ = host.clear_sidebar_width_hold();
     let was = panes_shown(host);
     host.side_mut().menu = SideMenu::Closed;
     let was_open = side_stored_open(host);

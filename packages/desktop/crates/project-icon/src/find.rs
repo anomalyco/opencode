@@ -13,13 +13,18 @@ pub(crate) use repo::{candidates, decode};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod repo {
+    use std::io::Read as _;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
     use std::time::SystemTime;
 
     use serde_json::Value;
+    use zune_core::bytestream::ZCursor;
+    use zune_core::colorspace::ColorSpace;
+    use zune_core::options::DecoderOptions;
 
     use super::{Key, MAX_BYTES};
-    use crate::pixels::{Buf, lin};
+    use crate::pixels::{Buf, RgbaImage, lin};
 
     const MAX_SIDE: u32 = 4096;
     /// Directories the repo walk never enters.
@@ -231,9 +236,87 @@ mod repo {
             let png = icns_png(&bytes)?;
             png_dims(png)?
         } else {
-            image::image_dimensions(path).ok()?
+            const HEAD_CAP: u64 = 64 * 1024;
+            let limits = rune::ImageLimits::new()
+                .with_max_source_side(MAX_SIDE)
+                .with_max_source_pixels(u64::from(MAX_SIDE) * u64::from(MAX_SIDE))
+                .with_max_side(MAX_SIDE)
+                .with_max_pixels(u64::from(MAX_SIDE) * u64::from(MAX_SIDE));
+            let mut head = Vec::with_capacity(4096);
+            std::fs::File::open(path).ok()?.take(HEAD_CAP).read_to_end(&mut head).ok()?;
+            let info = match rune::probe_raster(&head, limits) {
+                Ok(info) => info,
+                Err(_) if head.len() == HEAD_CAP as usize => {
+                    let full = std::fs::read(path).ok()?;
+                    rune::probe_raster(&full, limits).ok()?
+                }
+                Err(_) => return None,
+            };
+            let [w, h] = info.encoded_size;
+            (w, h)
         };
         (d.0 > 0 && d.1 > 0 && d.0 <= MAX_SIDE && d.1 <= MAX_SIDE).then_some(d)
+    }
+
+    fn decode_png_rgba(bytes: &[u8]) -> Option<RgbaImage> {
+        let img = rune::image::png_rgba8(bytes).ok()?;
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+            return None;
+        }
+        RgbaImage::from_raw(w, h, img.into_raw())
+    }
+
+    fn decode_jpeg_rgba(bytes: &[u8]) -> Option<RgbaImage> {
+        const MAX_ALLOC: u64 = 64 * 1024 * 1024;
+        let opts = DecoderOptions::default()
+            .set_strict_mode(false)
+            .set_max_width(MAX_SIDE as usize)
+            .set_max_height(MAX_SIDE as usize)
+            .jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+        decoder.decode_headers().ok()?;
+        let (dw, dh) = decoder.dimensions()?;
+        let (w, h) = (u32::try_from(dw).ok()?, u32::try_from(dh).ok()?);
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+            return None;
+        }
+        let rgba_bytes = u64::from(w).checked_mul(u64::from(h))?.checked_mul(4)?;
+        if rgba_bytes > MAX_ALLOC {
+            return None;
+        }
+        let expected_rgb = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+        let rgb = decoder.decode().ok()?;
+        if rgb.len() != expected_rgb {
+            return None;
+        }
+        let mut rgba = Vec::with_capacity(rgba_bytes as usize);
+        for p in rgb.as_chunks::<3>().0 {
+            rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
+        }
+        RgbaImage::from_raw(w, h, rgba)
+    }
+
+    fn decode_raster_rgba(bytes: &[u8]) -> Option<RgbaImage> {
+        if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return decode_png_rgba(bytes);
+        }
+        if bytes.starts_with(&[0xff, 0xd8]) {
+            return decode_jpeg_rgba(bytes);
+        }
+        let cache = rune::ImageCache::new(Arc::new(|| {}));
+        let limits = rune::ImageLimits::new()
+            .with_max_side(MAX_SIDE)
+            .with_max_alloc(64 * 1024 * 1024)
+            .with_first_frame_only(true)
+            .with_mips(false);
+        let decoded = cache.load_with_limits(bytes, limits);
+        decoded.wait().ok()?;
+        let (w, h, rgba) = decoded.to_rgba()?;
+        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+            return None;
+        }
+        RgbaImage::from_raw(w, h, rgba)
     }
 
     pub(crate) fn png_dims(b: &[u8]) -> Option<(u32, u32)> {
@@ -278,15 +361,11 @@ mod repo {
         let file = c.file.as_ref().unwrap_or(&c.path);
         let bytes = std::fs::read(file).ok()?;
         let img = if file.extension().is_some_and(|x| x.eq_ignore_ascii_case("icns")) {
-            image::load_from_memory_with_format(icns_png(&bytes)?, image::ImageFormat::Png).ok()?
+            decode_png_rgba(icns_png(&bytes)?)?
         } else {
-            image::load_from_memory(&bytes).ok()?
+            decode_raster_rgba(&bytes)?
         };
-        let (w, h) = (img.width(), img.height());
-        if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
-            return None;
-        }
-        Some((Buf::from_rgba8(&img.into_rgba8()), true))
+        Some((Buf::from_rgba8(&img), true))
     }
 
     /// An Icon Composer icon on a 256 px canvas: its solid or gradient fill, then its raster layers.
@@ -323,13 +402,10 @@ mod repo {
             if std::fs::metadata(&file).map_or(true, |m| m.len() > MAX_BYTES) {
                 continue;
             }
-            let Some(img) = std::fs::read(&file).ok().and_then(|b| image::load_from_memory(&b).ok()) else { continue };
-            if img.width() > MAX_SIDE || img.height() > MAX_SIDE {
-                continue;
-            }
+            let Some(img) = std::fs::read(&file).ok().and_then(|b| decode_raster_rgba(&b)) else { continue };
             let w = ((img.width() as f32 * scale * k).round() as u32).clamp(1, C * 2);
             let h = ((img.height() as f32 * scale * k).round() as u32).clamp(1, C * 2);
-            let layer = Buf::from_rgba8(&img.into_rgba8()).resize(w, h);
+            let layer = Buf::from_rgba8(&img).resize(w, h);
             let ox = ((C as f32 - w as f32) / 2.0 + tx * k).round() as i64;
             let oy = ((C as f32 - h as f32) / 2.0 + ty * k).round() as i64;
             canvas.over(&layer, ox, oy);

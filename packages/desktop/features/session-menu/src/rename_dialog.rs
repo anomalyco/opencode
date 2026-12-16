@@ -230,6 +230,7 @@ pub fn view<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
         .large()
         .width(None)
         .label(title.to_owned())
+        .selection_style(p.field_selection)
         .disabled(saving)
         .on_edit(|s: &mut H| &mut s.menus_mut().dialog_edit)
         .on_submit(|s: &mut H, tx: &mut Tx| submit_from_ui(s, tx))

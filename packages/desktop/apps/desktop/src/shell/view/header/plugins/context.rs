@@ -12,6 +12,7 @@ use rune::{Align, El, Side, TextStyle, Tx, el, icon, row, text};
 
 use crate::App;
 use crate::palette::Pal;
+use crate::plugin_host::services::session::{UsageLookup, usage_lookup_for};
 use crate::plugin_host::{Overlay, dormant, requests};
 use crate::view::INSTANT;
 
@@ -22,11 +23,29 @@ const RING_VIEW: f32 = 14.0;
 const RING_STROKE: f32 = 1.5;
 const RING_SIZE: f32 = 16.0;
 
+/// Header context meter reading: an empty session (`Zero`), a compacted session awaiting the
+/// next provider reply (`Unmeasured`), or a provider-reported step (`Measured`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum MeterReading {
+    Zero,
+    Unmeasured,
+    Measured { total: u64, percent: Option<u32> },
+}
+
+impl MeterReading {
+    fn total(self) -> Option<u64> {
+        match self {
+            Self::Zero => Some(0),
+            Self::Unmeasured => None,
+            Self::Measured { total, .. } => Some(total),
+        }
+    }
+}
+
 /// Usage metrics displayed in the header context ring (`indicator.tsx`).
 #[derive(Clone, Copy)]
 struct ContextUsage {
-    total: u64,
-    percent: Option<u32>,
+    reading: MeterReading,
     cost: f64,
     show_cost: bool,
 }
@@ -54,44 +73,44 @@ pub(crate) fn context_snapshot(s: &App, sid: &str, t: Option<&Transcript>) -> Co
     let usage = context_usage(s, info, t);
     let open = rune::Tracked::untracked(&s.plugins).overlay.popover_open("context", "usage");
     let mut h = std::hash::DefaultHasher::new();
-    (
-        3u8,
-        info.id.as_str(),
-        usage.total,
-        usage.percent,
-        usage.cost.to_bits(),
-        usage.show_cost,
-        open,
-    )
-        .hash(&mut h);
+    (3u8, info.id.as_str(), usage.reading, usage.cost.to_bits(), usage.show_cost, open).hash(&mut h);
     ContextSnapshot { stamp: h.finish(), usage: Some(usage), open }
 }
 
 fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> ContextUsage {
     let transcript = t.or_else(|| rune::Tracked::untracked(&s.transcripts).get(info.id.as_str()));
-    let last = crate::plugin_host::services::session::last_usage_for(s, info, transcript);
-    let total = last.map_or(0u64, |(_, k)| {
-        k.input
-            .saturating_add(k.output)
-            .saturating_add(k.reasoning)
-            .saturating_add(k.cache_read)
-            .saturating_add(k.cache_write)
-    });
-    let usage_model = last.and_then(|(a, _)| a.model.as_ref());
+    let lookup = usage_lookup_for(s, info, transcript);
+    let usage_model = match lookup {
+        UsageLookup::Measured(a, _) => a.model.as_ref(),
+        UsageLookup::Compacted | UsageLookup::Empty => None,
+    };
     let usage_provider_id = usage_model.map(|m| m.provider.as_str()).filter(|v| !v.is_empty());
     let usage_model_id = usage_model.map(|m| m.id.as_str()).filter(|v| !v.is_empty());
 
     // Read catalog untracked; `plugins::version(s)` and `context_snapshot` carry `cat_stamp` / derived metrics.
     let catalog = s.composer_ext.pickers.catalog_untracked();
-    let percent = match (last, usage_provider_id, usage_model_id) {
-        (Some(_), Some(prov), Some(model)) => {
-            with_colon_key(prov, model, |key| catalog.limits.get(key).copied())
-                .filter(|&limit| limit > 0)
-                .map(|limit| {
-                    ((total as f64 / limit as f64) * 100.0).round().clamp(0.0, 100.0) as u32
-                })
+    let reading = match lookup {
+        UsageLookup::Empty => MeterReading::Zero,
+        UsageLookup::Compacted => MeterReading::Unmeasured,
+        UsageLookup::Measured(_, k) => {
+            let total = k
+                .input
+                .saturating_add(k.output)
+                .saturating_add(k.reasoning)
+                .saturating_add(k.cache_read)
+                .saturating_add(k.cache_write);
+            let percent = match (usage_provider_id, usage_model_id) {
+                (Some(prov), Some(model)) => {
+                    with_colon_key(prov, model, |key| catalog.limits.get(key).copied())
+                        .filter(|&limit| limit > 0)
+                        .map(|limit| {
+                            ((total as f64 / limit as f64) * 100.0).round().clamp(0.0, 100.0) as u32
+                        })
+                }
+                _ => None,
+            };
+            MeterReading::Measured { total, percent }
         }
-        _ => None,
     };
 
     // Spend anywhere in the family shows the cost, even on a free model; an unknown model too,
@@ -116,7 +135,7 @@ fn context_usage(s: &App, info: &SessionInfo, t: Option<&Transcript>) -> Context
         true
     };
 
-    ContextUsage { total, percent, cost, show_cost }
+    ContextUsage { reading, cost, show_cost }
 }
 
 pub(super) fn context_button(
@@ -146,15 +165,18 @@ pub(super) fn context_button(
         sid,
         compact,
         open,
-        usage.total,
-        usage.percent,
+        usage.reading,
         usage.cost.to_bits(),
         usage.show_cost,
         crate::plugin_host::scope_epoch(crate::plugin_host::SurfaceScope::Header),
         rune::Tracked::untracked(&s.plugins).half("context").map(|h| h.epoch.get()),
     );
     Some(rune::region_with(region_key.clone(), inputs, || {
-        let circle = compact_progress_circle(p, usage.percent.unwrap_or(0));
+        let percent = match usage.reading {
+            MeterReading::Measured { percent, .. } => percent.unwrap_or(0),
+            MeterReading::Zero | MeterReading::Unmeasured => 0,
+        };
+        let circle = compact_progress_circle(p, percent);
         let btn_key = scoped(scope, "context-usage");
 
         if compact {
@@ -182,10 +204,6 @@ pub(super) fn context_button(
         }
 
         let label = plugin_message(s, "context", lang, "usage.toggle", "Toggle session context");
-        let tokens_text = format_number(
-            usage.total as f64,
-            &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
-        );
         let cost_text = format_number(
             usage.cost,
             &NumberFormat { style: Some(NumberStyle::Currency), ..Default::default() },
@@ -211,13 +229,25 @@ pub(super) fn context_button(
             .on_press(toggle_context_panel)
             .child(circle);
 
-        let tokens_el = odometer_end(
-            scoped(scope, &format!("header-ctx-{sid}")),
-            tokens_text,
-            usage.total as f64,
-            metric_font,
-            faint_digit,
-        );
+        let tokens_el = match usage.reading.total() {
+            Some(total) => {
+                let tokens_text = format_number(
+                    total as f64,
+                    &NumberFormat { notation: Some(NumberNotation::Compact), ..Default::default() },
+                );
+                odometer_end(
+                    scoped(scope, &format!("header-ctx-{sid}")),
+                    tokens_text,
+                    total as f64,
+                    metric_font,
+                    faint_digit,
+                )
+            }
+            None => text("\u{2014}")
+                .key(scoped(scope, &format!("header-ctx-unmeasured-{sid}")))
+                .font(metric_font)
+                .color(faint_digit),
+        };
         btn = btn.child(tokens_el);
 
         if usage.show_cost {

@@ -61,6 +61,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                 .width(None)
                 .placeholder(spec.placeholder.clone())
                 .label(title.clone())
+                .selection_style(p.field_selection)
                 .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
                     PromptDialogState::Open {
                         active: ActivePromptDialog { kind: ActivePromptDialogKind::Prompt { input, .. }, .. },
@@ -125,6 +126,7 @@ pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
                     .width(None)
                     .placeholder(ph.clone())
                     .label(title.clone())
+                    .selection_style(p.field_selection)
                     .on_edit_opt(|s: &mut App| match &mut s.kernel.slots.get_mut(&PROMPT_DIALOG).state {
                         PromptDialogState::Open {
                             active: ActivePromptDialog { kind: ActivePromptDialogKind::Select { filter: Some(ed), .. }, .. },

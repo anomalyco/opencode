@@ -1,6 +1,7 @@
 //! Bind Office bitmaps and draw their textures into Rune effect slots.
 
 use rune::compose::DeviceKey;
+use rune::wgpu;
 use rustc_hash::FxHashMap;
 
 use super::OfficeCompositor;
@@ -152,7 +153,7 @@ impl OfficeCompositor {
                             gpu.targets.insert(*mark, Target { version, ..target });
                         }
                         Err(reason) => {
-                            eprintln!("office: page could not be shown: {reason}");
+                            opencode_kernel::diag_eprintln!("office: page could not be shown: {reason}");
                             registry::fail_marks(&[*mark], &reason);
                         }
                     }
@@ -179,7 +180,7 @@ impl OfficeCompositor {
                             gpu.targets.insert(*mark, target);
                         }
                         Err(reason) => {
-                            eprintln!("office: imported GPU page could not be bound: {reason}");
+                            opencode_kernel::diag_eprintln!("office: imported GPU page could not be bound: {reason}");
                             registry::fail_marks(&[*mark], &reason);
                         }
                     }
@@ -204,7 +205,7 @@ impl OfficeCompositor {
         let blit = &mut gpu.blit;
         let format = site.format;
         if let Err(reason) = catch(|| Ok(blit.pipeline(device, format) as *const wgpu::RenderPipeline)) {
-            eprintln!("office: page blit failed: {reason}");
+            opencode_kernel::diag_eprintln!("office: page blit failed: {reason}");
             registry::fail_marks(&[site.mark], &reason);
             return;
         }

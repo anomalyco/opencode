@@ -209,9 +209,11 @@ pub fn view(app: &App, p: &Pal, vertical: bool, pill: Pill, press: Option<impl F
         };
         (fade.into(), Spring::new(if open { OPEN } else { CLOSE }, 0.0).into())
     };
+    let label_font = rune::TextStyle::new(11.0, 530.0).lh(16.0);
+    let label_font = if pill.working { label_font.features("\"tnum\"") } else { label_font };
     let label = text(pill.label.clone())
         .key("label")
-        .font(rune::TextStyle::new(11.0, 530.0).lh(16.0))
+        .font(label_font)
         .color(label_color)
         .opacity(if open { 1.0 } else { 0.0 })
         .opacity_motion(opacity_anim)

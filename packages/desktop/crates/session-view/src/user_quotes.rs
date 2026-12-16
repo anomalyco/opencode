@@ -10,7 +10,7 @@ use rune::{El, Span, Tx, col, el, icon, rich, row, text};
 
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::style::{BUBBLE, readable};
+use crate::style::{bubble_font, readable};
 
 /// `-webkit-line-clamp: 3`.
 const CLAMP: usize = 3;
@@ -67,13 +67,13 @@ fn line_tier(lines: usize) -> u8 {
     if lines > CLAMP { 2 } else if lines > 1 { 1 } else { 0 }
 }
 
-fn search_crossing(text: &str, icon: bool, mut lo: f32, mut hi: f32, max_lines: usize) -> f32 {
+fn search_crossing(text: &str, icon: bool, font: rune::TextStyle, mut lo: f32, mut hi: f32, max_lines: usize) -> f32 {
     for _ in 0..10 {
         if hi - lo <= 1.0 {
             break;
         }
         let mid = 0.5 * (lo + hi);
-        if laid_out_lines(text, quote_w(mid), icon) > max_lines {
+        if laid_out_lines(text, quote_w(mid), icon, font) > max_lines {
             lo = mid;
         } else {
             hi = mid;
@@ -85,11 +85,12 @@ fn search_crossing(text: &str, icon: bool, mut lo: f32, mut hi: f32, max_lines: 
 /// Resolves a quote's line tier (`0`: `<= 1` line, `1`: `2..=3` lines, `2`: `> 3` lines) via a
 /// cached threshold predicate inside `memo::layout_with` so pane-resize drags trigger at most the
 /// 1-2 exact crossing pixels instead of rebuilding every 1 px.
-fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool) -> u8 {
+fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool, font: rune::TextStyle) -> u8 {
     use std::hash::{Hash, Hasher};
     let def = crate::fold::default_viewport();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     quoted.hash(&mut h);
+    font.hash(&mut h);
     let geom = [
         crate::style::content_w().to_bits(),
         crate::style::sides().to_bits(),
@@ -100,14 +101,14 @@ fn quote_tier<S: TimelineHost>(s: &S, session: &str, quoted: &str, icon: bool) -
     let (t_def, clamp_hi, single_hi) = QUOTE_BRACKETS.with_borrow_mut(|cache| {
         *cache
             .get_or_insert_with(key, || {
-                let t_def = line_tier(laid_out_lines(quoted, quote_w(def), icon));
+                let t_def = line_tier(laid_out_lines(quoted, quote_w(def), icon, font));
                 let lo = 48.0f32.min(def);
-                let t_lo = line_tier(laid_out_lines(quoted, quote_w(lo), icon));
+                let t_lo = line_tier(laid_out_lines(quoted, quote_w(lo), icon, font));
                 if t_def == t_lo {
                     return (t_def, None, None);
                 }
-                let clamp_hi = (t_lo == 2 && t_def < 2).then(|| search_crossing(quoted, icon, lo, def, CLAMP));
-                let single_hi = (t_lo >= 1 && t_def == 0).then(|| search_crossing(quoted, icon, lo, def, 1));
+                let clamp_hi = (t_lo == 2 && t_def < 2).then(|| search_crossing(quoted, icon, font, lo, def, CLAMP));
+                let single_hi = (t_lo >= 1 && t_def == 0).then(|| search_crossing(quoted, icon, font, lo, def, 1));
                 (t_def, clamp_hi, single_hi)
             })
             .0
@@ -181,11 +182,12 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
     // (`user-message-quotes.tsx:76`, `message-part.css:2058` `user-message-quote-icon`: 14 px in
     // icon-muted, 6 before the words). The clamp counts the lines with the icon's room taken.
     let glyph = crate::user_parts::source_glyph(q);
-    let tier = quote_tier(s, session, quoted, glyph.is_some());
+    let font = bubble_font(p.dark);
+    let tier = quote_tier(s, session, quoted, glyph.is_some(), font);
     // Shutting, it stays a button under the pointer so a press mid-fold springs it back open.
     let expandable = open || shutting || tier >= 2;
     let ink = if pending { p.faint } else { p.muted };
-    let mut words = text(quoted.to_owned()).key("text").font(BUBBLE).color(ink).wrap_anywhere();
+    let mut words = text(quoted.to_owned()).key("text").font(font).color(ink).wrap_anywhere();
     if let Some(glyph) = glyph {
         // The icon carries its source's name, for assistive technology and as its tooltip
         // (`user-message-quotes.tsx:76`: `title` and `aria-label` on the icon, `role="img"`).
@@ -236,7 +238,7 @@ fn quote<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, i: usize, q: 
 /// never laid out. With `icon`, a source's icon leads the first line: the text is laid out behind
 /// no-break spaces as wide as the icon and its gap (rounded up to a whole space), which stay
 /// with the first word as the icon does.
-fn laid_out_lines(text: &str, width: f32, icon: bool) -> usize {
+fn laid_out_lines(text: &str, width: f32, icon: bool, font: rune::TextStyle) -> usize {
     use std::hash::{Hash, Hasher};
     let hard = text.split('\n').count();
     if hard > CLAMP {
@@ -249,20 +251,22 @@ fn laid_out_lines(text: &str, width: f32, icon: bool) -> usize {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     icon.hash(&mut hasher);
+    font.hash(&mut hasher);
+    rune::text::font_epoch().hash(&mut hasher);
     let key = (hasher.finish(), width.to_bits());
     if let Some(lines) = LINES.with_borrow_mut(|kept| kept.get_mut(&key).copied()) {
         return lines;
     }
     let led;
     let text = if icon {
-        let space = rune::text::measure("\u{a0}", &[], BUBBLE, None).0.max(1.0);
+        let space = rune::text::measure("\u{a0}", &[], font, None).0.max(1.0);
         led = format!("{}{text}", "\u{a0}".repeat(((ICON + ICON_GAP) / space).ceil() as usize));
         led.as_str()
     } else {
         text
     };
-    let (_, height) = crate::fold::measure(text, width);
-    let lines = hard.max((height / BUBBLE.line_px()).round() as usize);
+    let (_, height) = rune::text::measure_with(text, &[], font, Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere());
+    let lines = hard.max((height / font.line_px()).round() as usize);
     ensure_rest_hook();
     LINES.with_borrow_mut(|kept| {
         kept.insert_or_evict(key, lines);
@@ -278,7 +282,7 @@ fn file(p: &Pal, f: &FileComment) -> El {
     let full = format!("{}{}", f.path, lines);
     let pre_shortened = shown != full;
     let label = text(shown)
-        .font(BUBBLE)
+        .font(bubble_font(p.dark))
         .color(p.muted)
         .dir(rune::Direction::Ltr)
         .truncate()
@@ -312,7 +316,7 @@ fn note(p: &Pal, n: &NoteComment) -> El {
         .child(icon(glyph, 14.0).color(p.muted))
         .child(
             text(title.to_owned())
-                .font(BUBBLE)
+                .font(bubble_font(p.dark))
                 .color(p.muted)
                 .dir(rune::Direction::Ltr)
                 .truncate()
@@ -335,5 +339,5 @@ fn remark(p: &Pal, pending: bool, comment: &str) -> El {
         }
         at += word.len();
     }
-    readable(p, rich(comment.to_owned(), spans).key("comment").font(BUBBLE).color(if pending { p.muted } else { p.text }).wrap_anywhere()).dir_by_paragraph()
+    readable(p, rich(comment.to_owned(), spans).key("comment").font(bubble_font(p.dark)).color(if pending { p.muted } else { p.text }).wrap_anywhere()).dir_by_paragraph()
 }

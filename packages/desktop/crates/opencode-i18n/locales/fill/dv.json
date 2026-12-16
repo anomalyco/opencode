@@ -1023,7 +1023,7 @@
   "rune.sections.removed": "ސެކްޝަން އުނިކުރެވިއްޖެ",
   "rune.sections.rename": "ސެކްޝަންގެ ނަން ބަދަލުކުރޭ",
   "rune.sections.selected": "{{count}} ހޮވާފައި",
-  "rune.send.slow": "ފޮނުވަނީ · ސަރވަރުން އަދި ޖަވާބެއް ނުދޭ · އެ ވަނީ ރައްކާކުރެވިފައި, ޖަވާބެއް ނައިސްފިނަމަ ޗެކްކުރެވޭނެ",
+  "rune.send.slow": "އަދިވެސް ފޮނުވަނީ…",
   "rune.send.uploading.description": "އެ ތަކެތި ނިމުމުން އަލުން ފޮނުވާ.",
   "rune.send.uploading.title": "އެޓޭޗްމަންޓްތައް އަދިވެސް އަޕްލޯޑްވަނީ",
   "rune.server.menu.disableLocal": "ލޯކަލް ސަރވަރ ޑިސޭބަލްކުރޭ",

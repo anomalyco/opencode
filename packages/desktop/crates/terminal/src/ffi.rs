@@ -34,10 +34,18 @@ pub const fn ghostty_mode_new(value: u16, ansi: bool) -> GhosttyMode {
 }
 
 pub const GHOSTTY_MODE_DECCKM: GhosttyMode = ghostty_mode_new(1, false);
+pub const GHOSTTY_MODE_X10_MOUSE: GhosttyMode = ghostty_mode_new(9, false);
 pub const GHOSTTY_MODE_CURSOR_BLINKING: GhosttyMode = ghostty_mode_new(12, false);
 pub const GHOSTTY_MODE_CURSOR_VISIBLE: GhosttyMode = ghostty_mode_new(25, false);
+pub const GHOSTTY_MODE_NORMAL_MOUSE: GhosttyMode = ghostty_mode_new(1000, false);
+pub const GHOSTTY_MODE_BUTTON_MOUSE: GhosttyMode = ghostty_mode_new(1002, false);
+pub const GHOSTTY_MODE_ANY_MOUSE: GhosttyMode = ghostty_mode_new(1003, false);
 pub const GHOSTTY_MODE_FOCUS_EVENT: GhosttyMode = ghostty_mode_new(1004, false);
+pub const GHOSTTY_MODE_UTF8_MOUSE: GhosttyMode = ghostty_mode_new(1005, false);
+pub const GHOSTTY_MODE_SGR_MOUSE: GhosttyMode = ghostty_mode_new(1006, false);
 pub const GHOSTTY_MODE_ALT_SCROLL: GhosttyMode = ghostty_mode_new(1007, false);
+pub const GHOSTTY_MODE_URXVT_MOUSE: GhosttyMode = ghostty_mode_new(1015, false);
+pub const GHOSTTY_MODE_SGR_PIXELS_MOUSE: GhosttyMode = ghostty_mode_new(1016, false);
 pub const GHOSTTY_MODE_ALT_SCREEN: GhosttyMode = ghostty_mode_new(1047, false);
 pub const GHOSTTY_MODE_ALT_SCREEN_SAVE: GhosttyMode = ghostty_mode_new(1049, false);
 pub const GHOSTTY_MODE_BRACKETED_PASTE: GhosttyMode = ghostty_mode_new(2004, false);

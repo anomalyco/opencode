@@ -156,6 +156,9 @@ impl BrowserHost {
     }
 
     pub(super) fn set_surface_ime_focused(&mut self, key: &str, tab_id: u64, focused: bool) {
+        if !focused {
+            self.clear_suppressed_keys();
+        }
         let host_key = self.ime_host_key();
         let cancel_tab = with_host_ime_mut(host_key, |st| {
             self.prune_stale_ime(st);

@@ -115,6 +115,17 @@ impl OverlayStack {
         self.entries().len()
     }
 
+    /// Approximate heap bytes retained by the active overlay stack vector and saved focus targets.
+    pub fn estimated_bytes(&self) -> usize {
+        match &self.state {
+            OverlayState::Empty => 0,
+            OverlayState::Active(entries) => entries.iter().fold(
+                entries.capacity().saturating_mul(size_of::<OverlayEntry>()),
+                |acc, e| acc.saturating_add(e.return_focus.as_ref().map_or(0, String::capacity)),
+            ),
+        }
+    }
+
     /// Returns `true` when no overlays are active.
     pub fn is_empty(&self) -> bool {
         matches!(self.state, OverlayState::Empty)

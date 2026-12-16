@@ -352,10 +352,10 @@ pub fn build() -> Kernel<App> {
     crate::commands::register_shell_commands(&mut b);
     macro_rules! reg_slots { ($($s:path),+ $(,)?) => { $(b.register_slot(&$s);)+ }; }
     reg_slots!(
-        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT, crate::layout_state::SIDEBAR_A11Y_DEFER, crate::layout_state::SIDEBAR_WIDTH_HOLD,
+        crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
-        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
+        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
         crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
         crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
@@ -368,7 +368,7 @@ pub fn build() -> Kernel<App> {
         crate::plugin_host::aux_windows::AUX_MANAGER, crate::plugin_host::aux_windows::AUX_HOST,
         crate::popup::FALLBACK_SEQ, crate::tick::NOW_MINUTE, crate::tick::NOW_SECOND,
         crate::session::pages::HOVER_PREFETCH, crate::view::home::list::HOME_HOVER,
-        crate::plugin_host::WINDOW_SLOT_REGIONS, crate::knobs::SAVED_KNOBS,
+        crate::plugin_host::WINDOW_SLOT_REGIONS, crate::shell::view::inbox::AGE_REGIONS, crate::knobs::SAVED_KNOBS,
         crate::view::splash::SPLASH, crate::view::HEADER_FIT, crate::shell::chrome::forms::DOCK_FACE_CACHE,
     );
     #[cfg(not(target_arch = "wasm32"))]
@@ -484,6 +484,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("panels.sync_composer");
 
     b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.register_slot(&crate::session::media::INDEX);
+    b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
@@ -597,6 +599,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after_all(&["session_state.poll", "tips.poll"]);
 
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))

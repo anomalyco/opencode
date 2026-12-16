@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::client::Server;
-use opencode_kit::model::{Project, SessionInfo};
+use opencode_kit::model::{Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use rune::{El, KeyEvent, Tracked, Tx, Waker};
 use session_view::palette::Pal;
@@ -58,7 +58,7 @@ struct CachedRemoteSeed {
     home_stamp: u64,
     base: String,
     known: Arc<[SessionInfo]>,
-    indexed: Arc<HashMap<Arc<str>, (i64, i64)>>,
+    indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     projects: Arc<[Project]>,
     used_stamp: Option<u64>,
     used: Arc<[Project]>,
@@ -358,10 +358,10 @@ impl SwitcherHost for App {
                             let known: Arc<[SessionInfo]> = Arc::from(
                                 sessions.iter().filter(|i| i.parent.is_none()).cloned().collect::<Vec<_>>(),
                             );
-                            let indexed: Arc<HashMap<Arc<str>, (i64, i64)>> = Arc::new(
+                            let indexed: Arc<HashMap<SharedStr, (i64, i64)>> = Arc::new(
                                 known
                                     .iter()
-                                    .map(|i| (i.id.clone_arc(), (recent_page.active_ms(i), i.idle.unwrap_or(0))))
+                                    .map(|i| (i.id.clone(), (recent_page.active_ms(i), i.idle.unwrap_or(0))))
                                     .collect(),
                             );
                             let projects: Arc<[Project]> = Arc::from(projects.to_vec());
@@ -575,6 +575,19 @@ impl SwitcherHost for App {
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
     }
 
+    fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let snap = self.marks_snapshot();
+        ids.iter()
+            .map(|id| {
+                let m = snap.marks_for_root(id);
+                SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+            })
+            .collect()
+    }
+
     fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
         crate::icons::session_avatar(self, p, project, name, open, unread)
     }
@@ -589,17 +602,7 @@ impl SwitcherHost for App {
 impl App {
     pub fn open_switcher(&mut self) { open(self); }
 
-    /// Search sessions (⇧⌘F): opens the session palette, or under Consolidated opens Home with
-    /// its inline search field focused (`titlebar.tsx`'s `session.search.dialog`).
-    pub fn open_session_search(&mut self, tx: &mut Tx) {
-        if !self.settings.home_search() {
-            return open_session_search(self, tx);
-        }
-        if self.route != crate::Route::Home || self.settings_open() {
-            self.go_home(tx);
-        }
-        self.focus_home_search(tx);
-    }
+    pub fn open_session_search(&mut self, tx: &mut Tx) { open_session_search(self, tx); }
 
     pub fn open_command_search(&mut self, tx: &mut Tx) { open_command_search(self, tx); }
 

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use opencode_code_view::data::review::{FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFileMeta};
+use opencode_code_view::data::review::{ChangeList, FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFileMeta};
 use opencode_code_view::SharedFileDiffs;
 use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
@@ -375,10 +375,32 @@ impl ReviewPane {
         if let Some(entry) = self.cache.get_mut(key) { self.cache_seq += 1; entry.seq = self.cache_seq; }
     }
 
+    /// Clears `self.asked` and discards any pending or untaken `diff_fetch` (dropping a settled
+    /// prepared payload off the UI thread) so an orphaned answer cannot land later.
+    pub(crate) fn clear_asked(&mut self) {
+        self.asked = None;
+        if self.diff_fetch.is_busy() {
+            if let Some(fetched) = self.diff_fetch.take() {
+                if let Ok(prepared) = fetched.changes {
+                    drop_off_ui(prepared);
+                }
+            } else {
+                self.diff_fetch.cancel();
+            }
+        }
+    }
+
+    /// Calls [`Self::clear_asked`] when `self.asked` targets session `id`.
+    pub(crate) fn clear_asked_for(&mut self, id: &str) {
+        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) {
+            self.clear_asked();
+        }
+    }
+
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
         self.waiting.remove(id);
-        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) { self.asked = None; }
+        self.clear_asked_for(id);
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 }
@@ -391,9 +413,26 @@ pub enum ReviewJob {
 }
 
 /// Result of a [`ReviewJob`], applied back on the UI thread via [`apply_reply`].
-#[derive(Debug)]
 pub enum ReviewReply {
-    FolderLoaded { session_id: String, path: String, mode: ChangeMode, generation: u64, result: Result<Value, String> },
+    FolderLoaded { session_id: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
+}
+
+impl std::fmt::Debug for ReviewReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FolderLoaded { session_id, path, mode, generation, result } => f
+                .debug_struct("FolderLoaded")
+                .field("session_id", session_id)
+                .field("path", path)
+                .field("mode", mode)
+                .field("generation", generation)
+                .field(
+                    "result",
+                    &result.as_ref().map(|rows| (rows.files.len(), rows.folders.len(), rows.count, rows.more)),
+                )
+                .finish(),
+        }
+    }
 }
 
 /// Object-safe host boundary for the Review changes engine, untracked folder loader,

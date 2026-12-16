@@ -87,6 +87,27 @@ impl Io {
 #[cfg(not(target_arch = "wasm32"))]
 static LIVE_IO: OnceLock<Io> = OnceLock::new();
 static QUIT_SENT: AtomicBool = AtomicBool::new(false);
+/// True when this process was launched by a prior relaunch (`RUNE_RELAUNCH_AFTER`) or updater
+/// handoff (`RUNE_UPDATE_PREV_PID` / `OPENCODE_UPDATE_PREV_PID` / `RUNE_UPDATE_READY_FD` /
+/// `OPENCODE_UPDATE_READY_FD`), latched in `begin` before `rune::handoff::enter_main` scrubs
+/// `RUNE_UPDATE_*` and `OPENCODE_UPDATE_*`.
+static RELAUNCHED: AtomicBool = AtomicBool::new(false);
+
+fn relaunched_env() -> bool {
+    [
+        "RUNE_RELAUNCH_AFTER",
+        "RUNE_UPDATE_PREV_PID",
+        "OPENCODE_UPDATE_PREV_PID",
+        "RUNE_UPDATE_READY_FD",
+        "OPENCODE_UPDATE_READY_FD",
+    ]
+    .into_iter()
+    .any(|key| std::env::var_os(key).is_some())
+}
+
+fn relaunched() -> bool {
+    RELAUNCHED.load(Ordering::Acquire) || relaunched_env()
+}
 /// The last frame drawn after `content.live`, until the window has been still for [`STILL`].
 static LAST_DRAWN: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 /// What each window's last frame showed, hashed (`drawn`), by window id.
@@ -120,6 +141,9 @@ fn arm(slot: &std::sync::Mutex<Option<Instant>>, at: Instant, tx: &mut Tx) {
 /// First thing in `main`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn begin() {
+    if relaunched_env() {
+        RELAUNCHED.store(true, Ordering::Release);
+    }
     BOOT.get_or_init(|| {
         let at = Instant::now();
         let (created, now) = process_clock();
@@ -366,10 +390,10 @@ pub fn poll(tx: &mut Tx) {
     if !QUIT_SENT.swap(true, Ordering::Relaxed) {
         mark("quit.requested");
         // `--launch-trace-relaunch`: the quit is a Restart (an update's relaunch), once: the copy it
-        // starts (`RUNE_RELAUNCH_AFTER`) quits as a traced run does, appending its own line.
-        if crate::flag("--launch-trace-relaunch") && std::env::var_os("RUNE_RELAUNCH_AFTER").is_none() {
-            crate::background_notice::mark_relaunch();
-            tx.relaunch();
+        // starts (`RUNE_RELAUNCH_AFTER` or an updater handoff) quits as a traced run does, appending
+        // its own line.
+        if crate::flag("--launch-trace-relaunch") && !relaunched() {
+            crate::background_notice::relaunch(tx);
         } else {
             tx.quit();
         }

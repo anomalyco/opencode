@@ -1,5 +1,7 @@
 //! What a session waits on a person for: permission requests and forms.
 
+mod wire;
+
 use super::*;
 
 /// Something a session is waiting on a person for.
@@ -50,6 +52,18 @@ impl Pending {
             Pending::Permission { .. } => None,
             Pending::Form { directory, .. } => directory.as_deref(),
         }
+    }
+
+    /// Streams `GET /api/session/:id/permission` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_permissions_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_permissions_bytes(bytes)
+    }
+
+    /// Streams `GET /api/session/:id/form` JSON bytes directly into `Vec<Pending>` without
+    /// building an intermediate `serde_json::Value` DOM.
+    pub fn parse_forms_bytes(bytes: &[u8]) -> Result<Vec<Pending>, String> {
+        wire::parse_forms_bytes(bytes)
     }
 }
 

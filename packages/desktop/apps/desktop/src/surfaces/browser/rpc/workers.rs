@@ -90,6 +90,7 @@ pub(super) fn attach(att: &mut SessionAttachment, attempt: u64, connection_id: S
             .name("browser-rpc-attach".into())
             .stack_size(ATTACH_STACK_BYTES)
             .spawn(move || {
+                procwatch::alloc::tag_thread("desktop.browser");
                 let outcome = server.browser_rpc_attach(&location, &session_id, &connection_id, &abort);
                 drop(tx.send(WorkerMsg::AttachEnded {
                     server_key,

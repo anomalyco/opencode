@@ -142,7 +142,7 @@ pub(super) fn take_mail(host: &mut dyn SendFailedHost) -> bool {
                     super::step_send(host, &id, Event::NotSaved { handoff });
                 }
                 Mail::NotSent { id, handoff } => {
-                    super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                    super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
                 }
             }
         }
@@ -162,7 +162,7 @@ fn stored_prompts(host: &mut dyn SendFailedHost, server: &str, rows: Result<Vec<
                 let unsent = host.unsent_mut();
                 let can_fallback = matches!(&unsent.store, Store::Reading { server: s, load } if s.as_str() == server && load.reads.is_empty());
                 if can_fallback {
-                    eprintln!("opencode-rune: outbox not readable, kept in memory: {e}");
+                    opencode_kernel::diag_eprintln!("opencode-rune: outbox not readable, kept in memory: {e}");
                     unsent.store = Store::Memory;
                 }
                 can_fallback
@@ -382,7 +382,7 @@ fn enqueue_prompt_as(host: &mut dyn SendFailedHost, mut sent: Sent, write: Write
     sent.phase = if preparing {
         Phase::Preparing
     } else {
-        Phase::Waiting { why: if offline { "waiting for connection".into() } else { String::new() } }
+        Phase::Waiting { why: if offline { super::reason::WAITING_FOR_CONNECTION.into() } else { String::new() } }
     };
     let (id, session) = (sent.id.clone(), sent.session.clone());
     host.unsent_mut().note(sent);
@@ -569,7 +569,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
         let write = operation.write(session, prompt);
         if host.unsent().store.is_memory() {
             if writer.send(write).is_err() {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
             continue;
         }
@@ -580,7 +580,7 @@ pub fn pump_outbox(host: &mut dyn SendFailedHost) -> bool {
                 }
             }
             None => {
-                super::step_send(host, &id, Event::NotSent { why: "waiting for connection", handoff });
+                super::step_send(host, &id, Event::NotSent { why: super::reason::WAITING_FOR_CONNECTION, handoff });
             }
         }
     }

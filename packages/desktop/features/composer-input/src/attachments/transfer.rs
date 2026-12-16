@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::client::{PathAttachment, Server, UploadError};
 use rune::Tx;
-use rune::machine::Effects;
+use rune::machine::{Attempt, Effects};
 use session_view::composer::attachments::audio;
 
 use super::{
@@ -151,9 +151,31 @@ pub(super) enum UploadSource {
     File(PathBuf),
     Clipboard(Vec<u8>),
     Inline(Arc<[u8]>),
+    Handle {
+        handle: rune::FileHandle,
+        /// `Some` when MIME was already resolved from extension or `handle.mime()`;
+        /// `None` when the upload worker should sniff the first 4 KB via `mime_for`.
+        known_mime: Option<String>,
+    },
 }
 
-fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
+pub(super) struct PreparedUpload {
+    pub(super) attempt: Attempt,
+    pub(super) name: String,
+    pub(super) mime: String,
+    pub(super) size: u64,
+    pub(super) source: Arc<UploadSource>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) tag: String,
+}
+
+pub(super) fn prepare_upload(
+    host: &mut dyn AttachmentsHost,
+    name: String,
+    mime: String,
+    size: u64,
+    source: UploadSource,
+) -> Option<PreparedUpload> {
     // Each upload is its own (`attachments.ts:132`, a fresh id), so the same file twice
     // copies twice and lands once (`add_path` keeps one per path).
     let id = opencode_kit::client::message_id();
@@ -169,76 +191,157 @@ fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: St
             uploads::Effect::Run(attempt) => Some(attempt),
             _ => None,
         })
-    };
-    let Some(attempt) = attempt else {
-        return;
-    };
+    }?;
     // The upload toast comes up with the first upload (`UploadToast`).
     host.on_uploads_shown();
     let server_key = host.active_server();
     let draft = host.draft_key();
-    let directory = host.composer_directory();
     let stop = Arc::new(AtomicBool::new(false));
     let tag = format!("upload:{id}");
     let source = Arc::new(source);
-    let (out, wake) = {
+    host.attach_mut().runner.runs.insert(
+        attempt,
+        UploadRun {
+            source: source.clone(),
+            stop: stop.clone(),
+            tag: tag.clone(),
+            server: server_key,
+            draft,
+        },
+    );
+    Some(PreparedUpload { attempt, name, mime, size, source, stop, tag })
+}
+
+pub(super) fn fail_prepared_upload(host: &mut dyn AttachmentsHost, attempt: Attempt, error: String) {
+    let done = Err(Some(Failed { error, kind: FailKind::Other }));
+    let effects = {
         let a = host.attach_mut();
-        a.runner.runs.insert(attempt, UploadRun { source: source.clone(), stop: stop.clone(), tag: tag.clone(), server: server_key, draft });
-        (a.runner.uploads_tx.clone(), a.store.waker.clone())
+        uploads::step(&mut a.runner.seq, a.uploads, uploads::Event::Failed { attempt })
     };
-    let spawn_name = name.clone();
-    let spawned = rune::task::spawn("attachment-upload", move || {
-        let woke = || {
-            if let Some(w) = &wake {
-                w();
-            }
-        };
-        // The body's progress reaches the window about as often as an XHR's does (every 50 ms
-        // while it moves), and once all of it has gone.
-        let mut last: Option<rune::time::Instant> = None;
+    let mut tx = Tx::default();
+    upload_effects(host, effects, Some(done), &mut tx);
+}
+
+pub(super) fn execute_upload(
+    server: &Server,
+    directory: &str,
+    prepared: PreparedUpload,
+    out: &std::sync::mpsc::Sender<Copied>,
+    wake: &Option<rune::Waker>,
+) {
+    let PreparedUpload { attempt, name, mime, size, source, stop, tag } = prepared;
+    let woke = || {
+        if let Some(w) = wake {
+            w();
+        }
+    };
+    // The body's progress reaches the window about as often as an XHR's does (every 50 ms
+    // while it moves), and once all of it has gone.
+    let mut last: Option<rune::time::Instant> = None;
+    let mut send_with = |body: &mut dyn std::io::Read, total: u64| {
         let mut sent = |n: u64| {
-            if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= size {
+            if last.is_none_or(|t| t.elapsed() >= PROGRESS_EVERY) || n >= total {
                 last = Some(rune::time::Instant::now());
-                out.send(Copied::Progress(attempt, n)).ok();
+                out.send(Copied::Progress(attempt, n, total)).ok();
                 woke();
             }
             !stop.load(Ordering::Relaxed)
         };
-        let mut send = |body: &mut dyn std::io::Read| server.upload_tagged(&tag, &directory, &name, body, size, &mut sent);
-        let copied = match &*source {
-            UploadSource::File(path) => std::fs::File::open(path)
-                .map_err(|e| UploadError::failed(format!("{name}: {e}")))
-                .and_then(|mut file| send(&mut file)),
-            UploadSource::Clipboard(bytes) => send(&mut bytes.as_slice()),
-            UploadSource::Inline(bytes) => send(&mut bytes.as_ref()),
-        };
-        let done = match copied {
-            Ok(at) => Ok(PathAttachment { name, mime, path: at, mentions: Vec::new() }),
-            Err(UploadError::Aborted) => Err(None),
-            Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
-                error: format!("Upload failed with status {status}"),
-                kind: FailKind::Unauthorized(status),
-            })),
-            Err(UploadError::Redirected(status)) => Err(Some(Failed {
-                error: format!("Upload interrupted by sign-in redirect ({status})"),
-                kind: FailKind::Redirected(status),
-            })),
-            Err(UploadError::Failed(error)) => Err(Some(Failed { error: *error, kind: FailKind::Other })),
-        };
-        out.send(Copied::Done(attempt, done)).ok();
-        woke();
+        server.upload_tagged(&tag, directory, &name, body, total, &mut sent)
+    };
+    let mut final_mime = mime;
+    let copied = match &*source {
+        UploadSource::File(path) => std::fs::File::open(path)
+            .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+            .and_then(|mut file| send_with(&mut file, size)),
+        UploadSource::Clipboard(bytes) => send_with(&mut bytes.as_slice(), size),
+        UploadSource::Inline(bytes) => send_with(&mut bytes.as_ref(), size),
+        UploadSource::Handle { handle, known_mime } => {
+            if stop.load(Ordering::Relaxed) {
+                Err(UploadError::Aborted)
+            } else if let Some(known_size) = handle.size() {
+                let head_mime = match known_mime {
+                    Some(_) => Ok(None),
+                    None => handle
+                        .read_range_bytes(0, 4096)
+                        .map(|head_bytes| Some(mime_for(Path::new(&name), &head_bytes).to_owned()))
+                        .map_err(|e| UploadError::failed(format!("{name}: {e}"))),
+                };
+                match head_mime {
+                    Ok(resolved) => {
+                        if let Some(m) = resolved {
+                            final_mime = m;
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            Err(UploadError::Aborted)
+                        } else {
+                            handle
+                                .reader()
+                                .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                                .and_then(|mut reader| send_with(&mut reader, known_size))
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            } else {
+                match handle
+                    .read_bytes()
+                    .map_err(|e| UploadError::failed(format!("{name}: {e}")))
+                {
+                    Ok(bytes) => {
+                        if known_mime.is_none() {
+                            let head_len = bytes.len().min(4096);
+                            final_mime = mime_for(Path::new(&name), &bytes[..head_len]).to_owned();
+                        }
+                        if stop.load(Ordering::Relaxed) {
+                            Err(UploadError::Aborted)
+                        } else {
+                            let actual_size = bytes.len() as u64;
+                            if actual_size > 0 {
+                                out.send(Copied::Progress(attempt, 0, actual_size)).ok();
+                                woke();
+                            }
+                            send_with(&mut bytes.as_slice(), actual_size)
+                        }
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    };
+    let done = match copied {
+        Ok(at) => Ok(PathAttachment { name, mime: final_mime, path: at, mentions: Vec::new() }),
+        Err(UploadError::Aborted) => Err(None),
+        Err(UploadError::Unauthorized(status)) => Err(Some(Failed {
+            error: format!("Upload failed with status {status}"),
+            kind: FailKind::Unauthorized(status),
+        })),
+        Err(UploadError::Redirected(status)) => Err(Some(Failed {
+            error: format!("Upload interrupted by sign-in redirect ({status})"),
+            kind: FailKind::Redirected(status),
+        })),
+        Err(UploadError::Failed(error)) => Err(Some(Failed { error: *error, kind: FailKind::Other })),
+    };
+    out.send(Copied::Done(attempt, done)).ok();
+    woke();
+}
+
+fn upload(host: &mut dyn AttachmentsHost, server: Server, name: String, mime: String, size: u64, source: UploadSource) {
+    let Some(prepared) = prepare_upload(host, name, mime, size, source) else {
+        return;
+    };
+    let attempt = prepared.attempt;
+    let spawn_name = prepared.name.clone();
+    let directory = host.composer_directory();
+    let (out, wake) = {
+        let a = host.attach_ref();
+        (a.runner.uploads_tx.clone(), a.store.waker.clone())
+    };
+    let spawned = rune::task::spawn("attachment-upload", move || {
+        execute_upload(&server, &directory, prepared, &out, &wake);
     });
     if let Err(err) = spawned {
-        let done = Err(Some(Failed {
-            error: format!("{spawn_name}: {err}"),
-            kind: FailKind::Other,
-        }));
-        let effects = {
-            let a = host.attach_mut();
-            uploads::step(&mut a.runner.seq, a.uploads, uploads::Event::Failed { attempt })
-        };
-        let mut tx = Tx::default();
-        upload_effects(host, effects, Some(done), &mut tx);
+        fail_prepared_upload(host, attempt, format!("{spawn_name}: {err}"));
     }
 }
 
@@ -260,25 +363,105 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     }
     let mut changed = false;
     for copied in events {
-        let (event, done) = match copied {
-            Copied::Progress(attempt, loaded) => (uploads::Event::Progress { attempt, loaded, now }, None),
+        match copied {
+            Copied::HandlePhase(read_id, phase) => {
+                host.attach_mut().runner.pending_handles.set_phase(read_id, phase);
+            }
+            Copied::InlineReady { read_id, server, draft, attachment } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
+                if host.land_inline(&server, draft.as_deref(), attachment) {
+                    tx.animated();
+                    tx.follow_edge();
+                }
+                changed = true;
+            }
+            Copied::BeginUpload { attempt, id, name, mime, size, stop, tag, server, draft } => {
+                let same_draft = host.active_server() == server && host.draft_key() == draft;
+                if same_draft {
+                    host.on_draft_edited();
+                }
+                let registered = {
+                    let a = host.attach_mut();
+                    uploads::step(
+                        &mut a.runner.seq,
+                        a.uploads,
+                        uploads::Event::StartedWithAttempt {
+                            attempt,
+                            id: &id,
+                            name: &name,
+                            mime: &mime,
+                            size,
+                        },
+                    )
+                    .into_iter()
+                    .any(|e| matches!(e, uploads::Effect::Run(_)))
+                };
+                if registered {
+                    host.on_uploads_shown();
+                    host.attach_mut().runner.runs.insert(
+                        attempt,
+                        UploadRun {
+                            source: Arc::new(UploadSource::Clipboard(Vec::new())),
+                            stop,
+                            tag,
+                            server,
+                            draft,
+                        },
+                    );
+                    if same_draft {
+                        tx.animated();
+                        tx.follow_edge();
+                    }
+                }
+                changed = true;
+            }
+            Copied::UploadUnavailable { read_id } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
+                host.toast_fail(
+                    opencode_i18n::t!("rune.attach.failed").into(),
+                    opencode_i18n::t!("common.requestFailed").into(),
+                );
+                changed = true;
+            }
+            Copied::ReadFailed { read_id, name, error } => {
+                host.attach_mut().runner.pending_handles.settle(read_id);
+                host.toast_fail(
+                    opencode_i18n::t!("rune.attach.failed").into(),
+                    format!("{name}: {}", opencode_ui::toast::plain(&error)),
+                );
+                changed = true;
+            }
+            Copied::BatchSettled(ids) => {
+                host.attach_mut().runner.pending_handles.settle_all(&ids);
+                changed = true;
+            }
+            Copied::Progress(attempt, loaded, total) => {
+                let event = uploads::Event::Progress { attempt, loaded, total, now };
+                let (effects, step_changed) = {
+                    let a = host.attach_mut();
+                    let before = a.uploads.clone();
+                    let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
+                    (effects, *a.uploads != before)
+                };
+                changed |= step_changed;
+                upload_effects(host, effects, None, tx);
+            }
             Copied::Done(attempt, done) => {
                 let event = if done.is_ok() {
                     uploads::Event::Succeeded { attempt }
                 } else {
                     uploads::Event::Failed { attempt }
                 };
-                (event, Some(done))
+                let (effects, step_changed) = {
+                    let a = host.attach_mut();
+                    let before = a.uploads.clone();
+                    let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
+                    (effects, *a.uploads != before)
+                };
+                changed |= step_changed;
+                upload_effects(host, effects, Some(done), tx);
             }
-        };
-        let (effects, step_changed) = {
-            let a = host.attach_mut();
-            let before = a.uploads.clone();
-            let effects = uploads::step(&mut a.runner.seq, a.uploads, event);
-            (effects, *a.uploads != before)
-        };
-        changed |= step_changed;
-        upload_effects(host, effects, done, tx);
+        }
     }
     if host.attach_ref().uploads.next_stall().is_some_and(|due| now + 1e-9 >= due) {
         let effects = {

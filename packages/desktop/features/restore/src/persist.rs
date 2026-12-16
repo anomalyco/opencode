@@ -193,8 +193,8 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         None => (composer.text.as_str(), host.composer_mode()),
     };
     host.last_project().hash(&mut h);
+    host.hash_route(&mut h);
     (
-        host.route(),
         host.sidebar_open(),
         host.sidebar_width().to_bits(),
         shown_text,
@@ -296,22 +296,12 @@ fn step_cell<T: Copy, E, F>(cell: &Cell<T>, event: E, step: fn(&mut T, E) -> F) 
 
 fn mark_debounce_flushed(r: &crate::Restore) {
     RouteDraftDebounce::reset(&r.route_draft_debounce);
-    DraftPersistDebounce::reset(&r.draft_debounce);
+    r.reset_draft_debounce();
     step_cell(&r.debounce, PersistDebounceEvent::Flushed, PersistDebounce::step);
 }
 
 fn route_recent_key(v: RestoreVersions) -> [u64; 9] {
-    [
-        v.route,
-        v.tabs,
-        v.home_return,
-        v.home_state,
-        v.settings_screen,
-        v.settings_pages,
-        v.sessions,
-        v.checkout,
-        v.launch,
-    ]
+    [v.route, v.tabs, v.home_return, v.home_state, v.settings_screen, v.settings_pages, v.sessions, v.checkout, v.launch]
 }
 
 fn composer_key(v: RestoreVersions) -> (u64, u64, u64, u64) {
@@ -399,7 +389,7 @@ fn poll_restore_versioned_after_side(
     r.last_seen_route.set(after.map(|a| a.route));
     r.last_seen_hot_ver.set(after.map(|a| (a.tabs, a.route)));
     RouteDraftDebounce::reset(&r.route_draft_debounce);
-    DraftPersistDebounce::reset(&r.draft_debounce);
+    r.reset_draft_debounce();
 }
 
 fn poll_restore_versioned(host: &mut dyn RestoreHost, v: RestoreVersions, now: bool) {
@@ -445,13 +435,13 @@ fn flush_drafts_debounced(
     if !full_dirty && !active_dirty {
         let r = host.restore();
         RouteDraftDebounce::reset(&r.route_draft_debounce);
-        DraftPersistDebounce::reset(&r.draft_debounce);
+        r.reset_draft_debounce();
         return;
     }
     let route_moved = prev_seen_route.is_some_and(|r| r != v.route);
     let route_pending = host.restore().route_draft_debounce.get().is_pending();
     if full_dirty && (route_moved || route_pending) {
-        DraftPersistDebounce::reset(&host.restore().draft_debounce);
+        host.restore().reset_draft_debounce();
         let event = RouteDraftDebounceEvent::RouteDirty { route: v.route, composer: composer_key(*v), now };
         match step_cell(&host.restore().route_draft_debounce, event, RouteDraftDebounce::step) {
             RouteDraftDebounceEffect::Skip => return,
@@ -460,6 +450,9 @@ fn flush_drafts_debounced(
         }
     } else if !full_dirty {
         RouteDraftDebounce::reset(&host.restore().route_draft_debounce);
+        if !host.restore().draft_debounce.get().is_pending() {
+            *host.restore().pending_draft_server.borrow_mut() = Some(host.active_server());
+        }
         let event = DraftPersistDebounceEvent::Dirty { composer: composer_key(*v), now };
         match step_cell(&host.restore().draft_debounce, event, DraftPersistDebounce::step) {
             DraftPersistDebounceEffect::Skip => return,
@@ -469,7 +462,7 @@ fn flush_drafts_debounced(
     } else {
         let r = host.restore();
         RouteDraftDebounce::reset(&r.route_draft_debounce);
-        DraftPersistDebounce::reset(&r.draft_debounce);
+        r.reset_draft_debounce();
     }
     let restore_was_clean = prev.restore == v.restore;
     if full_dirty {
@@ -483,7 +476,7 @@ fn flush_drafts_debounced(
         prev.restore = v.restore;
     }
     let r = host.restore();
-    DraftPersistDebounce::reset(&r.draft_debounce);
+    r.reset_draft_debounce();
     r.full_drafts_ver.set(Some(full_drafts_key(*v)));
     r.versions.set(Some(prev));
     *persisted = Some(prev);
@@ -641,40 +634,27 @@ pub fn clean_tick_next_due(
     {
         return None;
     }
+    fn tighten(next_due: &mut f64, now: f64, limit: f64) -> Option<()> {
+        if !limit.is_finite() || now >= limit { return None; }
+        *next_due = next_due.min(limit);
+        Some(())
+    }
     let mut next_due = f64::INFINITY;
     if !is_settings {
         if let PersistDebounce::Pending { due, wake_armed, .. } = r.debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
         if let RouteDraftDebounce::Pending { due, wake_armed, .. } = r.route_draft_debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
         if let DraftPersistDebounce::Pending { due, wake_armed, .. } = r.draft_debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
     }
     match r.preview_debounce.get() {
         PreviewRouteDebounce::Unseen => return None,
         PreviewRouteDebounce::Settled { .. } => {}
-        PreviewRouteDebounce::Waiting { due, .. } => {
-            let limit = due - 2e-4;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
-        }
+        PreviewRouteDebounce::Waiting { due, .. } => tighten(&mut next_due, now, due - 2e-4)?,
     }
     Some(next_due)
 }

@@ -99,7 +99,7 @@ pub fn face_transition(s: &App) -> Transition {
     opencode_feature_timeline_extras::question::face_transition(s)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod story {
     use rune::Play;
 

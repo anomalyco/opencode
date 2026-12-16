@@ -127,6 +127,7 @@ fn multiselect<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form, picked:
             .label(t!("ui.messagePart.option.typeOwnAnswer"))
             .width(None)
             .spellcheck(s.spellcheck())
+            .selection_style(p.field_selection)
             .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
             .on_submit(|s: &mut H, tx: &mut Tx| add_custom(s, tx))
             .build(&kit(p));
@@ -169,6 +170,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
                 .label(t!("ui.messagePart.option.typeOwnAnswer"))
                 .width(None)
                 .spellcheck(s.spellcheck())
+                .selection_style(p.field_selection)
                 .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
                 .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::CustomChanged, tx))
                 .on_submit(|s: &mut H, tx: &mut Tx| submit_continue(s, tx))
@@ -188,6 +190,7 @@ fn choice<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
 fn text_step<H: ConnectHost + 'static>(s: &H, p: &Pal, f: &form::Form) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let field = TextInput::new(&open.field).large().placeholder(f.step.field.placeholder.clone().unwrap_or_default()).label(f.title()).width(None).spellcheck(false)
+        .selection_style(p.field_selection)
         .invalid(f.error().is_some())
         .on_edit_opt(|s: &mut H| s.connect_mut().field_mut())
         .on_change(|s: &mut H, tx: &mut Tx| sync_field(s, form::Input::TextChanged, tx))

@@ -3,10 +3,11 @@
 //! anomalyco/opencode#66350): each project's or server's tabs under a header that collapses
 //! them, then the tabs with no project after a divider.
 
+use opencode_i18n::t;
+
 use super::*;
 use crate::tabs::auto_groups::{self, Group, Kind, Mark};
 use crate::view::tab_strip::Sections;
-use rune_kit::shell::TabBreak;
 
 /// `text-[13px] leading-[var(--line-height-compact)] [font-weight:440]`
 /// (`auto-tab-sections.tsx:143`).
@@ -19,6 +20,10 @@ const HEADER: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
 pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
     let mut indices: Vec<usize> = vec![];
     let mut sections = Sections::default();
+    let collapsed_marks = groups
+        .iter()
+        .any(|g| g.collapsed && matches!(g.kind, Kind::Project | Kind::Server))
+        .then(|| s.marks_snapshot());
     // The breaks' lengths, for the strip's height before it has been laid out.
     let mut room = 0.0;
     for g in groups {
@@ -28,14 +33,14 @@ pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
             // `mx-2 my-2 h-px` (`tab-strip.tsx:1060-1068`).
             Kind::Other if !first => {
                 let line = col().key("auto-group-divider").w_full().child(el().mx(8.0).my(8.0).h(1.0).fill(p.border_muted)).a11y_hidden();
-                sections.breaks.push(TabBreak::new("divider", at, line, 17.0));
+                sections.push_break("divider", at, line, 17.0);
                 room += 17.0 + 3.0;
             }
             Kind::Other => {}
             Kind::Project | Kind::Server => {
                 // `h-7`, and `[&:not(:first-child)]:mt-2` (`auto-tab-sections.tsx:143`).
                 let length = if first { 28.0 } else { 36.0 };
-                sections.breaks.push(TabBreak::new(format!("head-{}", g.key), at, header(s, p, g, first), length));
+                sections.push_break(format!("head-{}", g.key), at, header(s, p, g, first, collapsed_marks.as_ref()), length);
                 room += length + 3.0;
             }
         }
@@ -59,54 +64,83 @@ pub(super) fn sections(s: &App, p: &Pal, groups: &[Group]) -> El {
 /// The project's icon or the server glyph, the name, the server's tag where the same project has
 /// a group on another server, a collapsed group's mark, and the chevron, which shows with the
 /// pointer over the header or the keyboard's focus on it and turns while the group is collapsed.
-fn header(s: &App, p: &Pal, g: &Group, first: bool) -> El {
+fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>) -> El {
     let project = (g.kind == Kind::Project).then(|| g.all.first().and_then(|&i| s.tabs.get(i)).and_then(|t| auto_groups::project_of(s, t))).flatten();
     let label = match (project, &g.server) {
         (Some(proj), _) => proj.name.clone(),
         (None, Some(server)) => crate::servers::registry::label_of(s, server),
         (None, None) => String::new(),
     };
-    let lead = match project {
-        Some(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
-        None => icon(&ic::SERVER, 14.0).color(p.icon_muted),
-    };
     let tag = g.server.as_ref().filter(|_| g.spans_servers).and_then(crate::servers::runtime::tag);
-    use session_view::style::{DOT, Dot, status_dot};
-    let dot = |d: Dot| el().key("mark").child(status_dot(p, d, DOT));
-    let mark = auto_groups::mark(s, g).map(|m| match m {
-        Mark::Busy => activity_ring(p).key("ring"),
-        Mark::Attention => dot(Dot::Attention),
-        Mark::Unread => dot(Dot::Unread),
+    let mark_kind = marks.and_then(|snap| auto_groups::mark_with(s, g, snap));
+    let hidden_draft = g.collapsed && super::pins::any_hidden_tab_draft(s, &g.all);
+    let hover_none = session_view::style::hover_none();
+    let icons_ver = project.map(|_| {
+        let _ = &*s.appearance_state.icons;
+        (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
-    let key = g.key.clone();
-    row()
-        .key(format!("auto-group-{}", g.key))
-        .role("button")
-        .label(label.clone())
-        .expanded(!g.collapsed)
-        .w_full()
-        .h(28.0)
-        // `[&:not(:first-child)]:mt-2`.
-        .mt(if first { 0.0 } else { 8.0 })
-        .px(8.0)
-        .gap(8.0)
-        .center_y()
-        .radius(6.0)
-        .focus_inset(p)
-        .hover(p.hover)
-        // The header is the chevron's hover group, which the keyboard's focus on it lights too.
-        .hover_group()
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            tx.instant();
-            auto_groups::toggle(s, &key);
-        })
-        .child(el().key("lead").size(16.0, 16.0).center().child(lead))
-        .child(text(label).key("name").font(HEADER).color(p.muted).group_color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto))
-        .children(tag.map(|tag| text(tag).key("server").font(HEADER).color(p.faint).shrink().min_w(0.0).truncate()))
-        .children(mark)
-        .child(session_view::style::hover_reveal(
-            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if g.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl(),
-        ))
+    let project_key = project.map(|pr| {
+        (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
+    });
+    let hdr_key = format!("auto-group-{}", g.key);
+    let hdr_ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            hover_none,
+            icons_ver,
+            (g.key.as_str(), label.as_str(), tag.as_deref(), project_key, mark_kind.map(|m| m as u8), hidden_draft, g.collapsed, first),
+        )
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(hdr_key.as_str(), hdr_ver, || {
+        let lead = match project {
+            Some(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
+            None => icon(&ic::SERVER, 14.0).color(p.icon_muted),
+        };
+        use session_view::style::{DOT, Dot, status_dot};
+        let dot = |d: Dot| el().key("mark").child(status_dot(p, d, DOT));
+        let mark = mark_kind.map(|m| match m {
+            Mark::Busy => activity_ring(p).key("ring"),
+            Mark::Attention => dot(Dot::Attention),
+            Mark::Unread => dot(Dot::Unread),
+        });
+        let key = g.key.clone();
+        let header_row = row()
+            .key(hdr_key.clone())
+            .role("button")
+            .label(label.clone())
+            .expanded(!g.collapsed)
+            .w_full()
+            .h(28.0)
+            // `[&:not(:first-child)]:mt-2`.
+            .mt(if first { 0.0 } else { 8.0 })
+            .px(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .focus_inset(p)
+            .hover(p.hover)
+            // The header is the chevron's hover group, which the keyboard's focus on it lights too.
+            .hover_group()
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                auto_groups::toggle(s, &key);
+            })
+            .child(el().key("lead").size(16.0, 16.0).center().child(lead))
+            .child(text(label).key("name").font(HEADER).color(p.muted).group_color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto))
+            .children(tag.map(|tag| text(tag).key("server").font(HEADER).color(p.faint).shrink().min_w(0.0).truncate()))
+            .children(hidden_draft.then(|| super::pins::draft_mark(p)))
+            .children(mark)
+            .child(session_view::style::hover_reveal(
+                icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if g.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl(),
+            ));
+        if hidden_draft { header_row.description_static(t!("rune.sidebar.unsentDraft")) } else { header_row }
+    })
 }
 
 /// Consolidated tabs grouped by project over the fixture's tabs: one session pinned, which no

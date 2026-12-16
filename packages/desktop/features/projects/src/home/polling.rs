@@ -2,6 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_kit::model::SessionInfo;
 use opencode_servers::health::{Health, ProbeResult};
 use opencode_servers::home_load::{self, Connection, Target, Timer, Unavailable};
 use rune::Tx;
@@ -72,7 +73,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
             for p in &v.projects { (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut ph); }
             (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded, ph.finish())
         }).collect::<Vec<_>>();
-        (selection(h), servers, list_view(h))
+        (selection(h), h.home_state().machine.is_pending_verification(), servers, list_view(h))
     };
     let before = snapshot(host);
     if needs_sync { sync(host); }
@@ -125,6 +126,20 @@ fn landing_step(state: &mut Landing, event: Visit) -> Option<String> {
     None
 }
 
+/// The checkout directory to record in `last_project` for `ses`: preserves a secondary checkout
+/// or worktree directory instead of collapsing it to the project's canonical root, while keeping
+/// subdirectories of the primary checkout on `project.directory`.
+fn session_directory<'a>(h: &'a dyn ProjectsHost, ses: &'a SessionInfo) -> Option<&'a str> {
+    let project = project_for_session(h, ses)?;
+    let dir = opencode_kit::path::trim(ses.directory.as_str().trim());
+    if !dir.is_empty()
+        && (h.has_worktree_at(project, dir) || !opencode_kit::path::contains(&project.directory, dir))
+    {
+        return Some(dir);
+    }
+    Some(project.directory.as_str())
+}
+
 fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let project_nav = host.project_navigation();
     if project_nav && !host.settings_open() && !host.is_home_route() {
@@ -136,8 +151,8 @@ fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
                 };
                 let root = h.panel_root(sid);
                 h.session(root)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .is_some_and(|p| p.directory == *last_dir && *last_srv == h.active_server())
+                    .and_then(|ses| session_directory(h, ses))
+                    .is_some_and(|dir| last_dir.as_str() == dir && *last_srv == h.active_server())
             })
         };
         if !already_synced
@@ -147,13 +162,13 @@ fn landing(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
                 let h: &dyn ProjectsHost = host;
                 let directory = h
                     .session(&tab.id)
-                    .and_then(|ses| project_for_session(h, ses))
-                    .map_or(tab.directory.as_str(), |p| p.directory.as_str());
+                    .and_then(|ses| session_directory(h, ses))
+                    .unwrap_or(tab.directory.as_str());
                 let unchanged = h
                     .home_state()
                     .last_project
                     .as_ref()
-                    .is_some_and(|(s, d)| *s == tab.server && d == directory);
+                    .is_some_and(|(s, d)| *s == tab.server && d.as_str() == directory);
                 (!unchanged).then(|| (tab.server, directory.to_owned()))
             };
             if let Some(next) = next_opt {

@@ -10,7 +10,7 @@
 //! draft's prompt, `composer/state.ts` `Persist.draft(draftID, "prompt")`), until it starts its
 //! session.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::App;
 
@@ -21,10 +21,8 @@ const LIMIT: usize = 64;
 
 /// At launch: what each session kept.
 pub(crate) fn restore(s: &mut App) {
-    let Some(Value::Object(saved)) = crate::storage::json(GLOBAL, KEY) else { return };
-    for (session, entry) in &saved {
-        s.composer_ext.pickers.restore(session, entry);
-    }
+    let Some(raw) = crate::storage::text(GLOBAL, KEY) else { return };
+    s.composer_ext.pickers.restore_json_str(&raw);
 }
 
 /// The picks of `scope` changed: its entry is written, or goes when it holds nothing now.

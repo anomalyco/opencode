@@ -1,5 +1,6 @@
 // Build-time `.psbc` precompilation of `wasm32`-reachable static host JS helper chunks in
-// `apps/desktop/src/plugin_host/`, included by `apps/desktop/build.rs`.
+// `apps/desktop/src/plugin_host/` and `crates/opencode-plugin-runtime/src/`, included by
+// `apps/desktop/build.rs`.
 
 enum HostChunkSource {
     Const(&'static str),
@@ -77,7 +78,54 @@ const WASM_HOST_CHUNKS: &[HostChunkSpec] = &[
         name: "=Audio.StartCaptureAsync",
         out_file: "audio_start_capture.psbc",
     },
+    // Static host JS helper chunks evaluated on `wasm32` inside `crates/opencode-plugin-runtime/src/`.
+    // (`askpass.rs` is native-only and omitted from `wasm32`.)
+    HostChunkSpec {
+        rel_path: "../../crates/opencode-plugin-runtime/src/js.rs",
+        source: HostChunkSource::Const("ASYNC_TRACK_JS"),
+        name: "=opencode.async_track",
+        out_file: "async_track.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "../../crates/opencode-plugin-runtime/src/js_resource.rs",
+        source: HostChunkSource::Const("LAZY_RESOURCE_TEXT_JS"),
+        name: "=opencode.resource_text",
+        out_file: "resource_text.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "../../crates/opencode-plugin-runtime/src/contracts.rs",
+        source: HostChunkSource::Const("ARRAY_SET_JS"),
+        name: "=@opencode/contracts",
+        out_file: "contracts.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "../../crates/opencode-plugin-runtime/src/contribs.rs",
+        source: HostChunkSource::Const("PLUGIN_MODULE"),
+        name: "=@opencode/plugin",
+        out_file: "plugin_module.psbc",
+    },
+    HostChunkSpec {
+        rel_path: "../../crates/opencode-plugin-runtime/src/i18n.rs",
+        source: HostChunkSource::Const("REMEMBERED"),
+        name: "=I18n",
+        out_file: "i18n.psbc",
+    },
 ];
+
+struct HostChunkMiss<'a> {
+    spec: &'a HostChunkSpec,
+    js: String,
+    out_path: std::path::PathBuf,
+    atomic_cache: bool,
+}
+
+fn host_chunk_cache_key(compiler_fp: &[u8], name: &str, src: &str) -> u128 {
+    let mut h = FNV1A_128_OFFSET;
+    for part in [b"host-chunk-psbc-v1".as_slice(), compiler_fp, name.as_bytes(), src.as_bytes()] {
+        fnv1a_128_field(&mut h, part);
+    }
+    h
+}
 
 fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
     if std::fs::read(path).ok().as_deref() != Some(bytes)
@@ -87,18 +135,24 @@ fn write_if_changed(path: &std::path::Path, bytes: &[u8]) {
     }
 }
 
-/// Precompiles all `wasm32`-reachable static host JS chunks in `apps/desktop/src/plugin_host/` to
-/// stripped `.psbc` bytecode so `opencode-web` evaluates them via `CompiledModule::from_bytes`
-/// without compiling JavaScript at runtime.
-fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, code: &mut String) {
+/// Precompiles all `wasm32`-reachable static host JS chunks in `apps/desktop/src/plugin_host/`
+/// and `crates/opencode-plugin-runtime/src/` to stripped `.psbc` bytecode, reusing content-hashed
+/// entries in `OUT_DIR/psbc-cache/` so `opencode-web` evaluates them via
+/// `CompiledModule::from_bytes` without compiling JavaScript at runtime.
+fn emit_wasm_host_chunks(
+    manifest_dir: &std::path::Path,
+    out: &std::path::Path,
+    cache_dir: &std::path::Path,
+    compiler_fp: Option<&[u8]>,
+    code: &mut String,
+) {
     use std::fmt::Write as _;
     let psbc_dir = out.join("host_chunks_psbc");
-    std::fs::create_dir_all(&psbc_dir)
-        .unwrap_or_else(|e| panic!("create {}: {e}", psbc_dir.display()));
 
     let mut file_cache: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
-    let mut extracted: Vec<(&HostChunkSpec, String)> =
+    let mut outputs: Vec<(&HostChunkSpec, std::path::PathBuf)> =
         Vec::with_capacity(WASM_HOST_CHUNKS.len());
+    let mut misses: Vec<HostChunkMiss<'_>> = Vec::new();
     for spec in WASM_HOST_CHUNKS {
         let file_text = file_cache.entry(spec.rel_path).or_insert_with(|| {
             let src_path = manifest_dir.join(spec.rel_path);
@@ -107,42 +161,69 @@ fn emit_wasm_host_chunks(manifest_dir: &std::path::Path, out: &std::path::Path, 
                 .unwrap_or_else(|e| panic!("read {}: {e}", src_path.display()))
         });
         let js = extract_host_chunk_source(file_text, spec);
-        extracted.push((spec, js));
+        let (out_path, cached, atomic_cache) = if let Some(fp) = compiler_fp {
+            let key = host_chunk_cache_key(fp, spec.name, &js);
+            let path = cache_dir.join(format!("host-{key:032x}.psbc"));
+            let hit = cache_hit(&path);
+            (path, hit, true)
+        } else {
+            (psbc_dir.join(spec.out_file), false, false)
+        };
+        if !cached {
+            misses.push(HostChunkMiss {
+                spec,
+                js,
+                out_path: out_path.clone(),
+                atomic_cache,
+            });
+        }
+        outputs.push((spec, out_path));
     }
 
-    // Always compile on an 8 MiB stack thread (never the build script's 1 MiB Windows main stack).
-    let compiled = std::thread::scope(|scope| {
-        let handle = std::thread::Builder::new()
-            .name("desktop-host-chunks-psbc".to_owned())
-            .stack_size(8 * 1024 * 1024)
-            .spawn_scoped(scope, || {
-                let rt = rune_psychoscript::psychoscript::Runtime::make();
-                extracted
-                    .iter()
-                    .map(|(spec, js)| {
-                        rt.compile_module(js, spec.name)
-                            .map(|m| m.to_bytes_stripped())
-                            .unwrap_or_else(|diag| {
-                                panic!(
-                                    "failed to precompile host chunk {} from {}: {}",
-                                    spec.name,
-                                    spec.rel_path,
-                                    diag.message_lossy()
-                                )
-                            })
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_else(|e| panic!("spawn desktop-host-chunks-psbc worker: {e}"));
-        handle
-            .join()
-            .unwrap_or_else(|_| panic!("desktop-host-chunks-psbc worker panicked"))
-    });
+    if !misses.is_empty() {
+        if compiler_fp.is_none() {
+            std::fs::create_dir_all(&psbc_dir)
+                .unwrap_or_else(|e| panic!("create {}: {e}", psbc_dir.display()));
+        }
+        // Always compile on an 8 MiB stack thread (never the build script's 1 MiB Windows main stack).
+        let compiled = std::thread::scope(|scope| {
+            let handle = std::thread::Builder::new()
+                .name("desktop-host-chunks-psbc".to_owned())
+                .stack_size(8 * 1024 * 1024)
+                .spawn_scoped(scope, || {
+                    let rt = rune_psychoscript::psychoscript::Runtime::make();
+                    misses
+                        .iter()
+                        .map(|miss| {
+                            rt.compile_module(&miss.js, miss.spec.name)
+                                .map(|m| m.to_bytes_stripped())
+                                .unwrap_or_else(|diag| {
+                                    panic!(
+                                        "failed to precompile host chunk {} from {}: {}",
+                                        miss.spec.name,
+                                        miss.spec.rel_path,
+                                        diag.message_lossy()
+                                    )
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|e| panic!("spawn desktop-host-chunks-psbc worker: {e}"));
+            handle
+                .join()
+                .unwrap_or_else(|_| panic!("desktop-host-chunks-psbc worker panicked"))
+        });
+        for (idx, (miss, bytes)) in misses.iter().zip(compiled).enumerate() {
+            if miss.atomic_cache {
+                write_cache_atomic(&miss.out_path, &bytes, idx);
+            } else {
+                write_if_changed(&miss.out_path, &bytes);
+            }
+        }
+    }
 
     code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[\n");
-    for ((spec, _), bytes) in extracted.iter().zip(compiled) {
-        let psbc_path = psbc_dir.join(spec.out_file);
-        write_if_changed(&psbc_path, &bytes);
+    for (spec, psbc_path) in outputs {
         writeln!(
             code,
             "    ({:?}, include_bytes!({:?})),",

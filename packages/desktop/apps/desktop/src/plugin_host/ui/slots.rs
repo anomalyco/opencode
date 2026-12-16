@@ -1,7 +1,7 @@
 //! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
 //! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
-//! `sidebar.section`, and `sidebar.header`, plus dependency-memoized `titlebar_items` and
+//! `sidebar.section`, `sidebar.header`, and `sidebar.footer`, plus dependency-memoized `titlebar_items` and
 //! `composer_pills`. Every slot goes through [`surfaces::render_opt_lazy`](super::surfaces::render_opt_lazy),
 //! so idle frames enter zero JS VMs and construct zero `Data::Map` props on memo hits.
 
@@ -70,21 +70,48 @@ pub fn has_running_slot(app: &App, at: SlotName) -> bool {
         .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
-/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`).
-pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let prefix = format!("slot:{}:", at.as_str());
-    let mut h = std::hash::DefaultHasher::new();
-    (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
-    for (_, pl) in plugins.listed() {
-        if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
-        (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
-        for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(&prefix)) {
-            key.hash(&mut h);
-            for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+#[inline]
+fn with_slot_prefix<R>(at: SlotName, f: impl FnOnce(&str) -> R) -> R {
+    const HEAD: &str = "slot:";
+    let name = at.as_str();
+    let len = HEAD.len() + name.len() + 1;
+    if len <= 96 {
+        let mut buf = [0u8; 96];
+        buf[..HEAD.len()].copy_from_slice(HEAD.as_bytes());
+        buf[HEAD.len()..HEAD.len() + name.len()].copy_from_slice(name.as_bytes());
+        buf[HEAD.len() + name.len()] = b':';
+        if let Ok(prefix) = std::str::from_utf8(&buf[..len]) {
+            return f(prefix);
         }
     }
-    h.finish()
+    let mut owned = String::with_capacity(len);
+    owned.push_str(HEAD);
+    owned.push_str(name);
+    owned.push(':');
+    f(&owned)
+}
+
+/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`):
+/// `0` when no listed plugin contributes `at`, matching `message_footer_version` with zero heap
+/// prefix allocation.
+pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
+    if !has_slot(app, at) {
+        return 0;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    with_slot_prefix(at, |prefix| {
+        let mut h = std::hash::DefaultHasher::new();
+        (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, prefix)).hash(&mut h);
+        for (_, pl) in plugins.listed() {
+            if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
+            (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
+            for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(prefix)) {
+                key.hash(&mut h);
+                for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+            }
+        }
+        h.finish().max(1)
+    })
 }
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot
@@ -201,7 +228,7 @@ pub(super) fn active_context(app: &App) -> (&str, Option<Cow<'_, str>>) {
     match &*app.route {
         Route::Session { id, .. } => {
             let server = app.tab(id).map(|t| t.server.as_str()).unwrap_or_else(|| crate::servers::runtime::active(app).as_str());
-            let dir = app.session(id).map(|s| Cow::Borrowed(s.directory.as_str()));
+            let dir = app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str()));
             (server, dir)
         }
         Route::Draft(id) => {
@@ -229,7 +256,7 @@ pub fn slot_with_orders(
     compact: bool,
 ) -> Vec<(i64, El)> {
     let Some(found) = some_slots(app, name) else { return Vec::new() };
-    let directory = app.session(session).map_or("", |s| s.directory.as_str());
+    let directory = app.session_untracked(session).map_or("", |s| s.directory.as_str());
     let ph = hash_of(&(session, directory, active, compact, true));
     let props = || {
         map([
@@ -317,6 +344,11 @@ pub fn sidebar_section_slots(app: &App, p: &Pal) -> Vec<El> {
 /// Plugins' `sidebar.header` compact action slot content in the left navigation sidebar header.
 pub fn sidebar_header_slots(app: &App, p: &Pal) -> Vec<El> {
     context_slots(app, p, SlotName::SidebarHeader)
+}
+
+/// Plugins' `sidebar.footer` slot content below the session list in the left navigation sidebar.
+pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
+    context_slots(app, p, SlotName::SidebarFooter)
 }
 
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.

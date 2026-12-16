@@ -68,29 +68,27 @@ impl SuggestionsHost for App {
 
     fn mention_suggestion_ids(&self, query: &str) -> Vec<String> {
         let stale = !matches!(*self.source, crate::Source::Fixture) && self.kernel.slots.get(&crate::mentions::MENTIONS).search.files_stale(query);
-        self.mention_items()
-            .into_iter()
+        self.mention_items_shared()
+            .iter()
             .filter(|i| !(stale && i.kind == crate::mentions::Kind::File && !i.recent))
-            .map(|i| i.key)
+            .map(|i| i.key.clone())
             .collect()
     }
 
     fn slash_suggestion_ids(&self) -> Vec<String> {
-        self.slash_items().into_iter().map(|c| c.id).collect()
+        self.slash_item_ids()
     }
 
     fn mention_whitespace_empty(&self, query: &str) -> bool {
-        !self.kernel.slots.get(&crate::mentions::MENTIONS).search.sessions_pending(query, self.mention_server()) && self.mention_items().is_empty()
+        !self.kernel.slots.get(&crate::mentions::MENTIONS).search.sessions_pending(query, self.mention_server()) && self.mention_items_shared().is_empty()
     }
 
-    fn directory_commands(&self) -> Vec<String> {
-        self.kernel
-            .commands
-            .iter()
-            .filter(|c| c.complete == Some(opencode_kernel::SlashComplete::Directory))
-            .filter(|c| c.is_enabled(self))
-            .filter_map(|c| c.slash.map(str::to_owned))
-            .collect()
+    fn is_directory_command(&self, name: &str) -> bool {
+        self.kernel.commands.iter().any(|c| {
+            c.complete == Some(opencode_kernel::SlashComplete::Directory)
+                && c.slash == Some(name)
+                && c.is_enabled(self)
+        })
     }
 
     fn directory_suggestion_ids(&self, _query: &str) -> Vec<String> {
@@ -134,6 +132,7 @@ impl SuggestionsHost for App {
 
 impl App {
     pub fn suggest(&mut self, event: machine::Event<'_>, tx: &mut Tx) -> bool {
+        crate::model_prefs::ensure_prompt_history(self);
         opencode_feature_composer_input::suggestions::suggest(self, event, tx)
     }
 
@@ -154,6 +153,7 @@ impl App {
     }
 
     pub fn history_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        crate::model_prefs::ensure_prompt_history(self);
         opencode_feature_composer_input::suggestions::history_key(self, ev, tx)
     }
 

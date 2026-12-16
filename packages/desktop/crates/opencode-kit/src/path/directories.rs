@@ -50,7 +50,7 @@ impl Directories {
         self.paths.push(path);
     }
 
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub fn estimated_bytes(&self) -> usize {
         let mut total = self
             .paths
             .capacity()

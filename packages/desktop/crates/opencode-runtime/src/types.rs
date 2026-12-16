@@ -87,6 +87,10 @@ impl NotifyKind {
     }
 }
 
+const fn default_previews() -> bool {
+    true
+}
+
 /// Which kinds notify: Settings › Notifications, saved as Desktop's `notifications` object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NotifyKinds {
@@ -94,11 +98,13 @@ pub struct NotifyKinds {
     pub permissions: bool,
     pub questions: bool,
     pub errors: bool,
+    #[serde(default = "default_previews")]
+    pub previews: bool,
 }
 
 impl Default for NotifyKinds {
     fn default() -> Self {
-        Self { agent: false, permissions: true, questions: true, errors: false }
+        Self { agent: false, permissions: true, questions: true, errors: false, previews: true }
     }
 }
 
@@ -127,6 +133,7 @@ impl NotifyKinds {
             "permissions": self.permissions,
             "questions": self.questions,
             "errors": self.errors,
+            "previews": self.previews,
         })
     }
 
@@ -137,6 +144,7 @@ impl NotifyKinds {
             permissions: v["permissions"].as_bool().unwrap_or(d.permissions),
             questions: v["questions"].as_bool().unwrap_or(d.questions),
             errors: v["errors"].as_bool().unwrap_or(d.errors),
+            previews: v["previews"].as_bool().unwrap_or(d.previews),
         }
     }
 }

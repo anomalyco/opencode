@@ -11,7 +11,7 @@ use crate::{PanelRegistration, SessionPane};
 use crate::closing::{Effect, Event};
 use crate::host::PanelsHost;
 use crate::state::{
-    CloseTabGuardEffect, CloseTabGuardEvent, EdgeFlightEffect, EdgeFlightEvent, EmptySpan, ResolvedEntry,
+    CloseTabGuardEffect, CloseTabGuardEvent, EmptySpan, ResolvedEntry,
     ResolvedRegion, SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
     side_open, sync_empty_side,
@@ -126,15 +126,6 @@ pub fn poll_panels_deferred(
     let mut changed = adopt.is_some_and(|routed| adopt_child_strip(host, &routed));
     if let Some(sid) = needs_shared_mount {
         host.side_mut().shared_mounted.insert(sid);
-    }
-    if host.side().edge_flight.is_flying() {
-        let now = host.clock();
-        if host.side().edge_flight.due(now)
-            && host.side_mut().step_edge_flight(EdgeFlightEvent::Tick { now })
-                == Some(EdgeFlightEffect::Redraw)
-        {
-            changed = true;
-        }
     }
     if let Some(sid) = host.side().closing.session().map(str::to_owned) {
         let shut = side_region_shut(host, &sid, None);

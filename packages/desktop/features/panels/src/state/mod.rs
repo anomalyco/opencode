@@ -15,7 +15,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 
 use crate::closing;
 use crate::drag::PaneDrag;
@@ -171,62 +170,6 @@ impl SideMenu {
     }
 }
 
-/// Whether the left sidebar's flight is moving the side region's edge, so its contents glide
-/// with the edge rather than land at once (`App::toggle_sidebar`, `panels::view::region_body`).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum EdgeFlight {
-    #[default]
-    Idle,
-    /// Gliding with the sidebar's edge until `until` (`PanelsHost::clock`).
-    Flying { until: f64 },
-}
-
-/// Events driving [`EdgeFlight`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EdgeFlightEvent {
-    /// The left sidebar toggled while the side region was open at `now`.
-    Started { now: f64 },
-    /// Per-frame poll at `now`: lands the flight once `now >= until`.
-    Tick { now: f64 },
-}
-
-/// Effects returned by [`EdgeFlight::step`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum EdgeFlightEffect {
-    /// Wake after the flight finishes so `Flying` transitions back to `Idle`.
-    WakeAfter(Duration),
-    /// The flight finished (`Flying -> Idle`): redraw the side region without gliding.
-    Redraw,
-}
-
-impl EdgeFlight {
-    pub fn is_flying(self) -> bool {
-        matches!(self, Self::Flying { .. })
-    }
-
-    /// Whether `Tick { now }` would transition `Flying -> Idle` (lets polls avoid dirtying
-    /// `Tracked<SideState>` while idle or mid-flight).
-    pub fn due(self, now: f64) -> bool {
-        matches!(self, Self::Flying { until } if now >= until)
-    }
-
-    pub fn step(&mut self, event: EdgeFlightEvent) -> Option<EdgeFlightEffect> {
-        match event {
-            EdgeFlightEvent::Started { now } => {
-                *self = Self::Flying { until: now + crate::view::SIDE_FLIGHT };
-                Some(EdgeFlightEffect::WakeAfter(Duration::from_secs_f64(crate::view::SIDE_FLIGHT + 0.01)))
-            }
-            EdgeFlightEvent::Tick { now } => match *self {
-                Self::Flying { until } if now >= until => {
-                    *self = Self::Idle;
-                    Some(EdgeFlightEffect::Redraw)
-                }
-                Self::Idle | Self::Flying { .. } => None,
-            },
-        }
-    }
-}
-
 /// Saved keyboard focus snapshot held while a background tab open runs ([`keeping_keyboard`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SavedKeyboardFocus {
@@ -321,9 +264,6 @@ pub struct SideState {
     /// Drawn window-point bounds (`El::on_drawn_layout_tx`) of the side panel, bottom dock, and
     /// active side menu, read synchronously by input handlers (`on_any_press`).
     pub drawn_rects: PanelDrawnRects,
-    /// Whether the left sidebar's flight is moving the side region's edge, so its contents glide
-    /// with the edge rather than land at once.
-    pub edge_flight: EdgeFlight,
     /// Whether a pane opened or closed since the last view commit, so same-frame poll passes keep it flying.
     pub pane_flight: Cell<flight::PaneFlight>,
     /// A tab dragged between panes.
@@ -395,13 +335,6 @@ impl SideState {
         self.resolved.borrow().as_ref().and_then(|(_, _, r)| r.as_ref()).is_some_and(|r| {
             r.session_id == sid && r.strip.iter().any(|e| e.pane == pane && !e.tab.hidden)
         })
-    }
-
-    /// Steps `edge_flight` while recording a non-structural `resize_only` bump so
-    /// `panels::structural_version` and `panel_tabs_stamp` stay constant across sidebar toggles.
-    pub fn step_edge_flight(&mut self, event: EdgeFlightEvent) -> Option<EdgeFlightEffect> {
-        self.resize_only.record(None);
-        self.edge_flight.step(event)
     }
 
     /// Whether `self` retains transient state or unrecorded close order for closed session `sid`.
@@ -505,7 +438,6 @@ impl Default for SideState {
             empty_span: EmptySpan::Outside,
             laid_w: Cell::new(1280.0),
             drawn_rects: PanelDrawnRects::default(),
-            edge_flight: EdgeFlight::Idle,
             pane_flight: Cell::new(flight::PaneFlight::Idle),
             pane_drag: Default::default(),
             focus: SideFocus::default(),

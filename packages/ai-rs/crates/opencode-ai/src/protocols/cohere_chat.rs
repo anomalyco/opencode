@@ -21,7 +21,8 @@ use crate::schema::events::{
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
-use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
+use crate::schema::media::{MediaAsset, MediaKind};
+use crate::schema::messages::{AssistantContentPart, Message, ToolResultPart, UserContentPart};
 use crate::schema::options::NativeMetadata;
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolResultContentPart, ToolResultValue};
@@ -52,6 +53,50 @@ pub struct CohereChatProtocol;
 /// Construct the canonical `cohere-chat` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("cohere-chat", Arc::new(CohereChatProtocol))
+}
+
+fn lower_image(media: &MediaAsset) -> Result<Value> {
+    if media.kind() != MediaKind::Image {
+        return Err(AiError::invalid_request(format!(
+            "Cohere Chat does not support media type {}",
+            media.media_type
+        )));
+    }
+    let url = media.wire_url().ok_or_else(|| {
+        AiError::invalid_request("Cohere Chat requires inline media (bytes or base64) or a URL")
+    })?;
+    Ok(json!({ "type": "image_url", "image_url": { "url": url } }))
+}
+
+fn tool_content(part: &ToolResultPart) -> Result<Value> {
+    let ToolResultValue::Content { value } = &part.result else {
+        return Ok(Value::String(tool_result_text(part)));
+    };
+    if !value
+        .iter()
+        .any(|item| matches!(item, ToolResultContentPart::File { .. }))
+    {
+        return Ok(Value::String(tool_result_text(part)));
+    }
+    // Command A+ accepts image_url directly in tool messages.
+    let mut content = Vec::with_capacity(value.len());
+    for item in value {
+        match item {
+            ToolResultContentPart::Text { text } => {
+                content.push(json!({ "type": "text", "text": text }))
+            }
+            ToolResultContentPart::File {
+                uri, data, mime, ..
+            } => {
+                let media = MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
+                    .ok_or_else(|| {
+                        AiError::invalid_request("Cohere Chat tool image requires data or a URL")
+                    })?;
+                content.push(lower_image(&media)?);
+            }
+        }
+    }
+    Ok(Value::Array(content))
 }
 
 impl LanguageProtocol for CohereChatProtocol {
@@ -91,19 +136,10 @@ impl LanguageProtocol for CohereChatProtocol {
                 }
                 Message::Tool(tool_msg) => {
                     for part in &tool_msg.content {
-                        if let ToolResultValue::Content { value } = &part.result
-                            && value
-                                .iter()
-                                .any(|item| matches!(item, ToolResultContentPart::File { .. }))
-                        {
-                            return Err(AiError::invalid_request(
-                                "Cohere Chat does not support file content in tool results",
-                            ));
-                        }
                         messages.push(json!({
                             "role": "tool",
                             "tool_call_id": part.id,
-                            "content": tool_result_text(part),
+                            "content": tool_content(part)?,
                         }));
                     }
                 }
@@ -114,22 +150,7 @@ impl LanguageProtocol for CohereChatProtocol {
                             UserContentPart::Text(t) => {
                                 content.push(json!({ "type": "text", "text": t.text }));
                             }
-                            UserContentPart::Media(m) => {
-                                if m.media.kind() != crate::schema::media::MediaKind::Image {
-                                    return Err(AiError::invalid_request(
-                                        "Cohere Chat user messages only support text and image media content for now",
-                                    ));
-                                }
-                                let url = m.media.wire_url().ok_or_else(|| {
-                                    AiError::invalid_request(
-                                        "Cohere Chat requires inline media (bytes or base64) or a URL",
-                                    )
-                                })?;
-                                content.push(json!({
-                                    "type": "image_url",
-                                    "image_url": { "url": url }
-                                }));
-                            }
+                            UserContentPart::Media(m) => content.push(lower_image(&m.media)?),
                         }
                     }
                     let mut obj = Map::new();

@@ -3,6 +3,7 @@
 
 pub use opencode_feature_workspace_tools::fulltext::*;
 
+#[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -16,6 +17,7 @@ pub(crate) static FULLTEXT: opencode_kernel::Slot<Surfaces> = opencode_kernel::S
 /// Approximate heap bytes retained by [`FULLTEXT`] across the palette and Home surfaces
 /// (`Shown::Rows`), deduplicating shared `Arc<[Row]>` buffers and session interner handles via
 /// `seen_bytes`.
+#[cfg(feature = "perf-monitor")]
 pub(crate) fn estimated_bytes(
     app: &App,
     seen_bytes: &mut HashSet<usize>,

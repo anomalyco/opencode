@@ -6,10 +6,12 @@ mod actions;
 mod blocks;
 mod cache;
 mod index;
+mod pictures;
+mod quote;
 mod tables;
 mod virtualize;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -18,18 +20,21 @@ use std::rc::Rc;
 use opencode_code_view::CodeDocState;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{markdown_mark, markdown_style};
-use rune::{Direction, El, Icon, Tx, col, memo};
+use opencode_ui::widgets::{diagram_frame, zoomable};
+use rune::{Direction, El, Icon, Tx, col, el, memo};
 use rune_kit::Markdown;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 pub use actions::{file_find_step, scroll_to_heading, set_file_wrap, sync_rendered_find, toggle_rendered};
 pub(crate) use cache::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub use cache::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 pub use index::MIN_VIRTUAL_BLOCKS;
+pub use pictures::{Pictures, ReadPicture};
+pub(crate) use pictures::FilePictures;
 pub(crate) use index::{PrebuiltPlan, precompute_plan};
 
-use crate::{FilesHost, FilesPane, SessionFiles};
+use crate::{FilesHost, FilesPane, SessionFiles, mermaid};
 use cache::PreparedDoc;
 
 /// Parse dialect for rendered Markdown files: enables clickable HTTP(S) URLs inside inline code
@@ -327,6 +332,19 @@ pub(super) struct MdSliceOpts<M> {
     pub block_keys: Vec<(usize, String)>,
     pub inherited_dir: Option<Direction>,
     pub join_outer_selection: bool,
+    /// Where its images get their pictures; without it, each shows its alt text.
+    pub pictures: Option<FilePictures>,
+    /// Distinguishes identical images and diagrams across rows in the same document.
+    pub row: usize,
+    pub diagram_shown: Option<u64>,
+}
+
+// Rune accepts case-insensitive Mermaid tags. Subscribe only slices that can contain fences.
+fn shown_diagram(host: &dyn FilesHost, src: &str) -> Option<u64> {
+    if src.contains("```") || src.contains("~~~") {
+        return host.open_diagram_id();
+    }
+    None
 }
 
 /// Shared `Markdown` configuration used by both [`build_markdown_slice`] and
@@ -348,6 +366,8 @@ pub(super) fn configure_markdown_slice<H: FilesHost + 'static>(
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
     let mut md = md
         .dialect(DIALECT)
+        // Broken or still-loading Markdown images stay plain alt text without a zoom-in cursor.
+        .missing_image(rune_kit::markdown::MissingImage::AltText)
         // Outside the timeline, so not its selection colour (`quote-highlight.css`); Files
         // Markdown renders with `scroll_wide == false`, so disable unused horizontal table fade.
         .style(markdown_style(p, p.text, read_w).selection(p.selection).table_fade(0.0))
@@ -403,6 +423,79 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
         opts.block_keys,
         opts.inherited_dir,
     );
+    let md = match opts.pictures {
+        Some(pictures) => {
+            let pal = *p;
+            let pictures_read = pictures.clone();
+            let base_read = Rc::clone(base);
+            let base_frame = Rc::clone(base);
+            let sid_frame = sid.to_owned();
+            let path_frame = path.to_owned();
+            let scope = opts.row;
+            let seen = RefCell::new(FxHashMap::<(String, String), usize>::default());
+            md.images(move |src| pictures_read.read(&base_read, src))
+                .image_frame(move |img, f| {
+                    let nth = {
+                        let mut seen = seen.borrow_mut();
+                        let n = seen.entry((f.src.to_owned(), f.alt.to_owned())).or_insert(0);
+                        *n += 1;
+                        *n - 1
+                    };
+                    let id = format!("file-md-image:{sid_frame}:{path_frame}:{scope}:{}:{}:{nth}", f.src, f.alt);
+                    if pictures.is_viewing(&id) {
+                        return el().w_full().child(img.key("image-viewer-held").opacity(0.0));
+                    }
+                    let Some((dir, resolved_src)) = pictures.resolve(&base_frame, f.src) else {
+                        return img;
+                    };
+                    let name = if f.alt.is_empty() {
+                        opencode_i18n::t!("ui.imagePreview.alt").to_owned()
+                    } else {
+                        f.alt.to_owned()
+                    };
+                    let fallback = f.image.clone();
+                    let card = img.key("img").matched(id.clone()).token_motion(pictures.flight()).label(name.clone());
+                    el().w_full().child(zoomable(&pal, card, move |s: &mut H, tx| {
+                        s.open_markdown_image(&id, &name, dir.as_deref(), &resolved_src, fallback.clone(), tx);
+                    }))
+                })
+        }
+        None => md,
+    };
+    let pal = *p;
+    let diagram_style = Rc::new(markdown_style(p, p.text, read_w));
+    let pane = index::pane_tag(sid, path);
+    let row = opts.row;
+    let diagram_shown = opts.diagram_shown;
+    let diagram_key = (
+        pal.theme,
+        pal.generation,
+        pal.dark,
+        pal.forced,
+        pal.readable,
+        opencode_ui::readability::stamp(),
+        opencode_i18n::locale().id(),
+        pane,
+        row,
+        diagram_shown,
+    );
+    let md = md
+        .diagram_frame(move |card, d| {
+            let wrap = diagram_frame(card);
+            if d.open {
+                return wrap;
+            }
+            let id = mermaid::Scope::Fence { pane, row, index: d.index }.id(d.source);
+            mermaid::preview::<H>(
+                &pal,
+                wrap.label_static(opencode_i18n::t!("rune.diagram.openFullSize")),
+                id,
+                diagram_shown,
+                Rc::from(d.source),
+                Rc::clone(&diagram_style),
+            )
+        })
+        .diagram_frame_key(diagram_key);
     let built = md.build_str(&kit(p), src);
     if opts.join_outer_selection {
         built.selection_group(false)
@@ -417,7 +510,10 @@ pub(super) fn build_markdown_slice<H: FilesHost + 'static>(
 /// `border-base` ring and 8 pt corners, the text 64 from its top and 12.5% in, between 24 and
 /// 134 (32 and 24 in a narrow view), at most 768 wide. The sheet stays put and its text scrolls
 /// inside it, so the text fades under the sheet's top edge while the edge itself stays sharp.
+/// Its images show pictures from `s`'s Markdown picture store, as a reply's do.
+#[allow(clippy::too_many_arguments)]
 pub fn rendered<H: FilesHost + 'static>(
+    s: &H,
     p: &Pal,
     sid: &str,
     path: &str,
@@ -445,6 +541,11 @@ pub fn rendered<H: FilesHost + 'static>(
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
             let pal_ver = (p.theme, p.generation, p.dark, p.forced, p.readable);
+            let pictures = if eager.images { FilePictures::new(s, sid) } else { None };
+            let pictures_ver = pictures
+                .as_ref()
+                .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
+            let diagram_shown = shown_diagram(s, doc.text());
             let body = memo(
                 format!("md-body-{sid}-{path}"),
                 (
@@ -458,6 +559,8 @@ pub fn rendered<H: FilesHost + 'static>(
                     find_ver,
                     paths.map(|c| c.rev),
                     shown,
+                    pictures_ver,
+                    diagram_shown,
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -495,15 +598,19 @@ pub fn rendered<H: FilesHost + 'static>(
                             block_keys: hkeys,
                             inherited_dir: None,
                             join_outer_selection: false,
+                            pictures,
+                            row: 0,
+                            diagram_shown,
                         },
                     )
                     .key(flat_scope_key(sid, path));
+                    // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
                     match eager.properties.as_deref() {
                         Some(list) => col()
                             .w_full()
                             .child(crate::frontmatter::view::<H>(p, sid, path, list, shown))
                             .child(text),
-                        None => text,
+                        None => col().w_full().child(text),
                     }
                 },
             );

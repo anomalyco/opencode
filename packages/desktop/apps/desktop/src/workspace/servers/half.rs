@@ -360,7 +360,7 @@ impl Checkout {
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {
-        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.project.as_ref())
+        self.state.snaps.get(&(server.clone(), id.to_owned())).and_then(|s| s.project.as_deref())
     }
 
     /// Looks up project `id` on a parked `server` without swapping checkouts.
@@ -516,6 +516,29 @@ impl Checkout {
         }
     }
 
+    /// Visits every parked server half's `(media, used, closed, new_worktree)` without swapping or subscribing.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn for_each_parked_extras(
+        &self,
+        mut f: impl FnMut(
+            &crate::attachments::MediaStore,
+            (&[String], usize),
+            (&[String], usize),
+            &crate::new_worktree::NewWorktree,
+        ),
+    ) {
+        for (_, _, half) in &self.slot.parked {
+            let used = Tracked::untracked(&half.used);
+            let closed = Tracked::untracked(&half.closed);
+            f(
+                Tracked::untracked(&half.media),
+                (used.as_slice(), used.capacity()),
+                (closed.as_slice(), closed.capacity()),
+                Tracked::untracked(&half.new_worktree),
+            );
+        }
+    }
+
     /// Untracked version stamp of the active checkout key and every parked server's Home-visible
     /// data (`used` project IDs and `projects`/`sessions`/`recent_page` `Tracked` versions).
     pub(crate) fn home_data_stamp(&self) -> u64 {
@@ -605,6 +628,7 @@ impl Checkout {
 
     /// Approximate heap bytes owned by `CheckoutState::snaps` without touching `Tracked` cells,
     /// deduplicating shared `Project` handles via `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn snaps_estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let snaps = &self.state_untracked().snaps;
         let mut total = snaps
@@ -612,14 +636,19 @@ impl Checkout {
             .saturating_mul(size_of::<(ServerKey, String)>() + size_of::<Snap>() + 1);
         for ((_, id), snap) in snaps {
             total = total.saturating_add(id.capacity());
-            if let Some(proj) = &snap.project {
-                total = total.saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
+            if let Some(proj) = &snap.project
+                && seen_bytes.insert(std::sync::Arc::as_ptr(proj).addr())
+            {
+                total = total
+                    .saturating_add(size_of::<Project>())
+                    .saturating_add(crate::inbox_model::project_heap_bytes(proj, seen_bytes));
             }
         }
         total
     }
 
     /// Approximate heap bytes owned by parked server halves' `RequestReads` tables.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn parked_request_reads_bytes(&self) -> usize {
         self.slot.parked.iter().fold(0usize, |acc, (_, _, half)| {
             acc.saturating_add(Tracked::untracked(&half.request_reads).estimated_bytes())

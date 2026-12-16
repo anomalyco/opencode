@@ -1,7 +1,4 @@
-//! The inspector beside the list (`packages/app/src/automations/view.tsx:AutomationInspector`,
-//! `opencode#67373`): 15 px title with inline status/schedule/context subtitle and Run now/Pause/Delete
-//! actions, calm neutral failure card with Fix in session, stacked Action/Arguments/Last output
-//! sections, and quiet footer metadata.
+//! Selected automation: controls above independently scrolling definition and run details.
 
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
@@ -9,6 +6,7 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
 use rune::{Direction, El, Tx, col, el, row, text};
 use rune_kit::{ButtonVariant, ControlSize};
+use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 
 use crate::App;
@@ -16,70 +14,76 @@ use crate::App;
 use super::AUTOMATIONS;
 use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
 use super::parts::{
-    BODY, BODY_MED, CODE, META, META_MED, SHELL_CODE, TITLE, body_card, copy_path_button, field, inline_token,
+    BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
     selectable_text, session_link,
 };
 use super::source::{self, Entry, MutatePhase, Operation};
 
-/// The card that holds what a run does: its prompt, code or command.
+/// The section that holds what a run does: its prompt, code or command.
 pub(super) const DO_BODY: &str = "auto-do-body";
 
-pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, context: &[String]) -> El {
+pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, width: f32) -> El {
     let info = &entry.row;
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Idle);
     let running = source::is_running(s, entry);
-
-    let mut article = col()
-        .key("auto-detail-article")
-        .role("article")
-        .w_full()
-        .gap(28.0)
-        .child(header(p, entry, context, failed, busy, running));
-
-    if failed {
-        article = article.child(failure_card(s, p, entry, busy));
-    }
-
-    article = article.child(action_section(p, s, entry));
-
+    let mut definition = col().w_full().child(action_section(p, s, entry));
     if let AutomationAction::Code { args: Some(args), .. } = &info.action {
-        let pretty = serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string());
-        article = article.child(subject_section(
-            "auto-section-args",
-            p,
-            t!("automations.args"),
-            Some(text(t!("automations.argsHint")).font(BODY).color(p.muted).wrap()),
-            body_card(s, p, &entry.key, "auto-do-args", &pretty, CODE, true),
-        ));
+        let args = Section {
+            slot: "auto-do-args",
+            glyph: &ic::CODE_SLASH,
+            title: t!("automations.args"),
+            description: Some(text(t!("automations.argsHint")).font(META).color(p.muted).wrap()),
+            body: &serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string()),
+            kind: Body::Arguments,
+        };
+        definition = definition.child(rule(p)).child(args.render(s, p, &entry.key));
     }
 
-    if !failed
-        && let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty())
-    {
-        let desc = info.last_run_at.map(|at| {
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(8.0)
-                .center_y()
-                .child(text(relative_time(at, s.now_minute_ms())).font(BODY).color(p.muted))
-                .child(text("·").font(BODY).color(p.faint))
-                .child(instant_with_zone(p, format_date(at), at, &info.tz, BODY))
-        });
-        article = article.child(subject_section(
-            "auto-section-output",
-            p,
-            t!("automations.lastOutput"),
-            desc,
-            body_card(s, p, &entry.key, "auto-last-output", out, CODE, true),
-        ));
+    let output = if failed {
+        Some(failure_card(s, p, entry, busy))
+    } else {
+        info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()).map(|out| {
+            Section {
+                slot: "auto-last-output",
+                glyph: &ic::TERMINAL,
+                title: t!("automations.lastOutput"),
+                description: info.last_run_at.map(|at| {
+                    row().w_full().flex_wrap().gap(6.0).center_y()
+                        .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
+                        .child(text("·").font(META).color(p.faint))
+                        .child(instant_with_zone(p, format_date(at), at, &info.tz, META))
+                }),
+                body: out,
+                kind: Body::Output,
+            }.render(s, p, &entry.key)
+        })
+    };
+    let result = col().w_full()
+        .children(output.map(|out| col().w_full().child(out).child(rule(p))))
+        .child(details(s, p, entry));
+    let scroll = |key: &'static str, content: El, weight: f32| {
+        let viewport = col().min_w(0.0).min_h(0.0).grow(weight).shrink().scroll_fade(rune::ScrollFade::strength(16.0));
+        session_view::scroller::scroller(key)
+            .bar(session_view::scroller::Bar::ScrollView)
+            .build::<App>(p, viewport, content)
+    };
+    let header = header(p, entry, multi_project, failed, busy, running, width);
+    let article = col().key("auto-detail-article").role("article").grow(1.0).shrink().min_w(0.0).min_h(0.0);
+    if width < 720.0 {
+        // Keep actions reachable without pinning a multi-line header in a short stacked pane.
+        let content = col().w_full().child(header).child(definition).child(rule(p)).child(result);
+        return article.child(scroll("automations-detail-scroll", content, 1.0));
     }
-
-    article.child(footer_meta(s, p, entry))
+    article.child(header).child(
+        row().w_full().grow(1.0).shrink().min_h(0.0)
+            .child(scroll("automations-detail-scroll", definition, if width >= 1200.0 { 1.55 } else { 1.32 }))
+            .child(el().w(0.5).h_full().fill(p.border).a11y_hidden())
+            .child(scroll("automations-result-scroll", result, 1.0).fill(p.bg_base.mix(p.bg_deep, 0.25))),
+    )
 }
 
-fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool, running: bool) -> El {
+fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool, running: bool, width: f32) -> El {
     let info = &entry.row;
     let is_event = matches!(info.trigger, AutomationTrigger::Event { .. });
     let live = info.status == AutomationStatus::Active && is_event;
@@ -144,10 +148,10 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool, 
         .child(status_el)
         .child(text("·").font(BODY).color(p.faint))
         .child(trigger_el);
-    if !context.is_empty() {
+    if multi_project && !entry.project_name.trim().is_empty() {
         sub = sub
             .child(text("·").font(BODY).color(p.faint))
-            .child(text(context.join(" · ")).font(BODY).color(p.muted).dir(Direction::Auto));
+            .child(text(entry.project_name.clone()).font(BODY).color(p.muted).dir(Direction::Auto));
     }
 
     let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
@@ -200,26 +204,20 @@ fn header(p: &Pal, entry: &Entry, context: &[String], failed: bool, busy: bool, 
             .key("auto-delete"),
     );
 
+    let heading = col()
+        .min_w(0.0)
+        .child(text(info.name.clone()).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
+        .child(sub);
+    let controls = if width < 490.0 {
+        col().gap(10.0).child(heading.w_full()).child(actions.flex_wrap())
+    } else {
+        row().gap(12.0).center_y().child(heading.grow(1.0).shrink()).child(actions)
+    };
     col()
         .key("auto-detail-header")
         .w_full()
-        .gap(24.0)
-        .child(
-            row()
-                .w_full()
-                .gap(24.0)
-                .items_start()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .min_w(0.0)
-                        .child(text(info.name.clone()).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
-                        .child(sub),
-                )
-                .child(actions),
-        )
-        .child(el().w_full().h(0.5).fill(p.border).a11y_hidden())
+        .child(controls.w_full().px(18.0).py(10.0).min_h(64.0))
+        .child(rule(p))
 }
 
 fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
@@ -236,9 +234,9 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         .center_y()
         .child(text(heading).font(BODY_MED).color(p.danger));
     if let Some(at) = info.last_run_at {
-        title_line = title_line.child(text(format!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
+        title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
     }
-    let mut left = col().grow(1.0).shrink().min_w(0.0).gap(6.0).child(title_line);
+    let mut left = col().w_full().gap(6.0).child(title_line);
     if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {
         let vp = col().w_full().max_h(128.0);
         let excerpt = selectable_text(out.to_owned(), CODE, p.muted, Direction::Ltr);
@@ -246,7 +244,7 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
     }
 
     let fix_entry = entry.clone();
-    let mut btns = row().gap(8.0).center_y().child(
+    let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
         button(t!("automations.action.fixInSession"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut App, tx: &mut Tx| super::fix_in_session(s, &fix_entry, tx))
@@ -265,23 +263,19 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         );
     }
 
-    row()
+    col()
         .key("auto-failure-card")
         .role("alert")
         .w_full()
-        .px(16.0)
-        .py(14.0)
-        .gap(16.0)
-        .items_start()
-        .radius(8.0)
-        .fill(p.layer1)
-        .border(0.5, p.border_muted)
+        .px(18.0)
+        .py(16.0)
+        .gap(12.0)
         .child(left)
         .child(btns)
 }
 
 fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
-    let (desc, body, style, ltr) = match &entry.row.action {
+    let (desc, body, kind) = match &entry.row.action {
         AutomationAction::Prompt { prompt, to } => {
             let desc = match to {
                 AutomationTarget::Session(id) => {
@@ -290,23 +284,31 @@ fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
                 }
                 AutomationTarget::Subagent(agent) => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
             };
-            (desc, prompt.as_str(), BODY, false)
+            (desc, prompt.as_str(), Body::Prompt)
         }
         AutomationAction::Code { code, .. } => {
             let desc = sentence(t!("automations.do.code", token = SLOT), inline_token(p, "send"), p.muted);
-            (desc, code.as_str(), CODE, true)
+            (desc, code.as_str(), Body::Script)
         }
         AutomationAction::Shell { command } => {
             let desc = text(t!("automations.do.shell")).font(BODY).color(p.muted).wrap();
-            (desc, command.as_str(), SHELL_CODE, true)
+            (desc, command.as_str(), Body::Command)
         }
     };
-    subject_section("auto-section-action", p, t!("automations.action"), Some(desc), body_card(s, p, &entry.key, DO_BODY, body, style, ltr))
+    Section {
+        slot: DO_BODY,
+        glyph: super::list::action_icon(&entry.row.action),
+        title: t!("automations.action"),
+        description: Some(desc),
+        body,
+        kind,
+    }.render(s, p, &entry.key)
 }
 
-fn footer_meta(s: &App, p: &Pal, entry: &Entry) -> El {
+fn details(s: &App, p: &Pal, entry: &Entry) -> El {
     let info = &entry.row;
-    let mut rows = col().key("auto-detail-meta").w_full().gap(6.0);
+    let mut rows = col().key("auto-detail-meta").w_full().padding(18.0).gap(12.0)
+        .child(text(t!("plugin.browser.review.details")).font(BODY_MED).color(p.text));
     if info.status == AutomationStatus::Active
         && let Some(at) = info.next_due_at
     {
@@ -317,42 +319,27 @@ fn footer_meta(s: &App, p: &Pal, entry: &Entry) -> El {
             .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
             .child(text("·").font(META).color(p.faint))
             .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
-        rows = rows.child(field(p, t!("automations.nextRunLabel"), META, next_val));
+        rows = rows.child(field(p, t!("automations.nextRunLabel"), next_val));
     }
     let shown = s.tilde(&entry.server, &info.directory);
     rows = rows.child(field(
         p,
         t!("automations.folder"),
-        META,
         row().child(copy_path_button(s, p, &entry.key, shown, info.directory.clone())),
     ));
     if let (Some(id), Some(name)) = (&info.session_id, &entry.creator) {
         rows = rows.child(field(
             p,
             t!("automations.creator"),
-            META,
             row().child(session_link(p, "auto-creator-link", entry.server.clone(), id, name.clone(), META_MED)),
         ));
     }
     if info.status != AutomationStatus::Done
         && let Some(at) = info.expires
     {
-        rows = rows.child(field(p, t!("automations.expires"), META, instant_with_zone(p, format_date(at), at, &info.tz, META)));
+        rows = rows.child(field(p, t!("automations.expires"), instant_with_zone(p, format_date(at), at, &info.tz, META)));
     }
-    col()
-        .w_full()
-        .gap(20.0)
-        .child(el().w_full().h(0.5).fill(p.border).a11y_hidden())
-        .child(rows)
-}
-
-fn subject_section(key: &'static str, p: &Pal, title: &'static str, desc: Option<El>, content: El) -> El {
-    col()
-        .key(key)
-        .w_full()
-        .gap(10.0)
-        .child(col().w_full().child(text(title).font(BODY_MED).color(p.text)).children(desc))
-        .child(content)
+    rows
 }
 
 fn status_pill(dot_color: rune::Color, show_dot: bool, label: El) -> El {

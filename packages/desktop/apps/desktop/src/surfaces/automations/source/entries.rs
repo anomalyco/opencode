@@ -1,10 +1,10 @@
-//! Title resolution, sorting and filtering for the Automations screen.
+//! Title resolution, sorting, filtering, and draft targeting for the Automations screen.
 
 use opencode_kit::{model::AutomationAction, servers::ServerKey};
 use std::collections::HashSet;
 
 use super::super::format::{compare_automations, trigger_label};
-use super::{AUTOMATIONS, Entry, entry_key};
+use super::{AUTOMATIONS, CmdOffer, Entry, ServerState, entry_key};
 use crate::App;
 
 /// The title of session `id` on `server`, when the app knows it: from the server the window works
@@ -136,4 +136,68 @@ pub fn multi_project(all: &[Entry]) -> bool {
         .collect::<HashSet<_>>()
         .len()
         > 1
+}
+
+pub(super) fn return_tab_dir(s: &App, server: &ServerKey) -> Option<String> {
+    let uid = s.gestures.home_return_tab.as_deref()?;
+    let tab = s.tab(uid).filter(|t| t.server == *server)?;
+    let dir = s
+        .session(&tab.id)
+        .map(|i| i.directory.as_str())
+        .filter(|d| !d.is_empty())
+        .unwrap_or(tab.directory.as_str());
+    (!dir.is_empty()).then(|| dir.to_owned())
+}
+
+fn default_draft_dir(s: &App, server: &ServerKey) -> Option<String> {
+    if let Some(dir) = return_tab_dir(s, server) {
+        return Some(dir);
+    }
+    if server == crate::servers::runtime::active(s) {
+        if let Some(dir) = s
+            .last_used_project()
+            .map(|p| p.directory.as_str())
+            .filter(|d| !d.is_empty())
+        {
+            return Some(dir.to_owned());
+        }
+        if let Some(dir) = crate::start_location::server_directory(s).filter(|d| !d.is_empty()) {
+            return Some(dir.to_owned());
+        }
+        return (!s.default_dir.is_empty()).then(|| (*s.default_dir).clone());
+    }
+    s.tabs
+        .iter()
+        .find(|t| t.server == *server && !t.directory.is_empty())
+        .map(|t| t.directory.clone())
+}
+
+pub fn draft_target(s: &App, selected: Option<&Entry>) -> Option<(ServerKey, String)> {
+    let st = s.kernel.slots.get(&AUTOMATIONS);
+    if let Some(entry) = selected {
+        let srv = st.servers.get(&entry.server)?;
+        let offered = srv.commands.get(&entry.row.directory) == Some(&CmdOffer::Offered)
+            || srv.commands.get("") == Some(&CmdOffer::Offered);
+        return offered.then(|| (entry.server.clone(), entry.row.directory.clone()));
+    }
+    let active = crate::servers::runtime::active(s);
+    let pick = |key: &ServerKey, srv: &ServerState| -> Option<String> {
+        if let Some((d, _)) = srv
+            .commands
+            .iter()
+            .find(|(d, c)| !d.is_empty() && **c == CmdOffer::Offered)
+        {
+            return Some(d.clone());
+        }
+        if srv.commands.get("") == Some(&CmdOffer::Offered) {
+            return default_draft_dir(s, key);
+        }
+        None
+    };
+    if let Some(dir) = st.servers.get(active).and_then(|srv| pick(active, srv)) {
+        return Some((active.clone(), dir));
+    }
+    st.servers
+        .iter()
+        .find_map(|(k, srv)| pick(k, srv).map(|d| (k.clone(), d)))
 }
