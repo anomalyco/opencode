@@ -368,7 +368,7 @@ describe("AutomationTools", () => {
           action: { type: "prompt", prompt: "check CI" },
         }),
       ).toBe(
-        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `Created: aut_1 "ci": every 1 hour (America/New_York), created by ${sessionID}, active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
       )
       yield* direct(registry, "automation_create", {
         name: "watch",
@@ -378,8 +378,8 @@ describe("AutomationTools", () => {
       yield* direct(registry, "automation_pause", { id: "aut_2" })
       const list = yield* direct(registry, "automation_list", {})
       expect(list?.split("\n").slice(1)).toEqual([
-        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
-        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
+        `aut_1 "ci": every 1 hour (America/New_York), created by ${sessionID}, active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), created by ${sessionID}, paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
       ])
       expect(list).toStartWith("Now: ")
     }),
