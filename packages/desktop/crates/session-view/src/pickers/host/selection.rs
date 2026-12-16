@@ -118,7 +118,7 @@ pub(super) fn commit(host: &mut impl PickerHost, mut selected: Selection, kind: 
                 && !cur.model.id.is_empty()
                 && same_model(&cur.model, &selected.model)
         })
-        && !pk.last_switched.get(&session).is_some_and(|last| !same_model(&last.model, &selected.model));
+        && !pk.last_switched.get(&session).is_some_and(|last| !same_model(last, &selected.model));
     if matches_server { pk.selections.remove(&session); } else { pk.selections.insert(session.clone(), selected); }
     host.picker_changed(&session);
 }

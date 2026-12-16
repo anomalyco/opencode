@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::super::{Completer, Data, JsError, JsResult, json_to_data, map};
 use super::ServerReqParams;
 use crate::App;
-use crate::pickers::{CommitTarget, PickerHost, normalized_variant};
+use crate::pickers::PickerHost;
 use crate::plugin_host::cx;
 use crate::plugin_host::runtime::event_wakes::GoalSettlementQueue;
 
@@ -20,7 +20,7 @@ struct GoalResumeChoice {
     session: String,
     agent: Option<String>,
     model: Option<ModelRef>,
-    on_switch_failed: Option<Box<dyn FnOnce() + Send>>,
+    on_switch_done: Option<Box<dyn FnOnce(bool) + Send>>,
 }
 
 enum DispatchPlan {
@@ -95,12 +95,13 @@ pub(super) fn dispatch_server_response(
                 if let Some((session, server_id)) =
                     goal_resume_target(app, is_builtin_goal, &method, &path, body.as_ref())
                 {
-                    // Re-read and record the commit and `last_switched` synchronously on the UI
-                    // thread right before spawning the switch requests so a selection change or
-                    // SSE update before `app.later` runs cannot dispatch a stale switch (nor let
-                    // an agent-only echo wipe a staged model override). Track directly rather
-                    // than via `note_pick`, because plugin requests bypass `App::unsent` and
-                    // `settle_picks` would cancel a `SENT_PICKS` entry before switch echoes land.
+                    // Re-read and track the commit synchronously on the UI thread right before
+                    // spawning the switch requests so a selection change or SSE update before
+                    // `app.later` runs cannot dispatch a stale switch (nor let an agent-only echo
+                    // wipe a staged model override). Track via `track_pick_commit` rather than
+                    // `note_pick`, because plugin requests bypass `App::unsent` and `settle_picks`
+                    // would cancel a `SENT_PICKS` entry before switch echoes land; `note_switched`
+                    // is recorded only after `switchModel` succeeds so failures need no rollback.
                     app.later(Box::new(move |s: &mut App, _| {
                         let choice = match prepare_goal_resume(s, &session, &server_id) {
                             DispatchPlan::ProceedNoSwitch => None,
@@ -188,44 +189,27 @@ fn prepare_goal_resume(app: &mut App, sid: &str, srv_id: &str) -> DispatchPlan {
     if agent.is_none() && model.is_none() {
         return DispatchPlan::ProceedNoSwitch;
     }
-    let agent_enabled = PickerHost::picker_agent_enabled(app) || app.subagent_page().is_some();
-    let pickers = &mut app.composer_ext.pickers;
-    let edit = pickers.selections.submitted(sid, agent.as_deref(), model.as_ref());
-    if let Some(held) = &edit {
-        let resolved = pickers.resolve_selection((**held).clone());
-        let target_agent = match agent.as_deref().filter(|a| !a.is_empty()) {
-            Some(a) => a.to_owned(),
-            None => pickers.effective_agent(&resolved.agent, agent_enabled).to_owned(),
-        };
-        let mut target_model =
-            model.as_ref().filter(|m| !m.id.is_empty()).cloned().unwrap_or(resolved.model);
-        target_model.variant = normalized_variant(&target_model.variant).to_owned();
-        pickers.selections.track_commit(
-            sid,
-            CommitTarget { agent: target_agent, model: target_model },
-        );
-    }
-    let switched = model.as_ref().map(|m| pickers.note_switched_tracked(sid, m.clone()));
-    let on_switch_failed =
-        (edit.is_some() || switched.is_some()).then(|| -> Box<dyn FnOnce() + Send> {
+    let edit = app.track_pick_commit(sid, agent.as_deref(), model.as_ref());
+    let switched = model.clone();
+    let on_switch_done =
+        (edit.is_some() || switched.is_some()).then(|| -> Box<dyn FnOnce(bool) + Send> {
             let deliver = app.deliverer();
             let scope = sid.to_owned();
-            Box::new(move || {
-                deliver(Box::new(move |s: &mut App, _| {
-                    if let Some(edit) = edit {
-                        s.composer_ext.pickers.selections.cancel_commit(&scope, &edit);
-                    }
-                    if let Some((token, prev)) = switched {
-                        s.composer_ext.pickers.restore_switched(&scope, &token, prev);
-                    }
-                }));
+            Box::new(move |ok| match (ok, switched, edit) {
+                (true, Some(model), _) => deliver(Box::new(move |s: &mut App, _| {
+                    s.composer_ext.pickers.note_switched(&scope, model);
+                })),
+                (false, _, Some(edit)) => deliver(Box::new(move |s: &mut App, _| {
+                    s.composer_ext.pickers.selections.cancel_commit(&scope, &edit);
+                })),
+                _ => {}
             })
         });
     DispatchPlan::SwitchAndProceed(GoalResumeChoice {
         session: sid.to_owned(),
         agent,
         model,
-        on_switch_failed,
+        on_switch_done,
     })
 }
 
@@ -311,14 +295,15 @@ fn finish_server_request(
         });
         return;
     }
-    if let Some(choice) = resume_choice
-        && let Err(e) = apply_goal_resume_choice(srv, &choice)
-    {
-        if let Some(on_failed) = choice.on_switch_failed {
-            on_failed();
+    if let Some(choice) = resume_choice {
+        let switched = apply_goal_resume_choice(srv, &choice);
+        if let Some(on_done) = choice.on_switch_done {
+            on_done(switched.is_ok());
         }
-        done.complete(server_err(e));
-        return;
+        if let Err(e) = switched {
+            done.complete(server_err(e));
+            return;
+        }
     }
     match srv.plugin_request(
         m,

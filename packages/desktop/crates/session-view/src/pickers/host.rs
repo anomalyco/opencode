@@ -182,7 +182,7 @@ pub trait PickerHost: ComposerHost {
             None => (!picked.agent.is_empty() && (has_override || !pk.catalog.agents.is_empty())).then(|| picked.agent.clone()),
         };
         let model_matches = running_model.is_some_and(|cur| super::same_model(cur, &picked.model));
-        let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(&last.model, &picked.model));
+        let lag = pk.last_switched.get(&scope).is_some_and(|last| !super::same_model(last, &picked.model));
         let model = (agent.is_some() || self.picker_reverted() || !model_matches || lag)
             .then(|| picked.model.clone())
             .filter(|m| !m.id.is_empty());
