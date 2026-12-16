@@ -687,8 +687,7 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
     let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
-    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
-    let name = if local { "service-local.json" } else { "service.json" };
+    let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
 
