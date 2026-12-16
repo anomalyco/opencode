@@ -71,13 +71,27 @@ const SERVICE_ENV_NODE = [
 const SERVICE_ENV_JQ =
     'if length == 1 and (.[0] | type) == "object" and (.[0].env | type) == "object" then .[0].env | to_entries[] | select((.value | type) == "string") | select((.key | contains("\\u0000") | not) and (.value | contains("\\u0000") | not)) | "\\(.key)=\\(.value)\\u0000" else empty end';
 
-// POSIX-awk fallback for minimal distros without python3, node, or jq. Buffers entries until the
-// full root JSON object validates so truncated or malformed files emit nothing.
+// POSIX-awk fallback for minimal distros without python3, node, or jq. Run under LC_ALL=C so
+// `%c` emits raw UTF-8 bytes consistently across gawk, mawk, nawk, and busybox awk. Buffers
+// entries until the full root JSON object validates so truncated or malformed files emit nothing.
 const SERVICE_ENV_AWK = [
     '{ s = s (NR > 1 ? "\\n" : "") $0 }',
     "function ws() { while (p <= n && substr(s, p, 1) ~ /[ \\t\\r\\n]/) p++ }",
     'function hx(c) { return index("0123456789abcdef", tolower(c)) - 1 }',
-    "function rs(  c, e, a, b, d, f, u) {",
+    "function h4(  a, b, d, f) {",
+    "  if (p + 3 > n) return -1",
+    "  a = hx(substr(s, p, 1)); b = hx(substr(s, p + 1, 1))",
+    "  d = hx(substr(s, p + 2, 1)); f = hx(substr(s, p + 3, 1))",
+    "  if (a < 0 || b < 0 || d < 0 || f < 0) return -1",
+    "  p += 4; return a * 4096 + b * 256 + d * 16 + f",
+    "}",
+    "function u8(cp) {",
+    '  if (cp < 128) return sprintf("%c", cp)',
+    '  if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))',
+    '  if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))',
+    '  return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + (int(cp / 4096) % 64), 128 + (int(cp / 64) % 64), 128 + (cp % 64))',
+    "}",
+    "function rs(  c, e, u, v) {",
     '  if (p > n || substr(s, p, 1) != "\\"") return 0',
     '  p++; tok = ""; zn = 0',
     "  while (p <= n) {",
@@ -94,12 +108,13 @@ const SERVICE_ENV_AWK = [
     '      else if (e == "r") tok = tok "\\r"',
     '      else if (e == "t") tok = tok "\\t"',
     '      else if (e == "u") {',
-    "        if (p + 3 > n) return 0",
-    "        a = hx(substr(s, p, 1)); b = hx(substr(s, p + 1, 1))",
-    "        d = hx(substr(s, p + 2, 1)); f = hx(substr(s, p + 3, 1))",
-    "        if (a < 0 || b < 0 || d < 0 || f < 0) return 0",
-    "        p += 4; u = a * 4096 + b * 256 + d * 16 + f",
-    '        if (u == 0 || u >= 128) zn = 1; else tok = tok sprintf("%c", u)',
+    "        u = h4(); if (u < 0) return 0",
+    "        if (u >= 55296 && u <= 56319) {",
+    '          if (p + 1 > n || substr(s, p, 2) != "\\\\u") return 0',
+    "          p += 2; v = h4(); if (v < 56320 || v > 57343) return 0",
+    "          u = 65536 + (u - 55296) * 1024 + (v - 56320)",
+    "        } else if (u >= 56320 && u <= 57343) return 0",
+    "        if (u == 0) zn = 1; else tok = tok u8(u)",
     "      } else return 0",
     "    } else tok = tok c",
     "  }",
@@ -186,9 +201,10 @@ runtime.installScript = function installScript(version) {
     );
 };
 
-// The server's script: bounded login-shell PATH probe, standard user bin dirs, Windows `/mnt/*`
-// stripped, saved `opencode service set env` applied before sidecar-authoritative overrides, then
-// `serve` on `port`.
+// The server's script: bounded login-shell PATH probe (merged ahead of inherited PATH and
+// deduplicated), standard user bin dirs, Windows `/mnt/*` stripped, saved `opencode service set
+// env` applied before loopback `NO_PROXY`/`no_proxy` merge and sidecar-authoritative overrides,
+// then `serve` on `port`.
 runtime.sidecarScript = function sidecarScript(opencode, password, port, packaged) {
     const serviceFile = packaged ? "service.json" : "service-local.json";
     return [
@@ -220,7 +236,7 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         "        fi",
         '        __oc_probed_path=$(printf \'%s\\n\' "$__oc_probe_out" | awk \'/^__OC_PATH__=/{sub(/^__OC_PATH__=/, ""); val=$0} END{printf "%s", val}\' || true)',
         '        if [ -n "$__oc_probed_path" ]; then',
-        '          PATH="$__oc_probed_path"',
+        '          PATH="${__oc_probed_path}${PATH:+:$PATH}"',
         "          break",
         "        fi",
         '        if [ "$__oc_probe_rc" -eq 124 ]; then',
@@ -245,7 +261,10 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         '  __oc_entry="${__oc_rest%%:*}"',
         '  __oc_rest="${__oc_rest#*:}"',
         '  case "$__oc_entry" in',
-        "    \"\"|/mnt|/mnt/*) ;;",
+        '    ""|/mnt|/mnt/*) continue ;;',
+        "  esac",
+        '  case ":$__oc_clean:" in',
+        '    *":$__oc_entry:"*) ;;',
         '    *) __oc_clean="${__oc_clean:+$__oc_clean:}$__oc_entry" ;;',
         "  esac",
         "done",
@@ -257,7 +276,7 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         `  if command -v python3 >/dev/null 2>&1 && python3 -c ${runtime.quote(SERVICE_ENV_PY)} <"$1" 2>/dev/null; then return 0; fi`,
         `  if command -v node >/dev/null 2>&1 && node -e ${runtime.quote(SERVICE_ENV_NODE)} <"$1" 2>/dev/null; then return 0; fi`,
         `  if command -v jq >/dev/null 2>&1 && jq -sj ${runtime.quote(SERVICE_ENV_JQ)} <"$1" 2>/dev/null; then return 0; fi`,
-        `  awk ${runtime.quote(SERVICE_ENV_AWK)} <"$1" 2>/dev/null || true`,
+        `  LC_ALL=C awk ${runtime.quote(SERVICE_ENV_AWK)} <"$1" 2>/dev/null || true`,
         "}",
         '__oc_cfg_dir="${OPENCODE_CONFIG_DIR:-}"',
         'if [ -z "$__oc_cfg_dir" ]; then',
@@ -286,6 +305,23 @@ runtime.sidecarScript = function sidecarScript(opencode, password, port, package
         '    done < <(__oc_read_env "$__oc_cfg_file" 2>/dev/null || true)',
         "  fi",
         "fi",
+        '__oc_no_proxy=""',
+        'for __oc_np_src in "${NO_PROXY:-}" "${no_proxy:-}" "127.0.0.1,localhost,::1"; do',
+        '  __oc_rest="${__oc_np_src},"',
+        '  while [ -n "$__oc_rest" ]; do',
+        '    __oc_entry="${__oc_rest%%,*}"',
+        '    __oc_rest="${__oc_rest#*,}"',
+        '    __oc_entry="${__oc_entry#"${__oc_entry%%[![:space:]]*}"}"',
+        '    __oc_entry="${__oc_entry%"${__oc_entry##*[![:space:]]}"}"',
+        '    [ -n "$__oc_entry" ] || continue',
+        '    case ",$__oc_no_proxy," in',
+        '      *",$__oc_entry,"*) ;;',
+        '      *) __oc_no_proxy="${__oc_no_proxy:+$__oc_no_proxy,}$__oc_entry" ;;',
+        "    esac",
+        "  done",
+        "done",
+        'export NO_PROXY="$__oc_no_proxy"',
+        'export no_proxy="$__oc_no_proxy"',
         "export OPENCODE_CLIENT=desktop",
         `export OPENCODE_SERVER_PASSWORD=${runtime.quote(password)}`,
         'export XDG_STATE_HOME="${HOME:-}/.local/state"',
