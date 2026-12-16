@@ -55,21 +55,24 @@ fn close_background_side_tab(app: &mut App, root: &str, key: &str, tx: &mut Tx) 
         pane
     };
     crate::panels::width::clear_panel_compact(app, root, key);
-    let (any_bottom, strip_empty) = crate::panels::PanelsHost::side(app)
-        .sessions
-        .get(root)
-        .map_or((false, true), |st| {
-            let tabs = &st.tab_state.tabs;
-            let any_bottom = tabs.all.iter().any(|k| {
-                app.side_tab_on_active_server(k)
-                    && crate::panels::tabs::session_tab_pane(tabs, k) == crate::panels::SessionPane::Bottom
-            });
-            let strip_empty = !tabs.all.iter().any(|k| app.side_tab_on_active_server(k));
-            (any_bottom, strip_empty)
+    let side = crate::panels::PanelsHost::side(app);
+    let (any_bottom, strip_empty) = side.sessions.get(root).map_or((false, true), |st| {
+        let tabs = &st.tab_state.tabs;
+        let any_bottom = tabs.all.iter().any(|k| {
+            app.side_tab_on_active_server(k)
+                && crate::panels::tabs::session_tab_pane(tabs, k) == crate::panels::SessionPane::Bottom
         });
+        let strip_empty = !tabs.all.iter().any(|k| app.side_tab_on_active_server(k));
+        (any_bottom, strip_empty)
+    });
+    let side_new = side
+        .adding
+        .iter()
+        .any(|n| n.session_id == root && n.pane != crate::panels::SessionPane::Bottom);
     if was_pane == crate::panels::SessionPane::Bottom && !any_bottom {
         crate::panels::session_side_mut(app, root).bottom_open = false;
-    } else if strip_empty && !crate::panels::PanelsHost::shared_side_panel(app) {
+    }
+    if strip_empty && !side_new && !crate::panels::PanelsHost::shared_side_panel(app) {
         crate::panels::session_side_mut(app, root).visibility.step(false);
     }
     if let Some((owner, tab_id)) = crate::panels::split_panel_key(key)
@@ -84,6 +87,9 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
             let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            if !app.side_tab_on_active_server(&key) {
+                return;
+            }
             let root = app.panel_root(&sid).to_owned();
             let is_foreground = app.panel_session_id() == Some(root.as_str());
             let quiet = background || !is_foreground;
