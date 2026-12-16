@@ -273,7 +273,7 @@ fn server(s: &App) -> ServerId { crate::launch::window_server(s).unwrap_or_defau
 /// or `open_mentioned`) that the server has never confirmed (`created == 0 && updated == 0`)
 /// and that holds no loaded messages or pending start.
 fn is_unconfirmed_stub(s: &App, id: &str) -> bool {
-    s.live()
+    matches!(rune::Tracked::untracked(&s.source), crate::Source::Live { .. })
         && !rune::Tracked::untracked(&s.queue.starts).has(id)
         && rune::Tracked::untracked(&s.transcripts).get(id).is_none_or(|t| t.messages.is_empty())
         && s.session_untracked(id).is_some_and(|i| i.created == 0 && i.updated == 0)

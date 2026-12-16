@@ -440,6 +440,8 @@ impl SidebarInboxState {
     }
 }
 
+/// Order-independent stamp of active and parked request cells; steady ticks run in `O(servers)`
+/// (visiting each parked server) and skip scanning `asked` when unchanged.
 fn asked_prune_stamp(s: &App, asked_len: usize) -> Option<u64> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};

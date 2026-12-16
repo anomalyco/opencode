@@ -407,9 +407,18 @@ impl App {
         }
     }
 
-    /// A page of Rune's own landed above session `id`'s reader.
+    /// A page of Rune's own landed above session `id`'s reader. Ignored unless the checked-out
+    /// `(server, id)` matches the routed `Route::Session`, so parked-server `per_server` history
+    /// responses (and non-routed sessions) cannot overwrite the active timeline's shared `Reader`.
     pub(crate) fn context_window_landed(&mut self, id: &str) {
-        let server = server_str(self).to_owned();
+        let server = self.checkout.active_untracked();
+        if !matches!(
+            rune::Tracked::untracked(&self.route),
+            crate::Route::Session { server: rsrv, id: rid } if rsrv == server && rid.as_str() == id
+        ) {
+            return;
+        }
+        let server = server.as_str().to_owned();
         self.context_windows.reader = Reader::Landed { server, id: id.to_owned(), at: Instant::now() };
         self.context_windows.last_near_top_ver.set(None);
     }

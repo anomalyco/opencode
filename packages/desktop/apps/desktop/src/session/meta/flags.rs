@@ -428,6 +428,16 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
     }
 }
 
+/// Returns the non-empty directory of the exact `(server, id)` non-draft session tab, without
+/// `App::tab`'s bare-ID cross-server fallback (sidecar `session_uid` returns the bare `id`).
+fn session_tab_dir<'a>(s: &'a App, server: &ServerKey, id: &str) -> Option<&'a str> {
+    s.tabs
+        .iter()
+        .find(|t| !t.is_draft() && t.server == *server && t.id.as_str() == id)
+        .map(|t| t.directory.as_str())
+        .filter(|d| !d.is_empty())
+}
+
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     if !matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }) {
@@ -486,7 +496,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             }
             match s.session_untracked(id) {
                 Some(info) => Some((!info.directory.is_empty()).then(|| info.directory.clone())),
-                None => s.tab(&crate::tabs::session_uid(&server, id)).map(|t| t.directory.clone()).filter(|d| !d.is_empty()).map(Some),
+                None => session_tab_dir(s, &server, id).map(|d| Some(d.to_owned())),
             }
         }
         Route::Draft(id) => {
@@ -566,7 +576,7 @@ pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
     let server = crate::servers::runtime::active(s);
     let directory = match s.session_untracked(session) {
         Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
-        None => match s.tab(&crate::tabs::session_uid(server, session)).map(|t| t.directory.as_str()).filter(|d| !d.is_empty()) {
+        None => match session_tab_dir(s, server, session) {
             Some(dir) => Some(dir),
             None => return false,
         },
