@@ -11,7 +11,7 @@ use session_view::style::{INSTANT, UI};
 use super::tail;
 use super::{Shell, dispatch};
 use crate::activity::{End, EndStatus, Event, Kind, Phase, ScriptEnd, ScriptEndStatus, ScriptPhase};
-use crate::jobs::Script;
+use crate::jobs::{Media, MediaKind, Script};
 use crate::marks;
 use crate::{ELAPSED, PANEL_PAD, PANEL_RADIUS, PANEL_W, ROW_RADIUS, SubagentsHost, elapsed, panel_clock, panel_row, run_time};
 
@@ -45,7 +45,7 @@ pub fn row_of<H: SubagentsHost + 'static>(host: &H, p: &Pal, sh: &Shell, time_co
     let open = sh.clone();
     let stop_key = sh.id.clone();
     let end_el = end(host, p, &sh.id, Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    build_row_shell(p, &format!("shell-{}", sh.id), marks::lead(p, Kind::Shell, None), &sh.command, end_el)
+    build_row_shell(p, &format!("shell-{}", sh.id), marks::lead(p, Kind::Shell, None), &sh.command, None, end_el)
         .on_press(move |s: &mut H, tx: &mut Tx| select_shell(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Shell, ev, tx))
 }
@@ -57,11 +57,30 @@ pub fn script_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, sc: &Script, ti
     let open = sc.clone();
     let stop_key = sc.id.clone();
     let end_el = end(host, p, &sc.id, Kind::Script, (sc.started > 0).then(|| panel_clock(host) - sc.started), time_col_w);
-    build_row_shell(p, &format!("script-{}", sc.id), marks::lead(p, Kind::Script, None), &sc.label, end_el)
+    build_row_shell(p, &format!("script-{}", sc.id), marks::lead(p, Kind::Script, None), &sc.label, None, end_el)
         .on_press(move |s: &mut H, tx: &mut Tx| open_script(s, open.clone(), tx))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, Kind::Script, ev, tx))
 }
 
+/// A running image or video generation's row: its tile, the file it makes, its model and progress,
+/// and its run time in the panel's shared trailing column, which hover swaps for the Stop pill.
+pub fn media_row<H: SubagentsHost + 'static>(host: &H, p: &Pal, m: &Media, time_col_w: f32) -> El {
+    let kind = match m.kind {
+        MediaKind::Image => Kind::Image,
+        MediaKind::Video => Kind::Video,
+    };
+    let stop_key = m.id.clone();
+    let end_el = end(host, p, &m.id, kind, (m.started > 0).then(|| panel_clock(host) - m.started), time_col_w);
+    let detail = media_detail(m).map(|words| text(words).key("detail").font(UI).color(p.muted).single_line());
+    build_row_shell(p, &format!("media-{}", m.id), marks::lead(p, kind, None), &m.file, detail, end_el)
+        .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| stop_on_delete(s, &stop_key, kind, ev, tx))
+}
+
+/// A media row's words after its file name: its model, then its progress.
+pub(crate) fn media_detail(m: &Media) -> Option<String> {
+    let words: Vec<&str> = m.model.iter().chain(&m.progress).map(String::as_str).collect();
+    (!words.is_empty()).then(|| words.join(" · "))
+}
 /// Delete or Backspace on a focused activity row presses its Stop (`activity-chips.tsx:129-134`):
 /// the first press asks, the second stops. Escape takes the question back.
 pub(crate) fn stop_on_delete(host: &mut dyn SubagentsHost, key: &str, kind: Kind, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -246,7 +265,7 @@ fn back_pressed(host: &mut dyn SubagentsHost, tx: &mut Tx) {
     dispatch(host, Event::Back);
 }
 
-fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, end_el: El) -> El {
+fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, detail: Option<El>, end_el: El) -> El {
     row()
         .key(key)
         .role("menuitem")
@@ -263,6 +282,7 @@ fn build_row_shell(p: &Pal, key: &str, mark: El, command: &str, end_el: El) -> E
         .hover_group_focus()
         .child(mark)
         .child(text(one_line(command)).key("command").dir(rune::Direction::Ltr).font(COMMAND).color(p.text).truncate_fade_width(TITLE_FADE_EM).grow(1.0).shrink().min_w(0.0))
+        .children(detail)
         .child(end_el)
 }
 
@@ -280,6 +300,8 @@ fn build_stop_button_shell(p: &Pal, kind: Kind, stopping: bool, armed: bool) -> 
     let label = match kind {
         Kind::Subagent => opencode_i18n::t!("session.running.stop.subagent"),
         Kind::Script => opencode_i18n::t!("session.running.stop.script"),
+        Kind::Image => opencode_i18n::t!("session.running.stop.image"),
+        Kind::Video => opencode_i18n::t!("session.running.stop.video"),
         Kind::Shell => opencode_i18n::t!("session.running.stop.shell"),
     };
     // Do not set `hover_alone()`: `build_end_layout` reveals this button via the row's
