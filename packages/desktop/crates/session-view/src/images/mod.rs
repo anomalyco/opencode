@@ -57,6 +57,7 @@ pub struct MediaStore {
     pub(crate) media_ui: crate::media::UiState,
     /// The image open in the viewer (decoded at full resolution on demand).
     pub viewing: Option<Viewing>,
+    pub(crate) header_fade: rune::Tracked<viewer::HeaderFade>,
     /// The open image's zoom and pan.
     pub zoom: rune_kit::ImageZoom,
     pub waker: Option<Waker>,
@@ -75,7 +76,7 @@ impl Default for MediaStore {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
 

@@ -532,10 +532,16 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
     // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
     // when this session has an active or default-open sticky disclosure header.
-    let top_fade = (top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id)).then(|| {
+    const FADE_HEIGHT: f32 = 16.0;
+    let fade_top = top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id);
+    // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
+    // then return to the fixed overlay so scrolling can reuse the retained layer.
+    let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
+    let top_fade = (fade_top && !landing).then(|| {
         el().key("timeline-top-fade")
+            .transition(rune::Transition::none())
             .pin(Some(10.0), Some(top), Some(10.0), None)
-            .h(16.0)
+            .h(FADE_HEIGHT)
             .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
             .inert()
             .a11y_hidden()
@@ -567,7 +573,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .shrink()
         .min_h(0.0)
         .mt(top)
-        .clip_soft(0.0)
+        .clip_fade_linear(0.0, if landing { FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
         .child(scroll.mt(-top));
     let fade = col()
         .key(format!("timeline-fade-{id}"))
