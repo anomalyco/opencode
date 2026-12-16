@@ -1,6 +1,7 @@
 const ui = require("@opencode/ui");
 
 const icons = { image: "photo", video: "outline-video", audio: "waveform", document: "file-document" };
+const thumbnailSize = 384;
 
 function action(key, text, onPress, selected) {
     return ui.button({ key, text, size: "small", variant: selected ? "neutral" : "ghost-muted", onPress });
@@ -19,39 +20,80 @@ function infoText(env, item) {
     return `${source}  ·  ${size}`;
 }
 
-function card(env, props, item, width) {
+function load(env, file, maxSize) {
+    return file.src ? env.Images.Load(file.src, { maxSize })
+        : env.Images.LoadWorkspace(file.path, { maxSize });
+}
+
+function preview(env, { images, index }) {
+    const file = images[index];
+    const full = load(env, file, 2048);
+    // Keep the thumbnail visible while the larger copy decodes.
+    const image = full && env.Images.State(full).status === "loading" ? load(env, file, thumbnailSize) : full;
+    const rtl = env.I18n.Direction() === "rtl";
+    const forward = rtl ? "ArrowLeft" : "ArrowRight";
+    function step(delta) {
+        const next = index + delta;
+        if (images[next]) env.Dialog.Open("image", { images, index: next });
+    }
+    const unavailable = caption(env.I18n.T("unavailable"), "text-muted");
+    const body = [
+        ui.dialogHeader({ title: file.name, wrapTitle: false }),
+        ui.row({ w: "full", grow: 1, minH: 0, center: true, px: 12, pb: 12 }, [
+            image ? ui.image({ image, label: file.name, w: "full", h: "full", fit: "contain" }, unavailable) : unavailable,
+        ]),
+    ];
+    if (images.length > 1) {
+        // Focus inside the frame so it receives arrows as soon as the dialog opens.
+        const last = index === images.length - 1;
+        body.push(ui.row({ w: "full", center: true, gap: 12, pb: 12 }, [
+            ui.iconButton({
+                key: "media-previous", icon: rtl ? "outline-arrow-right" : "outline-arrow-left",
+                label: env.I18n.T("previousImage"), autofocus: last,
+                disabled: index === 0, onPress: () => step(-1),
+            }),
+            caption(`${env.I18n.Number(index + 1)} / ${env.I18n.Number(images.length)}`, "text-muted"),
+            ui.iconButton({
+                key: "media-next", icon: rtl ? "outline-arrow-left" : "outline-arrow-right",
+                label: env.I18n.T("nextImage"), autofocus: !last,
+                disabled: last, onPress: () => step(1),
+            }),
+        ]));
+    }
+    return ui.frame({
+        direction: "col", w: "full", h: "full", keys: ["ArrowLeft", "ArrowRight"],
+        onKey: (event) => step(event.keyName === forward ? 1 : -1),
+    }, body);
+}
+
+function tile(env, props, item) {
     const name = item.name || item.path || item.mime;
     const path = item.environmentID === "local" && item.path
         ? env.Workspace.Relative(item.path, props.directory) : null;
+    const src = item.type === "image" && item.blobID
+        ? `/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content` : null;
+    const file = { name, path, src };
+    const image = item.type === "image" && (src || (path && env.Server.IsLocal())) ? load(env, file, thumbnailSize) : null;
+    return { ...item, file, image };
+}
+
+function card(env, props, item, width) {
+    const { file, image } = item;
+    const { name, path } = file;
     const fallback = ui.icon(icons[item.type], { size: 24, color: "text-muted" });
-    const sid = props.sessionId;
-    const jump = () => env.Timeline.ScrollToMessage(sid, item.messageID, { highlight: true });
-    let image = null;
-    if (item.type === "image") {
-        if (item.blobID) {
-            image = env.Images.Load(`/api/experimental/blob/${env.Server.EncodeUri(item.blobID)}/content`, { maxSize: 384 });
-        } else if (path && env.Server.IsLocal()) {
-            image = env.Images.LoadWorkspace(path, { maxSize: 384 });
-        }
-    }
+    const open = image ? () => env.Dialog.Open("image", { images: props.images, index: props.images.indexOf(file) })
+        : path ? () => env.Workspace.OpenFile(props.sessionId, path) : undefined;
     const height = Math.floor(width * 0.68);
     const face = image ? ui.image({ image, w: "full", h: height, fit: "cover", radius: 6 }, fallback) : fallback;
-    const preview = ui.row({
-        key: `media-preview-${item.id}`, role: "button", label: name,
-        help: path ? env.I18n.T("openFile") : env.I18n.T("jump"),
-        w: "full", h: height, center: true, fill: "surface-2", hover: "surface-hover", radius: 6, clip: true,
-        onPress: path ? () => env.Workspace.OpenFile(sid, path) : jump,
-    }, [face]);
-    const info = ui.col({ grow: 1, minW: 0, shrink: true }, [
-        caption(name, "text-chrome"), caption(infoText(env, item), "text-muted"),
-    ]);
-    return ui.col({ key: `media-card-${item.id}`, w: width, gap: 4 }, [
-        preview,
-        ui.row({
-            key: `media-jump-${item.id}`, role: "button", label: `${env.I18n.T("jump")}: ${name}`,
-            help: env.I18n.T("jump"), w: "full", align: "center", px: 4, py: 2,
-            gap: 4, radius: 4, hover: "surface-hover", onPress: jump,
-        }, [info, ui.icon("arrow-up-right", { size: 14, color: "text-muted" })]),
+    return ui.col({
+        key: `media-card-${item.id}`, w: width, gap: 4, radius: 6, label: name,
+        help: env.I18n.T(image ? "preview" : path ? "openFile" : "unavailable"),
+        role: open ? "button" : undefined, hover: open ? "surface-hover" : undefined, onPress: open,
+    }, [
+        ui.row({ w: "full", h: height, center: true, fill: "surface-2", radius: 6, clip: true }, [face]),
+        ui.col({ w: "full", px: 4, py: 2 }, [
+            caption(name, "text-chrome"), caption(infoText(env, item), "text-muted"),
+        ]),
     ]);
 }
 
@@ -67,7 +109,7 @@ function grid(env, props, items) {
     return ui.col({ gap: 12, w: "full" }, rows);
 }
 
-// Timeline summaries only cover loaded history. Preserve older rows and their exact jump IDs.
+// Earlier messages have no loaded turn to jump to.
 function grouped(env, props, items) {
     const prompts = env.Timeline.Turns(props.sessionId).filter((turn) => turn.role === "user");
     const groups = [];
@@ -86,7 +128,13 @@ function grouped(env, props, items) {
         const prompt = prompts[group.index];
         const title = prompt ? env.I18n.T("turn", { number: group.index + 1 }) : env.I18n.T("earlier");
         const label = prompt && prompt.text ? `${title}  ·  ${prompt.text.split("\n")[0]}` : title;
-        return ui.col({ gap: 6, w: "full" }, [caption(label, "text-muted"), grid(env, props, group.items)]);
+        const text = caption(label, "text-muted");
+        const header = prompt ? ui.row({
+            key: `media-turn-${prompt.messageId}`, role: "button", label, help: env.I18n.T("jump"),
+            w: "full", align: "center", px: 4, py: 4, gap: 4, radius: 4, hover: "surface-hover",
+            onPress: () => env.Timeline.ScrollToMessage(props.sessionId, prompt.messageId, { highlight: true }),
+        }, [text, ui.icon("arrow-up-right", { size: 14, color: "text-muted" })]) : text;
+        return ui.col({ gap: 6, w: "full" }, [header, grid(env, props, group.items)]);
     }));
 }
 
@@ -123,8 +171,13 @@ function render(env, props) {
             ui.row({ grow: 1 }, []),
             ui.iconButton({ key: "media-refresh", icon: "refresh", size: "small", variant: "ghost-muted", label: I18n.T("refresh"), onPress: env.reset }),
         ]));
-        if (page.data.length) body.push(state.group ? grouped(env, props, page.data) : grid(env, props, page.data));
-        else body.push(caption(I18n.T("empty"), "text-muted"));
+        if (page.data.length) {
+            const items = page.data.map((item) => tile(env, props, item));
+            // Keep the page's image order across turn headings, even if the index refreshes while open.
+            const images = items.filter((item) => item.image).map((item) => item.file);
+            const layout = state.group ? grouped : grid;
+            body.push(layout(env, { ...props, images }, items));
+        } else body.push(caption(I18n.T("empty"), "text-muted"));
         const nav = [];
         if (cursor) nav.push(action("media-newer", I18n.T("newer"), () => {
             state.cursors.pop();
@@ -151,4 +204,4 @@ function render(env, props) {
     ]);
 }
 
-module.exports = { render };
+module.exports = { render, preview };
