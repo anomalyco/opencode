@@ -348,7 +348,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     let cost_changed = old.cost.to_bits() != info.cost.to_bits();
                     let any = meta || cost_changed || !crate::session_cost::session_info_eq(old, &info);
                     if any {
-                        let same_lineage = old.parent == info.parent && old.directory == info.directory;
+                        let same_lineage = old.parent == info.parent && old.directory == info.directory && old.project == info.project;
                         let old_cost = old.cost;
                         let new_cost = info.cost;
                         let same_cost = !cost_changed;

@@ -185,6 +185,9 @@ fn grouped(s: &App, collapse: bool) -> Option<Vec<Group>> {
     } else {
         s.current_tab_str().and_then(|uid| s.tab_at(uid))
     };
+    // Subscribe explicitly to checkout state before the cache check so parked-server project
+    // updates invalidate reactive callers even on a cache hit.
+    let _ = &*s.checkout;
     let slot = s.kernel.slots.try_untracked(&AUTO_GROUPS);
     let key = inputs(s);
     let collapsed_ver = if collapse && slot.is_some() { s.kernel.slots.version(&AUTO_GROUPS) } else { 0 };
@@ -315,25 +318,23 @@ pub fn toggle(s: &mut App, key: &str) {
 /// Everything the grouped order is read from, by version.
 fn inputs(s: &App) -> u64 {
     let mut h = DefaultHasher::new();
+    Tracked::version(&s.tabs).hash(&mut h);
+    crate::session_cost::sessions_lineage_version(s).hash(&mut h);
+    (Tracked::id(&s.projects), Tracked::version(&s.projects)).hash(&mut h);
+    Tracked::version(&s.settings).hash(&mut h);
+    s.checkout.version().hash(&mut h);
+    s.kernel.slots.version(&pins::PINS).hash(&mut h);
+    s.kernel.slots.version(&super::strip_motion::STRIP_MOTION).hash(&mut h);
     (
-        Tracked::version(&s.tabs),
-        crate::session_cost::sessions_lineage_version(s),
-        (Tracked::id(&s.projects), Tracked::version(&s.projects)),
-        Tracked::version(&s.settings),
-        s.checkout.version(),
-        s.kernel.slots.version(&pins::PINS),
-        s.kernel.slots.version(&super::strip_motion::STRIP_MOTION),
-        (
-            s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
-            s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
-        ),
-        opencode_kit::model::project_sandboxes_version(),
-        crate::servers::version(),
-        crate::servers::runtime::version(),
-        crate::plugin_host::server_sources::version(),
-        crate::projects::home::store_version(),
+        s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+        s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
     )
         .hash(&mut h);
+    opencode_kit::model::project_sandboxes_version().hash(&mut h);
+    crate::servers::version().hash(&mut h);
+    crate::servers::runtime::version().hash(&mut h);
+    crate::plugin_host::server_sources::version().hash(&mut h);
+    crate::projects::home::store_version().hash(&mut h);
     crate::servers::runtime::active(s).hash(&mut h);
     h.finish()
 }

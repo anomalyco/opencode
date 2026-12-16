@@ -147,8 +147,8 @@ pub(crate) fn sessions_lineage_version_for(_app: &App, id: u64, ver: u64) -> (u6
     SHARED_COST_BUMPS.with(|bumps| bumps.lineage_version(id, ver))
 }
 
-/// Parent/directory/row-layout lineage version of `app.sessions`: advances on inserts, removals,
-/// reparenting, `directory` changes, server checkout swaps, or any un-instrumented write, while
+/// Parent/directory/project/row-layout lineage version of `app.sessions`: advances on inserts, removals,
+/// reparenting, `directory` or `project` changes, server checkout swaps, or any un-instrumented write, while
 /// staying constant across pure metadata and `.cost` in-place writes.
 #[inline]
 pub(crate) fn sessions_lineage_version(app: &App) -> (u64, u64) {
@@ -191,7 +191,7 @@ pub(crate) fn record_non_cost_lineage_bump(_app: &App, id: u64, before: u64, aft
 
 impl App {
     /// Updates `self.sessions[idx]` in place for a metadata-only field (neither `id`, `parent`,
-    /// `directory`, nor `.cost`), keeping lineage and cost epochs stable.
+    /// `directory`, `project`, nor `.cost`), keeping lineage and cost epochs stable.
     pub(crate) fn write_session_meta_at(&mut self, idx: usize, f: impl FnOnce(&mut SessionInfo)) {
         let id = rune::Tracked::id(&self.sessions);
         let before = rune::Tracked::version(&self.sessions);
@@ -326,7 +326,7 @@ impl App {
         match first_idx {
             Some(idx) => {
                 let old = &rows[idx];
-                lineage_changed |= old.parent != first_info.parent || old.directory != first_info.directory;
+                lineage_changed |= old.parent != first_info.parent || old.directory != first_info.directory || old.project != first_info.project;
                 cost_changed |= old.cost.to_bits() != first_info.cost.to_bits();
                 first_info.id = old.id.clone();
                 rows[idx] = first_info;
@@ -347,7 +347,7 @@ impl App {
                     let old = &rows[idx];
                     info.viewed = info.viewed.max(old.viewed);
                     if !session_info_eq(old, &info) {
-                        lineage_changed |= old.parent != info.parent || old.directory != info.directory;
+                        lineage_changed |= old.parent != info.parent || old.directory != info.directory || old.project != info.project;
                         cost_changed |= old.cost.to_bits() != info.cost.to_bits();
                         info.id = old.id.clone();
                         rows[idx] = info;

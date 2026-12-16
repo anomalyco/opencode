@@ -456,10 +456,23 @@ fn keep_rect(key: &str) {
     let _ = rune::memo::layout_with(key, |_| ());
 }
 
+/// Rejects non-finite and negative layout widths and normalizes `-0.0` to `0.0` so invalid rects
+/// never defeat equality-based memo projection or produce invalid fit widths.
+#[inline]
+fn sanitize_width(w: f32) -> Option<f32> {
+    if !w.is_finite() || w < 0.0 {
+        None
+    } else {
+        Some(if w == 0.0 { 0.0 } else { w })
+    }
+}
+
 /// Reads `key`'s width rounded to integer points inside the memo predicate so subpixel drags never
-/// invalidate `session-header-{id}`.
+/// invalidate `session-header-{id}`. Returns `0.0` for missing, non-finite, or negative rects.
 fn quantized_width(key: &str) -> f32 {
-    rune::memo::layout_with(key, |r| r[2].round() as i32).map_or(0.0, |w| w as f32)
+    rune::memo::layout_with(key, |r| sanitize_width(r[2]).map(|w| w.round() as i32))
+        .flatten()
+        .map_or(0.0, |w| w as f32)
 }
 
 fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: bool, has_find: bool) -> u64 {
@@ -566,8 +579,11 @@ fn fit(
     };
     // Keep the fit predicate subscribed even on a warm session. The title box already
     // excludes the location, so its width alone decides every uncapped candidate.
-    let mut next = rune::memo::layout_with(title_key, move |r| state.measured(Measured { title_box: r[2], ..base }))
-        .unwrap_or(HeaderFit::Full);
+    let mut next = rune::memo::layout_with(title_key, move |r| {
+        Some(state.measured(Measured { title_box: sanitize_width(r[2])?, ..base }))
+    })
+    .flatten()
+    .unwrap_or(HeaderFit::Full);
     if is_subagent {
         // packages/app/src/session/header/fit.ts: min(candidate, limit) fits iff
         // the candidate fits OR the limit fits. The latter restores Full regardless
@@ -579,7 +595,11 @@ fn fit(
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;
-        if rune::memo::layout_with(&hdr_key, move |r| (r[2] - 22.0) * 0.6 <= r[2] - reserved).unwrap_or(false) {
+        if rune::memo::layout_with(&hdr_key, move |r| {
+            sanitize_width(r[2]).is_some_and(|w| (w - 22.0) * 0.6 <= w - reserved)
+        })
+        .unwrap_or(false)
+        {
             next = HeaderFit::Full;
         }
     }
