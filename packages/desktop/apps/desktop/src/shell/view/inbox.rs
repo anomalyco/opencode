@@ -13,7 +13,7 @@ mod drafts;
 mod menu;
 mod working;
 
-pub(crate) use self::drafts::{draft_ids, drafts_restore_stamp};
+pub(crate) use self::drafts::{draft_ids, draft_text_untracked, drafts_restore_stamp};
 pub(super) use self::drafts::restore_stamp;
 pub(crate) use self::working::AGE_REGIONS;
 use self::drafts::draft_card;

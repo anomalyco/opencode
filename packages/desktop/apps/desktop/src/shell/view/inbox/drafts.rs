@@ -60,6 +60,13 @@ fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str)
     }
 }
 
+/// Untracked preview text for `id`: the live composer (or active queue-edit stash) whenever the
+/// composer holds `id` (including frame-0 unhydrated `Route::Draft`), else the parked draft's
+/// first non-empty line. Shared with `drafts_restore_stamp`, `draft_card`, and navigation.
+pub(crate) fn draft_text_untracked<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), id)
+}
+
 fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
     use std::hash::Hash;
     let first = raw.and_then(|text| text.split(opencode_ui::style::is_line_break).map(str::trim).find(|l| !l.is_empty()));
@@ -148,7 +155,7 @@ pub(super) fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
-    let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
+    let title = crate::tabs::draft_title(draft_text_untracked(s, &tab.id));
     let _ = &*s.appearance_state.icons;
     let project_key = project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())
