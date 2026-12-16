@@ -11,7 +11,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming, Remote};
 use opencode_plugin::abi;
 use opencode_tui::{Args, Deps};
-use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
+use opencode_tui_ui::keymap::{Bind, KeymapLayer, TuiCommand};
 use opencode_tui_ui::toast::{ToastOptions, Variant};
 use opentui::AppOptions;
 use opentui::prelude::*;
@@ -88,14 +88,14 @@ struct Focus {
 support::deref_harness!(Focus);
 
 fn mount() -> Focus {
-    mount_with(Vec::new())
+    mount_with(r#"{"animations":false}"#, Vec::new())
 }
 
-/// [`mount`] with `first` answering before the usual routes.
-fn mount_with(first: Vec<MemoryRoute>) -> Focus {
+/// [`mount`] with `config` (cli.json) and `first` answering before the usual routes.
+fn mount_with(config: &str, first: Vec<MemoryRoute>) -> Focus {
     let memory = Memory::new(first.into_iter().chain(routes()).collect());
     let deps = Deps {
-        config: support::config(support::decode(r#"{"animations":false}"#)),
+        config: support::config(support::decode(config)),
         events: true,
         ..support::deps(Arc::new(memory.clone()))
     };
@@ -267,7 +267,10 @@ fn a_click_on_the_background_hint_takes_the_input_back_first() {
         "time": { "created": 2000 }, "content": [tool],
     });
     let messages = json!({ "data": [assistant], "cursor": {} });
-    let h = mount_with(vec![MemoryRoute::json("GET", "/api/session/ses_a/message", 200, &messages)]);
+    let h = mount_with(
+        r#"{"animations":false}"#,
+        vec![MemoryRoute::json("GET", "/api/session/ses_a/message", 200, &messages)],
+    );
     h.tui.data.set_status(&opencode_api::generated::SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
     let hint = h.find("Press ctrl+b", 0);
     let at = h.open_terminal();
@@ -279,7 +282,8 @@ fn a_click_on_the_background_hint_takes_the_input_back_first() {
     let spy = TuiCommand::new("session.background", move |_, _| {
         counted.set(counted.get() + 1);
         false
-    });
+    })
+    .bind(Bind::Off);
     let _spy = h.tui.keymap.layer(KeymapLayer::global(vec![spy]).priority(10)).unwrap();
     h.app.advance(Duration::from_millis(600));
     h.app.click(hint.0 + 10, hint.1);
@@ -289,6 +293,30 @@ fn a_click_on_the_background_hint_takes_the_input_back_first() {
     h.app.click(hint.0 + 10, hint.1);
     assert_eq!(dispatched.get(), 1);
     assert!(h.app.wait_until(support::WAIT, || posts() == 1), "the second click moved nothing");
+}
+
+/// TS turns the session's layers off while the right pane has the input (`InteractivityProvider`): no session binding
+/// claims Ctrl+B in a focused panel, running or not, even where the panel binds none of its own (the diff viewer's page
+/// up is `pageup` here), so the key goes on to the panel.
+#[test]
+fn ctrl_b_in_a_focused_panel_leaves_the_session_alone() {
+    let h = mount_with(r#"{"animations":false,"keybinds":{"diff.page.up":"pageup"}}"#, Vec::new());
+    h.wait_for("ctrl+p commands");
+    let ctrl_b = KeyEvent::from_shortcut("ctrl+b").unwrap();
+    let claimed = || h.tui.keymap.handle_key(&ctrl_b).handled;
+    h.tui.keymap.dispatch("diff.open", None);
+    h.wait_for("src/main.rs");
+    let (x, y) = h.find("src/main.rs", 0);
+    h.app.click(x, y + 2);
+    assert!(!h.prompt_focused());
+    for running in [false, true] {
+        let status = if running { opencode_store::SessionStatus::Running } else { opencode_store::SessionStatus::Idle };
+        h.tui.data.set_status(&opencode_api::generated::SessionID("ses_a".into()), status);
+        h.app.render();
+        assert!(!claimed(), "a session binding took Ctrl+B from the panel (running: {running})");
+    }
+    h.tui.keymap.dispatch("pane.focus.left", None);
+    assert!(claimed(), "Ctrl+B in the session is no session.background");
 }
 
 #[test]

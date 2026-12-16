@@ -130,7 +130,10 @@ impl Inner {
         let mut bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
         bindings.push("session.background".into());
         // The prompt's `session.background` comes first while it is enabled (TS registers the prompt after the route).
-        let background = command("session.background", "Background blocking tools", Inner::background);
+        // While the right pane has the input, the key is the pane's (TS's `InteractivityProvider`).
+        let interactive = Condition::when(bind!(tui, |tui| crate::frame::session_interactive(&tui)));
+        let background =
+            command("session.background", "Background blocking tools", Inner::background).enabled(interactive);
         for layer in [
             KeymapLayer::global(commands),
             KeymapLayer::global(vec![background]).priority(-1),

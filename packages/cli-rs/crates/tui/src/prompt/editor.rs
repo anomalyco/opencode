@@ -1297,8 +1297,11 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                 }
                 true
             })
-            // Without the prompt (TS unmounts it), the session route's command runs instead.
-            .enabled(when(|prompt, _| prompt.busy.get() && !prompt.disabled.get())),
+            // Without the prompt (TS unmounts it), the session route's command runs instead; while the right pane has
+            // the input, neither does.
+            .enabled(when(|prompt, tui| {
+                prompt.busy.get() && !prompt.disabled.get() && crate::frame::session_interactive(tui)
+            })),
             command("prompt.editor", "Open editor", "Session", |prompt, tui| {
                 if let Some(prompt) = prompt.rc() {
                     super::external_editor::open(tui, &prompt);
