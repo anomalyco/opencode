@@ -96,7 +96,7 @@ module.exports = plugin.defineWindow((ctx) => {
             const n = counts && res.status !== "error" ? total(counts) : 0;
             return n ? { label: `${I18n.T("title")} · ${I18n.Number(n)}`, icon: "photo" } : null;
         },
-        run: (props) => Layout.OpenPanel("main", { sessionId: props.sessionId }),
+        run: (props) => Layout.TogglePanel("main", { sessionId: props.sessionId }),
     });
 
     ctx.AddCommand({
