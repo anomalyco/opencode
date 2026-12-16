@@ -317,7 +317,8 @@ impl App {
         let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture(self) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Whole-file comments and ranges touching removed diff lines omit `?start=&end=` so we
-        // don't send an unrelated working-tree slice; skip missing local files (e.g. deleted).
+        // don't send an unrelated working-tree slice; deletion-side comments only attach the
+        // file for a local server when it still exists on disk.
         let directory = self.composer_directory();
         #[cfg(not(target_arch = "wasm32"))]
         let local = matches!(&*self.source, Source::Live { server, .. } if server.is_local());
@@ -325,10 +326,14 @@ impl App {
             Some((a, b)) if !f.touches_deletions() => Some(crate::mentions::context_input(&directory, &f.path, a, b)),
             _ => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if local && !std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file() {
-                    return None;
-                }
-                Some(crate::mentions::whole_file_input(&directory, &f.path))
+                let attach = if local {
+                    std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file()
+                } else {
+                    !f.touches_deletions()
+                };
+                #[cfg(target_arch = "wasm32")]
+                let attach = !f.touches_deletions();
+                attach.then(|| crate::mentions::whole_file_input(&directory, &f.path))
             }
         });
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
