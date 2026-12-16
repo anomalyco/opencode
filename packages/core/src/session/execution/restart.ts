@@ -1382,10 +1382,9 @@ export const layer = (options?: Options) =>
             }
           }
           for (const childID of children) {
-            if (!active.has(childID) && !deadSessions.has(childID)) suspended.add(childID)
-          }
-          for (const sessionID of [...suspendedClaims, ...children]) {
-            if (!active.has(sessionID)) unaccounted.add(sessionID)
+            if (active.has(childID) || deadSessions.has(childID)) continue
+            suspended.add(childID)
+            if (!suspendedClaims.has(childID)) unaccounted.add(childID)
           }
           // Dead-worker and shell cleanup now that recovery has taken over what it could. A dead worker is never told
           // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
@@ -1405,17 +1404,13 @@ export const layer = (options?: Options) =>
               if (shell && Schema.is(ID)(recovery.shellID))
                 yield* stopDeadWorkerShell(recovery.sessionID, shell, recovery.shellID)
             }
-            if (recovery.kind === "subagent" && !active.has(recovery.childSessionID)) {
-              yield* store.release(recovery.childSessionID)
-            }
             yield* jobs.completeBackground(background.notificationID)
           }
-          // An adopted child was removed from both maps, so what remains is what no resumed script waits on. Only a
-          // dead session releases its claim, and only an orphaned worker gets the closed marker: a non-worker
-          // descendant of a dead worker tree must not be stamped as one, and an idle worker has no claim to release.
+          // An adopted child was removed from both maps, so what remains is what no resumed script waits on. Only an
+          // orphaned worker gets the closed marker: a non-worker descendant of a dead worker tree must not be
+          // stamped as one. Their claims and doorbells were already cleared by abandonSubtrees.
           for (const session of new Map([...deadSessions, ...orphanedWorkers]).values()) {
             yield* cleanupDeadWorker(session.id)
-            if (deadSessions.has(session.id)) yield* store.release(session.id)
             if (orphanedWorkers.has(session.id))
               yield* sessions
                 .setMetadata({
@@ -1537,21 +1532,16 @@ export const layer = (options?: Options) =>
                 CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined &&
                 !CodeModeAgents.isOpenWorker(session.id)
               ) {
-                suspended.delete(sessionID)
-                unaccounted.delete(sessionID)
-                if (!keptAgentChild(session)) yield* SessionDoorbell.abandon(db, [sessionID])
+                // Kept agent() children are resumed by their parent's wait; every other Code Mode worker was
+                // already abandoned by abandonSubtrees above.
                 return false
               }
-              const resume = yield* prepareResume(sessionID)
-              if (!resume) unaccounted.delete(sessionID)
-              return resume
+              return yield* prepareResume(sessionID)
             }),
           )
           yield* Effect.forEach(
             direct,
             Effect.fnUntraced(function* (sessionID) {
-              suspended.delete(sessionID)
-              unaccounted.delete(sessionID)
               // Start at once so the resume owns the Session before Phase 4 looks for doorbells.
               yield* execution
                 .resume(sessionID, { continued: true })
@@ -1571,7 +1561,6 @@ export const layer = (options?: Options) =>
                 continued: true,
                 stopTree,
               })
-              suspended.delete(recovery.childSessionID)
               unaccounted.delete(recovery.childSessionID)
             }),
             { discard: true },
@@ -1598,13 +1587,13 @@ export const layer = (options?: Options) =>
             heldSubagents,
             Effect.fnUntraced(function* ({ recovery }) {
               if (execution.recheckSubagent)
-                yield* execution.recheckSubagent(recovery.childSessionID, deferredPoke)
+                yield* execution.recheckSubagent(recovery.childSessionID, { poke: false })
             }),
             { discard: true },
           )
           }).pipe(
             // Phase 4: every doorbell left ringing without a claim gets its drain, even when the sweep
-            // failed partway. Sessions whose resume was never counted keep waiting for the next boot.
+            // failed partway. Unclaimed running subagent children are left to their own recovery accounting.
             Effect.ensuring(
               Effect.suspend(() => {
                 state.defer = false

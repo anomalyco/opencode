@@ -185,7 +185,7 @@ export const make = (deps: Deps) => {
   const deliverReport = Effect.fnUntraced(function* (
     report: Job.SubagentOutboxReport,
     join: boolean,
-    poke: (sessionID: SessionSchema.ID) => Effect.Effect<void> = deps.poke,
+    options?: { readonly poke?: boolean },
   ) {
     const parentID = report.recovery.parentSessionID
     if (
@@ -250,7 +250,8 @@ export const make = (deps: Deps) => {
       // Stateless: a stop that raced the admission silenced the doorbell, so this cannot revive the
       // parent, busy or idle. A reverted parent's doorbell stays muted until the revert clears.
       const parent = yield* deps.store.get(parentID)
-      if (parent && !parent.revert && !(yield* hasInactiveWorkerAncestor(parentID))) yield* poke(parentID)
+      if (parent && !parent.revert && options?.poke !== false && !(yield* hasInactiveWorkerAncestor(parentID)))
+        yield* deps.poke(parentID)
     }).pipe(Effect.ensuring(unhold))
   })
 
@@ -260,7 +261,7 @@ export const make = (deps: Deps) => {
     options: {
       readonly outcome: "held" | "cancelled"
       readonly stopTree?: Effect.Effect<void>
-      readonly poke?: (sessionID: SessionSchema.ID) => Effect.Effect<void>
+      readonly poke?: boolean
     },
   ) {
     if (finishing.has(sessionID)) {
@@ -315,24 +316,27 @@ export const make = (deps: Deps) => {
       }
       yield* deps.jobs.recordSubagentReport(report)
       held.delete(sessionID)
-      yield* deliverReport(report, true, options.poke)
+      yield* deliverReport(report, true, options.poke === undefined ? undefined : { poke: options.poke })
     }).pipe(Effect.ensuring(Effect.sync(() => void finishing.delete(sessionID))))
   })
 
   const finishHeld = Effect.fnUntraced(function* (
     sessionID: SessionSchema.ID,
     record: Held,
-    poke?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly poke?: boolean },
   ) {
-    yield* settleHeldReport(sessionID, record, { outcome: "held", ...(poke ? { poke } : {}) })
+    yield* settleHeldReport(sessionID, record, {
+      outcome: "held",
+      ...(options?.poke === undefined ? {} : { poke: options.poke }),
+    })
   })
 
   const recheck: (
     sessionID: SessionSchema.ID,
-    pokeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly poke?: boolean },
   ) => Effect.Effect<void> = Effect.fnUntraced(function* (
     sessionID: SessionSchema.ID,
-    pokeOverride?: (sessionID: SessionSchema.ID) => Effect.Effect<void>,
+    options?: { readonly poke?: boolean },
   ) {
     const record = held.get(sessionID)
     if (!record) return
@@ -343,7 +347,7 @@ export const make = (deps: Deps) => {
         Effect.andThen(
           Effect.suspend(() => {
             pendingRechecks.delete(sessionID)
-            return recheck(sessionID, pokeOverride)
+            return recheck(sessionID, options)
           }),
         ),
         Effect.catchCause((cause) =>
@@ -364,12 +368,12 @@ export const make = (deps: Deps) => {
       if (own.length === 0) return
       const scope = own.some((item) => item.delivery === "queue") ? "input" : "steer"
       if (deps.ring) yield* deps.ring(sessionID, scope)
-      yield* (pokeOverride ?? deps.poke)(sessionID)
+      if (options?.poke !== false) yield* deps.poke(sessionID)
       return
     }
     const blocking = yield* blockingFor(sessionID)
     if (blocking.length > 0) return
-    yield* finishHeld(sessionID, record, pokeOverride)
+    yield* finishHeld(sessionID, record, options)
   })
 
   const recheckAll = Effect.fn("SubagentReport.recheckAll")(function* () {
