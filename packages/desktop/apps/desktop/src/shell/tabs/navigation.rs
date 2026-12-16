@@ -223,7 +223,7 @@ impl App {
             self.open_mode(&sid, mode, tx);
             return;
         }
-        if has_uid_server_hash(id) {
+        if has_uid_server_hash(id) || self.tabs.iter().any(|t| !t.is_draft() && t.id == id) {
             return;
         }
         self.select_tab_mode(id, mode, tx);
