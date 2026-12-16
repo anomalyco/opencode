@@ -652,6 +652,7 @@ impl App {
 
     /// Single-clock, single-lock poll returning `(changed, engine_connected, engine_ready)`.
     pub(crate) fn poll_browser_at(&mut self, now: Instant) -> (bool, bool, bool) {
+        self.sync_browser_audio_prefs();
         // Every poll comes here: the pane is written only when the engine has something.
         let (quiet, mut connected, mut ready) = rune::Tracked::untracked(&self.workspace_panes.browser)
             .host
@@ -787,6 +788,7 @@ impl App {
         self.tick_browser_residency_at(now, connected);
         changed |= self.prune_browser_unseen(hard_hidden);
         changed |= self.sync_browser_openers();
+        changed |= self.note_browser_heard();
         (changed, connected, ready)
     }
 }

@@ -198,6 +198,8 @@ impl EngineManager {
             agent_driven,
             document: 0,
             audible: false,
+            playback: crate::wire::Playback::Idle,
+            muted: false,
         }));
         #[cfg(target_os = "macos")]
         crate::handlers::clear_macos_tab_accepted_frame(tab_id);
@@ -335,6 +337,8 @@ impl EngineManager {
             prompts.clone(),
             Some(TabNativeBridge {
                 tab_id,
+                media_gate: media_gate.clone(),
+                events: self.events.clone(),
                 is_preview,
                 host_clipboard: native_host_clipboard,
                 context_ready: context_ready.clone(),

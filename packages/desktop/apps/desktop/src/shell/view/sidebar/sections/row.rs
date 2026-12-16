@@ -134,6 +134,7 @@ struct TabMeta<'a> {
     raw_mark: Option<TabItemStatus>,
     muted: bool,
     has_draft: bool,
+    heard: Option<u64>,
     shortcut: Option<usize>,
 }
 
@@ -155,8 +156,9 @@ fn tab_meta<'a>(
     let raw_mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
+    let heard = if draft || preview_only { None } else { s.session_browser_heard(&t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
-    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, shortcut }
+    TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut }
 }
 
 struct PillBuilt {
@@ -192,7 +194,7 @@ fn build_pill(
     let make_label = || text(m.face.title.clone()).font(font).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     let title = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
-        None if show_draft => {
+        None if show_draft || m.heard.is_some() => {
             row().key("title").grow(1.0).shrink().min_w(0.0).h_full().center_y().child(make_label().truncate_fade_width(TITLE_FADE / font.size))
         }
         None if m.active || status.is_some() || drag_count.is_some() || hover_none => {
@@ -260,6 +262,7 @@ fn build_pill(
         .child(super::look::wash(fill))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
+        .children(m.heard.map(|id| super::super::pins::speaker_mark(p, id).mr(if show_draft { 0.0 } else { END_CLEAR - 8.0 })))
         .children(show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))))
         .children(tail);
     pill = if lifted {
@@ -416,7 +419,7 @@ pub(super) fn tab_row(
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits()),
-        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index),
+        (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
     )
         .hash(&mut h);

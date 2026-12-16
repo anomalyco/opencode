@@ -23,6 +23,7 @@ use cef::{
 };
 
 mod notifications;
+mod playback;
 #[cfg(not(windows))]
 mod passkeys;
 
@@ -418,6 +419,7 @@ wrap_render_process_handler! {
             send_renderer_pid(frame.as_deref().cloned());
             lock_print(browser.as_deref(), context.as_deref());
             lockdown_extension_child_frame(browser.as_deref(), frame.as_deref(), context.as_deref());
+            playback::install(browser.as_deref(), frame.as_deref(), context.as_deref());
             notifications::install(browser.as_deref(), frame.as_deref(), context.as_deref());
             // Blink invokes `on_context_created` before `InstallConditionalFeatures()`, so
             // `[SecureContext]` bridges install on `on_load_start` or the queued renderer task.

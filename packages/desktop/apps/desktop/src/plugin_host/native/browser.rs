@@ -518,6 +518,7 @@ pub fn version(app: &App) -> u64 {
             browser.openers.is_unnamed(t.id),
             host.surface_ime_stamp("browser-surface", t.id),
             t.preview.map(|p| p as u8),
+            t.audio,
         )
             .hash(&mut h);
         t.prompts.hash_state(&mut h);
