@@ -18,6 +18,8 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
         (
             s.kernel.slots.version(&crate::egg::EGG),
             s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            s.kernel.slots.version(&crate::location_missing::LOCATION_MISSING),
+            crate::location_missing::replaces_composer(s),
             super::draft_location::used_state(),
             s.draft_project().is_some_and(|proj| opencode_kit::model::project_git(&proj.id)),
         ),
@@ -84,11 +86,17 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
     // pointer geometry) while reusing the entire composer + location subtree untouched.
     let show_folder = width > 560.0;
+    let missing = crate::location_missing::replaces_composer(s);
     let wrap = rune::region_with("draft-composer", (composer_stamp(s, p), show_folder), || {
+        let primary = if missing {
+            crate::location_missing::panel(s, p).max_w(880.0)
+        } else {
+            composer(s, p).max_w(880.0)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         {
             let egg = s.kernel.slots.untracked(&crate::egg::EGG).live.is_some();
-            let composer = crate::egg::view::composer_part(s, composer(s, p).max_w(880.0));
+            let composer = crate::egg::view::composer_part(s, primary);
             let composer = if egg { composer.paint_order(1) } else { composer };
             let tray = crate::egg::view::composer_part(s, super::draft_location::location(s, p, show_folder));
             let wrap = col()
@@ -107,7 +115,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .w_full()
             .mt(32.0)
             .gap(4.0)
-            .child(composer(s, p).max_w(880.0))
+            .child(primary)
             .child(super::draft_location::location(s, p, show_folder))
     });
     let after = crate::plugin_host::draft_composer_after_slots(s, p);
