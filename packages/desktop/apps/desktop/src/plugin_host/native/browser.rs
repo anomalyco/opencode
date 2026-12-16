@@ -643,19 +643,42 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
 const BROWSER_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x6272_7773_706f_6c6c);
 
 #[cfg(not(target_arch = "wasm32"))]
+fn browser_cursor_occluded(browser: &crate::surfaces::browser::BrowserPane) -> bool {
+    !matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
+        || browser.host.popup_tab_id().is_some()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn browser_cursor_tab_visible(
+    app: &App,
+    browser: &crate::surfaces::browser::BrowserPane,
+    tid: u64,
+) -> bool {
+    browser.host.visible_tabs().contains(&tid)
+        || (app.kernel.slots.try_untracked(&super::embeds::EMBEDS).is_some_and(|e| e.is_embed_tab(tid))
+            && super::embeds::active_mounted_tab_ids(app).contains(&tid))
+        || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
+            && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+}
+
+/// Untracked check for whether the hovered browser, embed, or PDF cursor override must be updated
+/// or cleared, matching `sync_browser_hovered_cursor`'s occlusion and visibility rules.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn has_pending_cursor_update(app: &App) -> bool {
+    let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
+    browser.host.has_pending_hovered_cursor_update_with(browser_cursor_occluded(browser), |tid| {
+        browser_cursor_tab_visible(app, browser, tid)
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sync_browser_hovered_cursor(app: &App, tx: &mut Tx) {
     let browser = rune::Tracked::untracked(&app.workspace_panes.browser);
-    if browser.host.tabs().is_empty() && !browser.host.has_pending_hovered_cursor_update() {
+    if browser.host.tabs().is_empty() && !has_pending_cursor_update(app) {
         return;
     }
-    let cursor_occluded = !matches!(browser.overlay.state, crate::surfaces::browser::comment::Overlay::Idle)
-        || browser.host.popup_tab_id().is_some();
-    browser.host.sync_hovered_cursor(tx, cursor_occluded, |tid| {
-        browser.host.visible_tabs().contains(&tid)
-            || (super::embeds::is_embed_tab(app, tid)
-                && super::embeds::active_mounted_tab_ids(app).contains(&tid))
-            || (crate::surfaces::files::pdf::is_pdf_tab(app, tid)
-                && crate::surfaces::files::pdf::active_visible_tab_ids(app).contains(&tid))
+    browser.host.sync_hovered_cursor(tx, browser_cursor_occluded(browser), |tid| {
+        browser_cursor_tab_visible(app, browser, tid)
     });
 }
 

@@ -18,8 +18,9 @@ use crate::protocol::{HostMsg, PointerBtn, pack_mods};
 /// `LINE_POINTS` and Rune's `PINCH_WHEEL * (1.2 - 1.0)`).
 const ZOOM_WHEEL_POINTS: f32 = 40.0;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct HoveredCursor {
+    surface_key: Option<Arc<str>>,
     tab_id: Option<u64>,
     applied: Option<Cursor>,
 }
@@ -38,25 +39,39 @@ fn hover_host_key(host: &BrowserHost) -> usize {
     std::ptr::from_ref(host) as usize
 }
 
-fn note_hovered_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
-    let desired = host
-        .tab(tab_id)
-        .filter(|t| !t.prompts.has_blocking_modal())
-        .map(|t| t.cursor.to_rune());
+#[inline]
+fn desired_tab_cursor(host: &BrowserHost, tab_id: u64) -> Option<Cursor> {
+    host.tab(tab_id)
+        .filter(|t| !t.prompts.has_blocking_modal() && !t.residency().is_hibernated())
+        .map(|t| t.cursor.to_rune())
+}
+
+#[inline]
+fn matches_hovered_surface(st: &HoveredCursor, surface_key: Option<&str>, tab_id: u64) -> bool {
+    st.tab_id == Some(tab_id)
+        || surface_key.is_some_and(|sk| st.surface_key.as_deref() == Some(sk))
+}
+
+fn note_hovered_tab(host: &BrowserHost, surface_key: Option<&Arc<str>>, tab_id: u64, tx: &mut Tx) {
+    let desired = desired_tab_cursor(host, tab_id);
+    let sk: Option<&str> = surface_key.map(AsRef::as_ref);
     let key = hover_host_key(host);
     let update = HOVERED_CURSORS.with_borrow_mut(|entries| {
-        if let Some((_, st)) = entries.iter_mut().find(|(k, _)| *k == key) {
+        if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
+            let st = &mut entries[pos].1;
             if let Some(cursor) = desired {
+                if st.surface_key.as_deref() != sk {
+                    st.surface_key = surface_key.cloned();
+                }
                 st.tab_id = Some(tab_id);
                 if st.applied != Some(cursor) {
                     st.applied = Some(cursor);
                     return Some(Some(cursor));
                 }
-            } else if st.tab_id == Some(tab_id) {
-                st.tab_id = None;
-                if st.applied.take().is_some() {
-                    return Some(None);
-                }
+            } else if matches_hovered_surface(st, sk, tab_id) {
+                let had = st.applied.take().is_some();
+                entries.remove(pos);
+                return had.then_some(None);
             }
             return None;
         }
@@ -64,7 +79,10 @@ fn note_hovered_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
         if entries.len() >= HOVER_CAP {
             entries.remove(0);
         }
-        entries.push((key, HoveredCursor { tab_id: Some(tab_id), applied: Some(cursor) }));
+        entries.push((
+            key,
+            HoveredCursor { surface_key: surface_key.cloned(), tab_id: Some(tab_id), applied: Some(cursor) },
+        ));
         Some(Some(cursor))
     });
     if let Some(cursor) = update {
@@ -72,16 +90,17 @@ fn note_hovered_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
     }
 }
 
-fn clear_hovered_cursor_for_tab(host: &BrowserHost, tab_id: u64, tx: &mut Tx) {
+fn clear_hovered_cursor(host: &BrowserHost, surface_key: Option<&str>, tab_id: u64, tx: &mut Tx) {
     let key = hover_host_key(host);
     let clear = HOVERED_CURSORS.with_borrow_mut(|entries| {
         let Some(pos) = entries.iter().position(|(k, _)| *k == key) else {
             return false;
         };
-        if entries[pos].1.tab_id != Some(tab_id) {
+        let st = &mut entries[pos].1;
+        if !matches_hovered_surface(st, surface_key, tab_id) {
             return false;
         }
-        let had = entries[pos].1.applied.take().is_some();
+        let had = st.applied.take().is_some();
         entries.remove(pos);
         had
     });
@@ -113,12 +132,14 @@ pub(crate) fn wire_osr_pointer_and_keys<S: 'static>(
     access: fn(&mut S) -> &mut BrowserHost,
     target: OsrTarget<S>,
 ) -> El {
-    wire_osr_pointer_and_keys_inner(node, surface, tab_id, z, None, access, target)
+    wire_osr_pointer_and_keys_inner(node, surface, None, tab_id, z, None, access, target)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn wire_osr_pointer_and_keys_inner<S: 'static>(
     node: El,
     surface: &TabSurface,
+    surface_key: Option<Arc<str>>,
     tab_id: u64,
     z: f32,
     read: Option<fn(&S) -> &BrowserHost>,
@@ -126,6 +147,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
     target: OsrTarget<S>,
 ) -> El {
     let is_popup = matches!(target, OsrTarget::Popup);
+    let move_surface = surface_key.clone();
     frame::draw(node, surface)
         .surface_anchor(Align::Start, Align::Start)
         .surface_unscaled(!surface.is_downscaled())
@@ -136,10 +158,10 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             };
             if !is_popup {
                 if host.tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
-                    clear_hovered_cursor_for_tab(host, tab_id, tx);
+                    clear_hovered_cursor(host, move_surface.as_deref(), tab_id, tx);
                     return;
                 }
-                note_hovered_tab(host, tab_id, tx);
+                note_hovered_tab(host, move_surface.as_ref(), tab_id, tx);
             }
             host.send_mouse_move(tab_id, p.x * z, p.y * z, pack_mods(tx.mods()), false);
             tx.live_only();
@@ -151,13 +173,13 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
             };
             if inside {
                 if !is_popup {
-                    note_hovered_tab(host, tab_id, tx);
+                    note_hovered_tab(host, surface_key.as_ref(), tab_id, tx);
                 }
             } else {
                 let mods = if is_popup { 0 } else { pack_mods(tx.mods()) };
                 host.send_mouse_move(tab_id, -1.0, -1.0, mods, true);
                 if !is_popup {
-                    clear_hovered_cursor_for_tab(host, tab_id, tx);
+                    clear_hovered_cursor(host, surface_key.as_deref(), tab_id, tx);
                 }
             }
             tx.live_only();
@@ -355,15 +377,27 @@ impl BrowserHost {
     /// True when a hovered tab's engine cursor differs from the last cursor pushed via
     /// `Tx::set_cursor`, so non-`Tx` poll paths (`App::poll_browser`) wake the window once.
     pub fn has_pending_hovered_cursor_update(&self) -> bool {
+        self.has_pending_hovered_cursor_update_with(false, |_| true)
+    }
+
+    /// Visibility- and occlusion-aware counterpart to [`Self::has_pending_hovered_cursor_update`],
+    /// matching [`Self::sync_hovered_cursor`] so occluded or hidden tabs with an active override
+    /// immediately report pending and wake polling to clear `Tx::set_cursor`.
+    pub fn has_pending_hovered_cursor_update_with(
+        &self,
+        occluded: bool,
+        is_visible: impl FnOnce(u64) -> bool,
+    ) -> bool {
         let key = hover_host_key(self);
         HOVERED_CURSORS.with_borrow(|entries| {
             let Some((_, st)) = entries.iter().find(|(k, _)| *k == key) else {
                 return false;
             };
             let desired = st.tab_id.and_then(|tid| {
-                self.tab(tid)
-                    .filter(|t| !t.prompts.has_blocking_modal() && !t.residency().is_hibernated())
-                    .map(|t| t.cursor.to_rune())
+                if occluded {
+                    return None;
+                }
+                desired_tab_cursor(self, tid).filter(|_| is_visible(tid))
             });
             st.applied != desired
         })
@@ -378,12 +412,10 @@ impl BrowserHost {
             let pos = entries.iter().position(|(k, _)| *k == key)?;
             let st = &mut entries[pos].1;
             let desired = st.tab_id.and_then(|tid| {
-                if occluded || !is_visible(tid) {
+                if occluded {
                     return None;
                 }
-                self.tab(tid)
-                    .filter(|t| !t.prompts.has_blocking_modal() && !t.residency().is_hibernated())
-                    .map(|t| t.cursor.to_rune())
+                desired_tab_cursor(self, tid).filter(|_| is_visible(tid))
             });
             match desired {
                 Some(cursor) => {
@@ -457,7 +489,9 @@ impl BrowserHost {
         let Some(tab) = self.tab(tab_id) else {
             return el().key(key_str);
         };
-        let focus_key = key_str.clone();
+        let surface_key: Arc<str> = Arc::from(key_str.as_str());
+        let focus_key = Arc::clone(&surface_key);
+        let unmount_key = Arc::clone(&surface_key);
         let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
             && !tab.prompts.has_blocking_modal())
         .then(|| {
@@ -475,6 +509,7 @@ impl BrowserHost {
         wire_osr_pointer_and_keys_inner(
             page,
             &tab.surface,
+            Some(surface_key),
             tab_id,
             z,
             read,
@@ -483,6 +518,15 @@ impl BrowserHost {
         )
             .on_focus_change(move |s: &mut S, focused: bool, _tx| {
                 access(s).set_surface_ime_focused(&focus_key, tab_id, focused);
+            })
+            .on_unmount(move |s: &mut S, tx| {
+                let host: &BrowserHost = match read {
+                    Some(r) => r(s),
+                    None => access(s),
+                };
+                let sk: &str = &unmount_key;
+                clear_hovered_cursor(host, (!tx.is_hovered(sk)).then_some(sk), tab_id, tx);
+                tx.live_only();
             })
             .on_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
                 let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
