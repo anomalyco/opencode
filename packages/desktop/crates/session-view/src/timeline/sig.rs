@@ -23,6 +23,7 @@ struct SpecSigHost<'a> {
     session_dir: &'a dyn Fn() -> Option<&'a str>,
     user_blocked: &'a dyn Fn(&str) -> bool,
     user_status_version: &'a dyn Fn(&str) -> u64,
+    prompt_footer: &'a dyn Fn(&str) -> u64,
     user_mentions_hash: &'a dyn Fn(&str, &ProseText) -> u64,
     subagent_stamp: &'a dyn Fn(&Step<'_>) -> (SubagentRowStamp, bool),
     group_header_stamp: &'a dyn Fn(&str, bool) -> (u64, u64),
@@ -392,6 +393,7 @@ fn spec_sig_inner(
                 *below,
                 top.to_bits(),
                 (host.user_status_version)(id),
+                (host.prompt_footer)(id),
                 p_state,
                 quotes,
                 (p_state.is_some() || quotes != 0 || may_fold).then_some(ctx.springing),
@@ -628,6 +630,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             session_dir: &|| s.session_directory(&t.session),
             user_blocked: &|id| s.user_glow_at(id).is_some() || s.user_menu_open_on(id),
             user_status_version: &|id| s.user_status_version(id),
+            prompt_footer: &|id| super::super::parts::footer_stamp(s, t, id),
             user_mentions_hash: &|id, text| user_mentions_hash(s, id, text),
             subagent_stamp: &|step| {
                 let sub = group_hash::subagent_row_stamp(s, &t.session, step);
