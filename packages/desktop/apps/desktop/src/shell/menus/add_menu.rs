@@ -341,9 +341,9 @@ impl App {
 
     fn push_pending_exec(&mut self, req_id: String, entry: PendingExec) {
         let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        if let Some(pos) = pending.iter().position(|(id, _)| id == &req_id) {
-            pending.remove(pos);
-        }
+        pending.retain(|(id, existing)| {
+            id != &req_id || !crate::servers::runtime::same_peer_key(&existing.server, &entry.server)
+        });
         while pending.len() >= MAX_PENDING_EXEC {
             pending.pop_front();
         }
@@ -487,13 +487,15 @@ impl App {
         let same_srv = |other: &opencode_kit::servers::ServerKey| {
             crate::servers::runtime::same_peer_key(other, &exec.server)
         };
+        let draft_tab_ok = !self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && !same_srv(&t.server));
         let (shown_key_matches, shown_srv_matches) = {
             let r = self.kernel.slots.get(&crate::restore::RESTORE);
+            let draft_owner_ok = draft_tab_ok && r.draft_owner(&exec.target).is_none_or(same_srv);
             match r.shown.as_deref() {
                 Some(shown) if shown == exec.target.as_str() => {
                     let srv_ok = match r.shown_server() {
-                        Some(sv) => same_srv(sv),
-                        None if is_draft => self.tab(&exec.target).is_none_or(|t| same_srv(&t.server)),
+                        Some(sv) => same_srv(sv) && (!is_draft || draft_owner_ok),
+                        None if is_draft => draft_owner_ok,
                         None => matches!(
                             &*self.route,
                             Route::Session { server: route_srv, id }
@@ -505,9 +507,7 @@ impl App {
                 Some(_) => (false, false),
                 None => match &*self.route {
                     Route::Session { server: route_srv, id } if *id == exec.target => (true, same_srv(route_srv)),
-                    Route::Draft(id) if *id == exec.target => {
-                        (true, self.tab(&exec.target).is_none_or(|t| same_srv(&t.server)))
-                    }
+                    Route::Draft(id) if *id == exec.target => (true, draft_owner_ok),
                     _ => (false, false),
                 },
             }
@@ -531,22 +531,26 @@ impl App {
                 restored = true;
             }
         } else if !shown_key_matches {
-            let draft_open = !is_draft || self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target);
+            let draft_open = !is_draft
+                || (draft_tab_ok
+                    && self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target && same_srv(&t.server)));
             let can_park = draft_open
                 && {
                     let r = self.kernel.slots.get(&crate::restore::RESTORE);
-                    let owner_ok = is_draft
-                        || match r.draft_owner(&exec.target) {
-                            Some(owner) => same_srv(owner),
-                            None => {
-                                !self.tabs.iter().any(|t| !t.is_draft() && t.id == exec.target && !same_srv(&t.server))
-                                    && !matches!(
-                                        &*self.route,
-                                        Route::Session { server: route_srv, id }
-                                            if *id == exec.target && !same_srv(route_srv)
-                                    )
-                            }
-                        };
+                    let owner_ok = match r.draft_owner(&exec.target) {
+                        Some(owner) => same_srv(owner),
+                        None => {
+                            !self
+                                .tabs
+                                .iter()
+                                .any(|t| t.is_draft() == is_draft && t.id == exec.target && !same_srv(&t.server))
+                                && !matches!(
+                                    &*self.route,
+                                    Route::Session { server: route_srv, id }
+                                        if !is_draft && *id == exec.target && !same_srv(route_srv)
+                                )
+                        }
+                    };
                     owner_ok
                         && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
                         && r.parked.get(&exec.target).is_none_or(crate::restore::Parked::is_empty)

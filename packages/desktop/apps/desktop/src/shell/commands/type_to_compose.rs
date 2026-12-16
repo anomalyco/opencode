@@ -101,14 +101,15 @@ pub(crate) fn request_paste_menu(s: &App, tx: &mut Tx) {
 }
 
 fn paste_target(s: &App) -> Option<String> {
-    match &*s.route {
-        crate::Route::Session { server, id } => Some(format!("{server}\0{id}")),
+    let (server, id) = match &*s.route {
+        crate::Route::Session { server, id } => (server.as_str(), id.as_str()),
         crate::Route::Draft(id) => {
             let server = s.tab(id).map_or_else(|| crate::servers::runtime::active(s), |t| &t.server);
-            Some(format!("{server}\0{id}"))
+            (server.as_str(), id.as_str())
         }
-        crate::Route::Home | crate::Route::Automations => None,
-    }
+        crate::Route::Home | crate::Route::Automations => return None,
+    };
+    Some(format!("{}:{server}:{id}", server.len()))
 }
 
 /// Whether a modal, full-page screen, overlay, browser prompt, or narrow non-conversation view
@@ -151,8 +152,9 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
     s.composer_mounted()
         && !modal_or_narrow_blocks_composer(s)
-        && paste_target(s) == *draft
         && (!require_focused || s.composer.focused)
+        && !s.other_editor_active()
+        && paste_target(s) == *draft
 }
 
 /// The composer's own paste: files and media attach, text lands at the caret.
