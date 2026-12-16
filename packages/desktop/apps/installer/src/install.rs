@@ -522,10 +522,11 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
 /// holding the shared `InstallLock`.
 ///
 /// If a prior crashed process happened to share this PID:
-/// - When `root` is still intact (`<root>\<EXE>` exists), move/retire the leftover real directory
-///   only if it is not a reparse point (leaving it intact and failing closed otherwise).
-/// - When `root` is NOT intact, fail closed without touching `old` so startup crash recovery
-///   (`repair_interrupted`) can still restore from `.old-<pid>`.
+/// - Only removes `old` when `root` is intact (`<root>\<EXE>` exists) AND `old` is an empty,
+///   plain (non-reparse) directory via non-recursive `std::fs::remove_dir`.
+/// - Fails closed with an actionable error if `old` is non-empty, not a plain directory, or
+///   `root` is not intact so a pre-existing backup is never deleted before publication succeeds
+///   and startup crash recovery (`repair_interrupted`) can still restore from `.old-<pid>`.
 fn prepare_old_dir(root: &Path, old: &Path) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt as _;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -551,8 +552,11 @@ fn prepare_old_dir(root: &Path, old: &Path) -> Result<(), String> {
             old.display(),
         ));
     }
-    if !win_install::remove_dir(old) {
-        return Err(format!("couldn't clear stale backup {}", old.display()));
+    if let Err(e) = std::fs::remove_dir(old) {
+        return Err(format!(
+            "previous backup {} already exists and is not empty ({e}); move or inspect it before retrying setup",
+            old.display(),
+        ));
     }
     Ok(())
 }
