@@ -78,8 +78,9 @@ pub(crate) fn watch_placeholders(tui: &Tui) {
     }
 }
 
-/// The current Kitty `U=1` placeholder target (reusing the ring's exact capability rule) and whether a translucent
-/// backdrop currently dims the screen. Pure lookup safe to call during paint.
+/// The current Kitty `U=1` placeholder target (matching `decide`, plus `EXPLICIT_WIDTH` since OpenTUI 0.9.14 /
+/// `opentui#2268` stopped wrapping single-cell `U+10EEEE` placeholders in OSC 66) and whether a translucent backdrop
+/// currently dims the screen. Pure lookup safe to call during paint.
 pub(crate) fn activity_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
     let current = current_placeholders(tui);
     tui.frame.ring.told_activity.set(Some(current));
@@ -98,7 +99,8 @@ pub(crate) fn forget_placeholders(tui: &Tui) {
 
 fn current_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
     let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity.cell());
-    let target = match way_cached(tui, fallback) {
+    // OpenTUI 0.9.14 (opentui#2268) leaves single-cell U+10EEEE placeholders outside OSC 66 explicit width.
+    let target = match way_cached(tui, fallback, true) {
         Way::Placeholders(cell, tmux) => Some(KittyTarget { cell, tmux }),
         Way::Direct(_) | Way::Glyphs => None,
     };
@@ -201,16 +203,16 @@ fn way(tui: &Tui) -> Way {
     if tui.frame.ring.tmux.get().is_none() && capabilities.multiplexer == Multiplexer::Tmux {
         ask_tmux(tui);
     }
-    way_cached(tui, tui.frame.ring.cell.get())
+    way_cached(tui, tui.frame.ring.cell.get(), false)
 }
 
-fn way_cached(tui: &Tui, fallback_cell: Option<(u16, u16)>) -> Way {
+fn way_cached(tui: &Tui, fallback_cell: Option<(u16, u16)>, allow_explicit_width: bool) -> Way {
     let Ok(capabilities) = tui.app.session().capabilities() else { return Way::Glyphs };
     let flags = capabilities.flags;
     let told = Told {
         multiplexer: capabilities.multiplexer,
         graphics: flags.contains(CapabilityFlags::KITTY_GRAPHICS),
-        explicit_width: flags.contains(CapabilityFlags::EXPLICIT_WIDTH),
+        explicit_width: !allow_explicit_width && flags.contains(CapabilityFlags::EXPLICIT_WIDTH),
         true_colour: flags.contains(CapabilityFlags::RGB),
         named: capabilities
             .from_xtversion
@@ -459,5 +461,24 @@ mod tests {
         for client in ["kitty(0.49.2)\tRGB,sync", "ghostty 1.2.3\tsync,RGB"] {
             assert!(passes(client, "on\n") && passes(client, "all\n") && !passes(client, "off\n"));
         }
+    }
+
+    #[test]
+    fn activity_placeholders_allow_explicit_width_on_ghostty_and_kitty() {
+        let check = |name, version, rgb| {
+            let told = Told {
+                multiplexer: Multiplexer::None,
+                graphics: true,
+                explicit_width: false,
+                true_colour: rgb,
+                named: Some((name, version)),
+            };
+            matches!(decide(&told, Some((19, 40)), None), Way::Placeholders((19, 40), false))
+        };
+        assert!(check("ghostty", "0.0.0-20261116.r18851", true));
+        assert!(check("kitty", "0.49.2", true));
+        assert!(!check("kitty", "0.27.0", true));
+        assert!(!check("ghostty", "0.0.0-20261116.r18851", false));
+        assert!(!check("xterm.js", "6.1.0", true));
     }
 }

@@ -26,8 +26,9 @@ default), each level moves one step (`crates/tui/src/routes/session/grouping.rs`
   `NeedsYou`, `0.67×` loop periods, and 300 ms cross-blending between settled states): what the session does
   (`Thinking`, `Running command`, `Editing`, `Compacting`) and its most pressing background work
   (`Running command · 3 agents`, `Waiting for 2 agents`, `1 script running`). On terminals that pass `frame::ring`'s
-  exact Kitty `U=1` Unicode placeholder rule (Ghostty, kitty without OSC 66 explicit width, and tmux directly around
-  them with `allow-passthrough` and `RGB`) and while no translucent backdrop dims the screen, the mark renders as a
+  Kitty `U=1` Unicode placeholder rule (Ghostty, kitty `>= 0.28`, and tmux directly around them with
+  `allow-passthrough` and `RGB`, including when OSC 66 `EXPLICIT_WIDTH` is advertised since OpenTUI 0.9.14 /
+  `opentui#2268` leaves single-cell `U+10EEEE` placeholders unwrapped) and while no translucent backdrop dims the screen, the mark renders as a
   4×4 SSAA 3×3 pixel grid in a single cell (swap mode, image IDs `0x80_0000..=0xff_ffff` disjoint from the context ring's
   `0x40_0000..=0x7f_ffff`, deleted with `a=d,d=I` on hide, theme/cell change, foreground release, drop, and TUI exit).
   Everywhere else (and while dimmed under a dialog or floating sidebar), it falls back to standard 80 ms Braille for the
