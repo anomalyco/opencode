@@ -2603,4 +2603,55 @@ describe("OpenAI Chat route", () => {
       expect(events.map((event) => event.type)).toEqual(["text-start"])
     }),
   )
+
+  it.effect("emits standalone system messages when capabilities.systemUpdates is true to preserve prompt-cache prefix", () =>
+    Effect.gen(function* () {
+      const deepseekModel = {
+        ...model,
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const step1 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before.")],
+        }),
+      )
+      const step2 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+        }),
+      )
+
+      // Message 0 stays byte-for-byte identical across steps instead of merging the update backwards into it.
+      expect(step2.body.messages[0]).toEqual(step1.body.messages[0])
+      expect(step2.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "system", content: "New instructions." },
+        { role: "assistant", content: "After." },
+      ])
+    }),
+  )
+
+  it.effect("defers mid-conversation system updates across pending tool calls", () =>
+    Effect.gen(function* () {
+      const deepseekModel: LanguageModel = {
+        ...model,
+        id: "deepseek-v4.1-flash",
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const toolSeq = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [
+            Message.user("Check file"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
+            Message.system("Background reminder."),
+            Message.tool([{ id: "call_1", name: "read", result: { type: "text", value: "ok" } }]),
+          ],
+        }),
+      )
+      expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
+    }),
+  )
 })

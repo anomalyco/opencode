@@ -9,8 +9,8 @@ use rune::{Key, KeyEvent, Keybind, Tx};
 
 use super::{
     AUTH_CANCEL_KEY, AUTH_PASS_KEY, AUTH_SUBMIT_KEY, AUTH_USER_KEY, BROWSER_PROMPTS,
-    PROMPT_CANCEL_KEY, PROMPT_INPUT_KEY, PROMPT_OK_KEY, PROMPT_STOP_KEY, clear_auth_fields,
-    is_modal_key,
+    PROMPT_CANCEL_KEY, PROMPT_INPUT_KEY, PROMPT_OK_KEY, PROMPT_STOP_KEY, clear_auth_for_tab,
+    is_modal_key, pane_modal_key,
 };
 use crate::App;
 
@@ -56,8 +56,26 @@ fn is_window_chord(ev: &KeyEvent) -> bool {
         && matches!(&ev.key, Key::Command(c) if matches!(c.to_ascii_lowercase(), 'w' | 'n'))
 }
 
-fn is_text_field_focused(tx: &Tx) -> bool {
-    matches!(tx.focused(), Some(PROMPT_INPUT_KEY | AUTH_USER_KEY | AUTH_PASS_KEY))
+fn modal_key_base<'a>(key: Option<&'a str>, tab_id: u64) -> Option<&'a str> {
+    let (head, tail) = key?.rsplit_once('-')?;
+    (tail.parse::<u64>().ok() == Some(tab_id)).then_some(head)
+}
+
+fn is_text_field_focused(focused: Option<&str>) -> bool {
+    matches!(focused, Some(PROMPT_INPUT_KEY | AUTH_USER_KEY | AUTH_PASS_KEY))
+}
+
+fn toggle_stop_dialogs(s: &mut App, tab_id: u64, dialog_id: u64) {
+    if s.kernel
+        .slots
+        .untracked(&BROWSER_PROMPTS)
+        .dialogs
+        .get(&tab_id)
+        .is_some_and(|f| f.id == dialog_id)
+        && let Some(form) = s.kernel.slots.get_mut(&BROWSER_PROMPTS).dialogs.get_mut(&tab_id)
+    {
+        form.stop = !form.stop;
+    }
 }
 
 /// Keys that belong to a focused Rune `TextInput` inside the modal (`prompt-keys.ts:72-91`).
@@ -104,11 +122,11 @@ fn field_owns_key(ev: &KeyEvent) -> bool {
     false
 }
 
-fn cycle_focus(order: &[&'static str], tx: &mut Tx, reverse: bool) {
+fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, reverse: bool) {
     if order.is_empty() {
         return;
     }
-    let cur = tx.focused().and_then(|f| order.iter().position(|&k| k == f));
+    let cur = modal_key_base(tx.focused(), tab_id).and_then(|f| order.iter().position(|&k| k == f));
     let next = match (cur, reverse) {
         (Some(i), false) => (i + 1) % order.len(),
         (Some(0), true) => order.len() - 1,
@@ -116,7 +134,7 @@ fn cycle_focus(order: &[&'static str], tx: &mut Tx, reverse: bool) {
         (None, false) => 0,
         (None, true) => order.len() - 1,
     };
-    tx.focus(order[next], true);
+    tx.focus(pane_modal_key(order[next], tab_id), true);
 }
 
 /// Handles a key event while focus is inside the JS dialog or HTTP auth card (runs on the card's
@@ -128,8 +146,8 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     }
     let plain = !ev.mods.ctrl && !ev.mods.alt && !ev.mods.cmd;
     let repeat = tx.key_repeat();
-    let focused = tx.focused();
-    let text_focused = is_text_field_focused(tx);
+    let focused = modal_key_base(tx.focused(), tab_id);
+    let text_focused = is_text_field_focused(focused);
 
     let dialog_info = s.workspace_panes.browser.host.tab(tab_id).and_then(|t| match &t.prompts.dialog {
         DialogGate::Open { dialog, repeat: is_repeat, input, .. } => {
@@ -140,7 +158,14 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     if let Some((dialog_id, kind, is_repeat, armed)) = dialog_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
-                let stop = s.kernel.slots.get(&BROWSER_PROMPTS).stop_dialogs;
+                let stop = s
+                    .kernel
+                    .slots
+                    .get(&BROWSER_PROMPTS)
+                    .dialogs
+                    .get(&tab_id)
+                    .filter(|f| f.id == dialog_id)
+                    .is_some_and(|f| f.stop);
                 s.workspace_panes
                     .browser
                     .host
@@ -160,7 +185,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 order.push(PROMPT_CANCEL_KEY);
             }
             order.push(PROMPT_OK_KEY);
-            cycle_focus(&order, tx, ev.mods.shift);
+            cycle_focus(&order, tx, tab_id, ev.mods.shift);
             return true;
         }
         if plain && !ev.mods.shift && ev.key == Key::Enter {
@@ -168,28 +193,33 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 return true;
             }
             if focused == Some(PROMPT_STOP_KEY) {
-                let ui = s.kernel.slots.get_mut(&BROWSER_PROMPTS);
-                ui.stop_dialogs = !ui.stop_dialogs;
+                toggle_stop_dialogs(s, tab_id, dialog_id);
                 return true;
             }
             if !armed {
                 return true;
             }
             let accept = focused != Some(PROMPT_CANCEL_KEY);
-            let ui = s.kernel.slots.get(&BROWSER_PROMPTS);
-            let val = if accept && kind == DialogKind::Prompt {
-                ui.prompt_input.text.clone()
-            } else {
-                String::new()
+            let (val, stop) = match s
+                .kernel
+                .slots
+                .get(&BROWSER_PROMPTS)
+                .dialogs
+                .get(&tab_id)
+                .filter(|f| f.id == dialog_id)
+            {
+                Some(form) => (
+                    if accept && kind == DialogKind::Prompt { form.input.text.clone() } else { String::new() },
+                    form.stop,
+                ),
+                None => (String::new(), false),
             };
-            let stop = ui.stop_dialogs;
             s.workspace_panes.browser.host.answer_dialog(tab_id, dialog_id, accept, val, stop);
             return true;
         }
         if plain && matches!(&ev.key, Key::Text(t) if t == " ") && !text_focused {
             if !repeat && focused == Some(PROMPT_STOP_KEY) {
-                let ui = s.kernel.slots.get_mut(&BROWSER_PROMPTS);
-                ui.stop_dialogs = !ui.stop_dialogs;
+                toggle_stop_dialogs(s, tab_id, dialog_id);
                 return true;
             }
             if repeat || !armed {
@@ -212,34 +242,48 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     if let Some((auth_id, armed)) = auth_info {
         if plain && ev.key == Key::Escape {
             if !repeat {
-                clear_auth_fields(s);
+                clear_auth_for_tab(s, tab_id);
                 s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, None);
             }
             return true;
         }
         if plain && ev.key == Key::Tab {
             let order = [AUTH_USER_KEY, AUTH_PASS_KEY, AUTH_CANCEL_KEY, AUTH_SUBMIT_KEY];
-            cycle_focus(&order, tx, ev.mods.shift);
+            cycle_focus(&order, tx, tab_id, ev.mods.shift);
             return true;
         }
         if plain && !ev.mods.shift && ev.key == Key::Enter {
             if repeat {
                 return true;
             }
-            if focused == Some(AUTH_USER_KEY) && s.kernel.slots.get(&BROWSER_PROMPTS).auth_pass.text.is_empty() {
-                tx.focus(AUTH_PASS_KEY, true);
+            if focused == Some(AUTH_USER_KEY)
+                && s.kernel
+                    .slots
+                    .get(&BROWSER_PROMPTS)
+                    .auths
+                    .get(&tab_id)
+                    .filter(|f| f.id == auth_id)
+                    .is_none_or(|f| f.pass.text.is_empty())
+            {
+                tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id), true);
                 return true;
             }
             if !armed {
                 return true;
             }
             if focused == Some(AUTH_CANCEL_KEY) {
-                clear_auth_fields(s);
+                clear_auth_for_tab(s, tab_id);
                 s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, None);
-            } else {
-                let ui = s.kernel.slots.get(&BROWSER_PROMPTS);
-                let creds = (ui.auth_user.text.clone(), ui.auth_pass.text.clone());
-                clear_auth_fields(s);
+            } else if let Some(creds) = s
+                .kernel
+                .slots
+                .get(&BROWSER_PROMPTS)
+                .auths
+                .get(&tab_id)
+                .filter(|f| f.id == auth_id)
+                .map(|f| (f.user.text.clone(), f.pass.text.clone()))
+            {
+                clear_auth_for_tab(s, tab_id);
                 s.workspace_panes.browser.host.answer_auth(tab_id, auth_id, Some(creds));
             }
             return true;
@@ -257,10 +301,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
 
 /// `MODAL`-band key isolation fallback when the browser pane holds focus behind an open modal.
 pub(super) fn modal_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !s.side_open() || s.narrow() {
-        return false;
-    }
-    let Some(tab_id) = s.active_browser_tab_id() else { return false };
+    let Some(tab_id) = super::active_open_browser_tab_id(s) else { return false };
     if !s
         .workspace_panes
         .browser

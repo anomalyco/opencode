@@ -186,7 +186,7 @@ pub fn suggest(host: &mut dyn SuggestionsHost, event: Event<'_>, tx: &mut Tx) ->
     for effect in step.effects {
         apply_suggestion(host, effect, tx);
     }
-    if open {
+    if was || host.suggest().state.is_open() {
         refresh_suggestions(host, tx);
     }
     step.handled
@@ -205,7 +205,12 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::SetText(text) => put_end(&Entry { text, pills: Vec::new() }, host.composer_mut()),
         Effect::Mention(key) => host.pick_mention(&key),
-        Effect::Command { id, menu } => host.pick_command(&id, menu, tx),
+        Effect::Command { id, menu } => {
+            host.pick_command(&id, menu, tx);
+            if !host.suggest().state.is_open() && directory_argument(&host.composer().text, host).is_some() {
+                suggest_input(host, tx);
+            }
+        }
         Effect::FocusEditor => {
             host.suggest_mut().search.focused = false;
             if host.auto_focus_composer(tx) {

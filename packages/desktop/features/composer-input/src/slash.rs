@@ -13,7 +13,7 @@ use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
-use rune::{Chord, Cx, El, Latest, TextEdit, Tx, Waker};
+use rune::{Chord, Cx, El, Latest, Mark, MarkRange, TextEdit, Tx, Waker};
 use session_view::palette::Pal;
 
 use crate::suggestions::machine::Popover;
@@ -289,6 +289,7 @@ impl Slash {
                 .map(|(k, _)| k.clone())
             else { break };
             self.slots.remove(&victim);
+            *self.projection.get_mut() = None;
         }
     }
 
@@ -540,15 +541,33 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
         return;
     }
     let composer = host.slash_composer_mut();
-    let draft = composer.text.trim().to_owned();
-    let text = if menu && !draft.is_empty() {
-        format!("/{} {draft}", item.name)
-    } else {
-        format!("/{} ", item.name)
-    };
     let len = composer.text.len();
-    composer.set_selection(0, len);
-    composer.insert(&text);
+    let trimmed_start = composer.text.trim_start();
+    let trim_start = len - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    let trim_end = trim_start + trimmed.len();
+    let prefix = format!("/{} ", item.name);
+    let (text, shifted_marks) = if menu && trim_start < trim_end {
+        let marks: Vec<MarkRange> = composer
+            .pills()
+            .filter(|(r, _)| r.start >= trim_start && r.end <= trim_end)
+            .map(|(r, id)| {
+                let start = prefix.len() + (r.start - trim_start);
+                let end = prefix.len() + (r.end - trim_start);
+                MarkRange::new(start..end, Mark::Pill(id.to_owned()))
+            })
+            .collect();
+        (format!("{prefix}{trimmed}"), marks)
+    } else {
+        (prefix, Vec::new())
+    };
+    composer.undo_group(|c| {
+        c.set_selection(0, len);
+        c.insert(&text);
+        if !shifted_marks.is_empty() {
+            c.set_marks(shifted_marks);
+        }
+    });
 }
 
 /// A sent `/name` naming an app command and no server one runs it, and the draft clears; a

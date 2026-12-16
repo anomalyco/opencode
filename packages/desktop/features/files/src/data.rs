@@ -94,6 +94,7 @@ impl crate::FilesPane {
         }
         let mut any_work = false;
         let mut certifiable_clean = true;
+        let mut now: Option<rune::time::Instant> = None;
         for ws in self.sessions.values() {
             if !ws.videos.is_empty() {
                 certifiable_clean = false;
@@ -116,17 +117,39 @@ impl crate::FilesPane {
             if any_work {
                 break;
             }
-            if matches!(ws.tree_load, crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. })
-                || matches!(
-                    ws.tree_refresh,
-                    crate::TreeRefresh::Scheduled { .. }
-                        | crate::TreeRefresh::Running { .. }
-                        | crate::TreeRefresh::RunningStale { .. }
-                )
-            {
-                any_work = true;
-                certifiable_clean = false;
-                break;
+            // Keep `certifiable_clean = false` for future timers so they are never cached clean
+            // without a version bump, while reporting `any_work = true` only once active or due.
+            match ws.tree_load {
+                crate::TreeLoad::Loading { .. } => {
+                    any_work = true;
+                    certifiable_clean = false;
+                    break;
+                }
+                crate::TreeLoad::RetryWait { retry_at, .. } => {
+                    certifiable_clean = false;
+                    if *now.get_or_insert_with(rune::time::Instant::now) >= retry_at {
+                        any_work = true;
+                        break;
+                    }
+                }
+                crate::TreeLoad::Idle | crate::TreeLoad::Failed | crate::TreeLoad::Ready => {}
+            }
+            match ws.tree_refresh {
+                crate::TreeRefresh::Running { .. } | crate::TreeRefresh::RunningStale { .. } => {
+                    any_work = true;
+                    certifiable_clean = false;
+                    break;
+                }
+                crate::TreeRefresh::Scheduled { due } => {
+                    certifiable_clean = false;
+                    if *now.get_or_insert_with(rune::time::Instant::now) >= due {
+                        any_work = true;
+                        break;
+                    }
+                }
+                crate::TreeRefresh::Idle
+                | crate::TreeRefresh::Cooldown { .. }
+                | crate::TreeRefresh::Stale => {}
             }
         }
         if !any_work && certifiable_clean {

@@ -267,6 +267,8 @@ impl FilesPane {
                     ws.expanded_dirs.clear();
                 }
                 ws.dir_binding = DirBinding::default();
+                ws.search = crate::Search::Idle;
+                ws.highlighted_filter_path = None;
                 ws.clear_filtered_cache();
                 ws.tree_load.step(TreeLoadEvent::Reset);
                 ws.tree_refresh = TreeRefresh::Idle;

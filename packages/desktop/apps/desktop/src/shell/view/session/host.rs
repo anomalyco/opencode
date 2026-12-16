@@ -403,6 +403,9 @@ impl session_view::TimelineHost for App {
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
     }
+    fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
+        crate::files::video::enter_reply_fullscreen(self, name, clip, tx);
+    }
     fn load_reply_video(
         &mut self,
         key: &session_view::media::ClipKey,

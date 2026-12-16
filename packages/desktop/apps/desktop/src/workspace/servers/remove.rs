@@ -149,20 +149,48 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
-            if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                    || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+                if !any_server_still_open {
+                    // Browser tab ownership is keyed by bare session ID while ancestry and
+                    // session busyness resolve on the checked-out server: resolve read-only inside
+                    // `with_server_no_snap` (exact bare-ID tab-only fallback when no half exists),
+                    // then hibernate strictly outside the temporary checkout.
+                    let to_hibernate = crate::servers::runtime::with_server_no_snap(self, &server, |s| {
+                        s.eligible_browser_tabs_to_hibernate(&id)
+                    })
+                    .unwrap_or_else(|| self.eligible_browser_tabs_to_hibernate_exact(&id));
+                    if !to_hibernate.is_empty() {
+                        self.hibernate_browser_tab_ids(&to_hibernate);
+                    }
+                }
             }
         }
         if !removed_uids.is_empty() {
             self.save_tabs();
         }
-        if *crate::servers::runtime::active(self) == *key
-            && let Some(first) = crate::servers::registry::visible(self).first()
-        {
-            crate::servers::runtime::switch(self, &first.key());
+        let _ = super::snap::prune_closed_for_server(self, key);
+        let next_visible = crate::servers::registry::visible(self)
+            .iter()
+            .map(crate::servers::registry::Entry::key)
+            .find(|k| k != key);
+        if let Some(ref next_key) = next_visible {
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::settings::SETTINGS_PAGES)
+                .is_some_and(|sp| sp.server.key == *key)
+            {
+                self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = next_key.clone();
+            }
+            if crate::projects::home::server(self) == *key {
+                crate::projects::home::focus(self, next_key);
+            }
+            if *crate::servers::runtime::active(self) == *key {
+                crate::servers::runtime::switch(self, next_key);
+            }
         }
         self.forget_server_queues(key);
         if rune::Tracked::untracked(&self.location).has_server(key)

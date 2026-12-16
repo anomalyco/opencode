@@ -607,6 +607,17 @@ impl App {
         poll_timers_parked(self, tx)
     }
 
+    /// True when `session`'s composer or parked draft slot belongs strictly to `server` (window-wide, not swapped by `Half::swap`).
+    fn owns_queue_draft(&self, server: &ServerKey, session: &str) -> bool {
+        let Some(r) = self.kernel.slots.try_untracked(&crate::restore::RESTORE) else { return false };
+        match (r.shown.as_deref(), rune::Tracked::untracked(&self.route)) {
+            (Some(s), _) if s == session => r.shown_server() == Some(server),
+            (None, Route::Session { server: sv, id }) if id == session => sv == server,
+            (None, Route::Draft(id)) if id == session => false,
+            _ => r.draft_owner(session) == Some(server) && { let t = rune::Tracked::untracked(&self.tabs); t.iter().any(|x| !x.is_draft() && x.server == *server && x.id == session) && !t.iter().any(|x| !x.is_draft() && x.server != *server && x.id == session) },
+        }
+    }
+
     pub(crate) fn forget_server_queues(&mut self, server: &ServerKey) {
         if *server == *self.checkout.active_untracked() && crate::windows::peer::is_unjoined(self) {
             self.clear_inbox_list_reads();
@@ -615,7 +626,9 @@ impl App {
         let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
         slot.reveals.borrow_mut().remove(server);
         if let Some(ops) = slot.by_server.remove(server) {
-            for (session, mut queue) in ops { leave_removed_queue(self, &session, &mut queue); }
+            let mut editing: Vec<_> = ops.into_iter().filter(|(sid, q)| q.editing().is_some() && self.owns_queue_draft(server, sid)).collect();
+            let restore = |s: &mut App, items: &mut Vec<(String, machine::Queue)>| { for (sid, mut q) in items.drain(..) { leave_removed_queue(s, &sid, &mut q); } };
+            if !editing.is_empty() && crate::servers::runtime::with_server_no_snap(self, server, |s| restore(s, &mut editing)).is_none() { restore(self, &mut editing); }
         }
         self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.remove(server);
     }
@@ -784,5 +797,3 @@ impl Feature<App> for InboxFeature {
             });
     }
 }
-
-

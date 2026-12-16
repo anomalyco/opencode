@@ -35,17 +35,21 @@ fn from_session_pane(pane: SessionPane) -> PaneTarget {
 
 fn write_terminal_storage_batch(
     namespace: &'static str,
-    prefix: String,
+    server: String,
     rows: Vec<(String, persist::BatchRow)>,
     prune_omitted: bool,
 ) {
     crate::storage::with_storage(move |s| {
-        // Evicted workspaces (past the 20 kept) leave with the save that dropped them without
-        // reading or cloning 2,000-row VT values (resident keys stay intact across `trim_cold`),
-        // but only once stored workspaces have been taken in (`Saved::Taken`).
+        // Evicted workspaces (past the 20 kept) and skipped corrupt rows leave with the save that
+        // dropped them without reading or cloning 2,000-row VT values (resident keys stay intact
+        // across `trim_cold`), but only once stored workspaces have been taken in (`Saved::Taken`).
+        // Match the exact owning server via `split_workspace_row_key` so a prefix like
+        // `https://host` never prunes sibling ports such as `https://host:4096`.
         if prune_omitted {
             for key in s.state().keys(namespace).unwrap_or_default() {
-                if key.starts_with(&prefix) && !rows.iter().any(|(k, _)| *k == key) {
+                if persist::split_workspace_row_key(&key).is_some_and(|(owner, _)| owner == server.as_str())
+                    && !rows.iter().any(|(k, _)| *k == key)
+                {
                     s.state().delete(namespace, &key);
                 }
             }

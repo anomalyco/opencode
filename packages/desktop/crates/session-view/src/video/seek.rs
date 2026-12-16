@@ -109,7 +109,7 @@ impl Track {
 
     pub(super) fn compact(&self, player: &Player) -> bool {
         let width = self.width.get();
-        width > 0.0 && width < if player.duration().is_some_and(|s| s >= 3600.0) { 275.0 } else { 249.0 }
+        width > 0.0 && width < if player.duration().is_some_and(|s| s >= 3600.0) { 344.0 } else { 317.0 }
     }
 
     pub(super) fn position(&self, player: &Player) -> f64 {
