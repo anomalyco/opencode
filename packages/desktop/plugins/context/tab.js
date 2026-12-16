@@ -105,7 +105,7 @@ function getDerived(state, snap) {
     if (state._derived && state._derived.snap === snap) return state._derived;
     const smallSet = computeSmallSet(snap);
     const activeTok = snap.measured > 0 ? snap.measured : snap.estTotal;
-    const isEst = snap.measured <= 0 && snap.estTotal > 0;
+    const isEst = !(snap.measured > 0) && snap.estTotal > 0;
     const denom = Math.max(1, activeTok);
     const suppressed = snap.reconcile.kind === "mismatch";
     const useDisp = snap.measured > 0 && !suppressed;
@@ -494,7 +494,7 @@ function panel(env, view, props) {
                 const secHdr = view.Memo(`ctx-lhdr-${key}`, `${snap.rev}:${pal.key}`, () =>
                     ui.row({ w: "full", h: 20, align: "center", justify: "between" }, [
                         ui.text(title, { ...SUB, color: "text-muted" }),
-                        ui.text(analyze.fmtTok(sum), { ...MICRO, tabular: true, color: "text-faint" }),
+                        ui.text(`${derived.isEst ? "~" : ""}${analyze.fmtTok(sum)}`, { ...MICRO, tabular: true, color: "text-faint" }),
                     ])
                 );
                 body.push(

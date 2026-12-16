@@ -166,6 +166,8 @@ function getMapLayout(state, snap, pal, innerW) {
         });
     }
 
+    const estimated = !(snap.measured > 0) && snap.estTotal > 0;
+    const pfx = estimated ? "~" : "";
     const specs = new Array(rects.length);
     for (let i = 0; i < rects.length; i++) {
         const r = rects[i];
@@ -185,8 +187,8 @@ function getMapLayout(state, snap, pal, innerW) {
         const st = palette.cat(pal, styleCat);
         const dispLabel = r.item.label;
         const needW = Math.ceil((dispLabel || "").length * 7.2) + 34;
-        const pctText = analyze.fmtPct(r.item.share);
-        const tokText = analyze.fmtTok(r.item.value);
+        const pctText = `${pfx}${analyze.fmtPct(r.item.share)}`;
+        const tokText = `${pfx}${analyze.fmtTok(r.item.value)}`;
         specs[i] = {
             id: r.item.id,
             cat: r.item.cat,

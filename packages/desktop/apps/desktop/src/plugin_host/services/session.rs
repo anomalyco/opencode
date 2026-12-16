@@ -195,6 +195,15 @@ fn scan_usage(t: &opencode_kit::model::Transcript, boundary: Option<&str>, held:
     scan_usage_range(t, 0, end, held)
 }
 
+/// Session `info`'s step whose tokens fill the context window (`session_view::usage`).
+pub(crate) fn last_usage_for<'a>(
+    app: &'a App,
+    info: &'a opencode_kit::model::SessionInfo,
+    t: Option<&'a opencode_kit::model::Transcript>,
+) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
+    if let UsageLookup::Measured(a, k) = usage_lookup_for(app, info, t) { Some((a, k)) } else { None }
+}
+
 /// Session `info`'s step whose tokens fill the context window (`session_view::usage`),
 /// or whether a completed compaction cleared the window without a newer measured reply.
 pub(crate) fn usage_lookup_for<'a>(
@@ -310,11 +319,7 @@ pub(super) fn session_version_with(
     proj_id: Option<&str>,
 ) -> u64 {
     let id = info.id.as_str();
-    let lookup = usage_lookup_for(app, info, t);
-    let last = match lookup {
-        UsageLookup::Measured(a, k) => Some((a, k)),
-        UsageLookup::Compacted | UsageLookup::Empty => None,
-    };
+    let last = last_usage_for(app, info, t);
     let cost = app.session_cost(id);
     let messages = t.map(opencode_kit::model::Transcript::total_message_count);
     let usage = last.map(|(_, k)| (k.input, k.output, k.reasoning, k.cache_read, k.cache_write));
@@ -340,9 +345,8 @@ pub(super) fn session_version_with(
         ),
     )
         .hash(&mut h);
-    std::mem::discriminant(&lookup).hash(&mut h);
     // The Context tab lists the inbox's waiting input too.
-    messages_version_for(app, info, t, lookup, id).hash(&mut h);
+    messages_version_for(app, info, t, last, id).hash(&mut h);
     h.finish()
 }
 
@@ -371,12 +375,13 @@ fn messages_version_for(
     app: &App,
     info: &opencode_kit::model::SessionInfo,
     t: Option<&opencode_kit::model::Transcript>,
-    lookup: UsageLookup<'_>,
+    last: Option<(&opencode_kit::model::Assistant, opencode_kit::model::Tokens)>,
     id: &str,
 ) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     info.revert().hash(&mut h);
-    std::mem::discriminant(&lookup).hash(&mut h);
+    let usage_state: u8 = if last.is_some() { 2 } else { u8::from(matches!(usage_lookup_for(app, info, t), UsageLookup::Compacted)) };
+    usage_state.hash(&mut h);
     if let Some(t) = t {
         t.total_message_count().hash(&mut h);
         if let Some(m) = t.messages.last() {
@@ -387,7 +392,7 @@ fn messages_version_for(
                 _ => {}
             }
         }
-        if let UsageLookup::Measured(a, k) = lookup {
+        if let Some((a, k)) = last {
             (&a.id, a.completed, k.input, k.output, k.reasoning, k.cache_read, k.cache_write).hash(&mut h);
         }
     } else {
@@ -453,12 +458,12 @@ pub(super) fn other_server_session(
 fn build_session(app: &App, id: &str) -> Option<spec::Session> {
     let info = app.session(id)?;
     let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
-    let lookup = usage_lookup_for(app, info, t);
+    let last = last_usage_for(app, info, t);
     let busy = app.subtree_running(&info.id);
     let (failed, err_status) = last_assistant_failure(t);
     let status = spec::SessionStatus::parse(session_status_for(app, info, busy, failed));
-    let (usage, usage_provider_id, usage_model_id, usage_message_id, usage_created) = match lookup {
-        UsageLookup::Measured(a, k) => (
+    let (usage, usage_provider_id, usage_model_id, usage_message_id, usage_created) = match last {
+        Some((a, k)) => (
             Some(spec::SessionUsage {
                 input: k.input as i64,
                 output: k.output as i64,
@@ -471,7 +476,7 @@ fn build_session(app: &App, id: &str) -> Option<spec::Session> {
             Some(a.id.clone()),
             (a.created > 0).then_some(a.created as f64),
         ),
-        UsageLookup::Compacted | UsageLookup::Empty => (None, None, None, None, None),
+        None => (None, None, None, None, None),
     };
     let window_start = match app.held(id) {
         Some(crate::context_window::Held::From(start)) => Some(start.to_owned()),
@@ -491,7 +496,7 @@ fn build_session(app: &App, id: &str) -> Option<spec::Session> {
         variant: model.and_then(|m| (!m.variant.is_empty() && m.variant != "default").then(|| m.variant.clone())),
         busy,
         version: (session_version(app, id) >> 11) as i64,
-        messages_version: (messages_version_for(app, info, t, lookup, &info.id) >> 11) as i64,
+        messages_version: (messages_version_for(app, info, t, last, &info.id) >> 11) as i64,
         cost: app.session_cost(id),
         usage,
         usage_provider_id,
