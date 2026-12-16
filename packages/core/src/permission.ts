@@ -367,9 +367,20 @@ const layer = Layer.effect(
               // WITH feedback (CorrectedError) intentionally stays typed so the leaf can turn
               // it into ToolFailure and the model continues.
               Effect.catchTag("Permission.DeclinedError", (error) => Effect.die(error)),
+              // Still pending here means nobody answered: the waiting tool was interrupted (Esc, abort, a
+              // cancelled step). Announce it as a reject, or every client that keeps asked requests until
+              // `permission.replied` (desktop dock, external dashboards) shows a request that no longer exists.
               Effect.ensuring(
-                Effect.sync(() => {
+                Effect.gen(function* () {
+                  if (pending.get(item.request.id) !== item) return
                   pending.delete(item.request.id)
+                  yield* bus
+                    .publish(Permission.Event.Replied, {
+                      sessionID: item.request.sessionID,
+                      requestID: item.request.id,
+                      reply: "reject",
+                    })
+                    .pipe(Effect.ignore)
                 }),
               ),
             )

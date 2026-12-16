@@ -890,6 +890,47 @@ describe("Permission", () => {
     }),
   )
 
+  // A tool interrupted while it waits (Esc, abort, cancelled step) used to drop the request silently: clients
+  // that keep the asked request until `permission.replied` (desktop dock, external dashboards) showed it forever.
+  it.effect("announces a reject when the waiting tool is interrupted", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: Array<{ requestID: string; reply: string }> = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type)
+          replied.push(event.data as { requestID: string; reply: string })
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* service.list()).toEqual([])
+      expect(replied).toEqual([expect.objectContaining({ requestID: request.id, reply: "reject" })])
+    }),
+  )
+
+  it.effect("announces an answered request only once", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: string[] = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type) replied.push((event.data as { reply: string }).reply)
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+
+      expect(replied).toEqual(["once"])
+    }),
+  )
+
   it.effect("defects when an asked permission is declined", () =>
     Effect.gen(function* () {
       yield* setup()
