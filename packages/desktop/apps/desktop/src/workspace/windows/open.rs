@@ -278,6 +278,12 @@ pub(super) fn rest_ids() -> Vec<String> {
     REST.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, _)| id.clone()).collect()
 }
 
+/// Removes and returns all deferred launch window ids waiting in [`REST`], in launch order.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn take_rest() -> Vec<String> {
+    std::mem::take(&mut *REST.lock().unwrap_or_else(|e| e.into_inner())).into_iter().map(|(id, _)| id).collect()
+}
+
 /// Opens the launch's next saved window after the first, once the loop has waited for input
 /// (`input.ready`): one per turn. Rune builds every window it is given at launch, and draws each
 /// one's first frame, before the first of them takes a key (two saved windows: input 65-76 ms
