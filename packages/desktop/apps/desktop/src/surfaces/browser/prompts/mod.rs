@@ -10,7 +10,6 @@ mod app_link;
 mod keys;
 mod view;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use browser_pane::{DialogKind, PermissionDecision};
@@ -124,14 +123,10 @@ pub(crate) fn active_open_browser_tab_id(s: &App) -> Option<u64> {
     super::poll::pane_is_open(pane, side_open, bottom_open).then_some(id)
 }
 
-/// Returns the canonical Rune element key on the primary visible prompt tab and a tab-suffixed
-/// key on secondary simultaneous panes so sibling modal elements never collide.
-pub(super) fn pane_modal_key(base: &'static str, tab_id: u64, primary: bool) -> Cow<'static, str> {
-    if primary {
-        Cow::Borrowed(base)
-    } else {
-        Cow::Owned(format!("{base}-{tab_id}"))
-    }
+/// Returns a stable tab-scoped Rune element key (`{base}-{tab_id}`) so simultaneous panes never
+/// collide and shifting focus between panes never swaps or remounts prompt controls.
+pub(super) fn pane_modal_key(base: &'static str, tab_id: u64) -> String {
+    format!("{base}-{tab_id}")
 }
 
 pub static BROWSER_PROMPTS: Slot<PromptUiState> = Slot::new();
@@ -167,15 +162,13 @@ impl Feature<App> for BrowserFeature {
 fn matches_pane_key(key: Option<&str>, bases: &[&str]) -> bool {
     let Some(key) = key else { return false };
     bases.iter().any(|&base| {
-        key == base
-            || key
-                .strip_prefix(base)
-                .and_then(|rest| rest.strip_prefix('-'))
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        key.strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix('-'))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     })
 }
 
-/// Whether `key` is a control owned by an open in-pane browser modal (primary or tab-suffixed).
+/// Whether `key` is a control owned by an open in-pane browser modal (`{base}-{tab_id}`).
 pub(super) fn is_modal_key(key: Option<&str>) -> bool {
     matches_pane_key(
         key,
@@ -367,7 +360,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
         || is_perm_key(tx.focused())
         || tx.focused() == Some("browser-surface");
     let user_elsewhere = s.composer.focused || (tx.focused().is_some() && !in_browser);
-    let mut focus_target: Option<&'static str> = None;
+    let mut focus_target: Option<(u64, &'static str)> = None;
     let mut restore_surface = false;
     let has_dialog = dialog_now.is_some();
     let has_auth = auth_now.is_some();
@@ -392,11 +385,14 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
                 // Match `page-prompts.ts:212`: take focus when the page had it or a human tab opened it,
                 // never auto-focusing Accept (`PROMPT_OK_KEY`) so a held Enter/Space cannot auto-confirm.
                 if in_browser || (!agent && !user_elsewhere) {
-                    focus_target = Some(match kind {
-                        DialogKind::Prompt => PROMPT_INPUT_KEY,
-                        DialogKind::Alert => PROMPT_CARD_KEY,
-                        DialogKind::Confirm | DialogKind::Leave => PROMPT_CANCEL_KEY,
-                    });
+                    focus_target = Some((
+                        tid,
+                        match kind {
+                            DialogKind::Prompt => PROMPT_INPUT_KEY,
+                            DialogKind::Alert => PROMPT_CARD_KEY,
+                            DialogKind::Confirm | DialogKind::Leave => PROMPT_CANCEL_KEY,
+                        },
+                    ));
                 }
             }
         }
@@ -411,7 +407,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
             if ui.auth_target != Some((tid, aid)) {
                 ui.auth_target = Some((tid, aid));
                 if !has_dialog && (in_browser || (!agent && !user_elsewhere)) {
-                    focus_target = Some(AUTH_USER_KEY);
+                    focus_target = Some((tid, AUTH_USER_KEY));
                 }
             }
         }
@@ -428,7 +424,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
                 // Match `prompts.tsx:467` & `page-prompts.ts:213` (`bar = page && !agent`): never
                 // pull keyboard focus on an agent-driven tab, and only focus the first (deny) button.
                 if !agent && !has_dialog && !has_auth && (in_browser || !user_elsewhere) {
-                    focus_target = Some(if keep_profile { "browser-perm-never" } else { "browser-perm-block" });
+                    focus_target = Some((tid, if keep_profile { "browser-perm-never" } else { "browser-perm-block" }));
                 }
             }
         }
@@ -438,8 +434,8 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
             }
         }
     }
-    if let Some(target) = focus_target {
-        tx.focus(target, true);
+    if let Some((tid, target)) = focus_target {
+        tx.focus(pane_modal_key(target, tid), true);
     } else if restore_surface {
         tx.focus("browser-surface", false);
     }

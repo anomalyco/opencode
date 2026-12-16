@@ -1,7 +1,5 @@
 //! In-pane notices for blocked actions, pop-ups, and site permission requests.
 
-use std::borrow::Cow;
-
 use browser_pane::{PermissionDecision, PermissionKind};
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
@@ -9,7 +7,7 @@ use rune::{Anim, El, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
-use super::super::{BROWSER_PROMPTS, pane_modal_key};
+use super::super::pane_modal_key;
 use super::{short_host, starts_with_ascii_icase, waiting_badge};
 use crate::App;
 use crate::palette::{Pal, kit};
@@ -25,9 +23,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
     let Some(tab) = s.workspace_panes.browser.host.tab(tab_id) else { return Vec::new() };
     let mut out = Vec::new();
     let k = &kit(p);
-    let bar_key = |base: &'static str| {
-        pane_modal_key(base, tab_id, s.kernel.slots.get(&BROWSER_PROMPTS).visible_tab == Some(tab_id))
-    };
+    let bar_key = |base: &'static str| pane_modal_key(base, tab_id);
 
     if let Some(reason) = tab.prompts.blocked_guard.reason()
         && (tab.prompts.agent_driven || matches!(reason, browser_pane::BlockedGuardReason::Passkey { .. }))
@@ -271,7 +267,7 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
     out
 }
 
-fn bar_wrap(key: Cow<'static, str>, p: &Pal, inner: El) -> El {
+fn bar_wrap(key: String, p: &Pal, inner: El) -> El {
     col().key(key).w_full().child(inner).child(el().w_full().h(0.5).fill(p.border_muted))
 }
 
@@ -280,7 +276,7 @@ fn perm_btn(
     k: &rune_kit::Kit,
     label: &str,
     variant: ButtonVariant,
-    key: Cow<'static, str>,
+    key: String,
     tab_id: u64,
     req_id: u64,
     decision: PermissionDecision,
@@ -296,7 +292,7 @@ fn perm_btn(
         .key(key)
 }
 
-fn dismiss_icon_btn(p: &Pal, key: Cow<'static, str>, label: &'static str, on_press: impl Fn(&mut App) + 'static) -> El {
+fn dismiss_icon_btn(p: &Pal, key: String, label: &'static str, on_press: impl Fn(&mut App) + 'static) -> El {
     el().key(key)
         .role("button")
         .focusable(true)

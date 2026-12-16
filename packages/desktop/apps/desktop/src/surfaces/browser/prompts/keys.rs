@@ -57,13 +57,8 @@ fn is_window_chord(ev: &KeyEvent) -> bool {
 }
 
 fn modal_key_base<'a>(key: Option<&'a str>, tab_id: u64) -> Option<&'a str> {
-    let key = key?;
-    if let Some((head, tail)) = key.rsplit_once('-')
-        && tail.parse::<u64>().ok() == Some(tab_id)
-    {
-        return Some(head);
-    }
-    Some(key)
+    let (head, tail) = key?.rsplit_once('-')?;
+    (tail.parse::<u64>().ok() == Some(tab_id)).then_some(head)
 }
 
 fn is_text_field_focused(focused: Option<&str>) -> bool {
@@ -127,7 +122,7 @@ fn field_owns_key(ev: &KeyEvent) -> bool {
     false
 }
 
-fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, primary: bool, reverse: bool) {
+fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, reverse: bool) {
     if order.is_empty() {
         return;
     }
@@ -139,7 +134,7 @@ fn cycle_focus(order: &[&'static str], tx: &mut Tx, tab_id: u64, primary: bool, 
         (None, false) => 0,
         (None, true) => order.len() - 1,
     };
-    tx.focus(pane_modal_key(order[next], tab_id, primary).into_owned(), true);
+    tx.focus(pane_modal_key(order[next], tab_id), true);
 }
 
 /// Handles a key event while focus is inside the JS dialog or HTTP auth card (runs on the card's
@@ -153,7 +148,6 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
     let repeat = tx.key_repeat();
     let focused = modal_key_base(tx.focused(), tab_id);
     let text_focused = is_text_field_focused(focused);
-    let primary = s.kernel.slots.get(&BROWSER_PROMPTS).visible_tab == Some(tab_id);
 
     let dialog_info = s.workspace_panes.browser.host.tab(tab_id).and_then(|t| match &t.prompts.dialog {
         DialogGate::Open { dialog, repeat: is_repeat, input, .. } => {
@@ -191,7 +185,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                 order.push(PROMPT_CANCEL_KEY);
             }
             order.push(PROMPT_OK_KEY);
-            cycle_focus(&order, tx, tab_id, primary, ev.mods.shift);
+            cycle_focus(&order, tx, tab_id, ev.mods.shift);
             return true;
         }
         if plain && !ev.mods.shift && ev.key == Key::Enter {
@@ -255,7 +249,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
         }
         if plain && ev.key == Key::Tab {
             let order = [AUTH_USER_KEY, AUTH_PASS_KEY, AUTH_CANCEL_KEY, AUTH_SUBMIT_KEY];
-            cycle_focus(&order, tx, tab_id, primary, ev.mods.shift);
+            cycle_focus(&order, tx, tab_id, ev.mods.shift);
             return true;
         }
         if plain && !ev.mods.shift && ev.key == Key::Enter {
@@ -271,7 +265,7 @@ pub(super) fn handle_modal_key(s: &mut App, tab_id: u64, ev: &KeyEvent, tx: &mut
                     .filter(|f| f.id == auth_id)
                     .is_none_or(|f| f.pass.text.is_empty())
             {
-                tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id, primary).into_owned(), true);
+                tx.focus(pane_modal_key(AUTH_PASS_KEY, tab_id), true);
                 return true;
             }
             if !armed {
