@@ -134,10 +134,10 @@ pub(crate) fn same_loopback_endpoint(a: &str, b: &str) -> bool {
     let (Some(na), Some(nb)) = (normalize_server_url(a), normalize_server_url(b)) else {
         return false;
     };
-    let suffix = |url: &str| {
+    fn suffix(url: &str) -> &str {
         let Some((_, rest)) = url.split_once("://") else { return "" };
         rest.find(['/', '?', '#']).map_or("", |i| &rest[i..])
-    };
+    }
     suffix(&na) == suffix(&nb)
         && loopback_origin(&na).is_some_and(|origin| Some(origin) == loopback_origin(&nb))
 }

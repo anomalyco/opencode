@@ -86,7 +86,9 @@ impl Context {
 
 /// An old file's top-level key that names a server.
 pub fn is_server_url(key: &str) -> bool {
-    key.trim_start()
-        .split_once("://")
-        .is_some_and(|(scheme, rest)| (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && !rest.trim().is_empty())
+    let Some((scheme, rest)) = key.trim_start().split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) && !authority.trim().is_empty()
 }

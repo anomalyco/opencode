@@ -12,8 +12,16 @@ use opencode_kit::json::lenient::{
 use opencode_kit::servers::key::{Route, ServerKey, TabKey};
 use serde_json::{Map, Value, json, value::RawValue};
 
-fn valid_session_tab_ids(server: &str, session_id: &str) -> bool {
-    !server.is_empty() && !server.contains('\n') && !session_id.is_empty() && !session_id.contains(['/', '?'])
+fn valid_session_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '?'])
+}
+
+fn valid_session_tab_ids(server: &str, session_id: &str, route_session_id: Option<&str>) -> bool {
+    !server.is_empty()
+        && !server.contains('\n')
+        && !server.starts_with("draft:")
+        && valid_session_id(session_id)
+        && route_session_id.is_none_or(|r| r.is_empty() || valid_session_id(r))
 }
 
 fn valid_draft_tab_ids(draft_id: &str, server: &str) -> bool {
@@ -37,7 +45,7 @@ impl SessionTab {
 
     /// `withRoute` (`schema.ts:72-81`).
     pub fn with_route(mut self, route_session_id: Option<String>, route_parent_id: Option<String>) -> SessionTab {
-        match route_session_id.filter(|r| !r.is_empty() && *r != self.session_id) {
+        match route_session_id.filter(|r| valid_session_id(r) && *r != self.session_id) {
             Some(r) => {
                 self.route_session_id = Some(r);
                 self.route_parent_id = route_parent_id.filter(|p| !p.is_empty());
@@ -71,11 +79,14 @@ impl SessionTab {
         }
         let server = v["server"].as_str()?;
         let session_id = v["sessionId"].as_str()?;
-        if !valid_session_tab_ids(server, session_id) {
+        let route_session_id = v["routeSessionId"].as_str();
+        if !valid_session_tab_ids(server, session_id, route_session_id) {
             return None;
         }
-        let text = |k: &str| v[k].as_str().map(str::to_owned);
-        Some(SessionTab::new(ServerKey::new(server), session_id).with_route(text("routeSessionId"), text("routeParentId")))
+        Some(SessionTab::new(ServerKey::new(server), session_id).with_route(
+            route_session_id.map(str::to_owned),
+            v["routeParentId"].as_str().map(str::to_owned),
+        ))
     }
 }
 
@@ -449,7 +460,7 @@ impl<'de> Deserialize<'de> for WireSessionTab {
                 }
                 if kind == Some(TabKindTag::Session)
                     && let (Some(server), Some(session_id)) = (server, session_id)
-                    && valid_session_tab_ids(&server, &session_id)
+                    && valid_session_tab_ids(&server, &session_id, route_session_id.as_deref())
                 {
                     return Ok(WireSessionTab(Some(
                         SessionTab::new(ServerKey::new(&server), session_id)
@@ -512,7 +523,7 @@ impl<'de> Deserialize<'de> for WireTab {
                             serde_json::from_str::<StrictIgnored>(raw_mcp.get()).map_err(de::Error::custom)?;
                         }
                         if let (Some(server), Some(session_id)) = (server, session_id)
-                            && valid_session_tab_ids(&server, &session_id)
+                            && valid_session_tab_ids(&server, &session_id, route_session_id.as_deref())
                         {
                             return Ok(WireTab(Some(Tab::Session(
                                 SessionTab::new(ServerKey::new(&server), session_id)
