@@ -289,6 +289,7 @@ impl Slash {
                 .map(|(k, _)| k.clone())
             else { break };
             self.slots.remove(&victim);
+            *self.projection.get_mut() = None;
         }
     }
 
