@@ -95,13 +95,12 @@ const fetch = (input: string | URL, given: Init = {}) =>
 
 // The feedback is the user talking to the model, so it must reach the program as the error's message.
 const ask = (permission: Permission.Interface, url: string, request: Parameters<Permission.Interface["assert"]>[0]) =>
-  permission
-    .assert(request)
-    .pipe(
-      Effect.catchTag("Permission.CorrectedError", (error) =>
-        Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
-      ),
-    )
+  permission.assert(request).pipe(
+    CodeModeExecution.hostCall,
+    Effect.catchTag("Permission.CorrectedError", (error) =>
+      Effect.fail(new Error(`The user rejected fetching ${url}: ${error.feedback}`)),
+    ),
+  )
 
 const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])

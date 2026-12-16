@@ -56,7 +56,10 @@ const call = <A, E>(syscall: string, name: string, body: (host: Host) => Effect.
       fileMutation: yield* service(FileMutation.Service),
       permission: yield* Permission.Service,
     })
-  }).pipe(Effect.mapError((error) => nodeError(error, syscall, name)))
+  }).pipe(
+    CodeModeExecution.hostCall,
+    Effect.mapError((error) => nodeError(error, syscall, name)),
+  )
 
 // `Bun.file` asks read permission, and external-directory approval outside the project, once: the file's own reads
 // don't ask again, and its writes ask only edit. Bun reads `size` and `lastModified` when a program asks for them. A

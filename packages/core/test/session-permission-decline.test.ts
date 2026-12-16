@@ -37,12 +37,11 @@ import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Effect, Layer, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
-import { eventually } from "./lib/eventually"
 import { registerToolPlugin } from "./lib/tool"
 import { languageModel } from "../../ai/test/lib/model"
 
@@ -112,7 +111,7 @@ const modelLayer = Layer.succeed(
 
 const llmLayer = TestLLM.layer({ fallback: TestLLM.text("unexpected request", "unexpected") })
 
-const harness = Effect.fnUntraced(function* () {
+const harness = Effect.fnUntraced(function* (flags = "-full_codemode") {
   const dir = yield* tmpdirScoped()
   const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
   const global = yield* Layer.buildWithScope(tempGlobalLayer, yield* Effect.scope)
@@ -122,6 +121,7 @@ const harness = Effect.fnUntraced(function* () {
       Database.node.replace(Database.configured({ path: ":memory:" })),
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
+      Flag.node.replace(Flag.testLayer([], { overrides: flags })),
       PluginSupervisor.node.replace(pluginSupervisor),
       LayerNodePlatform.aiClient.replace(Layer.succeedContext(llmContext)),
       SessionRunnerModel.node.replace(modelLayer),
@@ -130,11 +130,13 @@ const harness = Effect.fnUntraced(function* () {
   )
   const services = Context.get(context, LocationServiceMap.Service).get(location)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
-  // The shell tool asks the user before running anything.
   yield* Agent.Service.use((agents) =>
     agents.transform((editor) => {
       editor.update(Agent.ID.make("build"), (agent) => {
-        agent.permissions = [{ action: "shell", resource: "*", effect: "ask" }]
+        agent.permissions = [
+          { action: "*", resource: "*", effect: "ask" },
+          { action: "webfetch", resource: "https://example.invalid/blocked", effect: "deny" },
+        ]
       })
     }),
   ).pipe(Effect.provide(services))
@@ -157,21 +159,26 @@ const harness = Effect.fnUntraced(function* () {
 
 type Harness = Effect.Success<ReturnType<typeof harness>>
 
-/** Starts a turn whose shell call waits for permission, then rejects it. */
-const decline = Effect.fnUntraced(function* (h: Harness) {
-  yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run it" })
-  const asked = yield* eventually(
-    Effect.gen(function* () {
-      const permission = yield* Permission.Service
-      return yield* permission.forSession(h.parent.id)
-    }).pipe(Effect.provide(h.services)),
-    (requests) => requests.length > 0,
+/** Reject even an unexpected second request so a script that keeps running fails the assertion instead of hanging. */
+const decline = Effect.fnUntraced(function* (h: Harness, options?: { message?: string; followUp?: "queue" | "steer" }) {
+  const sessionID = h.parent.id
+  const asked: string[] = []
+  yield* h.bus.subscribe(Permission.Event.Asked).pipe(
+    Stream.filter((event) => event.data.sessionID === sessionID),
+    Stream.runForEach((event) =>
+      Effect.gen(function* () {
+        asked.push(event.data.action)
+        if (options?.followUp && asked.length === 1)
+          yield* h.sessions.prompt({ sessionID, text: "Follow up", delivery: options.followUp })
+        const permission = yield* Permission.Service
+        yield* permission.reply({ requestID: event.data.id, reply: "reject", message: options?.message })
+      }).pipe(Effect.provide(h.services)),
+    ),
+    Effect.forkScoped({ startImmediately: true }),
   )
-  yield* Effect.gen(function* () {
-    const permission = yield* Permission.Service
-    yield* permission.reply({ requestID: asked[0]!.id, reply: "reject" })
-  }).pipe(Effect.provide(h.services))
-  yield* h.sessions.wait(h.parent.id)
+  yield* h.sessions.prompt({ sessionID, text: "Run it" })
+  yield* h.sessions.wait(sessionID)
+  return asked
 })
 
 const row = (h: Harness) =>
@@ -222,26 +229,76 @@ describe("declining a permission", () => {
     }),
   )
 
+  for (const [action, call, flags] of [
+    ["shell", 'tools.shell({ command: "printf declined" })', "full_codemode,codemode_repl"],
+    ["edit", 'Bun.write("declined.txt", "no")', "full_codemode,-codemode_repl"],
+    ["webfetch", 'fetch("https://example.invalid/first")', "-full_codemode"],
+  ]) {
+    e2e.live(`stops execute on a declined ${action} even if the script catches errors`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness(flags)
+        const code = `try { await ${call} } catch {} await fetch("https://example.invalid/second")`
+        yield* h.llm.push(TestLLM.toolCall("call-execute", "execute", { code }))
+        const asked = yield* decline(h, { followUp: "queue" })
+
+        expect(asked).toEqual([action])
+        expect(yield* h.llm.requests()).toHaveLength(1)
+        expect(yield* row(h)).toMatchObject({ suspended: null, outcome: "interrupted" })
+        expect(yield* h.sessions.inbox(h.parent.id)).toMatchObject([{ type: "user", delivery: "queue" }])
+        const parts = (yield* h.sessions.context(h.parent.id)).flatMap((m) => (m.type === "assistant" ? m.content : []))
+        expect(parts.find((part) => part.type === "tool")).toMatchObject({
+          id: "call-execute",
+          state: { status: "error", error: { type: "aborted", message: "The user declined this tool call" } },
+        })
+      }),
+    )
+  }
+
+  e2e.live("stops execute on a decline wrapped by a plugin tool", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      yield* Tool.Service.use((tools) =>
+        tools.transform((editor) =>
+          editor.add({
+            name: "wrapped",
+            description: "A plugin reporting a declined permission",
+            input: Schema.Struct({}),
+            execute: () =>
+              Effect.fail(new Tool.Error({ message: "Wrapped decline", error: new Permission.DeclinedError() })),
+          }),
+        ),
+      ).pipe(Effect.provide(h.services))
+      yield* h.llm.push(TestLLM.toolCall("call-execute", "execute", { code: "await tools.wrapped()" }))
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run it" })
+      yield* h.sessions.wait(h.parent.id)
+      expect(yield* h.llm.requests()).toHaveLength(1)
+      expect(yield* row(h)).toMatchObject({ outcome: "interrupted" })
+    }),
+  )
+
+  e2e.live("lets execute catch a policy denial and a rejection with feedback", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const code = `
+        const messages = []
+        try { await fetch("https://example.invalid/blocked") } catch (e) { messages.push(e.message) }
+        try { await fetch("https://example.invalid/ask") } catch (e) { messages.push(e.message) }
+        return messages
+      `
+      yield* h.llm.push(TestLLM.toolCall("call-execute", "execute", { code }))
+      expect(yield* decline(h, { message: "Use a local file instead" })).toEqual(["webfetch"])
+      const requests = yield* h.llm.requests()
+      expect(requests).toHaveLength(2)
+      expect(JSON.stringify(requests[1].messages)).toContain("Permission denied: webfetch")
+      expect(JSON.stringify(requests[1].messages)).toContain("Use a local file instead")
+    }),
+  )
+
   e2e.live("leaves input admitted during the permission wait parked", () =>
     Effect.gen(function* () {
       const h = yield* harness()
       yield* h.llm.push(TestLLM.toolCall("call-decline", "shell", { command: "printf declined" }))
-      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run it" })
-      const asked = yield* eventually(
-        Effect.gen(function* () {
-          const permission = yield* Permission.Service
-          return yield* permission.forSession(h.parent.id)
-        }).pipe(Effect.provide(h.services)),
-        (requests) => requests.length > 0,
-      )
-      // Admitted while the permission waits, so it belongs behind the declined turn.
-      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Follow up" })
-      yield* Effect.gen(function* () {
-        const permission = yield* Permission.Service
-        yield* permission.reply({ requestID: asked[0]!.id, reply: "reject" })
-      }).pipe(Effect.provide(h.services))
-      yield* h.sessions.wait(h.parent.id)
-
+      expect(yield* decline(h, { followUp: "steer" })).toEqual(["shell"])
       expect(yield* h.llm.requests()).toHaveLength(1)
     }),
   )

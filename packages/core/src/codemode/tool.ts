@@ -636,6 +636,7 @@ export const discardSaved: Effect.Effect<void> = Effect.gen(function* () {
 const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.provideService(Parent, parentID),
+    CodeModeExecution.hostCall,
     Effect.mapError((error) => new ToolFailure({ message: toSessionError(error).message, error })),
   )
 
@@ -752,6 +753,7 @@ export const create = (options: {
       }
       const settled = Effect.gen(function* () {
         const executed = yield* run.run().pipe(
+          CodeModeExecution.interruptOnDecline,
           // Only a resume fails: the saved state can't be continued in this runtime, so its inner work is stopped.
           Effect.catch((error) =>
             error instanceof CodeMode.SnapshotError
