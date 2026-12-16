@@ -94,11 +94,6 @@ impl Page {
         self.range = (!self.entries.is_empty()).then_some((min, max));
     }
 
-    /// Whether `id` is present in the latest listed session index page.
-    pub fn contains(&self, id: &str) -> bool {
-        self.entries.contains_key(id)
-    }
-
     /// Whether `record_info(info)` would advance an indexed session's `idle` recency.
     pub fn would_record_info(&self, info: &SessionInfo) -> bool {
         let Some(&(_, indexed_idle)) = self.entries.get(info.id.as_str()) else {
