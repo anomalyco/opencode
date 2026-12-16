@@ -1,8 +1,10 @@
+import { AI } from "@opencode/ai/effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -152,6 +154,35 @@ const commandIdentity = {
 }
 
 describe("GatewayDiscoveryPlugin", () => {
+  it.effect("uses the provider's client certificate and refreshes with the default client when it is removed", () =>
+    Effect.gen(function* () {
+      const origin = "https://gateway.test"
+      const tls = { cert: "test-cert", key: "test-key", passphrase: "test-passphrase" }
+      const certificates: Provider.Settings["tls"][] = []
+      const client = (id: string) =>
+        HttpClient.make((request) =>
+          Effect.gen(function* () {
+            certificates.push(yield* AI.CurrentTls)
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [{ id }] }))
+          }),
+        )
+      yield* configure({
+        providers: { "acme-ai": acme(origin, { settings: { baseURL: `${origin}/v1`, tls } }) },
+      })
+      yield* install().pipe(
+        Effect.provideService(HttpClient.HttpClient, client("public")),
+        Effect.provideService(AIHttpClient, client("company")),
+      )
+
+      expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["company"])
+      expect(certificates).toEqual([tls])
+
+      yield* reconfigure({ providers: { "acme-ai": acme(origin) } })
+      expect(yield* eventually(modelIDs, (ids) => ids.includes("public"))).toEqual(["public"])
+      expect(certificates).toEqual([tls, undefined])
+    }),
+  )
+
   it.live("lists an in-house gateway's models with the identity's token and models.dev's metadata", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway
