@@ -214,7 +214,7 @@ impl App {
         self.invalidate_home_project_sessions(server);
         self.session_search.invalidate();
         for sid in gone {
-            self.close_browser_tabs_for_session(sid);
+            self.close_browser_tabs_for_session(server, sid);
         }
         if !self.prune_deleted_session_tabs(server, gone, tx) {
             App::save_tabs(self);
@@ -386,12 +386,16 @@ impl App {
         let tabs_changed = !closed_sessions.is_empty();
         for (srv, sid) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &srv, &sid, navigated, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == sid)
-                || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &sid);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == srv && t.id == sid)
+                || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == srv && rid == &sid);
             if !still_open {
-                self.leave_session_queue_edit(&sid);
-                self.hibernate_browser_tabs_for_session(&sid);
-                if self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| {
+                crate::servers::runtime::with_server(self, &srv, |s| {
+                    s.leave_session_queue_edit_local(&sid);
+                });
+                self.hibernate_browser_tabs_for_session(&srv, &sid);
+                let any_server_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == sid)
+                    || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &sid);
+                if !any_server_open && self.kernel.slots.try_untracked(&crate::panels::SIDE).is_some_and(|side| {
                     side.sessions.contains_key(&sid)
                         || side.closed_order.iter().any(|id| id == &sid)
                         || side.shared_mounted.contains(&sid)
@@ -515,11 +519,13 @@ impl App {
             }
         }
         crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
-        let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-            || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+        let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+            || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
         if !still_open {
-            self.leave_session_queue_edit(&id);
-            self.hibernate_browser_tabs_for_session(&id);
+            crate::servers::runtime::with_server(self, &server, |s| {
+                s.leave_session_queue_edit_local(&id);
+            });
+            self.hibernate_browser_tabs_for_session(&server, &id);
         }
         tx.request_cold_trim();
         Some((entry, after_uids, group_after_uids))

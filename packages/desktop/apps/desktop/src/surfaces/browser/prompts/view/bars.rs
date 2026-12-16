@@ -115,8 +115,12 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
                         _ => true,
                     };
                     if proxy_ok && !url.is_empty() && !url.eq_ignore_ascii_case("about:blank") {
-                        let sid = app.browser_tab_session(tab_id).map(str::to_owned);
-                        app.open_new_browser_tab_with_context(sid.as_deref(), &url, None, true, false, ctx, None);
+                        let owner = app.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+                        app.open_new_browser_tab_with_context_for(
+                            owner.as_ref().map(|(k, _)| k),
+                            owner.as_ref().map(|(_, s)| s.as_str()),
+                            &url, None, true, false, ctx, None,
+                        );
                         app.workspace_panes.browser.host.dismiss_blocked_guard_notice(tab_id);
                     }
                 }
@@ -166,8 +170,12 @@ pub fn view_bars(s: &App, p: &Pal, tab_id: u64) -> Vec<El> {
                     && browser_pane::policy::destination_origin(&url).is_some()
                     && let Some((driver, ctx)) = app.browser_context_for_opener(tab_id)
                 {
-                    let sid = app.browser_tab_session(tab_id).map(str::to_owned);
-                    app.open_new_browser_tab_with_context(sid.as_deref(), &url, None, true, false, ctx, driver);
+                    let owner = app.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+                    app.open_new_browser_tab_with_context_for(
+                        owner.as_ref().map(|(k, _)| k),
+                        owner.as_ref().map(|(_, s)| s.as_str()),
+                        &url, None, true, false, ctx, driver,
+                    );
                 }
             })
             .build(k)

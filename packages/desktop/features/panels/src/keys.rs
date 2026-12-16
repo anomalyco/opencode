@@ -49,7 +49,8 @@ pub fn closing_side_entry<'a>(
     pane: SessionPane,
 ) -> Option<&'a ResolvedEntry> {
     let held = host.side().closing.held(&reg.session_id, pane)?;
-    side_region_shut(host, &reg.session_id, Some(reg)).then_some(held)
+    (host.side_tab_on_active_server(&held.key) && side_region_shut(host, &reg.session_id, Some(reg)))
+        .then_some(held)
 }
 
 /// `sid`'s side region is shut with nothing in it: no side tab, and no New tab on its way.
@@ -174,7 +175,9 @@ pub fn poll_panels_deferred(
             // closed one. The check runs again when the session is listed (`tabs_check_stamp`).
             let has_transient_tab = !routed_unlisted(host)
                 && host.side().sessions.get(&sid).is_some_and(|st| {
-                    any_tab_key(&st.tab_state, |k| is_transient_key(k, &panels))
+                    any_tab_key(&st.tab_state, |k| {
+                        is_transient_key(k, &panels) && host.side_tab_on_active_server(k)
+                    })
                 });
             if has_transient_tab {
                 if defer_route_settle {
@@ -195,14 +198,35 @@ pub fn poll_panels_deferred(
                             reg.entries.iter().map(|e| e.key.as_str()).collect();
                         let needs_prune = host.side().sessions.get(&sid).is_some_and(|st| {
                             any_tab_key(&st.tab_state, |k| {
-                                !listed.contains(k) && is_transient_key(k, &panels)
+                                !listed.contains(k)
+                                    && is_transient_key(k, &panels)
+                                    && host.side_tab_on_active_server(k)
                             })
                         });
                         if needs_prune {
                             mutated_side = true;
+                            let foreign: Vec<String> = host.side().sessions.get(&sid).map_or_else(
+                                Vec::new,
+                                |st| {
+                                    let t = &st.tab_state.tabs;
+                                    t.all
+                                        .iter()
+                                        .chain(t.active.iter())
+                                        .chain(t.selected.values())
+                                        .chain(t.panes.keys())
+                                        .chain(st.tab_state.preview.iter())
+                                        .filter(|k| !host.side_tab_on_active_server(k))
+                                        .cloned()
+                                        .collect()
+                                },
+                            );
                             if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                                changed |=
-                                    prune_stale_transient(&mut st.tab_state, &listed, &panels);
+                                changed |= prune_stale_transient(
+                                    &mut st.tab_state,
+                                    &listed,
+                                    &foreign,
+                                    &panels,
+                                );
                             }
                         }
                     }
@@ -226,7 +250,13 @@ pub fn poll_panels_deferred(
     // (`sync_empty_side` would compute `open_empty = false` and return `false` without mutating),
     // or when `defer_route_settle` is active and `empty_span` is already `Outside`.
     let outside = matches!(host.side().empty_span, EmptySpan::Outside);
-    if has_session && !(defer_route_settle && outside) && (changed || !has_all_tabs || !outside) {
+    let has_visible_all = has_all_tabs
+        && host.panel_session_id().is_some_and(|sid| {
+            host.side().sessions.get(sid).is_some_and(|st| {
+                st.tab_state.tabs.all.iter().any(|k| host.side_tab_on_active_server(k))
+            })
+        });
+    if has_session && !(defer_route_settle && outside) && (changed || !has_visible_all || !outside) {
         changed |= sync_empty_side(host, defer_route_settle);
     }
     changed
@@ -520,9 +550,11 @@ fn any_tab_key(tab_state: &SessionTabState, mut f: impl FnMut(&str) -> bool) -> 
 fn prune_stale_transient(
     tab_state: &mut SessionTabState,
     listed: &HashSet<&str>,
+    preserve: &[String],
     panels: &[PanelRegistration],
 ) -> bool {
-    let is_stale = |k: &str| !listed.contains(k) && is_transient_key(k, panels);
+    let is_preserved = |k: &str| preserve.iter().any(|p| p == k);
+    let is_stale = |k: &str| !listed.contains(k) && !is_preserved(k) && is_transient_key(k, panels);
     let tabs = &mut tab_state.tabs;
     let mut changed = false;
 
@@ -544,8 +576,8 @@ fn prune_stale_transient(
         tabs.active = tabs
             .all
             .iter()
-            .find(|k| session_tab_pane(tabs, k) == pane)
-            .or_else(|| tabs.all.first())
+            .find(|k| !is_preserved(k) && session_tab_pane(tabs, k) == pane)
+            .or_else(|| tabs.all.iter().find(|k| !is_preserved(k)))
             .cloned();
         changed = true;
     }
@@ -557,7 +589,12 @@ fn prune_stale_transient(
         .map(|(&pane, _)| pane)
         .collect();
     for pane in stale_panes {
-        match tabs.all.iter().find(|k| session_tab_pane(tabs, k) == pane).cloned() {
+        match tabs
+            .all
+            .iter()
+            .find(|k| !is_preserved(k) && session_tab_pane(tabs, k) == pane)
+            .cloned()
+        {
             Some(next) => {
                 tabs.selected.insert(pane, next);
             }

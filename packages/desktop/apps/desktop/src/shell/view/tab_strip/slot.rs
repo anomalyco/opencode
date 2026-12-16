@@ -406,7 +406,7 @@ pub(super) fn item<'a>(
     // The routed session's, Settings open over it or not: Interface layout switches there.
     let active = meta.routed;
     let flight = active.then(|| active_flight(&uid, meta.on_shelf));
-    let heard = if draft { None } else { s.session_browser_heard(&t.id) };
+    let heard = if draft { None } else { s.session_browser_heard(&t.server, &t.id) };
     let has_draft = meta.has_draft && !editing;
     let slot_pal = *p;
     // Bypass per-tab slot caching while inline-editing, actively dragging, or when non-empty

@@ -54,6 +54,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         .then_some(project)
         .flatten()
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
+    let heard = s.session_browser_heard(server, id);
     let row_ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -64,7 +65,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
             session_view::style::hover_none(),
             icons_ver,
             (server.as_str(), id, &*session.title, sel_key.as_str(), label.as_deref(), project_key),
-            (active, multi_selected, open_tab, depth, status, muted, has_draft, s.session_browser_heard(id)),
+            (active, multi_selected, open_tab, depth, status, muted, has_draft, heard),
         )
             .hash(&mut h);
         h.finish()
@@ -106,7 +107,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
         let target = Target::on(server, id, Spot::Row);
         row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
-        row = row.children(s.session_browser_heard(id).map(|tab| super::pins::speaker_mark(p, tab)));
+        row = row.children(heard.map(|tab| super::pins::speaker_mark(p, tab)));
         if let Some(label) = label {
             row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
         }

@@ -292,9 +292,9 @@ fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
         (0, 0)
     } else {
         let (mut xor, mut count) = (0u64, 0u32);
-        for (sid, ids) in &browser.session_tabs {
+        for ((srv, sid), ids) in &browser.session_tabs {
             if super::comes_back::has_live_non_private_tab(browser, ids) {
-                xor ^= hash_str(sid);
+                xor ^= hash_pair(srv.as_str(), sid.as_str());
                 count = count.wrapping_add(1);
             }
         }

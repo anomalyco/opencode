@@ -649,13 +649,29 @@ pub fn live_new_tabs<'a>(
 /// Where tab `key` is in `session`: 0 not in the strip, 1 listed, 2 its pane's shown tab
 /// with the pane hidden, 3 on screen (Desktop's `layout.state`).
 pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
-    let Some(st) = host.side().sessions.get(host.panel_root(session)) else { return 0 };
+    if !host.side_tab_on_active_server(key) {
+        return 0;
+    }
+    let root = host.panel_root(session);
+    let Some(st) = host.side().sessions.get(root) else { return 0 };
     let tabs = &st.tab_state.tabs;
     if !tabs.all.iter().any(|k| k == key) {
         return 0;
     }
     let pane = session_tab_pane(tabs, key);
-    if session_pane_tab(tabs, pane) != Some(key) {
+    let shown_tab = session_pane_tab(tabs, pane);
+    let is_shown = if shown_tab.is_some_and(|k| !host.side_tab_on_active_server(k))
+        && host.panel_session_id() == Some(root)
+    {
+        peek_resolved_side_region(host.side())
+            .filter(|r| r.session_id == root)
+            .and_then(|r| r.pane_active(pane, tabs))
+            .as_deref()
+            == Some(key)
+    } else {
+        shown_tab == Some(key)
+    };
+    if !is_shown {
         return 1;
     }
     let shown = match pane {
@@ -675,6 +691,9 @@ pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String
 
 /// Whether `key` is its pane's shown tab and that pane is on screen (Desktop's `"visible"`).
 pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
+    if !host.side_tab_on_active_server(key) {
+        return false;
+    }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
     let pane = session_tab_pane(&st.tab_state.tabs, key);

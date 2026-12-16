@@ -20,6 +20,7 @@ enum PlaceMode {
 /// Resolves `session_id`'s root strip, ensures the plugin is loaded, places `key` per `mode`,
 /// reveals and wakes its pane, notifies its provider, and updates the narrow-screen view.
 fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, mode: PlaceMode) {
+    if !host.side_tab_on_active_server(key) { return; }
     // A child session's tabs are its root's (`PanelsHost::panel_root`).
     let strip = host.panel_root(session_id).to_owned();
     let session_id = strip.as_str();
@@ -149,6 +150,7 @@ pub fn open_side_tab(
     first: bool,
     tx: &mut Tx,
 ) {
+    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     open_side_tab_for_session(host, &sid, key, target_pane, preview, first);
     host.on_side_visibility_changed(tx);

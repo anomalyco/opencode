@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use browser_pane::{ContextKind, DownloadState, PermissionKind, SiteSetting, TabResidency};
+use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 
 use crate::App;
@@ -69,6 +70,9 @@ pub(super) fn is_selected_in_open_pane(app: &App, browser: &super::BrowserPane, 
     };
     let panel_surfaces = browser.panel_surfaces.borrow();
     let matches_key = |key: &str| -> bool {
+        if !app.side_tab_on_active_server(key) {
+            return false;
+        }
         if let Some((plugin, tid)) = crate::panels::split_panel_key(key)
             && plugin == super::PLUGIN
             && tid.parse::<u64>().ok() == Some(tab_id)
@@ -124,7 +128,8 @@ pub fn can_freeze_tab(app: &App, tab_id: u64) -> bool {
     !has_common_tab_blockers(browser, t, tab_id) && !has_idle_tab_blockers(browser, t, tab_id)
 }
 
-fn can_hibernate_tab_inner(app: &App, tab_id: u64, for_session_close: bool, check_session_busy: bool) -> bool {
+/// Pure eligibility predicate for Tier 3 Hibernation (`HostMsg::HibernateTab`) on `tab_id`.
+pub fn can_hibernate_tab(app: &App, tab_id: u64, for_session_close: bool) -> bool {
     let browser = &app.workspace_panes.browser;
     let host = &browser.host;
     if !host.has_live_sidecar() || !host.engine_tab_hibernation() {
@@ -143,12 +148,7 @@ fn can_hibernate_tab_inner(app: &App, tab_id: u64, for_session_close: bool, chec
     if !for_session_close && (matches!(t.context, ContextKind::Private) || has_idle_tab_blockers(browser, t, tab_id)) {
         return false;
     }
-    let busy = if check_session_busy {
-        super::rpc::is_tab_or_session_busy(app, tab_id)
-    } else {
-        super::rpc::is_tab_rpc_busy(app, tab_id)
-    };
-    if busy {
+    if super::rpc::is_tab_or_session_busy(app, tab_id) {
         return false;
     }
     if for_session_close {
@@ -169,11 +169,6 @@ fn can_hibernate_tab_inner(app: &App, tab_id: u64, for_session_close: bool, chec
         }
     }
     true
-}
-
-/// Pure eligibility predicate for Tier 3 Hibernation (`HostMsg::HibernateTab`) on `tab_id`.
-pub fn can_hibernate_tab(app: &App, tab_id: u64, for_session_close: bool) -> bool {
-    can_hibernate_tab_inner(app, tab_id, for_session_close, true)
 }
 
 impl App {
@@ -222,64 +217,47 @@ impl App {
         }
     }
 
-    fn is_bare_browser_owner_open_or_routed(&self, owner: &str) -> bool {
-        self.tabs.iter().any(|t| !t.is_draft() && t.id == owner)
-            || matches!(&*self.route, crate::Route::Session { id, .. } if id == owner)
-    }
-
-    fn is_browser_owner_open_or_routed(&self, owner: &str) -> bool {
-        if self.is_bare_browser_owner_open_or_routed(owner) {
+    fn is_browser_owner_open_or_routed(&self, server: &ServerKey, owner: &str) -> bool {
+        if self.tabs.iter().any(|t| !t.is_draft() && t.server == *server && t.id == owner)
+            || matches!(&*self.route, crate::Route::Session { server: rsrv, id } if rsrv == server && id == owner)
+        {
             return true;
         }
         let in_open_tab = self.tabs.iter().any(|t| {
-            !t.is_draft() && self.ancestors(owner).any(|a| a == t.id)
+            !t.is_draft()
+                && t.server == *server
+                && crate::session_state::ancestors_any_on(self, server, owner, |a| a == t.id)
         });
-        let is_routed = matches!(&*self.route, crate::Route::Session { id, .. }
-            if self.ancestors(id).any(|a| a == owner)
-                || self.ancestors(owner).any(|a| a == id.as_str())
+        let is_routed = matches!(&*self.route, crate::Route::Session { server: rsrv, id }
+            if rsrv == server
+                && (crate::session_state::ancestors_any_on(self, server, id, |a| a == owner)
+                    || crate::session_state::ancestors_any_on(self, server, owner, |a| a == id.as_str()))
         );
         in_open_tab || is_routed
     }
 
-    /// Collects eligible live browser tab IDs for `sid` and its subagent family on the currently
-    /// checked-out server, evaluating both ancestry and `can_hibernate_tab` against `self`.
-    pub(crate) fn eligible_browser_tabs_to_hibernate(&self, sid: &str) -> Vec<u64> {
+    /// Collects eligible live browser tab IDs for `(server, sid)` and its subagent family on `server`.
+    pub(crate) fn eligible_browser_tabs_to_hibernate(&self, server: &ServerKey, sid: &str) -> Vec<u64> {
         self.workspace_panes
             .browser
             .session_tabs
             .iter()
-            .filter(|(owner, _)| {
-                (*owner == sid || self.ancestors(owner).any(|a| a == sid))
-                    && !self.is_browser_owner_open_or_routed(owner)
+            .filter(|((owner_srv, owner), _)| {
+                owner_srv == server
+                    && (owner == sid || crate::session_state::ancestors_any_on(self, server, owner, |a| a == sid))
+                    && !self.is_browser_owner_open_or_routed(server, owner)
             })
             .flat_map(|(_, ids)| ids.iter().copied())
             .filter(|&tab_id| can_hibernate_tab(self, tab_id, true))
             .collect()
     }
 
-    /// Collects eligible live browser tab IDs owned directly by the exact bare session ID `sid`
-    /// without consulting any server checkout's `ancestors` or session/subtree busyness, keeping
-    /// all window-wide tab blockers and direct per-tab RPC busy checks.
-    pub(crate) fn eligible_browser_tabs_to_hibernate_exact(&self, sid: &str) -> Vec<u64> {
-        if self.is_bare_browser_owner_open_or_routed(sid) {
-            return Vec::new();
-        }
-        let Some(ids) = self.workspace_panes.browser.session_tabs.get(sid) else {
-            return Vec::new();
-        };
-        ids.iter()
-            .copied()
-            .filter(|&tab_id| can_hibernate_tab_inner(self, tab_id, true, false))
-            .collect()
-    }
-
-    /// Hibernates eligible live browser tabs belonging to session `sid` and its subagent family
-    /// on the currently checked-out server (matching official `pane-machine.ts`
-    /// `session.presence { listed: false }` -> `release-pages`), skipping any child subagent
-    /// whose own tab or family route is still open.
+    /// Hibernates eligible live browser tabs belonging to `(server, sid)` and its subagent family
+    /// (matching official `pane-machine.ts` `session.presence { listed: false }` -> `release-pages`),
+    /// skipping any child subagent whose own tab or family route is still open on `server`.
     /// Preserves `BrowserTab` metadata and strip entries so `reopen_tab` and Undo Archive restore them.
-    pub fn hibernate_browser_tabs_for_session(&mut self, sid: &str) {
-        let ids = self.eligible_browser_tabs_to_hibernate(sid);
+    pub fn hibernate_browser_tabs_for_session(&mut self, server: &ServerKey, sid: &str) {
+        let ids = self.eligible_browser_tabs_to_hibernate(server, sid);
         self.hibernate_browser_tab_ids(&ids);
     }
 
@@ -296,7 +274,7 @@ impl App {
             .browser
             .session_tabs
             .iter()
-            .filter(|(owner, _)| !self.is_browser_owner_open_or_routed(owner))
+            .filter(|((srv, owner), _)| !self.is_browser_owner_open_or_routed(srv, owner))
             .flat_map(|(_, ids)| ids.iter().copied())
             .collect();
         for tab_id in candidates {
@@ -325,8 +303,8 @@ impl App {
         if !needs_server {
             return true;
         }
-        let sid = self.browser_tab_session(tab_id);
-        self.preview_server_for(sid).is_some()
+        let (owner, sid) = self.browser_tab_owner(tab_id).unzip();
+        self.preview_server_for_owner(owner, sid).is_some()
     }
 
     /// Re-establishes `PreviewTabBinding` if a live preview tab lost its binding (e.g. after
@@ -340,8 +318,8 @@ impl App {
             .is_some_and(|t| t.preview_spec.is_some())
             && !self.workspace_panes.browser.preview_bindings.contains_key(&tab_id);
         if needs_bind {
-            let sid = self.browser_tab_session(tab_id).map(str::to_owned);
-            self.bind_preview_tab(tab_id, sid.as_deref());
+            let owner = self.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+            self.bind_preview_tab_for(tab_id, owner.as_ref().map(|(k, _)| k), owner.as_ref().map(|(_, s)| s.as_str()));
         }
     }
 
@@ -367,12 +345,14 @@ impl App {
             if !self.preview_server_ready_for_wake(tab_id) {
                 return false;
             }
-            let sid = self.browser_tab_session(tab_id).map(str::to_owned);
-            self.bind_preview_tab(tab_id, sid.as_deref());
+            let owner = self.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+            self.bind_preview_tab_for(tab_id, owner.as_ref().map(|(k, _)| k), owner.as_ref().map(|(_, s)| s.as_str()));
         }
         if let Some(url) = remote_grant {
-            let sid = self.browser_tab_session(tab_id).map(str::to_owned);
-            super::rpc::grant_remote_navigation(self, sid.as_deref(), &url);
+            let owner = self.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+            super::rpc::grant_remote_navigation_for(
+                self, owner.as_ref().map(|(k, _)| k), owner.as_ref().map(|(_, s)| s.as_str()), &url,
+            );
         }
         let woke = self.workspace_panes.browser.host.wake_tab(tab_id, focused);
         if !woke && is_preview {

@@ -370,7 +370,9 @@ pub fn routed_unlisted(host: &dyn PanelsHost) -> bool {
 
 pub fn sync_empty_side(host: &mut dyn PanelsHost, defer_route_settle: bool) -> bool {
     let Some(id) = host.panel_session_id() else { return false };
-    let stored_empty = host.side().sessions.get(id).is_none_or(|st| st.tab_state.tabs.all.is_empty());
+    let stored_empty = host.side().sessions.get(id).is_none_or(|st| {
+        !st.tab_state.tabs.all.iter().any(|k| host.side_tab_on_active_server(k))
+    });
     let candidate = side_stored_open(host) && stored_empty;
     if candidate && (host.side().empty_span.within(id) || defer_route_settle) {
         return false;
@@ -438,6 +440,7 @@ pub fn toggle_bottom_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
 
 /// Hides the pane showing `key` (Desktop's `layout.hide`): the bottom pane, or the side region.
 pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let is_bottom = host
         .side()
@@ -469,6 +472,7 @@ pub fn hide_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
 }
 
 pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     // Switching tabs is always instant (rules.md).
     tx.instant();

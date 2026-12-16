@@ -77,7 +77,7 @@ pub(crate) fn pane_shows_new_tab_view(host: &dyn PanelsHost, reg: &ResolvedRegio
     if held.is_some() || pane_active.as_deref().and_then(|k| reg.entry(k)).is_some() {
         return false;
     }
-    if !stored.all.is_empty() && routed_unlisted(host) {
+    if routed_unlisted(host) && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         return false;
     }
     launchers_fill(reg, pane)
@@ -240,7 +240,7 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
         new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
         render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible)
-    } else if !stored.all.is_empty() && unlisted {
+    } else if unlisted && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
         col().key("side-pending").w_full().grow(1.0).min_h(0.0)
