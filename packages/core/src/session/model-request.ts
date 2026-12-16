@@ -71,8 +71,9 @@ const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
 
-/** Tool errors, plus the user declining a permission or dismissing a question. */
-export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.CancelledError
+export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
+/** Tool failures and interactions that stop the step or require a new Location. */
+export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
@@ -154,9 +155,10 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
-// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+// Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
+// APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
+const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
+const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -192,9 +194,10 @@ const unsupportedMedia = (
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
   }
+  const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
   const unsupported =
     !capabilities.input.some((item) => item.startsWith(modality)) ||
-    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
+    (apis !== undefined && api !== undefined && !apis.has(api))
       ? modality
       : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
         ? mime
@@ -422,7 +425,11 @@ const bound = (
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
-    return index++ < cut ? removedNote(media) : undefined
+    const position = index++
+    if (position >= cut) return
+    // Remote media in the trimmed prefix only helps satisfy a count limit.
+    if (trigger.count === undefined && sizes[position] === 0) return
+    return removedNote(media)
   })
 }
 
@@ -639,23 +646,23 @@ export const layer = Layer.effect(
         context: transport.context(interceptor),
         retry: (event: Parameters<Prepared["retry"]>[0]) =>
           hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-        // Permission.assert and the question tool throw declines as defects so tools cannot
-        // catch them and turn a "no" into model-visible output. Recover them here as failures,
-        // including declines a tool rethrew and its wrapper attached to a Tool.Error, as Promise
-        // plugin tools do.
+        // Permission and question tools raise interaction errors as defects. Promise plugins
+        // can also rethrow them wrapped in a Tool.Error.
         executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
           tools.execute({ ...call, definitions: hooked }).pipe(
             Effect.catchCauseFilter(
               (cause) => {
-                const decline = cause.reasons
+                const interaction = cause.reasons
                   .map((r) => (Cause.isDieReason(r) ? r.defect : Cause.isFailReason(r) ? r.error.error : undefined))
                   .find(
-                    (value): value is Permission.DeclinedError | QuestionTool.CancelledError =>
-                      value instanceof Permission.DeclinedError || value instanceof QuestionTool.CancelledError,
+                    (value): value is InteractionError =>
+                      value instanceof Permission.DeclinedError ||
+                      value instanceof Permission.CancelledError ||
+                      value instanceof QuestionTool.CancelledError,
                   )
-                return decline ? Result.succeed(decline) : Result.fail(cause)
+                return interaction ? Result.succeed(interaction) : Result.fail(cause)
               },
-              (decline) => Effect.fail(decline),
+              (interaction) => Effect.fail(interaction),
             ),
           ),
       }

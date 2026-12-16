@@ -35,7 +35,7 @@ pub fn text(tui: &Tui) -> Option<String> {
                     .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| crate::features::session_links::display_label(None, child))
             });
-            Some((opencode_ui::select::truncate(&title, 50), id))
+            Some((opencode_tui_ui::select::truncate(&title, 50), id))
         }
         _ => None,
     };
@@ -107,7 +107,7 @@ fn render(session: Option<(&str, &str)>, updated: Option<&str>, cli: &str) -> Op
         lines.push(String::new());
     }
     if let Some((title, id)) = session {
-        lines.push(row("Session", &opencode_ui::terminal_text(title)));
+        lines.push(row("Session", &opencode_tui_ui::terminal_text(title)));
         lines.push(row("Continue", &format!("{cli} -s {id}")));
         lines.push(String::new());
     }

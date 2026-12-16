@@ -8,10 +8,9 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::SpeechEventStream;
 use opencode_ai::providers::{
-    cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible,
+    cartesia, deepgram, elevenlabs, google, google_vertex, openai, openai_compatible, xai,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
@@ -63,7 +62,7 @@ async fn collect_speech_checked(
         SpeechEvent::Finish(done) => (done.audio.clone(), done.usage.clone()),
         other => panic!("expected Finish as last event, got {other:?}"),
     };
-    let bytes = client.bytes(&audio).await.unwrap();
+    let bytes = client.media().bytes(&audio).await.unwrap();
     assert!(!bytes.is_empty());
     let delta_sum: usize = deltas.iter().sum();
     assert_eq!(bytes.len(), delta_sum);
@@ -137,7 +136,7 @@ fn panic_client() -> Client {
 async fn replays_openai_speech_generates_speech() {
     let (client, transport) =
         client_for("openai-speech/generates-speech", ReplayOptions::default());
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .speech("gpt-4o-mini-tts");
 
@@ -148,7 +147,14 @@ async fn replays_openai_speech_generates_speech() {
         .unwrap();
 
     assert_eq!(response.audio.media_type, "audio/mpeg");
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
@@ -161,7 +167,7 @@ async fn replays_openai_speech_streams_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .speech("gpt-4o-mini-tts");
 
@@ -198,7 +204,7 @@ async fn replays_elevenlabs_speech_generates_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = elevenlabs::provider()
+    let model = elevenlabs::ElevenLabs::from_env()
         .api_key("fixture")
         .speech("eleven_flash_v2_5");
 
@@ -212,7 +218,14 @@ async fn replays_elevenlabs_speech_generates_speech() {
     let info = response.audio.info.as_ref().expect("mp3 info");
     assert_eq!(info.format.as_deref(), Some("mp3"));
     assert_eq!(info.sample_rate, Some(44100));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let credits = response
         .usage
         .and_then(|u| u.experimental)
@@ -242,7 +255,7 @@ async fn replays_elevenlabs_speech_streams_speech_with_timestamps() {
             ..ReplayOptions::default()
         },
     );
-    let model = elevenlabs::provider()
+    let model = elevenlabs::ElevenLabs::from_env()
         .api_key("fixture")
         .speech("eleven_flash_v2_5");
 
@@ -290,7 +303,9 @@ async fn replays_cartesia_speech_generates_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = cartesia::provider().api_key("fixture").speech("sonic-3");
+    let model = cartesia::Cartesia::from_env()
+        .api_key("fixture")
+        .speech("sonic-3");
 
     let response = client
         .speech()
@@ -306,7 +321,14 @@ async fn replays_cartesia_speech_generates_speech() {
     let info = response.audio.info.as_ref().expect("mp3 info");
     assert_eq!(info.format.as_deref(), Some("mp3"));
     assert_eq!(info.sample_rate, Some(44100));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     transport.assert_exhausted();
 }
 
@@ -323,7 +345,9 @@ async fn replays_cartesia_speech_streams_speech_with_timestamps() {
             ..ReplayOptions::default()
         },
     );
-    let model = cartesia::provider().api_key("fixture").speech("sonic-3");
+    let model = cartesia::Cartesia::from_env()
+        .api_key("fixture")
+        .speech("sonic-3");
 
     let stream = client
         .speech()
@@ -331,7 +355,10 @@ async fn replays_cartesia_speech_streams_speech_with_timestamps() {
             SpeechRequest::new(model, TEXT)
                 .voice(CARTESIA_VOICE)
                 .timestamps(true)
-                .native_entry("sampleRate", 24000),
+                .provider_options(
+                    opencode_ai::providers::cartesia::CartesiaSpeechOptions::default()
+                        .sample_rate(24000),
+                ),
         )
         .await
         .unwrap();
@@ -372,7 +399,7 @@ async fn replays_deepgram_speech_generates_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("fixture")
         .speech("aura-2-thalia-en");
 
@@ -391,7 +418,14 @@ async fn replays_deepgram_speech_generates_speech() {
             .and_then(|i| i.format.as_deref()),
         Some("mp3")
     );
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let chars = response
         .usage
         .and_then(|u| u.experimental)
@@ -416,7 +450,7 @@ async fn replays_deepgram_speech_streams_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("fixture")
         .speech("aura-2-thalia-en");
 
@@ -445,7 +479,7 @@ async fn replays_deepgram_speech_streams_speech() {
 async fn replays_google_speech_generates_speech() {
     let (client, transport) =
         client_for("google-speech/generates-speech", ReplayOptions::default());
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .speech("gemini-2.5-flash-preview-tts");
 
@@ -466,7 +500,14 @@ async fn replays_google_speech_generates_speech() {
     assert_eq!(info.encoding.as_deref(), Some("pcm_s16le"));
     assert_eq!(info.sample_rate, Some(24000));
     assert_eq!(info.channels, Some(1));
-    assert!(!client.bytes(&response.audio).await.unwrap().is_empty());
+    assert!(
+        !client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let out_tokens = response
         .usage
         .and_then(|u| u.audio)
@@ -486,7 +527,7 @@ async fn replays_google_speech_streams_speech() {
             ..ReplayOptions::default()
         },
     );
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .speech("gemini-3.1-flash-tts-preview");
 
@@ -545,7 +586,7 @@ async fn preserves_google_wav_output_instead_of_describing_as_raw_pcm() {
         .build()
         .unwrap();
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .speech("gemini-3.8-flash-tts");
@@ -561,7 +602,12 @@ async fn preserves_google_wav_output_instead_of_describing_as_raw_pcm() {
     assert_eq!(info.format.as_deref(), Some("wav"));
     assert_eq!(info.encoding, None);
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         wav_bytes.as_slice()
     );
 }
@@ -575,7 +621,7 @@ async fn describes_openai_audio_in_format_request_body_actually_asked_for() {
         .build()
         .unwrap();
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .speech("gpt-4o-mini-tts");
@@ -585,7 +631,7 @@ async fn describes_openai_audio_in_format_request_body_actually_asked_for() {
         .generate(
             SpeechRequest::new(model.clone(), "Hi")
                 .format("mp3")
-                .native_entry("response_format", "pcm"),
+                .http(HttpOptions::default().body(json!({ "response_format": "pcm" }))),
         )
         .await
         .unwrap();
@@ -621,14 +667,16 @@ async fn describes_deepgram_raw_encodings_in_default_wav_container() {
         })))
         .build()
         .unwrap();
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .speech("aura-2-thalia-en");
 
     let response = client
         .speech()
-        .generate(SpeechRequest::new(model, "Hi").native_entry("encoding", "mulaw"))
+        .generate(SpeechRequest::new(model, "Hi").provider_options(
+            opencode_ai::providers::deepgram::DeepgramSpeechOptions::default().encoding("mulaw"),
+        ))
         .await
         .unwrap();
 
@@ -644,28 +692,32 @@ async fn always_gives_headerless_deepgram_pcm_a_sample_rate() {
         })))
         .build()
         .unwrap();
-    let model = deepgram::provider()
+    let model = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .speech("aura-2-thalia-en");
 
     let requested = client
         .speech()
-        .generate(
-            SpeechRequest::new(model.clone(), "Hi")
-                .native_entry("encoding", "mulaw")
-                .native_entry("container", "none")
-                .native_entry("sampleRate", 16000),
-        )
+        .generate(SpeechRequest::new(model.clone(), "Hi").provider_options(
+            opencode_ai::providers::deepgram::DeepgramSpeechOptions {
+                encoding: Some("mulaw".into()),
+                container: Some("none".into()),
+                sample_rate: Some(16000),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
     let defaulted = client
         .speech()
-        .generate(
-            SpeechRequest::new(model, "Hi")
-                .native_entry("encoding", "alaw")
-                .native_entry("container", "none"),
-        )
+        .generate(SpeechRequest::new(model, "Hi").provider_options(
+            opencode_ai::providers::deepgram::DeepgramSpeechOptions {
+                encoding: Some("alaw".into()),
+                container: Some("none".into()),
+                ..Default::default()
+            },
+        ))
         .await
         .unwrap();
 
@@ -685,7 +737,7 @@ async fn always_gives_headerless_deepgram_pcm_a_sample_rate() {
 #[tokio::test]
 async fn rejects_raw_pcm_for_gemini_38_unary_requests_before_sending() {
     let client = panic_client();
-    let gp = google::provider()
+    let gp = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta");
 
@@ -704,23 +756,23 @@ async fn rejects_raw_pcm_for_gemini_38_unary_requests_before_sending() {
 #[tokio::test]
 async fn rejects_unsupported_speech_fields_before_sending() {
     let client = panic_client();
-    let oai = openai::provider()
+    let oai = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .speech("gpt-4o-mini-tts");
-    let goog = google::provider()
+    let goog = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .speech("gemini-2.5-flash-preview-tts");
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("test")
         .base_url("https://elevenlabs.test")
         .speech("eleven_flash_v2_5");
-    let cart = cartesia::provider()
+    let cart = cartesia::Cartesia::from_env()
         .api_key("test")
         .base_url("https://cartesia.test")
         .speech("sonic-3");
-    let dg = deepgram::provider()
+    let dg = deepgram::Deepgram::from_env()
         .api_key("test")
         .base_url("https://deepgram.test")
         .speech("aura-2-thalia-en");
@@ -851,15 +903,15 @@ async fn treats_timestamps_false_as_not_asking_for_timestamps() {
         .unwrap();
 
     let models = [
-        openai::provider()
+        openai::OpenAi::from_env()
             .api_key("t")
             .base_url("https://openai.test/v1")
             .speech("gpt-4o-mini-tts"),
-        google::provider()
+        google::Google::from_env()
             .api_key("t")
             .base_url("https://google.test/v1beta")
             .speech("gemini-2.5-flash-preview-tts"),
-        deepgram::provider()
+        deepgram::Deepgram::from_env()
             .api_key("t")
             .base_url("https://deepgram.test")
             .speech("aura-2-thalia-en"),
@@ -871,7 +923,10 @@ async fn treats_timestamps_false_as_not_asking_for_timestamps() {
             .generate(SpeechRequest::new(model.clone(), "Hi").timestamps(false))
             .await
             .unwrap();
-        assert_eq!(client.bytes(&res.audio).await.unwrap().as_ref(), &[1, 2, 3]);
+        assert_eq!(
+            client.media().bytes(&res.audio).await.unwrap().as_ref(),
+            &[1, 2, 3]
+        );
     }
 
     let panic = panic_client();
@@ -912,7 +967,7 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         })))
         .build()
         .unwrap();
-    let oai = openai::provider()
+    let oai = openai::OpenAi::from_env()
         .api_key("t")
         .base_url("https://openai.test/v1")
         .speech("gpt-4o-mini-tts");
@@ -953,9 +1008,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .collect_response()
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::InvalidOutput { body: Some(b), .. } if b == &bad_frame)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    assert_eq!(err.body(), Some(bad_frame.as_str()));
     assert_eq!(err.status(), Some(200));
 
     // 3. Cartesia SSE error frame
@@ -970,7 +1024,7 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         })))
         .build()
         .unwrap();
-    let cart = cartesia::provider()
+    let cart = cartesia::Cartesia::from_env()
         .api_key("t")
         .base_url("https://cartesia.test")
         .speech("sonic-3");
@@ -982,9 +1036,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .collect_response()
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::InvalidRequest { body: Some(b), .. } if b == &cartesia_error)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert_eq!(err.body(), Some(cartesia_error.as_str()));
     assert_eq!(
         err.message(),
         "Cartesia stream failed (Invalid model): Nope"
@@ -1003,7 +1056,7 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         })))
         .build()
         .unwrap();
-    let goog = google::provider()
+    let goog = google::Google::from_env()
         .api_key("t")
         .base_url("https://google.test/v1beta")
         .speech("gemini-2.5-flash-preview-tts");
@@ -1012,9 +1065,8 @@ async fn classifies_speech_stream_failures_and_keeps_payload_and_http_context() 
         .generate(SpeechRequest::new(goog, "Hi"))
         .await
         .unwrap_err();
-    assert!(
-        matches!(err.reason(), AiErrorReason::ContentFilter { body: Some(b), .. } if b == &blocked)
-    );
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
+    assert_eq!(err.body(), Some(blocked.as_str()));
 }
 
 #[tokio::test]
@@ -1030,7 +1082,7 @@ async fn ignores_unknown_openai_speech_stream_events() {
         })))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("t")
         .base_url("https://openai.test/v1")
         .speech("gpt-4o-mini-tts");
@@ -1086,7 +1138,7 @@ async fn parses_elevenlabs_timestamped_records_split_across_network_chunks() {
         })))
         .build()
         .unwrap();
-    let model = elevenlabs::provider()
+    let model = elevenlabs::ElevenLabs::from_env()
         .api_key("t")
         .base_url("https://elevenlabs.test")
         .speech("eleven_flash_v2_5");
@@ -1134,7 +1186,12 @@ async fn parses_elevenlabs_timestamped_records_split_across_network_chunks() {
     assert_eq!(ts[0].text, "H");
     assert_eq!(ts[1].text, "i");
     assert_eq!(
-        client.bytes(&response.audio).await.unwrap().as_ref(),
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
         &[1, 2, 3]
     );
 }
@@ -1185,17 +1242,17 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .unwrap();
 
     // 1. OpenAI-compatible with tts-1 (streams raw audio, no stream_format: "sse") + custom { id } voice + unknown native pass-through
-    let compat_model = openai_compatible::provider("https://compat.test/v1")
+    let compat_model = openai_compatible::OpenAiCompatible::new("https://compat.test/v1")
         .api_key("compat-key")
         .speech("tts-1");
     client
         .speech()
-        .stream_with(
+        .stream(
             SpeechRequest::new(compat_model, "Hi")
                 .voice(SpeechVoice::id("voice_1234"))
-                .native_entry("future_knob", true),
-            RunOptions::new(),
+                .http(HttpOptions::default().body(json!({ "future_knob": true }))),
         )
+        .run_options(RunOptions::new())
         .await
         .unwrap()
         .collect_response()
@@ -1203,7 +1260,7 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .unwrap();
 
     // 2. Deepgram Token auth header
-    let dg = deepgram::provider()
+    let dg = deepgram::Deepgram::from_env()
         .api_key("dg-secret")
         .speech("aura-2-thalia-en");
     client
@@ -1213,7 +1270,7 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .unwrap();
 
     // 3. ElevenLabs xi-api-key header
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("el-secret")
         .speech("eleven_flash_v2_5");
     client
@@ -1223,22 +1280,24 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .unwrap();
 
     // 4. Google Vertex Express Mode (x-goog-api-key) + Regional OAuth (Bearer)
-    let v_express = google_vertex::provider()
+    let v_express = google_vertex::GoogleVertex::builder()
         .api_key("v-express-key")
         .build()
-        .speech("gemini-2.5-flash-preview-tts");
+        .speech("gemini-2.5-flash-preview-tts")
+        .unwrap();
     client
         .speech()
         .generate(SpeechRequest::new(v_express, "Hi"))
         .await
         .unwrap();
 
-    let v_regional = google_vertex::provider()
+    let v_regional = google_vertex::GoogleVertex::builder()
         .project("my-proj")
         .location("us-central1")
         .access_token("oauth-tok")
         .build()
-        .speech("gemini-2.5-flash-preview-tts");
+        .speech("gemini-2.5-flash-preview-tts")
+        .unwrap();
     client
         .speech()
         .generate(SpeechRequest::new(v_regional, "Hi"))
@@ -1246,7 +1305,7 @@ async fn speech_auth_headers_custom_voice_tts1_and_vertex_and_compat() {
         .unwrap();
 
     // 5. Vertex rejects api_key + access_token together
-    let conflict = google_vertex::provider()
+    let conflict = google_vertex::GoogleVertex::builder()
         .api_key("k")
         .access_token("t")
         .build()
@@ -1339,7 +1398,7 @@ async fn unknown_native_options_pass_through_on_all_speech_protocols() {
         .build()
         .unwrap();
 
-    let el = elevenlabs::provider()
+    let el = elevenlabs::ElevenLabs::from_env()
         .api_key("t")
         .base_url("https://elevenlabs.test")
         .speech("eleven_flash_v2_5");
@@ -1348,12 +1407,12 @@ async fn unknown_native_options_pass_through_on_all_speech_protocols() {
         .generate(
             SpeechRequest::new(el, "Hi")
                 .voice(ELEVENLABS_VOICE)
-                .native_entry("future_el", true),
+                .http(HttpOptions::default().body(json!({ "future_el": true }))),
         )
         .await
         .unwrap();
 
-    let cart = cartesia::provider()
+    let cart = cartesia::Cartesia::from_env()
         .api_key("t")
         .base_url("https://cartesia.test")
         .speech("sonic-3");
@@ -1362,28 +1421,33 @@ async fn unknown_native_options_pass_through_on_all_speech_protocols() {
         .generate(
             SpeechRequest::new(cart, "Hi")
                 .voice(CARTESIA_VOICE)
-                .native_entry("future_cart", "ok"),
+                .http(HttpOptions::default().body(json!({ "future_cart": "ok" }))),
         )
         .await
         .unwrap();
 
-    let dg = deepgram::provider()
+    let dg = deepgram::Deepgram::from_env()
         .api_key("t")
         .base_url("https://deepgram.test")
         .speech("aura-2-thalia-en");
     client
         .speech()
-        .generate(SpeechRequest::new(dg, "Hi").native_entry("future_dg", "val"))
+        .generate(
+            SpeechRequest::new(dg, "Hi")
+                .http(HttpOptions::default().query_param("future_dg", "val")),
+        )
         .await
         .unwrap();
 
-    let goog = google::provider()
+    let goog = google::Google::from_env()
         .api_key("t")
         .base_url("https://google.test/v1beta")
         .speech("gemini-2.5-flash-preview-tts");
     client
         .speech()
-        .generate(SpeechRequest::new(goog, "Hi").native_entry("future_goog", 99))
+        .generate(SpeechRequest::new(goog, "Hi").http(
+            HttpOptions::default().body(json!({ "generationConfig": { "future_goog": 99 } })),
+        ))
         .await
         .unwrap();
 
@@ -1421,7 +1485,7 @@ async fn speech_speed_rejects_non_positive_and_non_finite_values() {
         })))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .speech("gpt-4o-mini-tts");
@@ -1433,4 +1497,166 @@ async fn speech_speed_rejects_non_positive_and_non_finite_values() {
         .await
         .unwrap();
     assert_eq!(seen.lock().unwrap().as_ref().unwrap()["speed"], json!(1.25));
+}
+
+// ===========================================================================
+// xAI Speech, ported from `packages/ai/test/provider/xai-speech.test.ts`
+// ===========================================================================
+
+#[tokio::test]
+async fn xai_speech_speaks_through_tts_with_voice_language_and_codec() {
+    let seen = Arc::new(Mutex::new(
+        None::<(String, Option<String>, serde_json::Value)>,
+    ));
+    let s = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            *s.lock().unwrap() = Some((
+                req.url.clone(),
+                req.headers.get("authorization").cloned(),
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap(),
+            ));
+            Ok(static_response(200, "audio/wav", vec![82, 73, 70, 70]))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let response = client
+        .speech()
+        .generate(
+            SpeechRequest::new(model, "So I walked in and [pause] there it was.")
+                .voice("rex")
+                .format("wav")
+                .speed(opencode_ai::SpeechSpeed::new(1.2).unwrap())
+                .provider_options(xai::XaiSpeechOptions {
+                    text_normalization: Some(true),
+                    ..Default::default()
+                }),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.audio.media_type, "audio/wav");
+    let info = response.audio.info.as_ref().expect("wav info");
+    assert_eq!(info.format.as_deref(), Some("wav"));
+    assert_eq!(info.sample_rate, Some(24000));
+    assert_eq!(
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
+        &[82, 73, 70, 70]
+    );
+    let (url, authorization, body) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(url, "https://api.xai.test/v1/tts");
+    assert_eq!(authorization.as_deref(), Some("Bearer test"));
+    assert_eq!(
+        body,
+        json!({
+            "text": "So I walked in and [pause] there it was.",
+            "voice_id": "rex",
+            "language": "auto",
+            "output_format": { "codec": "wav", "sample_rate": 24000 },
+            "speed": 1.2,
+            "text_normalization": true,
+        })
+    );
+}
+
+#[tokio::test]
+async fn xai_speech_streams_headerless_pcm_defaulting_the_voice_to_eve() {
+    let seen = Arc::new(Mutex::new(None::<serde_json::Value>));
+    let s = seen.clone();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            *s.lock().unwrap() = Some(serde_json::from_slice(req.body.as_ref().unwrap()).unwrap());
+            Ok(chunked_response(
+                200,
+                "audio/pcm",
+                vec![vec![0, 1], vec![2, 3]],
+            ))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let stream = client
+        .speech()
+        .stream(
+            SpeechRequest::new(model, "Hello")
+                .format("pcm")
+                .language("en"),
+        )
+        .await
+        .unwrap();
+    let (_, audio, _) = collect_speech_checked(stream, &client).await;
+
+    let info = audio.info.as_ref().expect("pcm info");
+    assert_eq!(info.encoding.as_deref(), Some("pcm_s16le"));
+    assert_eq!(info.sample_rate, Some(24000));
+    let body = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(body["voice_id"], json!("eve"));
+    assert_eq!(body["language"], json!("en"));
+    assert_eq!(
+        body["output_format"],
+        json!({ "codec": "pcm", "sample_rate": 24000 })
+    );
+}
+
+#[tokio::test]
+async fn xai_speech_reads_character_timestamps_from_its_json_document() {
+    let body = json!({
+        "audio": STANDARD.encode([1u8, 2, 3]),
+        "content_type": "audio/mpeg",
+        "duration": 0.2,
+        "audio_timestamps": {
+            "graph_chars": ["H", "i"],
+            "graph_times": [[0.0, 0.1], [0.1, 0.2]],
+        },
+    })
+    .to_string()
+    .into_bytes();
+    let client = Client::builder()
+        .transport(Arc::new(FnTransport(move |req: HttpRequest| {
+            let sent: serde_json::Value =
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(sent["with_timestamps"], json!(true));
+            Ok(static_response(200, "application/json", body.clone()))
+        })))
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://api.xai.test/v1")
+        .speech("grok-tts");
+
+    let response = client
+        .speech()
+        .generate(SpeechRequest::new(model, "Hi").timestamps(true))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        client
+            .media()
+            .bytes(&response.audio)
+            .await
+            .unwrap()
+            .as_ref(),
+        &[1, 2, 3]
+    );
+    let timestamps = response.timestamps.expect("timestamps");
+    assert_eq!(timestamps.len(), 2);
+    assert_eq!(timestamps[0].text, "H");
+    assert_eq!(timestamps[1].start_seconds, 0.1);
+    assert_eq!(timestamps[1].end_seconds, 0.2);
 }

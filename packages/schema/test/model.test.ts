@@ -95,6 +95,24 @@ describe("Model.Info", () => {
 
     expect(model.limit).toEqual({ context: 200_000, output: 32_000 })
   })
+
+  test("omits undefined realtime fields when encoded", () => {
+    expect(
+      Schema.encodeSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: undefined,
+        auth: undefined,
+      }),
+    ).toEqual({ protocol: "openai-realtime" })
+    expect(
+      Schema.decodeUnknownSync(Model.Realtime)({
+        protocol: "openai-realtime",
+        transports: ["websocket"],
+        auth: "none",
+      }),
+    ).toEqual({ protocol: "openai-realtime", transports: ["websocket"], auth: "none" })
+    expect(() => Schema.decodeUnknownSync(Model.RealtimeAuth)("invalid")).toThrow()
+  })
 })
 
 describe("Model.Settings", () => {

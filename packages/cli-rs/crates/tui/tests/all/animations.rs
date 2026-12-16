@@ -10,7 +10,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_store::SessionStatus;
 use opencode_tui::Deps;
 use opencode_tui::dialogs::settings;
-use opencode_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
+use opencode_tui_ui::motion::{SPINNER_FRAMES, SPINNER_INTERVAL};
 use opentui::prelude::Color;
 use serde_json::{Value, json};
 

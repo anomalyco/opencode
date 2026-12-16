@@ -4,10 +4,12 @@
 
 #[cfg(feature = "video")]
 mod example {
+    use std::time::Duration;
+
     use opencode_ai::{AiErrorReason, Client, Result, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<usize> {
-        let mut provider = xai::provider();
+        let mut provider = xai::Xai::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
@@ -22,7 +24,7 @@ mod example {
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
+                .duration(Duration::from_secs(2)),
             )
             .await?;
         // Store job.id with the provider and model ID; reading it back after a restart is the same call.
@@ -38,7 +40,7 @@ mod example {
             return Ok(0);
         }
         let response = client.video().result(&model, &job.id).await?;
-        let bytes = client.bytes(&response.videos[0]).await?;
+        let bytes = client.media().bytes(&response.videos[0]).await?;
         // #endregion
         Ok(bytes.len())
     }

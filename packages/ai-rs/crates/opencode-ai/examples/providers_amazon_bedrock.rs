@@ -16,7 +16,7 @@ mod example {
 
     pub async fn run_converse(client: &Client) -> opencode_ai::Result<String> {
         // #region amazon-bedrock
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .credentials(AwsCredentials::new(
                 std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into()),
                 std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "fixture".into()),
@@ -43,10 +43,10 @@ mod example {
         let mut metadata = BTreeMap::new();
         metadata.insert("suite".into(), "opencode-ai".into());
 
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .api_key(std::env::var("AWS_BEARER_TOKEN_BEDROCK").unwrap_or_else(|_| "fixture".into()))
             .region("us-east-1")
-            .native_defaults(
+            .converse_options(
                 BedrockConverseOptions::new()
                     .effort(ReasoningEffort::High)
                     .thinking(BedrockThinking::adaptive_display("summarized"))

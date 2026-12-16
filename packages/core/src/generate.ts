@@ -15,11 +15,14 @@ import type {
   DecisionResult,
   ImageRequest,
   ImageResult,
+  TranscriptionRequest,
+  TranscriptionResult,
+  SpeechRequest,
   VideoRequest,
 } from "@opencode/schema/generate"
 import { Money } from "@opencode/schema/money"
 import { SessionID } from "@opencode/schema/session-id"
-import { absurd, Context, Effect, Layer, Schema, Stream } from "effect"
+import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Sink, Stream } from "effect"
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
@@ -62,6 +65,21 @@ export interface VideoFile {
   readonly width?: number
   readonly height?: number
   readonly stream: Stream.Stream<Uint8Array, Error>
+}
+
+/** Speech as it's made: its media type, and the audio's bytes as the provider streams them. */
+export interface SpeechAudio {
+  readonly mime: string
+  readonly stream: Stream.Stream<Uint8Array, Error>
+}
+
+const speechTypes: Readonly<Record<string, string>> = {
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  pcm: "audio/pcm",
+  opus: "audio/ogg",
+  aac: "audio/aac",
+  flac: "audio/flac",
 }
 
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("Generate.UnavailableError", {
@@ -120,6 +138,9 @@ export interface Interface {
   readonly text: (input: TextInput) => Effect.Effect<string, Error>
   readonly image: (input: ImageRequest) => Effect.Effect<ImageResult, Error>
   readonly decisions: (input: DecisionRequest) => Effect.Effect<DecisionResult, Error>
+  readonly transcription: (input: TranscriptionRequest) => Effect.Effect<TranscriptionResult, Error>
+  /** Succeeds once the provider sends the first audio, so a request it refuses fails here rather than mid-stream. */
+  readonly speech: (input: SpeechRequest) => Effect.Effect<SpeechAudio, Error>
   /**
    * A video is a job: `start` submits it and returns the provider's job ID, which `status`, `result` and `cancel` read.
    * `result` returns every video the job made, at least one.
@@ -169,7 +190,7 @@ export const layer = Layer.effect(
 
     // A ref no model of this type has: another type's model (422) or no model at all (404).
     const missing = Effect.fnUntraced(function* (ref: Model.Ref, type: Model.Type) {
-      const other = (yield* models.available(["chat", "image", "video", "decision"])).find(
+      const other = (yield* models.available(["chat", "image", "video", "decision", "transcription", "speech"])).find(
         (model) => model.providerID === ref.providerID && model.id === ref.id,
       )
       if (other)
@@ -186,26 +207,44 @@ export const layer = Layer.effect(
       })
     })
 
+    // Queued routes submit once and then poll; once a second HTTP request starts inside an attempt, never let
+    // `retryOneShot` resubmit the initial request and double-bill the background job.
+    const retryBeforeSecondRequest = <A>(effect: Effect.Effect<A, AIError, AI.Service>) =>
+      Effect.suspend(() => {
+        let requests = 0
+        return effect.pipe(
+          AI.withMiddleware((request, next) =>
+            Effect.sync(() => {
+              requests++
+            }).pipe(Effect.andThen(next(request))),
+          ),
+          Effect.provideService(AI.Service, llm),
+          Effect.map(Result.succeed),
+          Effect.catch((error) => (requests > 1 ? Effect.succeed(Result.fail(error)) : Effect.fail(error))),
+        )
+      }).pipe(
+        ModelRetry.retryOneShot,
+        Effect.flatMap((result) =>
+          Result.isSuccess(result) ? Effect.succeed(result.success) : Effect.fail(result.failure),
+        ),
+      )
+
     const image = Effect.fn("Generate.image")(function* (input: ImageRequest) {
       const model = yield* resolver
         .resolveImage(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "image", error)))
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
-      const response = yield* ai.image
-        .generate({
+      const response = yield* retryBeforeSecondRequest(
+        ai.image.generate({
           model,
           prompt: input.prompt,
           images: input.images?.map((file) => Media.base64(file.data, file.mime)),
           n: input.n,
           aspect: input.aspect,
           resolution: input.resolution,
-        })
-        .pipe(
-          Effect.provideService(AI.Service, llm),
-          ModelRetry.retryOneShot,
-          Effect.mapError((error) => providerError(input.model, error)),
-        )
+        }),
+      ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
@@ -260,6 +299,68 @@ export const layer = Layer.effect(
       } satisfies DecisionResult
     })
 
+    const transcription = Effect.fn("Generate.transcription")(function* (input: TranscriptionRequest) {
+      const model = yield* resolver
+        .resolveTranscription(input.model)
+        .pipe(Effect.mapError((error) => resolutionError(input.model, "transcription", error)))
+      if (!model) return yield* missing(input.model, "transcription")
+      const response = yield* retryBeforeSecondRequest(
+        ai.transcription.generate({
+          model,
+          audio: Media.base64(input.audio.data, input.audio.mime),
+          language: input.language,
+          prompt: input.prompt,
+        }),
+      ).pipe(Effect.mapError((error) => providerError(input.model, error)))
+      const usage = response.usage
+      return {
+        text: response.text,
+        ...(response.language === undefined ? {} : { language: response.language }),
+        ...(response.durationSeconds === undefined ? {} : { duration: response.durationSeconds }),
+        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
+        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
+          ? {}
+          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
+        ...(response.native ? { native: plainJson(response.native) } : {}),
+      } satisfies TranscriptionResult
+    })
+
+    const speech = Effect.fn("Generate.speech")(function* (input: SpeechRequest) {
+      const model = yield* resolver
+        .resolveSpeech(input.model)
+        .pipe(Effect.mapError((error) => resolutionError(input.model, "speech", error)))
+      if (!model) return yield* missing(input.model, "speech")
+      const audio = ai.speech
+        .stream({
+          model,
+          text: input.text,
+          voice: input.voice,
+          format: input.format,
+          speed: input.speed,
+          language: input.language,
+          instructions: input.instructions,
+          http: { headers: { "User-Agent": App.useragent(app) } },
+        })
+        .pipe(
+          Stream.filter((event) => event.type === "audio-delta"),
+          Stream.map((event) => event.chunk),
+          Stream.provideService(AI.Service, llm),
+          Stream.mapError((error) => providerError(input.model, error)),
+        )
+      // The rest of the audio streams after this call returns, so it keeps the scope its first chunk was read in.
+      const scope = yield* Scope.make()
+      const [first, rest] = yield* Stream.peel(audio, Sink.head()).pipe(
+        Scope.provide(scope),
+        Effect.onError(() => Scope.close(scope, Exit.void)),
+      )
+      return {
+        mime: speechTypes[input.format ?? "mp3"] ?? "application/octet-stream",
+        stream: Stream.concat(Stream.fromIterable(Option.toArray(first)), rest).pipe(
+          Stream.ensuring(Scope.close(scope, Exit.void)),
+        ),
+      } satisfies SpeechAudio
+    })
+
     const video = Effect.fnUntraced(function* <A, R>(
       ref: Model.Ref,
       run: (model: VideoModel) => Effect.Effect<A, AIError, R>,
@@ -307,6 +408,8 @@ export const layer = Layer.effect(
       text: (input) => credentials(runText(input)),
       image: (input) => credentials(image(input)),
       decisions: (input) => credentials(decisions(input)),
+      transcription: (input) => credentials(transcription(input)),
+      speech: (input) => credentials(speech(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
         start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),

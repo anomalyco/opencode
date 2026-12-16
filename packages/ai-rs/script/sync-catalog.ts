@@ -3,46 +3,67 @@
  * Syncs the bundled models.dev provider catalogs for `opencode-ai`
  * (`crates/opencode-ai/catalog/<provider>.json`).
  *
+ * Called automatically by `packages/ai/script/catalog.ts` (`bun run --cwd packages/ai catalog`).
+ *
  * Usage:
  *   bun script/sync-catalog.ts                     # copy from packages/ai/src/providers/catalog/
  *   bun script/sync-catalog.ts --check             # verify zero drift against packages/ai
  *   bun script/sync-catalog.ts --from-models-dev [path-or-url]
- *                                                  # regenerate via packages/ai/script/catalog.ts then sync
+ *                                                  # regenerate both TS and Rust catalogs via packages/ai/script/catalog.ts
  */
 import path from "node:path"
 
-const PROVIDERS = ["anthropic", "openai", "opencode"] as const
 const root = path.resolve(import.meta.dir, "..")
 const tsCatalogDir = path.resolve(root, "../ai/src/providers/catalog")
 const rsCatalogDir = path.resolve(root, "crates/opencode-ai/catalog")
 
-const args = process.argv.slice(2)
-const check = args.includes("--check")
-const fromModelsDevIndex = args.indexOf("--from-models-dev")
-
-if (fromModelsDevIndex !== -1) {
-  const source = args[fromModelsDevIndex + 1]
-  const cmd = [process.execPath, path.resolve(root, "../ai/script/catalog.ts"), ...(source ? [source] : [])]
-  const proc = Bun.spawn(cmd, { stdout: "inherit", stderr: "inherit" })
-  if ((await proc.exited) !== 0) process.exit(1)
+function listCatalogFiles(dir: string) {
+  return [...new Bun.Glob("*.json").scanSync(dir)].sort()
 }
 
-let drifted = false
-for (const provider of PROVIDERS) {
-  const srcPath = path.join(tsCatalogDir, `${provider}.json`)
-  const dstPath = path.join(rsCatalogDir, `${provider}.json`)
-  const srcText = await Bun.file(srcPath).text()
-  if (check) {
+export async function syncCatalogs(options?: { check?: boolean; providers?: readonly string[] }) {
+  const check = options?.check ?? false
+  const files = options?.providers
+    ? [...options.providers].sort().map((provider) => `${provider}.json`)
+    : check
+      ? [...new Set([...listCatalogFiles(tsCatalogDir), ...listCatalogFiles(rsCatalogDir)])].sort()
+      : listCatalogFiles(tsCatalogDir)
+
+  let drifted = false
+  for (const file of files) {
+    const srcFile = Bun.file(path.join(tsCatalogDir, file))
+    const dstPath = path.join(rsCatalogDir, file)
     const dstFile = Bun.file(dstPath)
-    const dstText = (await dstFile.exists()) ? await dstFile.text() : null
-    if (dstText !== srcText) {
-      console.error(`Catalog drift detected for ${provider}.json — run \`bun script/sync-catalog.ts\``)
-      drifted = true
+    const srcText = (await srcFile.exists()) ? await srcFile.text() : null
+    if (check) {
+      const dstText = (await dstFile.exists()) ? await dstFile.text() : null
+      if (dstText !== srcText) {
+        console.error(`Catalog drift detected for ${file} — run \`bun run --cwd packages/ai catalog\``)
+        drifted = true
+      }
+      continue
     }
-    continue
+    if (srcText === null) {
+      throw new Error(`Missing TS catalog ${file} in ${tsCatalogDir}`)
+    }
+    await Bun.write(dstPath, srcText)
+    console.log(`Synced ${file} (${srcText.length} bytes)`)
   }
-  await Bun.write(dstPath, srcText)
-  console.log(`Synced ${provider}.json (${srcText.length} bytes)`)
+
+  return !drifted
 }
 
-if (drifted) process.exit(1)
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  const check = args.includes("--check")
+  const fromModelsDevIndex = args.indexOf("--from-models-dev")
+
+  if (fromModelsDevIndex !== -1) {
+    const source = args[fromModelsDevIndex + 1]
+    const cmd = [process.execPath, path.resolve(root, "../ai/script/catalog.ts"), ...(source ? [source] : [])]
+    const proc = Bun.spawn(cmd, { stdout: "inherit", stderr: "inherit" })
+    process.exit(await proc.exited)
+  }
+
+  if (!(await syncCatalogs({ check }))) process.exit(1)
+}

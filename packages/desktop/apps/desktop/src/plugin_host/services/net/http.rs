@@ -1,0 +1,176 @@
+//! `Http.FetchAsync`: text and binary (`Uint8Array`) requests off the UI thread.
+
+use std::time::Duration;
+
+use opencode_plugin_runtime::bindings::{
+    RecordWithRaw, TypedCompleter, records::http_request as http_req_keys, services::http as http_binding,
+};
+use opencode_plugin_spec as spec;
+
+use super::super::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, map, json_to_data};
+
+const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
+const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
+const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+const MIN_HTTP_TIMEOUT_S: f64 = 0.1;
+const MAX_HTTP_TIMEOUT_S: f64 = 3600.0;
+
+pub(super) struct HttpHost;
+
+impl http_binding::Service for HttpHost {
+    fn fetch_async(
+        &self,
+        ctx: &mut HostCtx<'_>,
+        request: RecordWithRaw<spec::HttpRequest>,
+        done: TypedCompleter<Data>,
+    ) -> JsResult<()> {
+        let req_bytes = if ctx.is_object(request.raw) {
+            match ctx.obj_get(request.raw, http_req_keys::KEY_BYTES) {
+                Some(v) if !v.is_nullish() => Some(
+                    bytes_of(ctx, v)
+                        .ok_or_else(|| JsError::runtime("HttpRequest.bytes must be a Uint8Array or string"))?,
+                ),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let req = request.data;
+        let done = done.into_raw();
+        crate::plugin_host::tasks::run(move || send(&req, req_bytes, done));
+        Ok(())
+    }
+}
+
+fn is_loopback(url: &str) -> bool {
+    let authority = url.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or(authority, |(h, _)| h)
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn send(r: &spec::HttpRequest, req_bytes: Option<Vec<u8>>, done: Completer) {
+    if !done.is_live() {
+        return;
+    }
+    let timeout = r
+        .timeout
+        .filter(|t| t.is_finite())
+        .and_then(|t| {
+            Duration::try_from_secs_f64(t.clamp(MIN_HTTP_TIMEOUT_S, MAX_HTTP_TIMEOUT_S)).ok()
+        })
+        .unwrap_or(DEFAULT_HTTP_TIMEOUT);
+    // Bypass HTTP_PROXY for loopback targets (127.0.0.1, localhost, [::1]) so SSH/WSL
+    // /api/info probes never leak Basic auth credentials to an outbound proxy; keep OS TLS
+    // roots configured on non-loopback requests so `http://` -> `https://` redirects verify.
+    let config = net_trust::with_external_buffers(if is_loopback(&r.url) {
+        net_trust::agent_config_for(&r.url).proxy(None)
+    } else {
+        net_trust::agent_config()
+    })
+    .timeout_global(Some(timeout))
+    .http_status_as_error(false);
+    let agent = net_trust::build_agent(config.build());
+    let method = r.method.map_or("GET", |m| m.as_str());
+    let mut req = ureq::http::Request::builder().method(method).uri(r.url.as_str());
+    for (k, v) in r.headers.iter().flatten() {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(auth) = &r.basic_auth {
+        use base64::Engine as _;
+        let token = base64::engine::general_purpose::STANDARD
+            .encode(format!("{}:{}", auth.user, auth.password));
+        req = req.header("authorization", format!("Basic {token}"));
+    }
+    let sent = if let Some(bytes) = req_bytes {
+        req.body(bytes).map(|req| agent.run(req))
+    } else if let Some(json) = &r.json {
+        req = req.header("content-type", "application/json");
+        req.body(json.to_string()).map(|req| agent.run(req))
+    } else if let Some(body) = &r.body {
+        req.body(body.clone()).map(|req| agent.run(req))
+    } else {
+        req.body(()).map(|req| agent.run(req))
+    };
+    let failed = |e: String| {
+        map([
+            ("ok", Data::Bool(false)),
+            ("status", Data::Integer(0)),
+            ("headers", Data::Map(Default::default())),
+            ("text", Data::String(String::new())),
+            ("error", Data::String(e)),
+        ])
+    };
+    let mut resp = match sent {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => {
+            done.complete(failed(e.to_string()));
+            return;
+        }
+        Err(e) => {
+            done.complete(failed(e.to_string()));
+            return;
+        }
+    };
+    let status = resp.status().as_u16();
+    let headers = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_owned(), Data::String(v.to_str().unwrap_or_default().to_owned())))
+        .collect();
+    if r.response_type == Some(spec::HttpResponseType::Bytes) {
+        let declared = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        if declared.is_some_and(|n| n > MAX_HTTP_BINARY_BYTES) {
+            done.complete(failed("response exceeds 64 MiB limit".into()));
+            return;
+        }
+        if !done.is_live() {
+            return;
+        }
+        match resp.body_mut().with_config().limit(MAX_HTTP_BINARY_BYTES).read_to_vec() {
+            Ok(bytes) => {
+                let response = map([
+                    ("ok", Data::Bool((200..300).contains(&status))),
+                    ("status", Data::Integer(i64::from(status))),
+                    ("headers", Data::Map(headers)),
+                    ("text", Data::String(String::new())),
+                    ("bytes", Data::Bytes(bytes)),
+                ]);
+                match done.try_complete(response) {
+                    Ok(()) | Err(rune_psychoscript::CompleteError::Closed) => {}
+                    Err(rune_psychoscript::CompleteError::BudgetExceeded { completer, .. }) => {
+                        completer.complete(failed("binary response buffer budget exceeded".into()));
+                    }
+                }
+            }
+            Err(e) => done.complete(failed(e.to_string())),
+        }
+        return;
+    }
+    if !done.is_live() {
+        return;
+    }
+    done.complete(
+        match resp.body_mut().with_config().limit(MAX_HTTP_TEXT_BYTES).read_to_string() {
+            Ok(text) => {
+                let json = serde_json::from_str::<serde_json::Value>(&text).ok();
+                map([
+                    ("ok", Data::Bool((200..300).contains(&status))),
+                    ("status", Data::Integer(i64::from(status))),
+                    ("headers", Data::Map(headers)),
+                    ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                    ("text", Data::String(text)),
+                ])
+            }
+            Err(e) => failed(e.to_string()),
+        },
+    );
+}

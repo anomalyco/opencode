@@ -84,6 +84,8 @@ pub struct SelectOption<T> {
     pub title_spans: Option<Vec<(String, Option<Color>)>>,
     pub category: Option<String>,
     pub disabled: bool,
+    /// Marks the row as current besides the dialog's `current`, for a list with more than one.
+    pub current: bool,
     /// The row background while selected.
     pub bg: Option<Color>,
     /// The row text color while selected.
@@ -116,6 +118,7 @@ impl<T> SelectOption<T> {
             title_spans: None,
             category: None,
             disabled: false,
+            current: false,
             bg: None,
             fg: None,
             gutter: None,
@@ -1208,8 +1211,8 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         lo <= first && end <= hi
     }
 
-    // `scrollToSelection`. The scroll box sums `scroll_by` moves made before a frame and clamps them once, as
-    // OpenTUI's does.
+    // `scrollToSelection`. Each `scroll_by` stops at the start at once, while Core's sums the moves made before a
+    // frame and clamps them once (parity/deviations/OT2278-scroll-by-floor.md).
     fn scroll_to_selection(&self, center: bool) {
         let Some(y) = self.selected_y() else { return };
         let height = f64::from(self.list_height());
@@ -1467,8 +1470,9 @@ impl<T: Clone + PartialEq + 'static> Select<T> {
         active: bool,
     ) -> View {
         // A value shown twice is marked current once, on its first copy.
-        let current = self.props().current.as_ref() == Some(&option.value)
-            && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
+        let current = option.current
+            || self.props().current.as_ref() == Some(&option.value)
+                && self.index_of(&option.value) == self.index_in(&option.value, option.category.as_deref());
         option_row(&self.0.cx, option, description, footer, active, current)
     }
 

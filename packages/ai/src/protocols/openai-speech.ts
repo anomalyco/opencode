@@ -92,6 +92,8 @@ const fromRequest = Effect.fn("OpenAISpeech.fromRequest")(function* (request: Me
         instructions: request.instructions,
         response_format: request.format,
         speed: request.speed,
+        // OpenAI rejects `language` through `unsupported`; a host that accepts it drops it from that list.
+        language: request.language,
         stream_format: request.mode === "stream" && supportsSse(request.model.id) ? "sse" : undefined,
       },
       request.native,

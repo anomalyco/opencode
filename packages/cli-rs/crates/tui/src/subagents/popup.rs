@@ -18,8 +18,8 @@ use opencode_api::generated::{
     JobInfo, LocationQueryInput, SessionMessageAssistantContentItem, SessionMessageAssistantToolState,
     SessionMessageShellStatus, ShellRemoveInput,
 };
-use opencode_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
-use opencode_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL};
+use opencode_tui_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
+use opencode_tui_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL};
 use opentui::widget::Input;
 
 use super::tree::{Key, Row, Show, Tone, Tree};
@@ -365,7 +365,7 @@ impl Popup {
             })
             .collect();
         let footer = View::new(app);
-        let root = opencode_ui::dialog::layout_view(cx, &head, &body, Some(&footer), DIALOG_INSET, 1);
+        let root = opencode_tui_ui::dialog::layout_view(cx, &head, &body, Some(&footer), DIALOG_INSET, 1);
         self.register(cx);
         *self.view.borrow_mut() = Some(Widgets {
             cx: cx.clone(),
@@ -783,7 +783,7 @@ impl Popup {
         let Some(view) = view.as_ref() else { return };
         let theme = &view.cx.theme;
         let cap = self.cap();
-        let animations = opencode_ui::motion::enabled(tui.config().info.animations);
+        let animations = opencode_tui_ui::motion::enabled(tui.config().info.animations);
         // The low frames sit on the text's line, where the usual ones float above it.
         let frames = SPINNER_FRAMES_LOW;
         // Held still, `⋯` as the footer's pill and the child strip show.

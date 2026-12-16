@@ -26,15 +26,15 @@ const NAME: &str = "Google embedContent";
 /// `batchEmbedContents` takes at most 100 requests per HTTP call.
 pub const MAX_BATCH: usize = 100;
 
-/// Typed native options for Gemini `batchEmbedContents`; unknown keys pass through unchanged.
+/// Typed options for Gemini `batchEmbedContents`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleEmbeddingOptions {
+    /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
     pub task_type: Option<String>,
+    /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleEmbeddingOptions> for NativeOptions {
@@ -98,7 +98,7 @@ impl EmbeddingProtocol for GoogleEmbedContentProtocol {
 
         let mut base = Map::new();
         base.insert("requests".into(), Value::Array(requests));
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

@@ -10,7 +10,7 @@ use opencode_api::generated::{
     SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID,
     SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
-use opencode_ui::keymap::Slash;
+use opencode_tui_ui::keymap::Slash;
 
 use super::find_view::{self, FindInner};
 use super::history::{self, Scan};
@@ -459,7 +459,7 @@ pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoa
         drafts.record(session, text, prompt["text"].as_str().unwrap_or_default());
     }
     let prompt = match &before {
-        Some(before) => append(before, prompt, opencode_ui::prompt_input::parse::measure(&tui.app, text)),
+        Some(before) => append(before, prompt, opencode_tui_ui::prompt_input::parse::measure(&tui.app, text)),
         None => prompt,
     };
     if let Some(inner) = mounted {
@@ -566,7 +566,7 @@ fn append(prompt: &Value, following: Value, end: u32) -> Value {
 pub(crate) fn restored(app: &App, mut prompt: Value) -> Value {
     let units: Vec<u16> = prompt["text"].as_str().unwrap_or_default().encode_utf16().collect();
     let cells =
-        |index: usize| opencode_ui::prompt_input::parse::measure(app, &String::from_utf16_lossy(&units[..index]));
+        |index: usize| opencode_tui_ui::prompt_input::parse::measure(app, &String::from_utf16_lossy(&units[..index]));
     for key in ["files", "agents", "skills"] {
         let Some(list) = prompt.get_mut(key).and_then(Value::as_array_mut) else { continue };
         for part in list {

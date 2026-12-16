@@ -12,7 +12,7 @@ use tokio::sync::Barrier;
 use crate::api::LanguageProtocol;
 use crate::async_tools::{apply_async_tools, async_tools_enabled};
 use crate::loop_runner::{add_usage, next_request, pending_calls};
-use crate::partial_json::{PartialJsonError, allow, parse_partial_json};
+use crate::partial_json::{PartialJsonError, allow, parse_partial_json, repair_json};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{normalize_tool_history, plan_tool_updates};
 use crate::protocols::shared::{
@@ -100,7 +100,8 @@ fn run_def(freeform: Option<Freeform>) -> ToolDefinition {
 
 fn model_with_updates(updates: Option<&[ToolUpdateKind]>) -> crate::Model {
     let provider =
-        openai_compatible::provider_with_id("openai", "https://api.openai.test/v1").api_key("test");
+        openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.test/v1")
+            .api_key("test");
     match updates {
         Some(u) => provider
             .model_with(
@@ -127,18 +128,15 @@ async fn dispatches_namespaced_calls_by_qualified_identity_and_passes_context() 
     let seen_ctx: Arc<Mutex<Option<ToolExecuteContext>>> = Arc::new(Mutex::new(None));
     let seen_clone = seen_ctx.clone();
 
-    let lookup = Tool::typed(
-        "crm.lookup",
-        "Look up a customer.",
-        move |_i: EmptyInput, ctx| {
+    let lookup =
+        Tool::typed::<EmptyInput>("crm.lookup", "Look up a customer.").execute(move |_i, ctx| {
             let seen_clone = seen_clone.clone();
             async move {
                 *seen_clone.lock().unwrap() = Some(ctx);
                 Ok("customer".to_owned())
             }
-        },
-    );
-    let unqualified = Tool::typed_decl::<EmptyInput>("lookup", "Unqualified lookup.");
+        });
+    let unqualified = Tool::typed::<EmptyInput>("lookup", "Unqualified lookup.").build();
 
     let call = ToolCallPart::new("call_1", "lookup", json!({})).namespace("crm");
     let res = ToolRuntime::dispatch(&[lookup, unqualified], &call)
@@ -162,8 +160,9 @@ async fn dispatches_namespaced_calls_by_qualified_identity_and_passes_context() 
 
 #[tokio::test]
 async fn projects_to_model_output_including_empty_arrays_and_media_content() {
-    let single_text = Tool::typed_builder::<WeatherInput, WeatherOutput>("weather", "Weather")
-        .execute(|_i, _ctx| async move {
+    let single_text = Tool::typed::<WeatherInput>("weather", "Weather")
+        .output_schema::<WeatherOutput>()
+        .execute_with(|_i, _ctx| async move {
             Ok(WeatherOutput {
                 temperature: 22,
                 condition: "sunny".into(),
@@ -177,8 +176,7 @@ async fn projects_to_model_output_including_empty_arrays_and_media_content() {
                 ),
             }]
         })
-        .build()
-        .unwrap();
+        .build();
     let res = ToolRuntime::dispatch(
         &[single_text],
         &ToolCallPart::new("c1", "weather", json!({ "city": "Paris" })),
@@ -187,19 +185,18 @@ async fn projects_to_model_output_including_empty_arrays_and_media_content() {
     .unwrap();
     assert_eq!(res.result, ToolResultValue::text("Paris: 22C (sunny)"));
 
-    let empty_proj = Tool::typed_builder::<EmptyInput, String>("quiet", "Quiet")
-        .execute(|_, _| async move { Ok("secret".to_owned()) })
+    let empty_proj = Tool::typed::<EmptyInput>("quiet", "Quiet")
+        .execute_with(|_, _| async move { Ok("secret".to_owned()) })
         .to_model_output(|_| vec![])
-        .build()
-        .unwrap();
+        .build();
     let res_empty =
         ToolRuntime::dispatch(&[empty_proj], &ToolCallPart::new("c2", "quiet", json!({})))
             .await
             .unwrap();
     assert_eq!(res_empty.result, ToolResultValue::content(vec![]));
 
-    let media_proj = Tool::typed_builder::<EmptyInput, String>("screenshot", "Take screenshot")
-        .execute(|_, _| async move { Ok("https://example.test/shot.png".to_owned()) })
+    let media_proj = Tool::typed::<EmptyInput>("screenshot", "Take screenshot")
+        .execute_with(|_, _| async move { Ok("https://example.test/shot.png".to_owned()) })
         .to_model_output(|m| {
             vec![
                 ToolResultContentPart::Text {
@@ -213,8 +210,7 @@ async fn projects_to_model_output_including_empty_arrays_and_media_content() {
                 },
             ]
         })
-        .build()
-        .unwrap();
+        .build();
     let res_media = ToolRuntime::dispatch(
         &[media_proj],
         &ToolCallPart::new("c3", "screenshot", json!({})),
@@ -244,9 +240,8 @@ async fn preserves_native_metadata_on_dispatched_tool_results() {
     let mut native: NativeMetadata = BTreeMap::new();
     native.insert("google".into(), inner);
 
-    let tool = Tool::typed("ping", "Ping", |_i: EmptyInput, _ctx| async move {
-        Ok("pong".to_owned())
-    });
+    let tool = Tool::typed::<EmptyInput>("ping", "Ping")
+        .execute(|_i, _ctx| async move { Ok("pong".to_owned()) });
     let call = ToolCallPart::new("c1", "ping", json!({})).native(native.clone());
     let res = ToolRuntime::dispatch(&[tool], &call).await.unwrap();
     let StreamEvent::ToolResult(ev) = &res.events[0] else {
@@ -259,7 +254,7 @@ async fn preserves_native_metadata_on_dispatched_tool_results() {
 async fn raw_tool_preserves_canonical_tool_result_values_and_ignores_malformed_ones() {
     let schema: Map<String, Value> = serde_json::from_value(json!({ "type": "object" })).unwrap();
 
-    let content_tool = Tool::raw("rich", "Rich", schema.clone()).with_execute(|_, _| async move {
+    let content_tool = Tool::raw("rich", "Rich", schema.clone()).execute(|_, _| async move {
         Ok(json!({
             "type": "content",
             "value": [{ "type": "text", "text": "hello" }]
@@ -275,9 +270,8 @@ async fn raw_tool_preserves_canonical_tool_result_values_and_ignores_malformed_o
         }])
     );
 
-    let extra_fields = Tool::raw("obj", "Obj", schema.clone()).with_execute(|_, _| async move {
-        Ok(json!({ "type": "text", "value": "hi", "extra": 1 }))
-    });
+    let extra_fields = Tool::raw("obj", "Obj", schema.clone())
+        .execute(|_, _| async move { Ok(json!({ "type": "text", "value": "hi", "extra": 1 })) });
     assert_eq!(
         ToolRuntime::dispatch(&[extra_fields], &ToolCallPart::new("c2", "obj", json!({})))
             .await
@@ -286,9 +280,8 @@ async fn raw_tool_preserves_canonical_tool_result_values_and_ignores_malformed_o
         ToolResultValue::json(json!({ "type": "text", "value": "hi", "extra": 1 }))
     );
 
-    let malformed = Tool::raw("bad", "Bad", schema.clone()).with_execute(|_, _| async move {
-        Ok(json!({ "type": "content", "value": "not-an-array" }))
-    });
+    let malformed = Tool::raw("bad", "Bad", schema.clone())
+        .execute(|_, _| async move { Ok(json!({ "type": "content", "value": "not-an-array" })) });
     assert_eq!(
         ToolRuntime::dispatch(&[malformed], &ToolCallPart::new("c3", "bad", json!({})))
             .await
@@ -298,8 +291,8 @@ async fn raw_tool_preserves_canonical_tool_result_values_and_ignores_malformed_o
     );
 
     let str_tool =
-        Tool::raw("s", "S", schema.clone()).with_execute(|_, _| async move { Ok(json!("hi")) });
-    let num_tool = Tool::raw("n", "N", schema).with_execute(|_, _| async move { Ok(json!(42)) });
+        Tool::raw("s", "S", schema.clone()).execute(|_, _| async move { Ok(json!("hi")) });
+    let num_tool = Tool::raw("n", "N", schema).execute(|_, _| async move { Ok(json!(42)) });
     assert_eq!(
         ToolRuntime::dispatch(&[str_tool], &ToolCallPart::new("c4", "s", json!({})))
             .await
@@ -318,10 +311,9 @@ async fn raw_tool_preserves_canonical_tool_result_values_and_ignores_malformed_o
 
 #[tokio::test]
 async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_failure() {
-    let weather = Tool::typed(
-        "get_weather",
-        "Weather",
-        |input: WeatherInput, _ctx| async move {
+    let weather = Tool::typed::<WeatherInput>("get_weather", "Weather")
+        .output_schema::<WeatherOutput>()
+        .execute(|input, _ctx| async move {
             if input.city == "FAIL" {
                 return Err(ToolFailure::with_cause(
                     format!("Weather lookup failed for {}", input.city),
@@ -332,9 +324,8 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
                 temperature: 20,
                 condition: "clear".into(),
             })
-        },
-    );
-    let decl_only = Tool::typed_decl::<EmptyInput>("decl_only", "No execute");
+        });
+    let decl_only = Tool::typed::<EmptyInput>("decl_only", "No execute").build();
     let tools = [weather, decl_only];
 
     let unk = ToolRuntime::dispatch(&tools, &ToolCallPart::new("c1", "missing", json!({})))
@@ -342,7 +333,7 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
         .unwrap();
     assert!(matches!(
         &unk.result,
-        ToolResultValue::Error { value: Value::String(s) } if s.contains("No tool named \"missing\"")
+        ToolResultValue::Error { value: s } if s.contains("No tool named \"missing\"")
     ));
 
     let no_exec = ToolRuntime::dispatch(&tools, &ToolCallPart::new("c2", "decl_only", json!({})))
@@ -361,7 +352,7 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
     .unwrap();
     assert!(matches!(
         &bad_in.result,
-        ToolResultValue::Error { value: Value::String(s) } if s.starts_with("Invalid tool input:")
+        ToolResultValue::Error { value: s } if s.starts_with("Invalid tool input:")
     ));
 
     let fail = ToolRuntime::dispatch(
@@ -380,7 +371,7 @@ async fn emits_error_results_for_unknown_non_executable_invalid_input_and_tool_f
 async fn dispatches_multiple_tool_calls_in_one_step_concurrently() {
     let barrier = Arc::new(Barrier::new(2));
     let b1 = barrier.clone();
-    let tool = Tool::typed("slow", "Barrier tool", move |input: WeatherInput, _ctx| {
+    let tool = Tool::typed::<WeatherInput>("slow", "Barrier tool").execute(move |input, _ctx| {
         let b = b1.clone();
         async move {
             b.wait().await;
@@ -411,6 +402,123 @@ async fn dispatches_multiple_tool_calls_in_one_step_concurrently() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0].result, ToolResultValue::text("done:Paris"));
     assert_eq!(results[1].result, ToolResultValue::text("done:Tokyo"));
+}
+
+#[tokio::test]
+async fn tool_handler_trait_dispatches_stateful_tool_and_stream_ergonomics_work() {
+    struct PrefixHandler {
+        prefix: String,
+    }
+
+    impl crate::tool::ToolHandler for PrefixHandler {
+        type Input = WeatherInput;
+        type Output = String;
+
+        fn name(&self) -> &str {
+            "prefixed_weather"
+        }
+
+        fn description(&self) -> &str {
+            "Returns prefixed weather."
+        }
+
+        async fn execute(
+            &self,
+            input: Self::Input,
+            _ctx: ToolExecuteContext,
+        ) -> std::result::Result<Self::Output, ToolFailure> {
+            Ok(format!("{}:{}", self.prefix, input.city))
+        }
+    }
+
+    let tool = Tool::from_handler(PrefixHandler {
+        prefix: "forecast".into(),
+    });
+    let res = ToolRuntime::dispatch(
+        &[tool],
+        &ToolCallPart::new("c1", "prefixed_weather", json!({ "city": "Paris" })),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.result, ToolResultValue::text("forecast:Paris"));
+
+    // Inherent EventStream::next and EventStream::collect_text without futures_util::StreamExt.
+    let mut stream = crate::EventStream::new(futures_util::stream::iter([
+        Ok(StreamEvent::TextDelta(crate::TextDeltaEvent {
+            id: "t1".into(),
+            text: "Hello ".into(),
+            native: None,
+        })),
+        Ok(StreamEvent::TextDelta(crate::TextDeltaEvent {
+            id: "t1".into(),
+            text: "world".into(),
+            native: None,
+        })),
+        Ok(StreamEvent::Finish(crate::FinishEvent {
+            finish: crate::FinishDetails::new(crate::FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })),
+    ]));
+    let first = stream.next().await.unwrap().unwrap();
+    assert_eq!(first.as_text_delta(), Some("Hello "));
+
+    let full = crate::EventStream::new(futures_util::stream::iter([
+        Ok(StreamEvent::TextDelta(crate::TextDeltaEvent {
+            id: "t1".into(),
+            text: "done".into(),
+            native: None,
+        })),
+        Ok(StreamEvent::Finish(crate::FinishEvent {
+            finish: crate::FinishDetails::new(crate::FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })),
+    ]))
+    .collect_text()
+    .await
+    .unwrap();
+    assert_eq!(full, "done");
+
+    // AiError predicates & Duration retry_after accessor.
+    let rl = crate::AiError::new(
+        crate::AiErrorReason::RateLimit {
+            retry_after: Some(std::time::Duration::from_secs(2)),
+            rate_limit: None,
+        },
+        "slow down",
+    )
+    .with_code(Some("rate_limit".into()));
+    assert!(rl.is_rate_limit());
+    assert!(rl.is_retryable());
+    assert!(!rl.is_auth());
+    assert!(!rl.is_timeout());
+    assert_eq!(rl.retry_after(), Some(std::time::Duration::from_secs(2)));
+    assert_eq!(rl.code(), Some("rate_limit"));
+
+    // ClientTls Debug never leaks private key or passphrase.
+    let tls = crate::ClientTls::new("CERT-PEM", "SUPER-SECRET-KEY").passphrase("SECRET-PASS");
+    let dbg = format!("{tls:?}");
+    assert!(!dbg.contains("SUPER-SECRET-KEY"));
+    assert!(!dbg.contains("SECRET-PASS"));
+
+    #[cfg(feature = "testing")]
+    {
+        let llm = crate::testing::TestLlm::builder()
+            .fallback(crate::testing::TestLlm::text("hello from builder"))
+            .build();
+        let out = llm
+            .client()
+            .text(crate::Request::prompt(
+                crate::providers::openai::OpenAi::from_env().model("gpt-4.1-mini"),
+                "hi",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(out, "hello from builder");
+    }
 }
 
 // =============================================================================
@@ -638,13 +746,13 @@ fn plan_tool_updates_all_combinations() {
 
     let history = vec![
         Message::user("One."),
-        Message::tools(ToolChanges::new().with_add([jira.clone()])),
+        Message::tools(ToolChanges::new().add([jira.clone()])),
         Message::user("Two."),
-        Message::tools(ToolChanges::new().with_remove(["edit"])),
+        Message::tools(ToolChanges::new().remove(["edit"])),
         Message::user("Three."),
-        Message::tools(ToolChanges::new().with_add([write.clone()])),
+        Message::tools(ToolChanges::new().add([write.clone()])),
         Message::user("Four."),
-        Message::tools(ToolChanges::new().with_add([read_v2])),
+        Message::tools(ToolChanges::new().add([read_v2])),
     ];
 
     struct AllUpdatesProto;
@@ -654,9 +762,6 @@ fn plan_tool_updates_all_combinations() {
         }
         fn path(&self) -> &'static str {
             "/test"
-        }
-        fn native_keys(&self) -> &'static [&'static str] {
-            &[]
         }
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
@@ -721,9 +826,6 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         fn path(&self) -> &'static str {
             "/test"
         }
-        fn native_keys(&self) -> &'static [&'static str] {
-            &[]
-        }
         fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
             ALL_UPDATES
         }
@@ -747,7 +849,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         model_with_updates(Some(&[ToolUpdateKind::Add, ToolUpdateKind::Replace])),
         vec![
             Message::user("One."),
-            Message::tools(ToolChanges::new().with_add([ns_less.clone()])),
+            Message::tools(ToolChanges::new().add([ns_less.clone()])),
         ],
     )
     .tools([ns_full.clone()]);
@@ -761,7 +863,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
         model_with_updates(Some(ALL_UPDATES)),
         vec![
             Message::user("One."),
-            Message::tools(ToolChanges::new().with_add([ns_less])),
+            Message::tools(ToolChanges::new().add([ns_less])),
         ],
     )
     .tools([ns_full]);
@@ -775,7 +877,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
 
 #[test]
 fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
-    let weather_tool = def_tool("get_weather", "Slow weather lookup.").with_async(true);
+    let weather_tool = def_tool("get_weather", "Slow weather lookup.").is_async(true);
     let weather_call = ToolCallPart::new("call_ed2f", "get_weather", json!({ "city": "Paris" }));
     let messages = vec![
         Message::user("Check weather for Paris."),
@@ -799,19 +901,20 @@ fn async_tools_keep_running_on_supporting_route_and_fold_elsewhere() {
         )),
     ];
 
-    let async_model = openai_compatible::provider_with_id("openai", "https://api.openai.test/v1")
-        .api_key("test")
-        .model_with(
-            "gpt-6-luna",
-            crate::ModelDefinition::default().capabilities(Capabilities {
-                tools: Some(ToolCapabilities {
-                    async_tools: Some(true),
+    let async_model =
+        openai_compatible::OpenAiCompatible::with_id("openai", "https://api.openai.test/v1")
+            .api_key("test")
+            .model_with(
+                "gpt-6-luna",
+                crate::ModelDefinition::default().capabilities(Capabilities {
+                    tools: Some(ToolCapabilities {
+                        async_tools: Some(true),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
+            )
+            .unwrap();
 
     let req =
         Request::messages(async_model.clone(), messages.clone()).tools([weather_tool.clone()]);
@@ -920,7 +1023,7 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
         "required": ["code"]
     }))
     .unwrap();
-    let def = ToolDefinition::new("execute", "Run JS", schema).with_freeform(Freeform::text());
+    let def = ToolDefinition::new("execute", "Run JS", schema).freeform(Freeform::text());
     let multi = openai_freeform::resolve(&def, ALL_FORMATS).unwrap();
     let grammar = multi.options.as_ref().unwrap().grammar.as_deref().unwrap();
     assert!(grammar.starts_with("start: ff_line ff_body | ff_plain\n"));
@@ -1090,6 +1193,33 @@ fn partial_json_parses_incomplete_repaired_and_disallowed_values() {
         parse_partial_json("  ", allow::ALL),
         Err(PartialJsonError::Empty(_))
     ));
+}
+
+#[test]
+fn partial_json_depth_limit_ignores_strings_and_allows_128_levels() {
+    let brackets_in_string = format!("{{\"text\":\"{}", "[".repeat(1_000));
+    assert_eq!(
+        parse_partial_json(&brackets_in_string, allow::ALL).unwrap(),
+        json!({ "text": "[".repeat(1_000) })
+    );
+    let at_limit = format!("{}1", "[".repeat(128));
+    let expected = (0..128).fold(json!(1), |inner, _| json!([inner]));
+    assert_eq!(parse_partial_json(&at_limit, allow::ALL).unwrap(), expected);
+    assert!(matches!(
+        parse_partial_json(&format!("[{at_limit}"), allow::ALL),
+        Err(PartialJsonError::Malformed(_))
+    ));
+}
+
+#[test]
+fn repair_json_borrows_clean_input_and_repairs_strings() {
+    let clean = "{\"path\":\"a\\nb \\u00e9 é\",\"n\":[1,2]";
+    assert!(matches!(repair_json(clean), std::borrow::Cow::Borrowed(s) if s == clean));
+    assert_eq!(
+        repair_json("{\"p\":\"A\\H\tx é\\u12\"}"),
+        "{\"p\":\"A\\\\H\\u0009x é\\u12\"}"
+    );
+    assert_eq!(repair_json("{\"a\":\"x\\"), "{\"a\":\"x\\\\");
 }
 
 #[test]

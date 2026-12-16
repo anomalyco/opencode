@@ -36,31 +36,30 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "stream",
 ];
 
-/// Typed provider-native options for OpenAI Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for OpenAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiTranscriptionOptions {
+    /// Chunking strategy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chunking_strategy: Option<Value>,
+    /// Include.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
+    /// Keywords.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keywords: Option<Vec<String>>,
+    /// Known speaker names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_speaker_names: Option<Vec<String>>,
+    /// Known speaker references.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_speaker_references: Option<Vec<String>>,
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl OpenAiTranscriptionOptions {
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
-}
+impl OpenAiTranscriptionOptions {}
 
 impl From<OpenAiTranscriptionOptions> for NativeOptions {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
@@ -272,7 +271,7 @@ fn parse_sse_frame(route_id: &str, frame: &str) -> Result<OpenAiTxFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(OpenAiTxFrame::Error(AiError::new(reason)))
+            Ok(OpenAiTxFrame::Error(reason))
         }
         _ => Ok(OpenAiTxFrame::Unknown),
     }
@@ -491,7 +490,7 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
         }
 
         let mut overlay = request.native.clone();
-        if let Some(http_body) = &request.http.body {
+        if let Some(http_body) = request.http.body_object()? {
             deep_merge_json(&mut overlay, http_body.clone());
         }
         form.append_fields(

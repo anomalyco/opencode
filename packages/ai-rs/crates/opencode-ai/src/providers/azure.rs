@@ -8,24 +8,57 @@ use std::sync::Arc;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
-use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
-use crate::schema::options::{HttpOptions, NativeOptions, deep_merge_json};
+use crate::provider::{AuthSource, Provider};
+use crate::schema::options::{HttpOptions, NativeOptions};
 use crate::secret::Secret;
 
-/// Start building an Azure [`Provider`]. Requires either `.resource_name(...)` or `.base_url(...)`.
-pub fn builder() -> AzureBuilder {
-    AzureBuilder::default()
+define_provider_handle! {
+    /// Typed Azure OpenAI & Azure AI Foundry provider handle serving Responses (default),
+    /// Chat Completions, Foundry Anthropic Messages, images, and embeddings.
+    pub struct Azure;
 }
+impl_provider_language!(Azure);
+impl_provider_named_api!(
+    Azure,
+    responses,
+    crate::api::ApiKind::Language,
+    "responses",
+    "Build an Azure OpenAI Responses model."
+);
+impl_provider_named_api!(
+    Azure,
+    chat,
+    crate::api::ApiKind::Language,
+    "chat-completions",
+    "Build an Azure Chat Completions model."
+);
+impl_provider_named_api!(
+    Azure,
+    messages,
+    crate::api::ApiKind::Language,
+    "messages",
+    "Build an Azure Foundry Anthropic Messages model."
+);
+impl_provider_image!(Azure);
+impl_provider_embedding!(Azure);
 
-/// Build an Azure [`Provider`] targeting `https://<resource_name>.openai.azure.com/openai`
-/// (and `https://<resource_name>.services.ai.azure.com/anthropic/v1` for Foundry Anthropic routes).
-pub fn resource(resource_name: impl Into<String>) -> AzureBuilder {
-    builder().resource_name(resource_name)
-}
+impl Azure {
+    /// Start building an Azure provider. Requires either `.resource_name(...)` or `.base_url(...)`.
+    pub fn builder() -> AzureBuilder {
+        AzureBuilder::default()
+    }
 
-/// Build an Azure [`Provider`] targeting an explicit `base_url` (for Azure OpenAI or Foundry `/models` proxies).
-pub fn base_url(base_url: impl Into<String>) -> AzureBuilder {
-    builder().base_url(base_url)
+    /// Start building an Azure provider targeting `https://<resource_name>.openai.azure.com/openai`
+    /// (and `https://<resource_name>.services.ai.azure.com/anthropic/v1` for Foundry Anthropic routes).
+    pub fn resource(resource_name: impl Into<String>) -> AzureBuilder {
+        Self::builder().resource_name(resource_name)
+    }
+
+    /// Start building an Azure provider targeting an explicit `base_url` (for Azure OpenAI or
+    /// Foundry `/models` proxies).
+    pub fn from_base_url(base_url: impl Into<String>) -> AzureBuilder {
+        Self::builder().base_url(base_url)
+    }
 }
 
 /// Hand-written builder for the Azure provider.
@@ -33,7 +66,7 @@ pub fn base_url(base_url: impl Into<String>) -> AzureBuilder {
 pub struct AzureBuilder {
     resource_name: Option<String>,
     base_url: Option<String>,
-    api_key: Option<Secret>,
+    api_key: AzureKey,
     api_version: Option<String>,
     query_params: BTreeMap<String, String>,
     use_deployment_based_urls: bool,
@@ -57,7 +90,17 @@ impl AzureBuilder {
 
     /// Set an explicit Azure API key (otherwise reads `AZURE_OPENAI_API_KEY` on each request).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.api_key = Some(key.into());
+        let secret = key.into();
+        if !secret.expose().is_empty() {
+            self.api_key = AzureKey::Explicit(secret);
+        }
+        self
+    }
+
+    /// Send no Azure key: the caller's `authorization` header, such as a Microsoft Entra ID token set with
+    /// [`Self::header`], is the credential. A per-request `api_key` still replaces it.
+    pub fn without_api_key(mut self) -> Self {
+        self.api_key = AzureKey::None;
         self
     }
 
@@ -92,16 +135,10 @@ impl AzureBuilder {
         self
     }
 
-    /// Merge default native options applied to every request.
-    pub fn native_defaults(mut self, defaults: impl Into<NativeOptions>) -> Self {
-        deep_merge_json(&mut self.native_defaults, defaults.into());
-        self
-    }
-
     /// Finalize the Azure [`Provider`].
     ///
     /// Fails with [`AiErrorReason::ProviderConfiguration`] if neither `resource_name` nor `base_url` is set.
-    pub fn build(self) -> Result<Provider> {
+    pub fn build(self) -> Result<Azure> {
         let base_url = self
             .base_url
             .as_deref()
@@ -117,10 +154,12 @@ impl AzureBuilder {
             (Some(u), _) => u.trim_end_matches('/').to_owned(),
             (None, Some(r)) => format!("https://{r}.openai.azure.com/openai"),
             (None, None) => {
-                return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                    provider: "azure".into(),
-                    message: "Azure requires resourceName or baseURL".into(),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::ProviderConfiguration {
+                        provider: "azure".into(),
+                    },
+                    "Azure requires resourceName or baseURL",
+                ));
             }
         };
 
@@ -217,8 +256,6 @@ impl AzureBuilder {
             o.base_url = Some(messages_base_url);
             o.query = self.query_params.clone();
             o.auth = Some(messages_auth);
-            // Azure's Anthropic endpoint takes no cache markers.
-            o.capabilities.explicit_cache = None;
         });
 
         let mut pb = Provider::builder("azure")
@@ -252,77 +289,47 @@ impl AzureBuilder {
             pb = pb.header(k, v);
         }
 
-        pb.build()
+        pb.build().map(Azure::from_provider)
     }
+}
+
+/// The key an Azure provider sends when a request carries none of its own.
+#[derive(Clone, Default)]
+enum AzureKey {
+    /// Read `AZURE_OPENAI_API_KEY` on each request.
+    #[default]
+    Env,
+    Explicit(Secret),
+    /// Send no key, keeping the caller's `authorization` header.
+    None,
 }
 
 /// Azure authentication: strips any stale `authorization` header and sets `api-key` (OpenAI)
 /// or `x-api-key` (Anthropic on Foundry), honoring per-request `request.api_key` overrides.
-pub(crate) fn azure_header_auth(header: &'static str, configured: Option<Secret>) -> AuthSource {
+fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
     AuthSource::custom(move |request, override_key| {
-        request.headers.remove("authorization");
-        let raw = if let Some(key) = override_key {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
+        let raw = match (override_key, &configured) {
+            (Some(key), _) | (None, AzureKey::Explicit(key)) => {
+                crate::provider::validate_explicit_key("azure", key)?.to_owned()
             }
-            v.to_owned()
-        } else if let Some(key) = &configured {
-            let v = key.expose();
-            if v.trim().is_empty() {
-                return Err(missing_azure_key("Explicit API key is empty"));
-            }
-            v.to_owned()
-        } else {
-            std::env::var("AZURE_OPENAI_API_KEY")
+            // Without a key, the caller's `authorization` header, such as a Microsoft Entra ID token, is the credential.
+            (None, AzureKey::None) => return Ok(()),
+            (None, AzureKey::Env) => std::env::var("AZURE_OPENAI_API_KEY")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .ok_or_else(|| {
                     missing_azure_key(
                         "Missing API key for provider `azure` (checked: AZURE_OPENAI_API_KEY)",
                     )
-                })?
+                })?,
         };
+        request.headers.remove("authorization");
         request.set_header(header, raw);
         Ok(())
     })
 }
 
 fn missing_azure_key(message: impl Into<String>) -> AiError {
-    AiError::new(AiErrorReason::Authentication {
-        message: message.into(),
-        body: None,
-        http: None,
-        code: Some("missing_azure_api_key".into()),
-    })
-}
-
-/// Build an Azure OpenAI Responses [`Model`] directly from an [`AzureBuilder`].
-pub fn responses_model(
-    builder: AzureBuilder,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Result<Model> {
-    builder
-        .build()?
-        .model_with(model_id, ModelDefinition::api("responses"))
-}
-
-/// Build an Azure Chat Completions [`Model`] directly from an [`AzureBuilder`].
-pub fn chat_model(
-    builder: AzureBuilder,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Result<Model> {
-    builder
-        .build()?
-        .model_with(model_id, ModelDefinition::api("chat-completions"))
-}
-
-/// Build an Azure Foundry Anthropic Messages [`Model`] directly from an [`AzureBuilder`].
-pub fn messages_model(
-    builder: AzureBuilder,
-    model_id: impl Into<crate::schema::ids::ModelId>,
-) -> Result<Model> {
-    builder
-        .build()?
-        .model_with(model_id, ModelDefinition::api("messages"))
+    AiError::new(AiErrorReason::Authentication, message.into())
+        .with_code(Some("missing_azure_api_key".into()))
 }

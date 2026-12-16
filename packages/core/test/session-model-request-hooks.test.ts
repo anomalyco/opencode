@@ -20,6 +20,7 @@ import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_META from "../src/plugin/system-prompt/meta.txt"
+import PROMPT_KIMI from "../src/plugin/system-prompt/kimi.txt"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
@@ -462,6 +463,7 @@ describe("SessionModelRequest Code Mode parallel guidance", () => {
     ["gpt-astra", "override", PROMPT_ASTRA],
     ["anthropic", "append", PROMPT_ANTHROPIC],
     ["meta", "append", PROMPT_META],
+    ["kimi", "append", PROMPT_KIMI],
   ] as const) {
     it.effect(`applies the replacement after ${name} (${mode}) prompt hook rewrites system[0]`, () =>
       Effect.gen(function* () {

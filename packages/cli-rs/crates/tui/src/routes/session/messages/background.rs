@@ -1,7 +1,7 @@
 //! Offer to background a running shell, or a script running as a job, after three seconds. Subagents already run in the background.
 
 use opencode_api::generated::{SessionMessageAssistantContentItem, SessionMessageAssistantToolState};
-use opencode_ui::tool_info::{ToolKind, tool_metadata};
+use opencode_tui_ui::tool_info::{ToolKind, tool_metadata};
 
 use crate::prelude::*;
 

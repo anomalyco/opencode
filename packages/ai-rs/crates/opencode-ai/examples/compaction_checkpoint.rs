@@ -1,7 +1,7 @@
 use opencode_ai::providers::openai;
 use opencode_ai::{AssistantContentPart, Client, CompactionMechanism, Message, Request, Result};
 
-async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(String, String)> {
+async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, String)> {
     // #region checkpoint
     let messages = vec![
         Message::user("My name is Ada and I am planning a trip to Lisbon in May."),
@@ -9,7 +9,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(String
         Message::user("I like seafood and old trams."),
     ];
     let request = Request::messages(provider.model("gpt-5.4-mini"), messages.clone())
-        .native_entry("reasoningEffort", "low");
+        .reasoning_effort(opencode_ai::ReasoningEffort::Low);
 
     assert!(client.can_compact(&request, CompactionMechanism::Trigger));
     // A streamed checkpoint: one encrypted CompactionPart, not a replacement window. You choose what history to keep.
@@ -28,7 +28,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<(String
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (response_id, answer) = run(&client, openai::provider()).await?;
+    let (response_id, answer) = run(&client, openai::OpenAi::from_env()).await?;
     println!("response_id={response_id} answer={answer}");
     Ok(())
 }
@@ -50,9 +50,10 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (response_id, answer) = super::run(&client, openai::provider().api_key("fixture"))
-            .await
-            .unwrap();
+        let (response_id, answer) =
+            super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
+                .await
+                .unwrap();
         assert!(!response_id.is_empty());
         assert!(answer.contains("Ada"), "got {answer:?}");
         transport.assert_exhausted();

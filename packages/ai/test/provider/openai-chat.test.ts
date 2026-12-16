@@ -999,15 +999,46 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("rejects non-image media that cannot be lowered", () =>
+  it.effect("sends inline user and tool audio as raw base64 with Chat format names", () =>
+    Effect.gen(function* () {
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user(MediaPart.make(Media.bytes(new Uint8Array([82, 73, 70, 70]), "audio/x-wav"))),
+            Message.assistant(ToolCallPart.make({ id: "call_audio", name: "read", input: {} })),
+            Message.tool({
+              id: "call_audio",
+              name: "read",
+              resultType: "content",
+              result: [
+                { type: "text", text: "clip.mp3" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
+              ],
+            }),
+          ],
+        }),
+      )
+      expect(prepared.body.messages[0]).toEqual({
+        role: "user",
+        content: [{ type: "input_audio", input_audio: { data: "UklGRg==", format: "wav" } }],
+      })
+      expect(prepared.body.messages.slice(-2)).toEqual([
+        { role: "tool", tool_call_id: "call_audio", content: "clip.mp3" },
+        { role: "user", content: [{ type: "input_audio", input_audio: { data: "SUQz", format: "mp3" } }] },
+      ])
+    }),
+  )
+
+  it.effect("rejects unsupported documents", () =>
     Effect.gen(function* () {
       const error = yield* compileRequest(
         ai.request({
           model,
-          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "audio/mpeg") })],
+          messages: [Message.user({ type: "media", media: Media.base64("AAECAw==", "application/zip") })],
         }),
       ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat does not support media type audio/mpeg")
+      expect(error.message).toContain("OpenAI Chat does not support media type application/zip")
     }),
   )
 
@@ -1077,20 +1108,15 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("requires inline data for PDF files", () =>
+  it.effect("requires inline data for PDF and audio files", () =>
     Effect.gen(function* () {
-      const error = yield* compileRequest(
-        ai.request({
-          model,
-          messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://example.com/report.pdf", { mediaType: "application/pdf" }),
-            }),
-          ],
-        }),
-      ).pipe(Effect.flip)
-      expect(error.message).toContain("OpenAI Chat requires inline media")
+      for (const mediaType of ["application/pdf", "audio/wav"]) {
+        const media = Media.url("https://example.com/file", { mediaType })
+        const error = yield* compileRequest(
+          ai.request({ model, messages: [Message.user(MediaPart.make(media))] }),
+        ).pipe(Effect.flip)
+        expect(error.message).toContain("OpenAI Chat requires inline media")
+      }
     }),
   )
 
@@ -2551,6 +2577,15 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("sends no default reasoning_effort to a bundled model whose catalog marks reasoning unsupported", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5-search-api")
+      expect(model.capabilities?.reasoning?.supported).toBe(false)
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Latest news?" }))
+      expect(prepared.body).not.toHaveProperty("reasoning_effort")
+    }),
+  )
+
   it.effect("short-circuits the upstream stream when the consumer takes a prefix", () =>
     Effect.gen(function* () {
       // The body has more chunks than we'll consume. If `Stream.take(1)` did
@@ -2566,6 +2601,57 @@ describe("OpenAI Chat route", () => {
         yield* ai.stream(request).pipe(Stream.take(1), Stream.runCollect, Effect.provide(fixedResponse(body))),
       )
       expect(events.map((event) => event.type)).toEqual(["text-start"])
+    }),
+  )
+
+  it.effect("emits standalone system messages when capabilities.systemUpdates is true to preserve prompt-cache prefix", () =>
+    Effect.gen(function* () {
+      const deepseekModel = {
+        ...model,
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const step1 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before.")],
+        }),
+      )
+      const step2 = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+        }),
+      )
+
+      // Message 0 stays byte-for-byte identical across steps instead of merging the update backwards into it.
+      expect(step2.body.messages[0]).toEqual(step1.body.messages[0])
+      expect(step2.body.messages).toEqual([
+        { role: "user", content: "Before." },
+        { role: "system", content: "New instructions." },
+        { role: "assistant", content: "After." },
+      ])
+    }),
+  )
+
+  it.effect("defers mid-conversation system updates across pending tool calls", () =>
+    Effect.gen(function* () {
+      const deepseekModel: LanguageModel = {
+        ...model,
+        id: "deepseek-v4.1-flash",
+        capabilities: { ...model.capabilities, systemUpdates: true },
+      }
+      const toolSeq = yield* compileRequest(
+        ai.request({
+          model: deepseekModel,
+          messages: [
+            Message.user("Check file"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
+            Message.system("Background reminder."),
+            Message.tool([{ id: "call_1", name: "read", result: { type: "text", value: "ok" } }]),
+          ],
+        }),
+      )
+      expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
     }),
   )
 })

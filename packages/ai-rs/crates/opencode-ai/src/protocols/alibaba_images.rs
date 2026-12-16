@@ -28,22 +28,27 @@ const ROUTE: MediaIdentity = MediaIdentity::new("alibaba-images", "Alibaba Image
 /// Typed native `parameters` options for Alibaba Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AlibabaImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Negative prompt.
     #[serde(rename = "negativePrompt", skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
+    /// Prompt extend.
     #[serde(rename = "promptExtend", skip_serializing_if = "Option::is_none")]
     pub prompt_extend: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Thinking mode.
     #[serde(rename = "thinkingMode", skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<bool>,
+    /// Enable sequential.
     #[serde(rename = "enableSequential", skip_serializing_if = "Option::is_none")]
     pub enable_sequential: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<AlibabaImageOptions> for NativeOptions {
@@ -109,8 +114,8 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         content.push(json!({ "text": request.prompt }));
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,
@@ -150,7 +155,7 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         if !parameters.is_empty() {
             body.insert("parameters".into(), Value::Object(parameters));
         }
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))

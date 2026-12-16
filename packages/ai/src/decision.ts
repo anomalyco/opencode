@@ -1,6 +1,6 @@
 import type { MediaInput } from "@opencode/schema/model-compatibility"
 import { Effect, Schema } from "effect"
-import { AI } from "./ai.js"
+import { AIService } from "./ai-service.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -255,10 +255,10 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
 
 export function generate<const Model extends DecisionModel, const Questions extends DecisionQuestions>(
   input: DecisionRequestInput<Model, Questions>,
-): Effect.Effect<DecisionResponseFor<Questions>, AIError, AI.Service>
+): Effect.Effect<DecisionResponseFor<Questions>, AIError, AIService>
 export function generate(input: DecisionRequestInput) {
   return parseRequest(() => request(input)).pipe(
-    Effect.flatMap((request) => AI.Service.use((ai) => ai.decision.generate(request))),
+    Effect.flatMap((request) => AIService.use((ai) => ai.decision.generate(request))),
   )
 }
 

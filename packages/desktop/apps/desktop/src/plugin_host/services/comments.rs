@@ -1,0 +1,255 @@
+//! The `Comments` window-half service: unified read/write access to inline draft line comments
+//! stored in `features/annotations::line_comments` (`crate::line_comments::LINE_COMMENTS`).
+
+use std::cell::RefCell;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use opencode_kernel::Slot;
+use opencode_kit::model::CommentOrigin;
+use opencode_plugin_runtime::bindings::{Encoded, services::comments as binding};
+use opencode_plugin_spec as spec;
+pub use opencode_plugin_spec::DraftCommentSpec;
+use rune::Tx;
+use rune_kit::diff::Side;
+use rustc_hash::FxHashSet;
+
+use super::{HostCtx, JsResult, Val, lazy_signals, spec_half, with_app};
+use crate::App;
+use crate::line_comments::{LINE_COMMENTS, Range};
+use crate::plugin_host::cx::{self, Dep, Request};
+use crate::plugin_host::vm::Vmx;
+
+static NEXT_COMMENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Same-turn in-flight tracking so chained `Add` -> `Update` / `Remove` inside one entry
+/// return accurate booleans before `requests::carry_out` drains.
+#[derive(Default)]
+pub struct CommentsBridge {
+    in_flight_added: RefCell<FxHashSet<(String, String)>>,
+    in_flight_removed: RefCell<FxHashSet<(String, String)>>,
+}
+
+/// Kernel-registered slot tracking same-turn comment mutations.
+pub(crate) static COMMENTS_BRIDGE: Slot<CommentsBridge> = Slot::new();
+
+pub fn clear_in_flight(app: &App) {
+    let b = app.kernel.slots.untracked(&COMMENTS_BRIDGE);
+    b.in_flight_added.borrow_mut().clear();
+    b.in_flight_removed.borrow_mut().clear();
+}
+
+struct CommentsHost {
+    plugin: Rc<str>,
+}
+
+impl binding::Service for CommentsHost {
+    fn list(
+        &self,
+        _ctx: &mut HostCtx<'_>,
+        file: Option<String>,
+    ) -> JsResult<Encoded<Vec<spec::DraftComment>>> {
+        cx::read(Dep::Routed);
+        let list = with_app("Comments.List", |app| {
+            let Some(sid) = app.active_session_id() else {
+                return Ok(Vec::new());
+            };
+            cx::read(Dep::Comments(sid.to_owned()));
+            let lc = app.kernel.slots.get(&LINE_COMMENTS);
+            let Some(session) = lc.session(sid) else {
+                return Ok(Vec::new());
+            };
+            Ok(session
+                .list
+                .iter()
+                .filter(|c| file.as_deref().is_none_or(|f| c.file == f))
+                .map(|c| {
+                    let (start, stop) = c.selection.ordered();
+                    let side = c.selection.side.map(|s| match s {
+                        Side::Old => spec::CommentSide::Old,
+                        Side::New => spec::CommentSide::New,
+                    });
+                    spec::DraftComment {
+                        id: c.id.clone(),
+                        file: c.file.clone(),
+                        start_line: i64::from(start),
+                        stop_line: i64::from(stop),
+                        comment: c.comment.clone(),
+                        side,
+                    }
+                })
+                .collect())
+        })?;
+        Ok(list.into())
+    }
+
+    fn add(&self, _ctx: &mut HostCtx<'_>, s: DraftCommentSpec) -> JsResult<Option<String>> {
+        if s.file.trim().is_empty()
+            || s.comment.trim().is_empty()
+            || s.start_line < 1
+            || s.stop_line < 1
+        {
+            return Ok(None);
+        }
+        with_app("Comments.Add", |app| {
+            if !app.has_composer() || app.settings_open() {
+                return Ok(None);
+            }
+            let Some(sid) = crate::quote::QuoteHost::quote_session(app).map(str::to_owned) else {
+                return Ok(None);
+            };
+            let seq = NEXT_COMMENT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let id = format!("lc-{}-{seq}", *app.now_ms);
+            let bridge = app.kernel.slots.untracked(&COMMENTS_BRIDGE);
+            let pair = (sid.clone(), id.clone());
+            bridge.in_flight_removed.borrow_mut().remove(&pair);
+            bridge.in_flight_added.borrow_mut().insert(pair);
+            cx::ask(&self.plugin, Request::CommentAdd { sid, id: id.clone(), spec: s });
+            Ok(Some(id))
+        })
+    }
+
+    fn update(&self, _ctx: &mut HostCtx<'_>, id: String, comment: String) -> JsResult<bool> {
+        if id.is_empty() || comment.trim().is_empty() {
+            return Ok(false);
+        }
+        with_app("Comments.Update", |app| {
+            let Some(sid) = app.active_session_id().map(str::to_owned) else {
+                return Ok(false);
+            };
+            if !comment_exists(app, &sid, &id) {
+                return Ok(false);
+            }
+            cx::ask(&self.plugin, Request::CommentUpdate { sid, id, comment });
+            Ok(true)
+        })
+    }
+
+    fn remove(&self, _ctx: &mut HostCtx<'_>, id: String) -> JsResult<bool> {
+        if id.is_empty() {
+            return Ok(false);
+        }
+        with_app("Comments.Remove", |app| {
+            let Some(sid) = app.active_session_id().map(str::to_owned) else {
+                return Ok(false);
+            };
+            if !comment_exists(app, &sid, &id) {
+                return Ok(false);
+            }
+            let bridge = app.kernel.slots.untracked(&COMMENTS_BRIDGE);
+            let pair = (sid.clone(), id.clone());
+            bridge.in_flight_added.borrow_mut().remove(&pair);
+            bridge.in_flight_removed.borrow_mut().insert(pair);
+            cx::ask(&self.plugin, Request::CommentRemove { sid, id });
+            Ok(true)
+        })
+    }
+
+    fn focused(&self, _ctx: &mut HostCtx<'_>) -> JsResult<Option<String>> {
+        cx::read(Dep::Routed);
+        with_app("Comments.Focused", |app| {
+            let Some(sid) = app.active_session_id() else {
+                return Ok(None);
+            };
+            cx::read(Dep::Comments(sid.to_owned()));
+            let lc = app.kernel.slots.get(&LINE_COMMENTS);
+            Ok(crate::line_comments::focused_comment_id(lc, sid).map(str::to_owned))
+        })
+    }
+
+    fn set_focused(&self, _ctx: &mut HostCtx<'_>, id: Option<String>) -> JsResult<()> {
+        with_app("Comments.SetFocused", |app| {
+            let Some(sid) = app.active_session_id().map(str::to_owned) else {
+                return Ok(());
+            };
+            cx::ask(&self.plugin, Request::CommentSetFocused { sid, id });
+            Ok(())
+        })
+    }
+}
+
+/// Builds the `Comments` JS service object.
+pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
+    binding::register(
+        ctx,
+        obj,
+        spec_half(vmx.half.kind),
+        Rc::new(CommentsHost { plugin: vmx.half.id.clone() }),
+    )?;
+    lazy_signals(ctx, vmx, obj, binding::SERVICE, binding::SIGNALS)
+}
+
+fn comment_exists(app: &App, sid: &str, id: &str) -> bool {
+    let bridge = app.kernel.slots.untracked(&COMMENTS_BRIDGE);
+    let pair = (sid.to_owned(), id.to_owned());
+    if bridge.in_flight_removed.borrow().contains(&pair) {
+        return false;
+    }
+    if bridge.in_flight_added.borrow().contains(&pair) {
+        return true;
+    }
+    app.kernel
+        .slots
+        .get(&LINE_COMMENTS)
+        .session(sid)
+        .is_some_and(|s| s.list.iter().any(|c| c.id == id))
+}
+
+/// Version hash for `Dep::Comments` and `Comments.Changed`: hashes only saved comment rows and
+/// focused comment id (omitting inline draft box keystrokes in `session.modes`).
+pub fn version(app: &App, sid: &str) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    let lc = app.kernel.slots.get(&LINE_COMMENTS);
+    if let Some(s) = lc.session(sid) {
+        s.list.len().hash(&mut h);
+        for c in &s.list {
+            (&c.id, &c.file, c.selection, &c.comment).hash(&mut h);
+        }
+    }
+    crate::line_comments::focused_comment_id(lc, sid).hash(&mut h);
+    h.finish()
+}
+
+pub fn apply_add(app: &mut App, sid: String, id: String, spec: DraftCommentSpec, tx: &mut Tx) {
+    // Move the owned ids into the lookup pair and back out: zero `String` clones per apply.
+    let pair = (sid, id);
+    app.kernel.slots.untracked(&COMMENTS_BRIDGE).in_flight_added.borrow_mut().remove(&pair);
+    let (sid, id) = pair;
+    if !app.has_composer()
+        || app.settings_open()
+        || crate::quote::QuoteHost::quote_session(app) != Some(sid.as_str())
+    {
+        return;
+    }
+    let side = spec.side.map(|s| match s {
+        spec::CommentSide::Old => Side::Old,
+        spec::CommentSide::New => Side::New,
+    });
+    let a = spec.start_line.clamp(1, i64::from(u32::MAX)) as u32;
+    let b = spec.stop_line.clamp(1, i64::from(u32::MAX)) as u32;
+    let selection = Range { start: a.min(b), end: a.max(b), side, end_side: None };
+    let origin =
+        if side.is_some() { Some(CommentOrigin::Review) } else { Some(CommentOrigin::File) };
+    tx.instant();
+    crate::line_comments::add_comment_with_id(app, &sid, id, spec.file, selection, spec.comment, origin, tx);
+}
+
+pub fn apply_update(app: &mut App, sid: String, id: String, comment: String, tx: &mut Tx) {
+    if crate::line_comments::update_comment_by_id(app, &sid, &id, comment) {
+        tx.instant();
+    }
+}
+
+pub fn apply_remove(app: &mut App, sid: String, id: String, tx: &mut Tx) {
+    let pair = (sid, id);
+    app.kernel.slots.untracked(&COMMENTS_BRIDGE).in_flight_removed.borrow_mut().remove(&pair);
+    let (sid, id) = pair;
+    tx.instant();
+    crate::line_comments::remove_line_comment(app, &sid, &id);
+}
+
+pub fn apply_set_focused(app: &mut App, sid: String, id: Option<String>, tx: &mut Tx) {
+    tx.instant();
+    crate::line_comments::set_focused_comment(app, &sid, id.as_deref(), tx);
+}

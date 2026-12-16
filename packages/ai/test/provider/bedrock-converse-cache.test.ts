@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
-import { ai, CacheHint, Message, ToolCallPart } from "../../src/effect.js"
+import { ai, CacheHint, Media, Message, ToolCallPart } from "../../src/effect.js"
 import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
@@ -176,4 +176,39 @@ describe("Bedrock Converse cache policy", () => {
       }),
     )
   }
+
+  it.effect("emits a cachePoint after media and tool-call parts", () =>
+    Effect.gen(function* () {
+      const model = bedrock.model("anthropic.claude-sonnet-4-5-20250929-v1:0")
+      const mediaOnly = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [Message.user([{ type: "media", media: Media.base64("AAECAw==", "image/png") }])],
+        }),
+      )
+      expect(mediaOnly.body).toMatchObject({
+        messages: [{ role: "user", content: [{ image: { format: "png" } }, { cachePoint: { type: "default" } }] }],
+      })
+
+      const assistantTool = yield* compileRequest(
+        ai.request({
+          model,
+          cache: { tools: false, system: false, messages: "latest-assistant" },
+          tools: [{ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }],
+          messages: [
+            Message.user("Question"),
+            Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })]),
+            Message.tool({ id: "call_1", name: "lookup", result: "Result" }),
+          ],
+        }),
+      )
+      expect(assistantTool.body).toMatchObject({
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [{ toolUse: { name: "lookup" } }, { cachePoint: { type: "default" } }] },
+          { role: "user" },
+        ],
+      })
+    }),
+  )
 })

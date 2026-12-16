@@ -1,6 +1,8 @@
 import { expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { ai, Message, ToolCallPart } from "../../src/effect.js"
+import { CohereChat } from "../../src/protocols/cohere-chat.js"
+import { MistralChat } from "../../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { OpenAIResponses } from "../../src/protocols/openai-responses.js"
 import { Auth } from "../../src/route/auth.js"
@@ -72,6 +74,36 @@ for (const api of [OpenAIChat.api, OpenAIResponses.api]) {
         if (chat) expect(prepared.body.messages[0].tool_calls[0].function.arguments).toBe(encoded)
         if (!chat) expect(prepared.body.input[0].arguments).toBe(encoded)
       }
+    }),
+  )
+}
+
+for (const [name, api] of [
+  ["mistral-chat", MistralChat.api],
+  ["cohere-chat", CohereChat.api],
+] as const) {
+  it.effect(`${name} serializes schema-valid undefined historical tool input as an empty object`, () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "fixture-model",
+        provider: name,
+        api: api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
+      })
+      const prepared = yield* compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.user("Look up the value."),
+            Schema.decodeUnknownSync(Message)({
+              role: "assistant",
+              content: [{ type: "tool-call", id: "call12345", name: "lookup", input: undefined }],
+            }),
+            Message.tool({ id: "call12345", name: "lookup", result: "Missing input", resultType: "error" }),
+          ],
+        }),
+      )
+      const assistant = prepared.body.messages.find((message: { role: string }) => message.role === "assistant")
+      expect(assistant.tool_calls[0].function.arguments).toBe("{}")
     }),
   )
 }

@@ -1,7 +1,7 @@
 import { Cause, Context, Effect, Option, Schema, Stream } from "effect"
 import { HttpClientError, type Headers, type HttpClientRequest, type HttpClientResponse } from "effect/http"
 import { AIError, HttpContext } from "../schema/errors.js"
-import { decodeTimeouts, type ClientTls, type Timeouts } from "../schema/options.js"
+import { DEFAULT_TIMEOUTS, type ClientTls, type Timeouts } from "../schema/options.js"
 
 // The service tag lives in its own leaf module so `Media.Asset` (imported by the schema layer) can require the
 // executor without pulling the full executor implementation, and therefore the schema barrel, into a cycle.
@@ -39,7 +39,7 @@ export const CurrentTls = Context.Reference<ClientTls | undefined>("@opencode/ai
  * `DEFAULT_CHUNK_TIMEOUT_MS` between response chunks, no whole-request limit).
  */
 export const CurrentTimeout = Context.Reference<Timeouts>("@opencode/ai/RequestExecutor/CurrentTimeout", {
-  defaultValue: () => decodeTimeouts(undefined),
+  defaultValue: () => DEFAULT_TIMEOUTS,
 })
 export type Service = RequestExecutorService
 
@@ -111,11 +111,22 @@ const NativeTransportFailure = Schema.Struct({
 })
 const decodeNativeTransportFailure = Schema.decodeUnknownOption(NativeTransportFailure)
 
+/** An error and the causes it wraps, outermost first (bounded at 5 hops). */
+export const causeChain = (error: unknown, depth = 0): ReadonlyArray<unknown> =>
+  depth < 5 && typeof error === "object" && error !== null && "cause" in error && error.cause !== undefined
+    ? [error, ...causeChain(error.cause, depth + 1)]
+    : [error]
+
 // An error and the errors it wraps, outermost first: wrappers such as undici's "fetch failed" carry the code on their
 // cause.
-const failureChain = (error: unknown, depth = 0): ReadonlyArray<typeof NativeTransportFailure.Type> => {
-  const failure = depth > 4 ? undefined : Option.getOrUndefined(decodeNativeTransportFailure(error))
-  return failure ? [failure, ...failureChain(failure.cause, depth + 1)] : []
+const failureChain = (error: unknown): ReadonlyArray<typeof NativeTransportFailure.Type> => {
+  const out: Array<typeof NativeTransportFailure.Type> = []
+  for (const item of causeChain(error)) {
+    const failure = Option.getOrUndefined(decodeNativeTransportFailure(item))
+    if (failure === undefined) break
+    out.push(failure)
+  }
+  return out
 }
 
 // The error's code, else its direct cause's, else the error itself.
@@ -176,7 +187,10 @@ const CONNECTION_LOST = "Connection lost while reading the response"
 
 /** One of the executor's body limits elapsed while reading the response; `scope` names which. */
 export class BodyTimeoutError extends Cause.TimeoutError {
-  constructor(readonly scope: "chunk" | "total") {
+  constructor(
+    readonly scope: "chunk" | "total",
+    readonly timeoutMs?: number,
+  ) {
     super(scope === "chunk" ? "Timed out waiting for response data" : "Timed out waiting for the response to complete")
   }
 }
@@ -218,6 +232,7 @@ export const httpError = (input: {
         http: input.http,
         operation: input.operation,
         scope: source instanceof BodyTimeoutError ? source.scope : undefined,
+        timeoutMs: source instanceof BodyTimeoutError ? source.timeoutMs : undefined,
         url: request.url,
       }),
     })
@@ -260,3 +275,6 @@ export const responseText = (response: HttpClientResponse.HttpClientResponse): E
       httpError({ error, request: response.request, operation: "read", http: responseHttp(response) }),
     ),
   )
+
+export const incompleteStreamError = (message = "The provider response ended unexpectedly.") =>
+  new AIError({ reason: new AIError.Provider({ message, problem: "incomplete-stream" }) })

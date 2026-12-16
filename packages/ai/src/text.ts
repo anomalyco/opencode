@@ -233,12 +233,7 @@ export const loop = <
     prepare({ ...rest, tools }).pipe(
       // Untyped callers may omit `tools`.
       Effect.map((built) =>
-        driveLoop(
-          { tools: runnableTools(tools ?? [], input.messages ?? []), until, options },
-          built,
-          [],
-          undefined,
-        ),
+        driveLoop({ tools: runnableTools(tools ?? [], input.messages ?? []), until, options }, built, [], undefined),
       ),
     ),
   )
@@ -285,24 +280,31 @@ const stepStream = (
     let finish: Finish | undefined
     let started = false
     return Stream.unwrap(AI.Service.useSync((ai) => ai.stream(request, options))).pipe(
-      Stream.tap((event) =>
-        Effect.sync(() => {
-          state = ResponseFold.reduce(state, event)
-          if (event.type === "finish") finish = event
-        }),
+      Stream.mapAccumArray(
+        () => undefined,
+        (_, events) => {
+          const out: StreamEvent[] = []
+          for (const event of events) {
+            state = ResponseFold.reduce(state, event)
+            if (event.type === "finish") {
+              finish = event
+              continue
+            }
+            if (index !== undefined && !started) {
+              started = true
+              out.push(StreamEvent.stepStart({ index }))
+            }
+            out.push(event)
+          }
+          return [undefined, out] as const
+        },
       ),
-      Stream.filter((event) => event.type !== "finish"),
-      Stream.mapArray((events) => {
-        if (index === undefined || started) return events
-        started = true
-        return [StreamEvent.stepStart({ index }), ...events]
-      }),
       Stream.mapError((error) => withPartial(error, ResponseFold.partial(state))),
       Stream.concat(
         Stream.suspend(() => {
           const response = ResponseFold.complete(state)
           if (!response || !finish) return Stream.empty
-          const invalid = state.events.filter((event) => event.type === "tool-input-error")
+          const invalid = state.invalid
           const next = after({ response, invalid, finish })
           if (index === undefined) return next
           const stepFinish = StreamEvent.stepFinish({

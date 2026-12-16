@@ -484,6 +484,8 @@ fn changes(before: Option<&Value>, after: Option<&Value>, path: &mut Vec<Segment
 pub enum Error {
     #[error(transparent)]
     Lock(#[from] lock::Error),
+    #[error("Failed to read CLI config: {0}")]
+    Read(io::Error),
     #[error("Failed to update CLI config: {0}")]
     Update(String),
 }
@@ -521,8 +523,20 @@ impl CliConfig {
         &self.file
     }
 
-    /// `get()`: migrates under the lock, then reads. Migration failures are logged and skipped.
+    /// `get()` at startup: a `cli.json` that cannot be read or decoded gives the overlay alone.
     pub fn get(&self) -> Result<Info, Error> {
+        match self.reload() {
+            Err(Error::Read(error)) => {
+                log::warn!("failed to read cli.json: {error}");
+                Ok(merge(std::slice::from_ref(&self.content)))
+            }
+            result => result,
+        }
+    }
+
+    /// `get()` in a running client: migrates under the lock, then reads. Migration failures are logged and skipped. A
+    /// `cli.json` that cannot be read or decoded, such as a partial save, is an error, so the caller keeps its config.
+    pub fn reload(&self) -> Result<Info, Error> {
         self.locked(|| {
             let migration = migrate::run(&self.file, &self.config, &self.state)
                 .inspect_err(|error| log::warn!("failed to migrate cli config: {error}"))
@@ -531,8 +545,8 @@ impl CliConfig {
             if let Some(cause) = migration.as_ref().and_then(|m| m.cause.as_ref()) {
                 log::warn!("failed to persist migrated cli config: {cause}");
             }
-            self.load(migration.map(|m| m.info))
-        })
+            self.load(migration.map(|m| m.info)).map_err(Error::Read)
+        })?
     }
 
     /// `update(draft => ...)` on the typed config. The file keeps its comments and formatting.
@@ -553,7 +567,8 @@ impl CliConfig {
             if let Some(cause) = migration.as_ref().and_then(|m| m.cause.as_ref()) {
                 return Err(Error::Update(cause.to_string()));
             }
-            let current = self.load(migration.map(|m| m.info)).to_value();
+            let current =
+                self.load(migration.map(|m| m.info)).map_err(|error| Error::Update(error.to_string()))?.to_value();
             let mut next = current.clone();
             change(&mut next);
             let mut edits = Vec::new();
@@ -561,8 +576,10 @@ impl CliConfig {
             if edits.is_empty() {
                 return Ok(Info::decode(&current).unwrap_or_default());
             }
-            let text = crate::read_text(&self.file)
-                .unwrap_or_else(|_| jsonc::stringify_pretty(&serde_json::json!({ "$schema": SCHEMA_URL })));
+            let text = self
+                .read()
+                .map_err(|error| Error::Update(error.to_string()))?
+                .unwrap_or_else(|| jsonc::stringify_pretty(&serde_json::json!({ "$schema": SCHEMA_URL })));
             let updated = edits.iter().try_fold(text, |text, (path, value)| {
                 jsonc::modify(&text, path, value.as_ref()).map_err(|error| Error::Update(error.to_string()))
             })?;
@@ -605,12 +622,25 @@ impl CliConfig {
         Some(watch.with(crate::watch::watch(dir, move |file| file == name, crate::watch::DEBOUNCE, call)))
     }
 
-    fn load(&self, migration: Option<Value>) -> Info {
-        let base = migration.or_else(|| {
-            let text = crate::read_text(&self.file).ok()?;
-            decode_text(&text).map(|info| info.to_value())
-        });
-        merge(&[base, self.content.clone()])
+    fn load(&self, migration: Option<Value>) -> io::Result<Info> {
+        let base = match migration {
+            None => match self.read()? {
+                Some(text) => {
+                    Some(decode_text(&text).ok_or_else(|| io::Error::other("Invalid CLI config"))?.to_value())
+                }
+                None => None,
+            },
+            info => info,
+        };
+        Ok(merge(&[base, self.content.clone()]))
+    }
+
+    /// The file's text, or `None` without a file.
+    fn read(&self) -> io::Result<Option<String>> {
+        match crate::read_text(&self.file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     fn locked<T>(&self, f: impl FnOnce() -> T) -> Result<T, Error> {

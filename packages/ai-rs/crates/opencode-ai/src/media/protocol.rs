@@ -27,11 +27,6 @@ use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_me
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest};
 
-/// Cap on read-retry backoff for queued `status` and `result` GET calls (30 seconds).
-pub const READ_RETRY_MAX_DELAY: Duration = Duration::from_secs(30);
-/// Maximum retries for transient `status`/`result` GET failures.
-pub const READ_RETRY_MAX_ATTEMPTS: usize = 8;
-
 /// Kind of media route.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaProtocolKind {
@@ -50,49 +45,23 @@ pub enum MediaMode {
 /// Wire body produced by a media protocol's request encoder.
 #[derive(Debug, Clone)]
 pub enum MediaBody {
-    Json {
-        value: Map<String, Value>,
-        query: Vec<(String, String)>,
-    },
+    Json(Map<String, Value>),
     Multipart(MultipartForm),
-    #[allow(dead_code)]
-    Binary {
-        value: Bytes,
-        content_type: String,
-        query: Vec<(String, String)>,
-    },
 }
 
 impl MediaBody {
     pub fn json(value: Map<String, Value>) -> Self {
-        Self::Json {
-            value,
-            query: Vec::new(),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn json_with_query(value: Map<String, Value>, query: Vec<(String, String)>) -> Self {
-        Self::Json { value, query }
+        Self::Json(value)
     }
 
     pub fn multipart(form: MultipartForm) -> Self {
         Self::Multipart(form)
     }
 
-    #[allow(dead_code)]
-    pub fn binary(value: impl Into<Bytes>, content_type: impl Into<String>) -> Self {
-        Self::Binary {
-            value: value.into(),
-            content_type: content_type.into(),
-            query: Vec::new(),
-        }
-    }
-
     pub fn json_object(&self) -> Option<&Map<String, Value>> {
         match self {
-            Self::Json { value, .. } => Some(value),
-            _ => None,
+            Self::Json(value) => Some(value),
+            Self::Multipart(_) => None,
         }
     }
 }
@@ -121,34 +90,36 @@ impl MediaIdentity {
     }
 
     pub fn unsupported(&self, operation: impl Into<String>, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::Unsupported {
-            message: message.into(),
-            operation: operation.into(),
-            provider: Some(self.provider.into()),
-            route: Some(self.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::Unsupported {
+                operation: operation.into(),
+                provider: Some(self.provider.into()),
+                route: Some(self.id.to_owned()),
+            },
+            message.into(),
+        )
     }
 
     pub fn frame_error(&self, message: impl Into<String>, body: Option<String>) -> AiError {
         let code = reported_code(body.as_deref(), None);
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body,
-            http: None,
-            code,
-            route: Some(self.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.id.to_owned()),
+            },
+            message.into(),
+        )
+        .with_body(body)
+        .with_code(code)
     }
 
     pub fn incomplete(&self) -> AiError {
-        AiError::new(AiErrorReason::Provider {
-            message: "The provider response ended unexpectedly.".into(),
-            body: None,
-            http: None,
-            code: None,
-            problem: ProviderProblem::IncompleteStream,
-            retry_after_ms: None,
-        })
+        AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                retry_after: None,
+            },
+            "The provider response ended unexpectedly.",
+        )
     }
 
     /// Read an HTTP response as UTF-8 text while retaining its raw body and HTTP context for errors.
@@ -177,18 +148,6 @@ impl MediaIdentity {
         })?;
         Ok((output, value))
     }
-
-    /// Deserialize a single JSON stream frame, retaining the raw frame on `reason.body`.
-    #[allow(dead_code)]
-    pub fn decode_frame<T: DeserializeOwned>(&self, frame: &str) -> Result<T> {
-        serde_json::from_str::<T>(frame).map_err(|err| {
-            self.frame_error(
-                format!("{} sent an invalid stream event", self.name),
-                Some(frame.to_owned()),
-            )
-            .with_source(err)
-        })
-    }
 }
 
 /// Decoded text response retaining raw body, HTTP context, and reported error code.
@@ -202,77 +161,52 @@ pub struct TextOutput {
 
 impl TextOutput {
     pub fn invalid(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-            route: Some(self.identity.id.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.identity.id.to_owned()),
+            },
+            message.into(),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
+        .with_code(self.code.clone())
     }
 
     pub fn failed(&self, message: impl Into<String>, failure: FailureKind) -> AiError {
-        let message = message.into();
-        let body = Some(self.body.clone());
-        let http = Some(self.http.clone());
-        let code = self.code.clone();
         let reason = match failure {
-            FailureKind::InvalidRequest => AiErrorReason::InvalidRequest {
-                message,
-                body,
-                http,
-                code,
-                parameter: None,
-            },
-            FailureKind::Authentication => AiErrorReason::Authentication {
-                message,
-                body,
-                http,
-                code,
-            },
+            FailureKind::InvalidRequest => AiErrorReason::InvalidRequest { parameter: None },
+            FailureKind::Authentication => AiErrorReason::Authentication,
             FailureKind::RateLimit => AiErrorReason::RateLimit {
-                message,
-                body,
-                http,
-                code,
-                retry_after_ms: None,
+                retry_after: None,
                 rate_limit: None,
             },
-            FailureKind::ContentFilter => AiErrorReason::ContentFilter {
-                message,
-                body,
-                http,
-                code,
-            },
+            FailureKind::ContentFilter => AiErrorReason::ContentFilter,
             FailureKind::Provider => AiErrorReason::Provider {
-                message,
-                body,
-                http,
-                code,
                 problem: ProviderProblem::Internal,
-                retry_after_ms: None,
+                retry_after: None,
             },
         };
-        AiError::new(reason)
+        AiError::new(reason, message)
+            .with_body(Some(self.body.clone()))
+            .with_http(Some(self.http.clone()))
+            .with_code(self.code.clone())
     }
 
     pub fn quota_exceeded(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::QuotaExceeded {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-            retry_after_ms: None,
-        })
+        AiError::new(
+            AiErrorReason::QuotaExceeded { retry_after: None },
+            message.into(),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
+        .with_code(self.code.clone())
     }
 
     pub fn content_policy(&self, message: impl Into<String>) -> AiError {
-        AiError::new(AiErrorReason::ContentFilter {
-            message: message.into(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-            code: self.code.clone(),
-        })
+        AiError::new(AiErrorReason::ContentFilter, message.into())
+            .with_body(Some(self.body.clone()))
+            .with_http(Some(self.http.clone()))
+            .with_code(self.code.clone())
     }
 
     /// Map a provider job status string through `table`, rejecting unknown statuses as `InvalidOutput`.
@@ -340,13 +274,15 @@ impl TextOutput {
             Some(d) if !d.is_empty() => format!(": {d}"),
             _ => String::new(),
         };
-        AiError::new(AiErrorReason::JobIncomplete {
-            message: format!("{} generation {job_id} {ended}{suffix}", self.identity.name),
-            state,
-            job_id: job_id.to_owned(),
-            body: Some(self.body.clone()),
-            http: Some(self.http.clone()),
-        })
+        AiError::new(
+            AiErrorReason::JobIncomplete {
+                state,
+                job_id: job_id.to_owned(),
+            },
+            format!("{} generation {job_id} {ended}{suffix}", self.identity.name),
+        )
+        .with_body(Some(self.body.clone()))
+        .with_http(Some(self.http.clone()))
     }
 }
 
@@ -396,7 +332,7 @@ impl PollContext {
     /// Resolve download credentials for `url` if and only if `url` shares origin with this route's `base_url`.
     ///
     /// Credentials and scoped call middleware never leave the provider's origin.
-    pub fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
+    pub async fn credentials(&self, url: &str) -> Result<DownloadCredentials> {
         let (Ok(base), Ok(target)) = (url::Url::parse(&self.base_url), url::Url::parse(url)) else {
             return Ok(DownloadCredentials::default());
         };
@@ -407,10 +343,11 @@ impl PollContext {
         for (k, v) in &self.exchange_headers {
             req.set_header(k.clone(), v.clone());
         }
-        if let Some((k, v)) = self
+        for (k, v) in self
             .model
             .auth()
-            .resolve(self.model.provider(), self.api_key.as_ref())?
+            .resolve_async(self.model.provider(), self.api_key.as_ref())
+            .await?
         {
             req.set_header(k, v);
         }
@@ -438,7 +375,6 @@ impl PollContext {
 /// Wire protocol implemented by image APIs.
 #[cfg(feature = "image")]
 pub trait ImageRouteProtocol: Send + Sync {
-    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -535,7 +471,6 @@ pub trait ImageRouteProtocol: Send + Sync {
 /// Wire protocol implemented by video APIs.
 #[cfg(feature = "video")]
 pub trait VideoRouteProtocol: Send + Sync {
-    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn kind(&self) -> MediaProtocolKind;
 
@@ -595,14 +530,16 @@ pub(crate) fn resolve_exchange(
     options: &RunOptions,
 ) -> Result<ResolvedExchange> {
     let base_url = base_url_override.ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 model.provider(),
                 model.api().name()
             ),
-            provider: model.provider().to_owned(),
-        })
+        )
     })?;
 
     let merged_http = match request_http {
@@ -646,26 +583,18 @@ pub(crate) async fn submit_media_body(
     path: &str,
     body: &MediaBody,
 ) -> Result<ExecutedResponse> {
-    let url = build_media_url(&exchange.base_url, path, body, &exchange.query)?;
+    let url = build_media_url(&exchange.base_url, path, &exchange.query)?;
     let mut req = HttpRequest::new("POST", url.clone());
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
     match body {
-        MediaBody::Json { value, .. } => {
+        MediaBody::Json(value) => {
             let bytes = serde_json::to_vec(value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))
             })?;
             req.set_header("content-type", "application/json");
             req.body = Some(Bytes::from(bytes));
-        }
-        MediaBody::Binary {
-            value,
-            content_type,
-            ..
-        } => {
-            req.set_header("content-type", content_type.clone());
-            req.body = Some(value.clone());
         }
         MediaBody::Multipart(form) => {
             // Remove any caller-supplied content-type so the multipart boundary is authoritative.
@@ -675,9 +604,10 @@ pub(crate) async fn submit_media_body(
             req.body = Some(bytes);
         }
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
@@ -704,9 +634,10 @@ pub(crate) async fn call_followup(
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
-    if let Some((k, v)) = model
+    for (k, v) in model
         .auth()
-        .resolve(model.provider(), exchange.api_key.as_ref())?
+        .resolve_async(model.provider(), exchange.api_key.as_ref())
+        .await?
     {
         req.set_header(k, v);
     }
@@ -730,32 +661,10 @@ pub(crate) async fn call_get_with_retry(
     exchange: &ResolvedExchange,
     path: &str,
 ) -> Result<ExecutedResponse> {
-    let mut attempt = 0usize;
-    loop {
-        match call_followup(client, model, exchange, "GET", path).await {
-            Ok(resp) => return Ok(resp),
-            Err(err) if err.is_retryable() && attempt < READ_RETRY_MAX_ATTEMPTS => {
-                let exp_secs = 1u64.checked_shl(attempt as u32).unwrap_or(30).min(30);
-                let base_delay = Duration::from_secs(exp_secs).min(READ_RETRY_MAX_DELAY);
-                let delay = match err.reason() {
-                    AiErrorReason::RateLimit {
-                        retry_after_ms: Some(ms),
-                        ..
-                    }
-                    | AiErrorReason::Provider {
-                        retry_after_ms: Some(ms),
-                        ..
-                    } => base_delay
-                        .max(Duration::from_millis(*ms))
-                        .min(READ_RETRY_MAX_DELAY),
-                    _ => base_delay,
-                };
-                attempt += 1;
-                client.clock().sleep(delay).await;
-            }
-            Err(err) => return Err(err),
-        }
-    }
+    crate::media::job::retry_read(client.clock(), || {
+        call_followup(client, model, exchange, "GET", path)
+    })
+    .await
 }
 
 pub(crate) fn make_poll_context(
@@ -778,7 +687,6 @@ pub(crate) fn make_poll_context(
 fn build_media_url(
     base_url: &str,
     path: &str,
-    body: &MediaBody,
     extra_query: &BTreeMap<String, String>,
 ) -> Result<String> {
     let base_trimmed = base_url.trim_end_matches('/');
@@ -791,19 +699,6 @@ fn build_media_url(
     let mut parsed = url::Url::parse(&combined).map_err(|err| {
         AiError::invalid_request(format!("Invalid request URL `{combined}`: {err}"))
     })?;
-
-    let body_query = match body {
-        MediaBody::Json { query, .. } | MediaBody::Binary { query, .. } => Some(query.as_slice()),
-        MediaBody::Multipart(_) => None,
-    };
-    if let Some(items) = body_query
-        && !items.is_empty()
-    {
-        let mut pairs = parsed.query_pairs_mut();
-        for (k, v) in items {
-            pairs.append_pair(k, v);
-        }
-    }
     if !extra_query.is_empty() {
         apply_query_overrides(&mut parsed, extra_query);
     }
@@ -1148,37 +1043,20 @@ pub fn total_tokens(
     Some(input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
 }
 
-/// Helper for merging JSON objects while skipping `Value::Null` entries unless explicitly preserved.
-#[allow(dead_code)]
-pub fn merge_defined(
-    base: Map<String, Value>,
-    overlay: Option<&Map<String, Value>>,
-) -> Map<String, Value> {
-    let mut out = base;
-    if let Some(ov) = overlay {
-        let mut clean = Map::new();
-        for (k, v) in ov {
-            if !v.is_null() {
-                clean.insert(k.clone(), v.clone());
-            }
-        }
-        deep_merge_json(&mut out, clean);
-    }
-    out
-}
-
 /// Build an `Unsupported` error when a job verb is called on a non-queued route.
 pub fn not_queued_error(modality: &str, model: &Model, operation: &str) -> AiError {
-    AiError::new(AiErrorReason::Unsupported {
-        message: format!(
+    AiError::new(
+        AiErrorReason::Unsupported {
+            operation: format!("{modality}.{operation}"),
+            provider: Some(model.provider().to_owned()),
+            route: Some(model.api().name().to_owned()),
+        },
+        format!(
             "{}/{} is not a queued route; use generate or stream",
             model.provider(),
             model.api().name()
         ),
-        operation: format!("{modality}.{operation}"),
-        provider: Some(model.provider().to_owned()),
-        route: Some(model.api().name().to_owned()),
-    })
+    )
 }
 
 const GEMINI_CONTENT_FILTER_REASONS: &[&str] = &[

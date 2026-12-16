@@ -30,23 +30,26 @@ pub const PATH: &str = "/decisions";
 /// Typed prompt-cache options for OpenAI `/decisions`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PromptCacheOptions {
+    /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Requested cache lifetime (for example `5m` or `1h`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
 }
 
-/// Typed native options for OpenAI `/decisions`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OpenAiDecisionOptions {
+    /// Prompt cache key.
     #[serde(rename = "promptCacheKey", skip_serializing_if = "Option::is_none")]
     pub prompt_cache_key: Option<String>,
+    /// Prompt cache options.
     #[serde(rename = "promptCacheOptions", skip_serializing_if = "Option::is_none")]
     pub prompt_cache_options: Option<PromptCacheOptions>,
+    /// Safety identifier.
     #[serde(rename = "safetyIdentifier", skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<OpenAiDecisionOptions> for NativeOptions {
@@ -143,7 +146,7 @@ impl DecisionProtocol for OpenAiDecisionsProtocol {
 
         let questions: Vec<Value> = request.questions.iter().map(encode_question).collect();
 
-        let mut body = merge_json_records(&native_base, request.http.body.as_ref());
+        let mut body = merge_json_records(&native_base, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -279,12 +282,14 @@ fn encode_input_part(request: &DecisionRequest, part: &DecisionPart) -> Result<V
         DecisionPart::Media { media, .. } => {
             let kind = media.kind();
             if kind != MediaKind::Image {
-                return Err(AiError::new(AiErrorReason::Unsupported {
-                    message: format!("{NAME} takes images only; got {} media", kind.as_str()),
-                    operation: "decision.media".into(),
-                    provider: Some(request.model.provider().to_owned()),
-                    route: Some(request.model.api().name().to_owned()),
-                }));
+                return Err(AiError::new(
+                    AiErrorReason::Unsupported {
+                        operation: "decision.media".into(),
+                        provider: Some(request.model.provider().to_owned()),
+                        route: Some(request.model.api().name().to_owned()),
+                    },
+                    format!("{NAME} takes images only; got {} media", kind.as_str()),
+                ));
             }
             let reference = media_reference(media, None, &format!("{NAME} image input"))?;
             Ok(json!({ "type": "input_image", "image_url": reference }))

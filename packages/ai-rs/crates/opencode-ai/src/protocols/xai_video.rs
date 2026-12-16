@@ -45,14 +45,15 @@ const FAILURES: &[(&str, FailureKind)] = &[
 /// Typed native options for xAI Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct XaiVideoOptions {
+    /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+    /// Video.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<Value>,
+    /// Reference audios.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_audios: Option<Vec<Value>>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<XaiVideoOptions> for NativeOptions {
@@ -154,17 +155,20 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             body.insert("reference_audios".into(), Value::Array(audios));
         }
         if let Some(d) = request.duration
-            && let Some(num) = json_number_f64(d)
+            && let Some(num) = json_number_f64(d.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && !(aspect == "auto" && request.start.is_some())
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -180,7 +184,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
+        if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut body, overlay.clone());
         }
         Ok(MediaBody::json(body))
@@ -253,7 +257,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
                 return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
             };
 
-            let mut asset = MediaAsset::url(url, "video/mp4");
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
             if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
                 asset = asset.with_info(MediaInfo {
                     duration_seconds: Some(dur),

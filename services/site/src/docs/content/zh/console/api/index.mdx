@@ -1,21 +1,42 @@
 ---
 title: "API 概览"
-description: "使用个人 API 密钥或服务账号密钥向 OpenCode 控制台 API 验证身份，并限定每个密钥可以做什么。"
+description: "使用个人 API 密钥或服务账号密钥向 OpenCode 控制台 API 验证身份，并限定每个密钥能做什么。"
 ---
 
-控制台 API 让你的脚本和集成能够调用模型并导出用量。每个请求都使用 API 密钥认证。
+控制台 API 让你的脚本和集成能够调用模型、导出用量，并管理工作区成员、标签、角色和邀请。每个请求都使用 API 密钥认证。
 
 ```bash
 curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                       | 端点                                         |
-| ----------------------------------------- | ------------------------------------------------- |
-| [模型](/console/api/models)             | `https://opencode.ai/console/api/v1/models`       |
-| [推理](/console/api/inference)       | `https://opencode.ai/inference/...`               |
-| [提供商](/console/api/providers)       | `https://opencode.ai/inference/custom/...`        |
-| [用量导出](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| API                                                     | 端点                                             |
+| ------------------------------------------------------- | ------------------------------------------------ |
+| [模型](/console/api/models)                             | `https://opencode.ai/console/api/v1/models`       |
+| [推理](/console/api/inference)                          | `https://opencode.ai/inference/...`               |
+| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [图片](/console/api/images)                             | 各提供商的原生 API                               |
+| [视频](/console/api/videos)                             | 各提供商的原生 API                               |
+| [Batch API](/console/api/batches)                       | `https://opencode.ai/inference/v1/batches`        |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                       |
+| [提供商](/console/api/providers)                        | `https://opencode.ai/inference/custom/...`        |
+| [用量导出](/console/api/usage-export)                   | `https://opencode.ai/console/api/v2/usage/export` |
+| [预算策略](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [管理](/console/api/management)                         | `https://opencode.ai/console/api/v2/...`          |
+
+## 发现
+
+有三个公开 URL 描述该 API，它们都不需要密钥：
+
+| URL                                                | 返回内容                                                                                                                     |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`               | 一个 JSON 索引，列出密钥可以访问的每个端点及其 `access` 和 `conditional_access`，以及该部署的 `links`。                      |
+| `https://opencode.ai/console/api/v2/llms.txt`      | 供 agent 使用的 Markdown 参考文档，也可从 `https://opencode.ai/console/llms.txt` 获取。                                      |
+| `https://opencode.ai/console/api/v2/openapi.json`  | OpenAPI 3.1 文档。                                                                                                           |
+
+索引和 OpenAPI 文档都会说明每项操作要求密钥具备什么：索引中为 `access`，文档中为 `x-required-access`。某项操作仅在部分请求中需要的范围，在索引中带有 `conditional_access`，在文档中带有 `x-conditional-access`，两者都是 `{ when, requires }` 规则组成的列表。如果某个响应取值的集合可能扩大，例如错误的 `code`，它就是开放字符串，`x-known-values` 中给出本次发布包含的取值。
+
+`/console/api/v2` 下的每个响应都带有 `Link` 响应头，指向 OpenAPI 文档和 agent 参考文档；不匹配任何端点的路径会返回 `404 not_found`，并在 `hint` 中给出这些 URL。这三份文档都覆盖 `/console/api/v1` 和 `/console/api/v2` 的控制台 API，不覆盖[推理](/console/api/inference)或 [Batch API](/console/api/batches)。
 
 ## API 密钥
 
@@ -25,17 +46,17 @@ curl --fail-with-body "https://opencode.ai/inference/v1/models" \
 Authorization: Bearer oc_sk_...
 ```
 
-|                  | 个人 API 密钥                                       | 服务账号密钥                                                      |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------ |
-| 创建者       | 任意成员，为自己创建                             | 所有者和管理员                                                        |
-| 创建位置       | **Account › Personal API keys**                        | **Settings › Service accounts**                                          |
-| 身份         | 创建它的成员                              | 该服务账号                                                      |
-| 用量计入 | 成员的[预算](/console/budgets#member-budgets) | 服务账号的[预算](/console/budgets#service-account-budgets) |
-| 适用场景         | 你自己的脚本和 [Harness](/console/harnesses)   | CI、共享机器和集成                                    |
+|                  | 个人 API 密钥                                       | 服务账号密钥                                                             |
+| ---------------- | --------------------------------------------------- | ------------------------------------------------------------------------ |
+| 创建者           | 任意成员，为自己创建                                | 所有者和管理员                                                           |
+| 创建位置         | **Account › Personal API keys**                     | **Settings › Service accounts**                                          |
+| 代表身份         | 创建它的成员                                        | 该服务账号                                                               |
+| 用量计入         | 成员的[预算](/console/budgets#member-budgets)       | 服务账号的[预算](/console/budgets#service-account-budgets)               |
+| 适用场景         | 你自己的脚本和 [harness](/console/harnesses)        | CI、共享机器和集成                                                       |
 
-- 每个密钥仅在一个工作区中有效，创建时选择该工作区。无需额外的工作区请求头。
+- 每个密钥只在一个工作区中有效，工作区在创建时选择。无需工作区请求头。
 - 完整密钥只会在创建后显示一次，之后控制台只显示其前缀。
-- **Expiration** 是可选的：**Never**、**1 day**、**7 days**、**30 days** 或 **Custom**（1 到 365 天）。过期的密钥无法续期，请创建新密钥。
+- **Expiration** 可选：**Never**、**1 day**、**7 days**、**30 days** 或 **Custom**（1 到 365 天）。过期的密钥无法续期，请创建新密钥。
 
 ## 个人 API 密钥
 
@@ -44,13 +65,13 @@ Authorization: Bearer oc_sk_...
 1. 从账号菜单打开 **Account**，找到 **Personal API keys**。
 2. 点击 **Add API key**。
 3. 选择 **Workspace**、**Key name**，以及可选的 **Expiration**。所有者和管理员还需选择 **Permissions**。
-4. 点击 **Create**，然后复制密钥。
+4. 点击 **Create** 并复制密钥。
 
 ```text
 oc_sk_1a2b3c4d5e6f_...
 ```
 
-密钥的权限跟随你当前对工作区的访问权限。如果你的角色发生变化，密钥能做的事情也会随之变化。如果工作区强制执行 [SSO](/console/sso#sso-enforcement)，密钥只会在你拥有有效 SSO 会话时有效，除非你是所有者。
+密钥遵循你当前对工作区的访问权限。如果角色发生变化，密钥能做的事情也会变化。如果工作区强制使用 [SSO](/console/sso#sso-enforcement)，密钥只会在你拥有有效 SSO 会话时可用，除非你是所有者。
 
 ## 服务账号
 
@@ -65,74 +86,92 @@ oc_sk_1a2b3c4d5e6f_...
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-所有者和管理员之后可以在密钥操作菜单中点击 **Edit…**，重命名服务账号密钥或更改其权限。
+所有者和管理员之后可以在密钥的操作菜单中通过 **Edit…** 重命名服务账号密钥或更改其权限。
 
 ## 权限
 
-每个密钥都有一个权限级别，在创建时通过 **Permissions** 选择。
+每个密钥都有一个权限预设，在创建时通过 **Permissions** 选择。
 
-| 权限    | 允许的操作                                                                               |
-| -------------- | ------------------------------------------------------------------------------------ |
-| **All**        | 该成员或服务账号能做的所有事情，**This account's API keys** 除外。 |
-| **Restricted** | 仅限你选择的资源。                                                       |
-| **Read only**  | 对所有资源的读取权限。密钥可以列出模型，但不能调用模型。            |
+| 权限             | 允许的操作                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| **Models only**  | 列出并调用模型，除此之外不能执行其他操作。每个新密钥（无论个人还是服务账号）都从这里开始。                               |
+| **Read only**    | 对所有资源的只读访问。密钥可以列出模型，但不能调用模型。                                                           |
+| **Full access**  | 该成员或服务账号能做的所有事情，但[限制](#limitations)中列出的写入除外。                                           |
+| **Custom**       | 仅限你选择的资源。                                                                                                 |
 
-密钥的权限永远不会超过它代表的身份。个人密钥受成员当前角色的限制，服务账号密钥受[服务账号能做的事](#limitations)限制。
+对于[管理 API](/console/api/management)，请选择 **Custom**，因为管理写入只能通过它获得。**Read only** 和 **Full access** 覆盖读取操作。
 
-### 受限密钥
+密钥的权限永远不会超过它所代表的身份。个人密钥受成员当前角色的限制，服务账号密钥受该服务账号的管理员角色限制。
 
-将每个资源设为 **None**、**Read** 或 **Write**。**Write** 包含 **Read**。
+### 自定义密钥
 
-| 资源                    | 级别                |
-| --------------------------- | --------------------- |
-| **Models**                  | **Read**、**Request** |
-| **Usage**                   | **Read**              |
-| **Budgets**                 | **Read**、**Write**   |
-| **Members**                 | **Read**、**Write**   |
-| **Providers**               | **Read**、**Write**   |
-| **Billing**                 | **Read**、**Write**   |
-| **Workspace settings**      | **Read**、**Write**   |
-| **SSO**                     | **Read**              |
-| **Service accounts**        | **Read**              |
-| **This account's API keys** | **Write**             |
+为每个资源选择级别：**None**、**Read** 或 **Write**；其中 **Models** 提供 **Read** 和 **Request**，而 **Write** 级别包含 **Read**。
 
-**Models › Read** 可以列出模型，**Models › Request** 还会通过[推理](/console/api/inference)和[提供商](/console/api/providers) API 调用模型。例如，只调用模型的密钥需要：
+**模型与运行时**
+
+| 资源       | 级别                  |
+| ---------- | --------------------- |
+| **Models** | **Read**、**Request** |
+
+**工作区管理**
+
+| 资源                        | 级别                |
+| --------------------------- | ------------------- |
+| **Usage**                   | **Read**            |
+| **Budgets**                 | **Read**、**Write** |
+| **Email threads**           | **Write**           |
+| **Members and invitations** | **Read**、**Write** |
+| **Member tags**             | **Write**           |
+| **Member roles**            | **Write**           |
+| **Providers**               | **Read**、**Write** |
+| **Billing**                 | **Read**、**Write** |
+| **Workspace settings**      | **Read**、**Write** |
+| **SSO**                     | **Read**            |
+| **Service accounts**        | **Read**            |
+| **This account's API keys** | **Write**           |
+
+运行时相关的行（**MCP servers**、**Skills and Instructions**、**Artifacts** 和 **Agents**）以及 **Email threads**（仅服务账号密钥）只会在工作区启用相应功能时才出现。
+
+**Members and invitations**、**Member tags** 和 **Member roles** 属于管理写入。只有 **Custom** 密钥才能拥有它们的写入级别：**Full access** 不包含，其他任何范围也不会隐含它。**Member tags** 和 **Member roles** 与 **Members and invitations** 分开，因此能给别人打标签的密钥若没有对应的行，就无法邀请或移除成员。**Member roles** 可以授予 **Member** 或 **Admin**，绝不能授予 **Owner**。在 People 界面中，成员标签显示为 **groups**。
+
+**Models › Read** 用于列出模型，**Models › Request** 还能通过[推理](/console/api/inference)和[提供商](/console/api/providers) API 调用模型。例如，只调用模型的密钥需要：
 
 ```text
-Permissions: Restricted
-Models:      Request
+Permissions: Models only
 ```
 
-在引入细粒度权限之前创建为 **Inference only** 的密钥，会显示为 **Restricted**，并将 **Models** 设为 **Request**。
+在细粒度权限之前创建、标记为 **Inference only** 的密钥会显示为 **Models only**。
 
 ### 谁可以授予什么
 
-- **成员**只能创建用于列出和调用模型的个人密钥。控制台会显示“This key can list and call models as you.”，而不是权限选项。
-- **所有者和管理员**可以为其个人密钥授予 **All**、**Restricted** 或 **Read only**，但不超过自己的角色。默认为 **Restricted**，并将 **Models** 设为 **Request**。如果之后被降级，其密钥的权限也会相应缩小。
-- **服务账号密钥**默认为 **All**。所有者和管理员选择其权限。
+- **成员**只能为自己创建个人密钥：模型，以及工作区已启用的运行时资源。控制台会显示复选框，而不是权限预设。
+- **所有者和管理员**可以将自己的个人密钥设为 **Models only**、**Read only**、**Full access** 或 **Custom**，但不能超过自己的角色。如果他们之后被降级，密钥权限也会随之缩小。
+- **服务账号密钥**同样从 **Models only** 开始。所有者和管理员负责选择它们的权限。
 
 ### 限制
 
-有些操作必须有人在控制台中登录后才能执行，使用密钥创建密钥也受到严格限制。
+有些操作始终需要有人在控制台中登录，敏感写入还需要 **Custom** 密钥。
 
-- 任何 API 密钥都不能更改 SSO 设置或删除工作区。
-- 服务账号密钥不能邀请成员、更改角色、移除成员、管理账单、更改工作区设置、管理模型，也不能创建或移除服务账号，即使拥有 **All** 也不行。
-- **This account's API keys** 仅在服务账号密钥上可用，且 **All** 不包含它。拥有该权限的密钥只能为其所属的服务账号创建和撤销密钥。新密钥必须是 **Restricted**，权限不得超过创建它的密钥，并且不能包含 **This account's API keys**。
-- 个人密钥永远无法获得 **This account's API keys**，任何 API 密钥都无法创建或撤销个人 API 密钥。
+- 任何 API 密钥都不能更改 SSO 设置、删除工作区、付款、购买额度，或更改账单信息和支付方式。所有者的个人密钥和 **Full access** 密钥也不例外。
+- 服务账号密钥不能创建或移除服务账号，也不能创建或撤销个人 API 密钥。
+- **Full access** 不包含五项敏感写入：`members:write`、`members:tags:write`、`members:roles:write`、`keys:write` 和 `email:write`。请在 **Custom** 密钥的 **Workspace management** 下授予它们。邀请或移除成员、更改其标签或角色、创建密钥以及写入邮件线程，始终需要其中之一。
+- **This account's API keys** 仅在服务账号密钥上可用，**Full access** 不包含它。拥有该权限的密钥只能为自己的服务账号创建和撤销密钥。新密钥必须是 **Custom**，不得超出创建它的密钥的权限，也不能包含 **This account's API keys**。
+- 个人密钥永远无法获得 **This account's API keys**，任何 API 密钥都不能创建或撤销个人 API 密钥。
 
 超出密钥权限的请求会返回 HTTP `403`。
 
 ## 撤销
 
-| 密钥                 | 谁可以撤销      | 位置                                                                             |
-| ------------------- | ---------------------- | --------------------------------------------------------------------------------- |
-| 个人 API 密钥    | 拥有它的成员 | **Account › Personal API keys**，然后点击 **Revoke**                                  |
-| 个人 API 密钥    | 所有者和管理员      | **Settings › Members** 中的成员页面，位于 **API Keys** 下                   |
-| 服务账号密钥 | 所有者和管理员      | **Settings › Service accounts** 中的服务账号页面，位于 **API Keys** 下 |
+| 密钥             | 谁可以撤销         | 位置                                                                              |
+| ---------------- | ------------------ | --------------------------------------------------------------------------------- |
+| 个人 API 密钥    | 拥有它的成员       | **Account › Personal API keys**，然后点击 **Revoke**                               |
+| 个人 API 密钥    | 所有者和管理员     | **Settings › Members** 中该成员的页面，**API Keys** 下                             |
+| 服务账号密钥     | 所有者和管理员     | **Settings › Service accounts** 中该服务账号的页面，**API Keys** 下                |
 
-密钥也会被自动撤销：
+密钥还会被自动撤销：
 
-- 离开或被移出工作区，或通过 [SCIM](/console/scim) 取消预配，会撤销该成员在工作区中创建的所有密钥，包括服务账号密钥。同一服务账号上的其他密钥继续有效。
-- 移除服务账号会撤销其所有密钥。
+- 离开工作区、被移出工作区，或通过 [SCIM](/console/scim) 取消预配，都会撤销该成员在其中的个人密钥。
+- 成员离开时，其创建的服务账号密钥会保留，除非你在移除成员时选择撤销它们（或在[管理 API](/console/api/management#remove-a-member)中传入 `revoke_team_keys: true`）。其他人创建的密钥会继续有效。
+- 移除服务账号会撤销它的所有密钥。
 
-已撤销和已过期的密钥会立即失效，并返回 HTTP `401`。
+被撤销和过期的密钥会立即失效并返回 HTTP `401`。

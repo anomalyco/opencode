@@ -6,12 +6,10 @@
 mod example {
     use std::time::Duration;
 
-    use opencode_ai::{
-        AwaitOptions, Client, MediaSource, PollConfig, Result, VideoRequest, providers::xai,
-    };
+    use opencode_ai::{Client, MediaSource, PollConfig, Result, VideoRequest, providers::xai};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<(String, &'static str)> {
-        let mut provider = xai::provider();
+        let mut provider = xai::Xai::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
@@ -21,30 +19,30 @@ mod example {
         // Submits the job, polls it every 5 seconds and returns the videos.
         let response = client
             .video()
-            .generate_with(
+            .generate(
                 VideoRequest::new(
                     model,
                     "A single red balloon drifting slowly upward against a clear blue sky.",
                 )
                 .aspect("16:9")
                 .resolution("480p")
-                .duration(2.0),
-                AwaitOptions::new().poll(
-                    PollConfig::new()
-                        .interval(Duration::from_secs(5))
-                        .timeout(Duration::from_secs(10 * 60)),
-                ),
-                Default::default(),
+                .duration(Duration::from_secs(2)),
+            )
+            .poll(
+                PollConfig::new()
+                    .interval(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(10 * 60)),
             )
             .await?;
         // Finished videos are usually URLs that expire: download them with write, chunks or materialize.
-        let video = client.materialize(&response.videos[0]).await?;
+        let video = client.media().materialize(&response.videos[0]).await?;
         // #endregion
         let source = match video.source {
             MediaSource::Bytes { .. } => "bytes",
             MediaSource::Base64 { .. } => "base64",
             MediaSource::Url { .. } => "url",
             MediaSource::Ref { .. } => "ref",
+            _ => "other",
         };
         Ok((video.media_type, source))
     }

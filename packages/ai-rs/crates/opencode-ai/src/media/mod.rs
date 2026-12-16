@@ -1,6 +1,178 @@
 //! Shared media route plumbing: multipart uploads, queued job polling, NDJSON/document framing,
 //! speech, and transcription.
 
+/// Define an `IntoFuture` call builder carrying `AwaitOptions` (poll config + run options).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+macro_rules! define_media_await_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident, $Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            request: $Req,
+            options: crate::media::job::AwaitOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Configure queued-job polling interval and deadline.
+            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+                self.options.poll = poll;
+                self
+            }
+
+            /// Attach a per-call HTTP middleware to every request made by this operation.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this call.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options.run = self.options.run.merge(options);
+                self
+            }
+
+            /// Apply a pre-built [`crate::AwaitOptions`] value.
+            pub fn await_options(mut self, options: crate::media::job::AwaitOptions) -> Self {
+                self.options.poll = options.poll;
+                self.options.run = self.options.run.merge(options.run);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move { self.client.$run_method(self.request, self.options).await })
+            }
+        }
+    };
+}
+
+/// Define an `IntoFuture` call builder carrying `RunOptions` (middleware).
+#[cfg(any(
+    feature = "image",
+    feature = "video",
+    feature = "speech",
+    feature = "transcription"
+))]
+macro_rules! define_media_run_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident, $Req:ty) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            request: $Req,
+            options: crate::client::RunOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Attach a per-call HTTP middleware to every request made by this operation.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this call.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options = self.options.merge(options);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move { self.client.$run_method(self.request, self.options).await })
+            }
+        }
+    };
+}
+
+/// Define an `IntoFuture` call builder for job-by-ID calls (`status`, `result`, `cancel`).
+#[cfg(any(feature = "image", feature = "video", feature = "transcription"))]
+macro_rules! define_media_job_call {
+    (
+        $(#[$meta:meta])*
+        pub struct $Name:ident<'a>($Client:ident) -> $Out:ty {
+            run = $run_method:ident;
+        }
+    ) => {
+        $(#[$meta])*
+        #[must_use = "call builders do nothing unless you `.await` them"]
+        pub struct $Name<'a> {
+            client: $Client<'a>,
+            model: crate::provider::Model,
+            id: String,
+            options: crate::media::job::JobOptions,
+        }
+
+        impl<'a> $Name<'a> {
+            /// Override the credential used for this job request.
+            pub fn api_key(mut self, key: impl Into<crate::secret::Secret>) -> Self {
+                self.options.api_key = Some(key.into());
+                self
+            }
+
+            /// Attach a per-call HTTP middleware to this job request.
+            pub fn middleware(
+                mut self,
+                middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
+            ) -> Self {
+                self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Merge per-call [`crate::RunOptions`] into this job request.
+            pub fn run_options(mut self, options: crate::client::RunOptions) -> Self {
+                self.options.run = self.options.run.merge(options);
+                self
+            }
+
+            /// Apply a pre-built [`crate::JobOptions`] value.
+            pub fn job_options(mut self, options: crate::media::job::JobOptions) -> Self {
+                if options.api_key.is_some() {
+                    self.options.api_key = options.api_key;
+                }
+                self.options.run = self.options.run.merge(options.run);
+                self
+            }
+        }
+
+        impl<'a> std::future::IntoFuture for $Name<'a> {
+            type Output = crate::error::Result<$Out>;
+            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
+
+            fn into_future(self) -> Self::IntoFuture {
+                Box::pin(async move {
+                    self.client
+                        .$run_method(&self.model, &self.id, self.options)
+                        .await
+                })
+            }
+        }
+    };
+}
 #[cfg(feature = "decision")]
 pub mod decision;
 #[cfg(feature = "embedding")]
@@ -11,6 +183,7 @@ pub mod extraction;
 pub mod image;
 pub(crate) mod io;
 pub mod job;
+#[cfg(any_media_modality)]
 pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod protocol;
@@ -35,6 +208,7 @@ pub(crate) async fn read_executed_body(
 
 #[cfg(feature = "speech")]
 use std::borrow::Cow;
+#[cfg(any_media_http)]
 use std::collections::BTreeMap;
 #[cfg(feature = "speech")]
 use std::collections::VecDeque;
@@ -43,24 +217,32 @@ use std::pin::Pin;
 #[cfg(feature = "speech")]
 use std::task::{Context, Poll};
 
+#[cfg(any_media_http)]
 use bytes::Bytes;
 #[cfg(feature = "speech")]
 use futures_core::Stream;
-#[cfg(any(feature = "speech", feature = "transcription"))]
+#[cfg(any_media_http)]
 use futures_util::StreamExt;
+#[cfg(any_media_http)]
 use serde_json::{Map, Value};
 
+#[cfg(any_media_http)]
 use crate::client::RunOptions;
+#[cfg(any_media_http)]
 use crate::error::{AiError, AiErrorReason, Result};
+#[cfg(any_media_http)]
 use crate::media::multipart::MultipartForm;
+#[cfg(any_media_http)]
 use crate::provider::Model;
+#[cfg(any_media_http)]
 use crate::schema::options::HttpOptions;
+#[cfg(any_media_http)]
 use crate::secret::Secret;
-#[cfg(any(feature = "speech", feature = "transcription"))]
-use crate::transport::TimedBodyStream;
-use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor};
+#[cfg(any_media_http)]
+use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBodyStream};
 
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaMode {
     Generate,
@@ -68,9 +250,11 @@ pub(crate) enum MediaMode {
 }
 
 /// Ordered query parameters supporting repeated keys (`keyterm=a&keyterm=b`).
+#[cfg(any_media_http)]
 pub(crate) type MediaQuery = Vec<(String, String)>;
 
 /// Encoded outbound media body produced by a protocol.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone)]
 pub(crate) enum MediaBody {
     Json {
@@ -85,12 +269,9 @@ pub(crate) enum MediaBody {
         content_type: String,
         query: MediaQuery,
     },
-    #[allow(dead_code)]
-    Empty {
-        query: MediaQuery,
-    },
 }
 
+#[cfg(any_media_http)]
 impl MediaBody {
     pub fn json(value: Map<String, Value>) -> Self {
         Self::Json {
@@ -117,9 +298,7 @@ impl MediaBody {
 
     pub fn query(&self) -> Option<&MediaQuery> {
         match self {
-            Self::Json { query, .. } | Self::Binary { query, .. } | Self::Empty { query } => {
-                Some(query)
-            }
+            Self::Json { query, .. } | Self::Binary { query, .. } => Some(query),
             Self::Multipart { .. } => None,
         }
     }
@@ -134,12 +313,14 @@ impl MediaBody {
 
 /// Lightweight metadata extracted from an encoded [`MediaBody`] before consuming it in transport,
 /// avoiding cloning large JSON or multipart payloads.
+#[cfg(any_media_http)]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct SentBodyMeta {
     pub response_format: Option<String>,
     pub stream_format: Option<String>,
 }
 
+#[cfg(any_media_http)]
 impl SentBodyMeta {
     pub fn from_body(body: &MediaBody) -> Self {
         let obj = body.json_object();
@@ -190,6 +371,7 @@ pub(crate) fn query_from_map(route: &str, values: &Map<String, Value>) -> Result
 
 /// Join `base_url` and `path` (which may itself contain query params like `?alt=sse` or be an
 /// absolute URL), then apply protocol, model, and request query overlays.
+#[cfg(any_media_http)]
 pub(crate) fn build_media_url(
     base_url: &str,
     path: &str,
@@ -242,6 +424,7 @@ pub(crate) fn build_media_url(
 
 /// Helper passed to queued protocols' `prepare` hook (e.g. AssemblyAI `/v2/upload`).
 #[derive(Clone)]
+#[cfg(any_media_http)]
 pub(crate) struct MediaSender {
     pub(crate) executor: RequestExecutor,
     pub(crate) model: Model,
@@ -251,6 +434,7 @@ pub(crate) struct MediaSender {
     pub(crate) run: RunOptions,
 }
 
+#[cfg(any_media_http)]
 impl MediaSender {
     pub async fn post(&self, path: &str, body: MediaBody) -> Result<ExecutedResponse> {
         let fixed: Vec<(&str, &str)> = self
@@ -275,6 +459,7 @@ impl MediaSender {
 
 /// Build and execute one media HTTP request through [`RequestExecutor`].
 #[allow(clippy::too_many_arguments)]
+#[cfg(any_media_http)]
 pub(crate) async fn execute_media_http(
     executor: &RequestExecutor,
     model: &Model,
@@ -287,14 +472,16 @@ pub(crate) async fn execute_media_http(
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
     let base_url = model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: model.provider().to_owned(),
+            },
+            format!(
                 "Provider `{}` needs a base_url for API `{}`",
                 model.provider(),
                 model.api().name()
             ),
-            provider: model.provider().to_owned(),
-        })
+        )
     })?;
 
     let merged_http = model.http().merge(request_http);
@@ -325,7 +512,7 @@ pub(crate) async fn execute_media_http(
     }
 
     match body {
-        None | Some(MediaBody::Empty { .. }) => {}
+        None => {}
         Some(MediaBody::Json { value, .. }) => {
             let bytes = serde_json::to_vec(&value).map_err(|err| {
                 AiError::invalid_request(format!("Failed to serialize request body: {err}"))

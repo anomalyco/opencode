@@ -1,7 +1,7 @@
 import { Generate } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
-import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   VideoNotFoundError,
   InvalidRequestError,
@@ -67,6 +67,37 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
         summary: "Generate images",
         description:
           "Generate or edit images with an image model using the server's base configuration and return them as base64. Stateless: nothing is stored.",
+      }),
+    ),
+  )
+  // Its success is the audio's bytes, streamed with the format's media type as the provider makes them.
+  .add(
+    HttpApiEndpoint.post("generate.speech", "/api/experimental/generate/speech", {
+      payload: Generate.SpeechRequest,
+      success: Schema.Uint8Array.pipe(HttpApiSchema.asUint8Array()),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.speech",
+        summary: "Generate speech",
+        description:
+          "Speak text with a speech model using the server's base configuration and stream the audio back as the provider makes it, with the format's media type, such as audio/mpeg for mp3. Stateless: nothing is stored.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("generate.transcription", "/api/experimental/generate/transcription", {
+      payload: Generate.TranscriptionRequest,
+      success: Schema.Struct({ data: Generate.TranscriptionResult }).annotate({
+        identifier: "GenerateTranscriptionResponse",
+      }),
+      error: errors,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "experimental.generate.transcription",
+        summary: "Transcribe audio",
+        description:
+          "Transcribe base64 audio, such as audio/wav, audio/mpeg or audio/webm, with a transcription model using the server's base configuration and return the text. Stateless: nothing is stored. Experimental: may change without compatibility guarantees.",
       }),
     ),
   )

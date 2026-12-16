@@ -3,7 +3,6 @@ import { Effect } from "effect"
 import { createConnection } from "node:net"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { it } from "../../core/test/lib/effect"
-import { ServerAuth } from "../src/auth"
 import { ServerProcess } from "../src/process"
 
 it.live("authenticates API requests behind the frontend transform while allowing browser preflight", () =>
@@ -202,24 +201,32 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
 
     const browser = yield* pair
     expect(browser.expires_in).toBe(300)
+    // Browser HTML navigation redirects to the web app fragment without consuming the code or setting cookies.
     const redirect = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
     expect(redirect.status).toBe(302)
-    expect(redirect.headers.get("location")).toBe("/")
-    const setCookie = redirect.headers.get("set-cookie") ?? ""
-    expect(setCookie).toContain(`opencode_session_${new URL(base).port}=`)
-    expect(setCookie).toContain("HttpOnly")
-    expect(setCookie).toContain("SameSite=Lax")
-    expect(setCookie).toContain(`Max-Age=${ServerAuth.SESSION_COOKIE_SECONDS}`)
-    const cookie = setCookie.split(";")[0]
+    expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(browser.code)}`)
+    expect(redirect.headers.get("cache-control")).toBe("no-store")
+    expect(redirect.headers.get("set-cookie")).toBeNull()
 
-    const reused = yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "text/html" } })
-    expect(reused.status).toBe(401)
-    expect(yield* Effect.promise(() => reused.text())).toContain("opencode pair")
-
-    expect((yield* request("/api/info", { headers: { cookie } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: base } })).status).toBe(200)
-    expect((yield* request("/api/info", { headers: { cookie, origin: "http://127.0.0.1:1" } })).status).toBe(401)
-    expect((yield* request("/api/info", { headers: { cookie: `${cookie}x` } })).status).toBe(401)
+    // The web app redeems the code explicitly via JSON and authenticates with HTTP Basic token credentials.
+    const browserRedeemed = yield* request(`/auth/connect/${browser.code}`, {
+      headers: { accept: "application/json" },
+    })
+    expect(browserRedeemed.status).toBe(200)
+    const browserSession = (yield* Effect.promise(() => browserRedeemed.json())) as { token: string }
+    expect(
+      (
+        yield* request("/api/info", {
+          headers: { authorization: `Basic ${btoa(`opencode:${browserSession.token}`)}` },
+        })
+      ).status,
+    ).toBe(200)
+    // Legacy session cookies are never accepted.
+    const legacyCookie = `opencode_session_${new URL(base).port}=${browserSession.token}`
+    expect((yield* request("/api/info", { headers: { cookie: legacyCookie } })).status).toBe(401)
+    expect((yield* request(`/auth/connect/${browser.code}`, { headers: { accept: "application/json" } })).status).toBe(
+      401,
+    )
 
     const client = yield* pair
     const redeemed = yield* request(`/auth/connect/${client.code}`)

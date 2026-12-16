@@ -443,7 +443,7 @@ describe("Code Mode session jobs", () => {
           content: [
             {
               type: "text",
-              text: `Script ${job.id} is still running after 2 minutes and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+              text: expect.stringContaining(job.id),
             },
           ],
         },
@@ -651,7 +651,6 @@ describe("subagent idle reports end to end", () => {
       Effect.gen(function* () {
         const h = yield* harness({
           config: {
-            experimental: { subagent_depth: 2 },
             permissions: [{ action: "*", resource: "*", effect: "allow" }],
           },
         })

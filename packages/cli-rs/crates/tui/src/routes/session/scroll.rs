@@ -167,7 +167,24 @@ impl Inner {
                 return;
             }
             let Some(inner) = weak.upgrade() else { return };
+            // Clearing the slack follows the bottom it laid out, which a step up then leaves: following waits for the
+            // layout without the slack, and returns with the tail if the view is at the bottom then.
+            let from_slack = event.kind == MouseEventKind::ScrollUp && inner.slack_height.get() > 0.0;
             inner.clear_navigation();
+            if from_slack {
+                inner.transcript.scroll().sticky(false);
+                after_layout(
+                    cx.app(),
+                    bind!(weak, |inner| {
+                        if let Some(tui) = inner.tui.upgrade()
+                            && !inner.is_away()
+                        {
+                            inner.transcript.follow(&tui, true);
+                        }
+                        inner.update_away();
+                    }),
+                );
+            }
             cx.set_timeout(Duration::ZERO, bind!(weak, |inner, _| inner.update_away()));
         });
         self.transcript.scroll().content_view().on_resize(bind!(self.this, |inner, _, _| {
@@ -175,6 +192,7 @@ impl Inner {
                 inner.update_away();
             }
         }));
+        self.transcript.on_placed(bind!(self.this, |inner| inner.update_away()));
         // A resize ends message navigation and drops its slack; the hint follows once the new size is laid out.
         self.resize.set(Some(tui.app.on_resize(bind!(self.this, |inner, cx, _, _| {
             inner.clear_navigation();
@@ -245,10 +263,8 @@ impl Inner {
         let scroll = self.transcript.scroll();
         scroll.scrollbars(scrollbar);
         self.paint();
-        let padding = u16::from(scrollbar);
-        scroll.content_view().padding_edge(Edge::Right, padding);
-        scroll.wrapper_view().padding_edge(Edge::Right, padding);
-        opencode_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
+        self.transcript.pad_for_scrollbar(u16::from(scrollbar));
+        opencode_tui_ui::scroll::apply(scroll, crate::dialogs::scroll_config(info));
     }
 
     /// Register scroll commands with their focus and mode restrictions.
@@ -295,7 +311,7 @@ impl Inner {
             ),
             command(
                 "session.verbosity.cycle",
-                &format!("Verbosity: {}", opencode_ui::locale::titlecase(verbosity.as_str())),
+                &format!("Verbosity: {}", opencode_tui_ui::locale::titlecase(verbosity.as_str())),
                 |_, tui| {
                     let current =
                         tui.settings.info().session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
@@ -316,6 +332,15 @@ impl Inner {
                     let this = self.this.clone();
                     Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.collapsible()))
                 }),
+            // Without a key. Listed while a compaction with a summary is on screen.
+            command("session.compaction.toggle", "Toggle compaction summary", |inner, tui| {
+                inner.transcript.toggle_compaction(tui)
+            })
+            .palette()
+            .enabled({
+                let this = self.this.clone();
+                Condition::when(move || this.upgrade().is_some_and(|inner| inner.transcript.shows_compaction()))
+            }),
             command("session.messages_last_user", "Jump to last user message", Inner::last_user),
             command("session.message.next", "Next message", |inner, tui| inner.to_message(tui, true, false)),
             command("session.message.previous", "Previous message", |inner, tui| inner.to_message(tui, false, false)),
@@ -545,11 +570,10 @@ impl Inner {
             &tui.app,
             bind!(self.this, |inner| {
                 let Some(tui) = inner.tui.upgrade() else { return };
-                let Some(y) = inner.transcript.row_y(&tui, &anchor) else {
+                let Some(target) = inner.transcript.anchor_top(&tui, &anchor) else {
                     inner.restored.set(true);
                     return inner.to_bottom(&tui);
                 };
-                let target = y - anchor.screen_y;
                 let content = f64::from(inner.transcript.scroll().content_view().rect().height);
                 let viewport = inner.height();
                 let max = (content - viewport).max(0.0);
@@ -557,8 +581,8 @@ impl Inner {
                     if inner.transcript.mount_newer(&tui) {
                         return inner.restore_step(&tui, anchor);
                     }
-                    let slack = super::navigation::slack(target, viewport, inner.rows_height()).min(anchor.slack);
-                    if slack > inner.slack_height.get() {
+                    let slack = super::navigation::slack(target, viewport, inner.rows_height());
+                    if slack <= anchor.slack && slack > inner.slack_height.get() {
                         inner.set_slack(slack);
                         return inner.restore_step(&tui, anchor);
                     }
@@ -602,7 +626,7 @@ impl Inner {
         self.slack_height.set(height);
         self.slack.height(height.max(0.0) as u16);
         let navigating = self.navigation.borrow().is_some() || height > 0.0;
-        self.transcript.navigating(navigating);
+        self.transcript.navigating(navigating, height);
         self.transcript.scroll().sticky(!navigating && self.transcript.at_end() && !self.transcript.resizing());
     }
 

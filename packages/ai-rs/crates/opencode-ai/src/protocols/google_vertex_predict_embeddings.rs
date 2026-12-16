@@ -22,18 +22,18 @@ const NAME: &str = "Google Vertex text embeddings";
 /// `text-embedding-005` and `text-multilingual-embedding-002` take up to 250 instances per call.
 pub const MAX_INSTANCES: usize = 250;
 
-/// Typed native options for Vertex `:predict` text embeddings; unknown keys pass through under
-/// `parameters`.
+/// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GoogleVertexPredictEmbeddingOptions {
+    /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
     pub task_type: Option<String>,
+    /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
@@ -93,15 +93,17 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => contents.push(s.as_str()),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{} on Vertex :predict embeds text only; use gemini-embedding-2 for media values",
                             request.model.id()
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }
@@ -151,7 +153,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         if !parameters.is_empty() {
             base.insert("parameters".into(), Value::Object(parameters));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

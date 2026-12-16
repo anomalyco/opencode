@@ -87,6 +87,10 @@
       "workerd": "./src/machine/x25519.workerd.ts",
       "default": "./src/machine/x25519.ts"
     },
+    "#zstd": {
+      "bun": "./src/codemode/zstd.bun.ts",
+      "default": "./src/codemode/zstd.ts"
+    },
     "#v1-migration": {
       "types": "./src/database/v1-migration.bun.ts",
       "bun": "./src/database/v1-migration.bun.ts",
@@ -136,7 +140,7 @@
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "@opencode/pty": "0.6.0",
+    "@opencode/pty": "0.6.1",
     "@opencode/ai": "workspace:*",
     "@opencode/codemode": "workspace:*",
     "@opencode/plugin": "workspace:*",

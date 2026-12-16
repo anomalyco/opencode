@@ -1,0 +1,407 @@
+//! A copy button's tick: pressing Copy turns its icon into a tick for a moment, as Desktop's
+//! does, so the press shows it worked. The tick grows in on a short spring; both swaps back are
+//! instant.
+//!
+//! Each button has its own feedback, as each Desktop copy button has its own
+//! `CopyFeedbackState` (`session-ui/src/components/copy-machine.ts:7-10`): two buttons pressed
+//! one after the other both show their ticks. Desktop's `copying` has no counterpart: Rune writes
+//! the clipboard in the press, so a press goes straight to `copied`, and a press again restarts
+//! its time (`copy.requested` from `copied`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use rune::machine::Effects;
+use rune::{El, Spring, SpringPair, Transition, Tx, icon, row};
+use rune_theme_opencode::icons as ic;
+
+use crate::TimelineHost;
+use crate::focus::FocusExt as _;
+use crate::palette::Pal;
+
+/// `COPY_FEEDBACK_MS`: seconds the tick stays after Copy.
+pub const SHOW: f64 = 2.0;
+/// Seconds the tick takes to grow in.
+pub const GROW: f32 = 0.15;
+/// The tick's starting scale.
+pub const FROM: f32 = 0.7;
+
+/// One button's feedback; a button not listed is `idle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Feedback {
+    /// `copied`: the tick shows until `until` on the app clock (`schedule-reset`).
+    Copied { until: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// `copy.requested` and `copy.succeeded`: the press wrote the clipboard at `now`; the tick
+    /// shows for `secs`.
+    Copied { now: f64, secs: f64 },
+    /// `reset.due`: the clock reached `now`.
+    Tick { now: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Effect {
+    WakeAt(f64),
+}
+
+/// Maximum interval in seconds between consecutive clicks in a triple-click sequence, matching
+/// Rune's default `double_click_interval`.
+const CLICK_INTERVAL: f64 = 0.5;
+/// Maximum pointer drift in points between consecutive clicks, matching Rune's `CLICK_SLOP`.
+const CLICK_SLOP: f32 = 4.0;
+
+/// Explicit multi-click state machine for copying a section on triple-click while leaving
+/// single-click caret placement, drag selection, and double-click word selection untouched.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ZoneClicks {
+    #[default]
+    Idle,
+    One {
+        key: String,
+        at: f64,
+        point: [f32; 2],
+    },
+    Two {
+        key: String,
+        at: f64,
+        point: [f32; 2],
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClickEvent<'a> {
+    PrimaryDown {
+        key: &'a str,
+        now: f64,
+        point: [f32; 2],
+    },
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClickEffect {
+    CopySection,
+}
+
+impl ZoneClicks {
+    pub fn step(&mut self, event: ClickEvent<'_>) -> Effects<ClickEffect> {
+        let near = |a: [f32; 2], b: [f32; 2], dt: f64| {
+            (0.0..=CLICK_INTERVAL).contains(&dt) && (a[0] - b[0]).hypot(a[1] - b[1]) <= CLICK_SLOP
+        };
+        match event {
+            ClickEvent::Reset => {
+                *self = Self::Idle;
+                Effects::none()
+            }
+            ClickEvent::PrimaryDown { key, now, point } => match self {
+                Self::One { key: prev, at, point: p0 } if prev == key && near(*p0, point, now - *at) => {
+                    *self = Self::Two { key: key.to_owned(), at: now, point };
+                    Effects::none()
+                }
+                Self::Two { key: prev, at, point: p1 } if prev == key && near(*p1, point, now - *at) => {
+                    *self = Self::Idle;
+                    Effects::one(ClickEffect::CopySection)
+                }
+                _ => {
+                    *self = Self::One { key: key.to_owned(), at: now, point };
+                    Effects::none()
+                }
+            },
+        }
+    }
+}
+
+thread_local! {
+    static EMPTY_KEYS: Rc<[String]> = Rc::from([]);
+}
+
+#[inline]
+fn empty_keys() -> Rc<[String]> {
+    EMPTY_KEYS.with(Rc::clone)
+}
+
+/// Every copy button showing its tick, by key, plus passive triple-click state for code/output zones.
+pub struct Copied {
+    ticks: HashMap<String, Feedback>,
+    /// Owning session of each active tick key (empty while idle) for per-session memo stamps.
+    owners: HashMap<String, String>,
+    /// Cached sorted snapshot of active tick keys, rebuilt only when `ticks` membership changes.
+    keys: Rc<[String]>,
+    /// Precomputed order-independent hash stamp of all active tick keys.
+    stamp: u64,
+    /// Interior-mutable so clicks 1-2 and non-primary resets never bump `Tracked<Copied>`.
+    clicks: RefCell<ZoneClicks>,
+}
+
+impl Default for Copied {
+    fn default() -> Self {
+        Self {
+            ticks: HashMap::new(),
+            owners: HashMap::new(),
+            keys: empty_keys(),
+            stamp: 0,
+            clicks: RefCell::new(ZoneClicks::default()),
+        }
+    }
+}
+
+impl Copied {
+    fn refresh_cache(&mut self) {
+        if self.ticks.is_empty() {
+            self.keys = empty_keys();
+            self.stamp = 0;
+            return;
+        }
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut keys: Vec<String> = self.ticks.keys().cloned().collect();
+        keys.sort();
+        self.stamp = keys.iter().fold(0u64, |sum, key| {
+            let mut h = DefaultHasher::new();
+            key.hash(&mut h);
+            sum.wrapping_add(h.finish())
+        });
+        self.keys = Rc::from(keys);
+    }
+
+    /// `transitionCopyFeedback` for button `key` (any key for [`Event::Tick`], which steps all).
+    pub fn step(&mut self, key: &str, event: Event) -> Effects<Effect> {
+        self.step_for(None, key, event)
+    }
+
+    /// Like [`Self::step`], attributing `Event::Copied` to `session` so another tab's active copy
+    /// tick never invalidates unrelated resident sessions' memo keys.
+    pub fn step_for(&mut self, session: Option<&str>, key: &str, event: Event) -> Effects<Effect> {
+        match event {
+            Event::Copied { now, secs } => {
+                let until = now + secs;
+                let existed = self.ticks.insert(key.to_owned(), Feedback::Copied { until }).is_some();
+                match session {
+                    Some(sid) => { self.owners.insert(key.to_owned(), sid.to_owned()); }
+                    None => { self.owners.remove(key); }
+                }
+                if !existed {
+                    self.refresh_cache();
+                }
+                Effects::one(Effect::WakeAt(until))
+            }
+            Event::Tick { now } => {
+                let before = self.ticks.len();
+                self.ticks.retain(|_, Feedback::Copied { until }| *until > now + 1e-9);
+                if self.ticks.len() != before {
+                    self.owners.retain(|k, _| self.ticks.contains_key(k));
+                    self.refresh_cache();
+                }
+                let next = self.ticks.values().map(|Feedback::Copied { until }| *until).reduce(f64::min);
+                next.map_or(Effects::none(), |due| Effects::one(Effect::WakeAt(due)))
+            }
+        }
+    }
+
+    /// Whether copy button `key` currently shows its tick.
+    #[inline]
+    pub fn contains(&self, key: &str) -> bool {
+        self.ticks.contains_key(key)
+    }
+
+    /// Order-independent hash stamp of active copy ticks owned by `session` (or unattributed).
+    /// Returns `0` in O(1) when no copy tick is active.
+    pub fn session_stamp(&self, session: &str) -> u64 {
+        if self.ticks.is_empty() {
+            return 0;
+        }
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        self.ticks
+            .keys()
+            .filter(|k| self.owners.get(*k).is_none_or(|sid| sid == session))
+            .fold(0u64, |sum, key| {
+                let mut h = DefaultHasher::new();
+                key.hash(&mut h);
+                sum.wrapping_add(h.finish())
+            })
+    }
+}
+
+/// Passively observes a button-down inside zone `key` and copies `copy` on triple-click, calling
+/// `tx.live_only()` on clicks 1 and 2 so view commits only run when the copied tick activates.
+pub fn observe_zone_press<S: TimelineHost>(
+    s: &mut S,
+    key: &str,
+    btn: rune::PointerButton,
+    point: [f32; 2],
+    copy: &str,
+    tx: &mut Tx,
+) {
+    if btn != rune::PointerButton::Primary {
+        let _ = s.copied_state().clicks.borrow_mut().step(ClickEvent::Reset);
+        tx.live_only();
+        return;
+    }
+    let now = s.clock();
+    let effects = s.copied_state().clicks.borrow_mut().step(ClickEvent::PrimaryDown { key, now, point });
+    let mut copied_now = false;
+    for ClickEffect::CopySection in effects {
+        copied_now = true;
+        tx.copy(copy.to_owned());
+        mark_copied(s, key.to_owned(), tx);
+    }
+    if !copied_now {
+        tx.live_only();
+    }
+}
+
+/// Shows the tick on copy button `key`.
+pub fn mark_copied<S: TimelineHost>(s: &mut S, key: impl Into<String>, tx: &mut Tx) {
+    let event = Event::Copied { now: s.clock(), secs: SHOW };
+    let sid = s.active_session_id().map(str::to_owned);
+    for Effect::WakeAt(due) in s.copied_state_mut().step_for(sid.as_deref(), &key.into(), event) {
+        tx.wake_at(due);
+    }
+}
+
+/// Whether copy button `key` shows its tick (`poll` evicts expired entries before view, so view
+/// memos never read the 60 Hz frame clock).
+pub fn is_copied<S: TimelineHost>(s: &S, key: &str) -> bool {
+    s.copied_state().ticks.contains_key(key)
+}
+
+/// Allocation-free check for a copy key composed of `prefix` + `suffix`.
+pub fn is_copied_prefixed<S: TimelineHost>(s: &S, prefix: &str, suffix: &str) -> bool {
+    let ticks = &s.copied_state().ticks;
+    if ticks.is_empty() {
+        return false;
+    }
+    let len = prefix.len() + suffix.len();
+    ticks.keys().any(|k| k.len() == len && k.starts_with(prefix) && k.ends_with(suffix))
+}
+
+fn stamp_filter<S: TimelineHost>(s: &S, keep: impl Fn(&str) -> bool) -> u64 {
+    let keys = &s.copied_state().keys;
+    if keys.is_empty() {
+        return 0;
+    }
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    keys.iter().filter(|k| keep(k)).fold(0u64, |sum, key| {
+        let mut h = DefaultHasher::new();
+        key.hash(&mut h);
+        sum.wrapping_add(h.finish())
+    })
+}
+
+/// Order-independent hash stamp of all active copy ticks in O(1) without allocating or hashing.
+pub fn stamp<S: TimelineHost>(s: &S) -> u64 {
+    s.copied_state().stamp
+}
+
+/// Order-independent hash stamp of active copy ticks whose key contains `needle`.
+pub fn stamp_containing<S: TimelineHost>(s: &S, needle: &str) -> u64 {
+    stamp_filter(s, |k| k.contains(needle))
+}
+
+/// The copy buttons showing their ticks now, in order (`poll` evicts expired entries before view).
+pub fn current<S: TimelineHost>(s: &S) -> Vec<String> {
+    let keys = &s.copied_state().keys;
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    keys.to_vec()
+}
+
+/// Shared O(1) snapshot of the copy buttons showing their ticks now (`poll` evicts expired entries
+/// before view), avoiding per-token `Vec<String>` clones across streaming Markdown rebuilds.
+#[inline]
+pub fn shared<S: TimelineHost>(s: &S) -> Rc<[String]> {
+    Rc::clone(&s.copied_state().keys)
+}
+
+/// Shared O(1) empty copy-tick key slice for Markdown call sites without code blocks.
+#[inline]
+pub fn empty() -> Rc<[String]> {
+    empty_keys()
+}
+
+/// The button's glyph, `size` pt in `color`: the copy icon, or the tick growing in.
+pub fn glyph<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color) -> El {
+    glyph_of(s, key, size, color, &ic::OUTLINE_COPY)
+}
+
+/// [`glyph`] with `copy` as the resting icon.
+pub fn glyph_of<S: TimelineHost>(s: &S, key: &str, size: f32, color: rune::Color, copy: &'static rune::Icon) -> El {
+    if is_copied(s, key) {
+        icon(&ic::CHECK, size).key("tick").color(color).transition(grow())
+    } else {
+        icon(copy, size).key("copy-glyph").color(color).transition(Transition::none())
+    }
+}
+
+fn grow() -> Transition {
+    let enter = Spring::new(GROW, 0.0);
+    Transition::asymmetric(Transition::scale(FROM).combined(Transition::opacity()).allow_small_scale(), Transition::none())
+        .springs(SpringPair::new(enter, Spring::NONE))
+}
+
+/// Shared 24 pt ghost copy icon button: shows `"Copied"` with `help_open(done)` while `done`
+/// holds, else `idle_label`, and marks `copy_key` copied whenever `copy(s)` yields text.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn icon_button_with<S: TimelineHost>(
+    p: &Pal,
+    slot_key: &'static str,
+    copy_key: String,
+    done: bool,
+    idle_label: &'static str,
+    help_above: bool,
+    glyph: El,
+    copy: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
+    let label = if done { opencode_i18n::t!("ui.message.copied") } else { idle_label };
+    let b = row()
+        .key(slot_key)
+        .role("button")
+        .label(label)
+        .help(label)
+        .help_open(done)
+        .size(24.0, 24.0)
+        .center()
+        .radius(6.0)
+        .focus_default(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(crate::style::INSTANT, crate::style::INSTANT)
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            if let Some(copied) = copy(s) {
+                tx.copy(copied);
+                mark_copied(s, copy_key.clone(), tx);
+            }
+        })
+        .child(glyph);
+    if help_above { b.help_above() } else { b }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn icon_button<S: TimelineHost>(
+    p: &Pal,
+    slot_key: &'static str,
+    copy_key: String,
+    done: bool,
+    idle_label: &'static str,
+    help_above: bool,
+    glyph: El,
+    text: String,
+) -> El {
+    icon_button_with::<S>(p, slot_key, copy_key, done, idle_label, help_above, glyph, move |_| Some(text.clone()))
+}
+
+/// Drops the ticks whose time is up, and wakes for the next.
+pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    if s.copied_state().ticks.is_empty() {
+        return false;
+    }
+    let before = s.copied_state().ticks.len();
+    for Effect::WakeAt(due) in s.copied_state_mut().step("", Event::Tick { now }) {
+        tx.wake_at(due);
+    }
+    s.copied_state().ticks.len() != before
+}

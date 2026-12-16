@@ -162,6 +162,26 @@ else
       fi
     fi
 
+    # Bun, which runs OpenCode, cannot start without these, so the binary would crash with "Illegal instruction".
+    missing_cpu=""
+    if [ "$arch" = "x64" ]; then
+      if [ "$os" = "linux" ]; then
+        cpu_flags=$(grep -m1 '^flags' /proc/cpuinfo 2>/dev/null || true)
+        if [ -n "$cpu_flags" ] && { ! grep -qw sse4_2 <<<"$cpu_flags" || ! grep -qw popcnt <<<"$cpu_flags"; }; then
+          missing_cpu="SSE4.2 and POPCNT (Intel Nehalem, AMD Bulldozer or newer)"
+        fi
+      fi
+
+      if [ "$os" = "darwin" ] && [ "$(sysctl -n hw.optional.avx1_0 2>/dev/null || true)" = "0" ]; then
+        missing_cpu="AVX (Intel Sandy Bridge or newer)"
+      fi
+    fi
+    if [ -n "$missing_cpu" ]; then
+      echo -e "${RED}This CPU is not supported: OpenCode needs an x86-64 CPU with $missing_cpu.${NC}"
+      echo -e "${MUTED}See https://opencode.ai/docs/troubleshooting#illegal-instruction-at-startup${NC}"
+      exit 1
+    fi
+
     target="$os-$arch"
     if [ "$needs_baseline" = "true" ]; then
       target="$target-baseline"

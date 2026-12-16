@@ -95,7 +95,7 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
 
     let answer = client
         .text(Request::prompt(
-            custom.model("gpt-4.1-mini"),
+            custom.try_model("gpt-4.1-mini")?,
             "Reply with the single word: custom.",
         ))
         .await?;

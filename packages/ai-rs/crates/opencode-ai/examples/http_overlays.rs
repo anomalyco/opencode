@@ -1,34 +1,30 @@
 use opencode_ai::providers::openai::{self, OpenAiResponsesOptions, ServiceTier, TextVerbosity};
 use opencode_ai::{Client, HttpOptions, Request, Result};
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
-async fn run(
-    client: &Client,
-    provider: opencode_ai::Provider,
-) -> Result<(&'static [&'static str], String, String)> {
+async fn run(client: &Client, provider: openai::OpenAi) -> Result<(String, String)> {
     // #region native
     let model = provider.model("gpt-4.1-mini");
-    // The keys this API maps from `native`. Any other key goes to the provider as written.
-    let mapped = model.api().native_keys();
 
+    // Typed provider options cover stable provider knobs; raw unmapped wire fields go through `http.body`.
     let answer = client
         .text(
-            Request::prompt(model.clone(), "Say ok.").native(
-                OpenAiResponsesOptions::default()
-                    .service_tier(ServiceTier::Default) // mapped: sent as service_tier
-                    .extra("prompt_cache_retention", "in_memory"), // not mapped: sent as written
-            ),
+            Request::prompt(model.clone(), "Say ok.")
+                .provider_options(
+                    OpenAiResponsesOptions::default().service_tier(ServiceTier::Default),
+                )
+                .http(
+                    HttpOptions::default().body(json!({ "prompt_cache_retention": "in_memory" })),
+                ),
         )
         .await?;
     // #endregion
 
     // #region http
-    let mut overlay = Map::new();
-    overlay.insert("metadata".into(), json!({ "example": "overlays" }));
     let overlaid = client
         .text(
             Request::prompt(model, "Say ok.")
-                .native(
+                .provider_options(
                     OpenAiResponsesOptions::default()
                         .service_tier(ServiceTier::Default)
                         .text_verbosity(TextVerbosity::Medium),
@@ -36,23 +32,19 @@ async fn run(
                 .http(
                     HttpOptions::default()
                         .header("x-request-source", "examples") // merged over the provider's headers
-                        .body(overlay), // the last word on the body, for a field nothing maps yet
+                        .body(json!({ "metadata": { "example": "overlays" } })), // single raw-JSON escape hatch
                 ),
         )
         .await?;
     // #endregion
-    let _: Value = Value::Null;
-    Ok((mapped, answer, overlaid))
+    Ok((answer, overlaid))
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let client = Client::default_http();
-    let (mapped, answer, overlaid) = run(&client, openai::provider()).await?;
-    println!(
-        "mapped={} answer={answer} overlaid={overlaid}",
-        mapped.len()
-    );
+    let client = Client::default();
+    let (answer, overlaid) = run(&client, openai::OpenAi::from_env()).await?;
+    println!("answer={answer} overlaid={overlaid}");
     Ok(())
 }
 
@@ -72,10 +64,9 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (mapped, answer, overlaid) = super::run(&client, openai::provider().api_key("fixture"))
+        let (answer, overlaid) = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
-        assert!(mapped.contains(&"serviceTier"));
         assert!(!answer.is_empty());
         assert!(!overlaid.is_empty());
         transport.assert_exhausted();

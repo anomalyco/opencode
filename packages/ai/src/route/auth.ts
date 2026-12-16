@@ -168,14 +168,14 @@ export const isApiKey = (auth: Authentication): auth is ApiKey => "type" in auth
 export const apiKeyCredential = (env: ReadonlyArray<string>, key?: ApiKeyInput): Credential =>
   env.reduce((loaded, name) => loaded.orElse(config(name)), optional(key, "apiKey"))
 
-/**
- * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
- * environment.
- */
 /** Renders a loaded `credential` with `format`'s header and prefix. */
 export const fromApiKey = (format: ApiKey, credential: Credential): Definition =>
   fromCredential(credential, (secret) => ({ [format.header]: `${format.prefix}${secret}` }))
 
+/**
+ * The definition for `auth` with the caller's key: `false` sends no credential, an explicit key wins over the
+ * environment.
+ */
 export const fromAuthentication = (auth: Authentication | undefined, key?: ApiKeyInput | false): Definition => {
   if (auth === undefined) return none
   if (!isApiKey(auth)) return auth

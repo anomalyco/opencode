@@ -225,15 +225,15 @@ export const tool = <
   const Name extends string = string,
 >(
   config: ToolOptions<Input, Success, (input: ToolInputType<Input>, context?: ToolExecuteContext) => Result, Name>,
-) => build(config, config.execute)
+) => build(config)
 
 declare const noExecute: unique symbol
 /** @internal The inferred `execute` result when `execute` is omitted; no function can return it. */
 export type NoExecute = { readonly [noExecute]: never }
 
 /**
- * @internal Builds a tool for both clients from its options and the Effect `execute` the runtime calls. The tool keeps
- * the options' own `execute`, which is typed `Execute`.
+ * @internal Builds a tool for both clients. The tool keeps the options' own `execute`, typed `Execute`, and the
+ * runtime invokes Effect, Promise, and plain-value handlers directly.
  */
 export function build<
   Input extends ToolInput,
@@ -243,7 +243,6 @@ export function build<
   Execute = ToolExecute<Input, Success>,
 >(
   config: ToolOptions<Input, Success, (...args: never) => Result, Name>,
-  execute: ((input: ToolInputType<Input>, context: ToolExecuteContext) => unknown) | undefined,
 ): 0 extends 1 & Result // `any`
   ? ExecutableTool<Input, Success, Name, Execute>
   : [Result, NoExecute] extends [NoExecute, Result]
@@ -253,7 +252,6 @@ export function build(
   config: Omit<ToolOptions<ToolInput, ToolOutputSchema, (...args: never) => unknown>, "output"> & {
     readonly output?: ToolOutputSchema | JsonSchema
   },
-  execute: ((input: unknown, context: ToolExecuteContext) => any) | undefined, // each overload types `execute`
 ): Tool<any, any, string, unknown> {
   const result: Tool<any, any, string, unknown> = {
     name: config.name,
@@ -265,24 +263,10 @@ export function build(
     freeform: config.freeform,
     async: config.async,
   }
-  if (config.execute !== undefined && execute !== undefined && execute !== config.execute)
-    executors.set(config.execute, execute)
   // Compiling now rejects an invalid `freeform` or a schema without JSON Schema when the tool is built.
   compiled(result)
   return result
 }
-
-// Keyed by the tool's own `execute`, so a spread copy of a Promise tool still runs.
-const executors = new WeakMap<(...args: never) => unknown, ToolExecute<any, any>>()
-
-/** @internal Binds an Effect wrapper for a Promise tool's `execute` when not already registered. */
-export const registerExecute = (raw: (...args: never) => unknown, wrapped: ToolExecute<any, any>): void => {
-  if (!executors.has(raw)) executors.set(raw, wrapped)
-}
-
-/** @internal The Effect `execute` the runtime calls for a tool: its own, or the one `build` made from it. */
-export const executeOf = (tool: AnyTool): ToolExecute<any, any> | undefined =>
-  tool.execute && (executors.get(tool.execute) ?? (tool.execute as ToolExecute<any, any>))
 
 /** @internal What a tool's fields compile to. */
 export interface CompiledTool {

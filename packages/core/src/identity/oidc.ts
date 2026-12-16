@@ -139,7 +139,8 @@ export const authorize = (input: {
 
     return {
       url: url.toString(),
-      instructions: `Sign in to ${name} in your browser. This window will close automatically.`,
+      // Some identity providers (Okta) show their own error page for a refused user and never redirect back.
+      instructions: `Sign in to ${name} in your browser. This window will close automatically. If the browser shows an error instead, cancel here and contact your administrator.`,
       mode: "auto" as const,
       callback,
       submit: OauthRedirect.submit({
@@ -164,7 +165,10 @@ const loopbackRedirect = (identity: ConfigIdentity.Oidc) => {
   return Effect.succeed(url)
 }
 
-/** Renews a credential with its refresh token. Fails with RefreshRejected when only a new sign-in helps. */
+/**
+ * Renews a credential with its refresh token. Fails with RefreshRejected when only a new sign-in helps, which includes
+ * a refresh that leaves an identity that sends the ID token without a valid one.
+ */
 export const refresh = (identity: ConfigIdentity.Oidc, current: Credential.OAuth) =>
   Effect.gen(function* () {
     // Never sends a refresh token to an issuer or client other than the one that issued it.
@@ -188,7 +192,10 @@ export const refresh = (identity: ConfigIdentity.Oidc, current: Credential.OAuth
           ? new RefreshRejected({ message: error.message })
           : toError(error),
     })
-    return yield* toCredential({ methodID: current.methodID, identity, tokens, previous: current })
+    const renewed = yield* toCredential({ methodID: current.methodID, identity, tokens, previous: current })
+    if (identity.token === "id" && !renewed.metadata?.idToken)
+      return yield* new RefreshRejected({ message: "the refresh returned no ID token and the previous one expired" })
+    return renewed
   })
 
 const fetchLike = Effect.gen(function* () {

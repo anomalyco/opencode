@@ -12,7 +12,6 @@ use std::error::Error as StdError;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use futures_util::StreamExt;
 use opencode_ai::providers::{
     alibaba, azure,
     cloudflare_workers_ai::{self, CloudflareWorkersAiConfig},
@@ -110,19 +109,19 @@ fn obj(value: Value) -> Map<String, Value> {
 #[tokio::test]
 async fn retains_response_body_http_and_decode_cause_across_image_providers() {
     let models = [
-        openai::provider()
+        openai::OpenAi::from_env()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        google::provider()
+        google::Google::from_env()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        xai::provider()
+        xai::Xai::from_env()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
-        zai::provider()
+        zai::Zai::from_env()
             .api_key("test")
             .base_url("https://image.test")
             .image("image-model"),
@@ -154,8 +153,8 @@ async fn retains_response_body_http_and_decode_cause_across_image_providers() {
                 err.reason()
             );
             assert!(err.message().contains("invalid response"));
-            assert_eq!(err.reason().body(), Some(*raw_body));
-            let http = err.reason().http().unwrap();
+            assert_eq!(err.body(), Some(*raw_body));
+            let http = err.http().unwrap();
             assert_eq!(http.status, 200);
             assert_eq!(
                 http.headers.get("x-image-trace").map(String::as_str),
@@ -187,7 +186,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://api.openai.test/v1")
         .header("x-default", "yes")
@@ -208,24 +207,24 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
                 .n(NonZeroU32::new(2).unwrap())
                 .aspect("1:1")
                 .resolution("2K")
-                .native_entry("outputFormat", "jpeg")
-                .native_entry("quality", "future-quality")
-                .native_entry("output_format", "avif")
-                .native_entry("outputCompression", 30)
-                .native_entry("output_compression", 40)
-                .native_entry("background", "opaque")
-                .native_entry("native_default", true)
-                .native_entry("future_option", true)
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default()
+                        .quality("future-quality")
+                        .output_format("avif")
+                        .output_compression(40)
+                        .background("opaque"),
+                )
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
                         .query_param("trace", "1")
-                        .body(obj(json!({
+                        .body(json!({
+                            "native_default": true,
                             "output_format": "webp",
                             "output_compression": 50,
                             "future_option": "http",
                             "request_metadata": "value"
-                        }))),
+                        })),
                 ),
         )
         .await
@@ -234,7 +233,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     assert_eq!(res.images.len(), 2);
     assert_eq!(res.images[0].media_type, "image/webp");
     assert_eq!(
-        client.bytes(&res.images[0]).await.unwrap(),
+        client.media().bytes(&res.images[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     let info = res.images[0].info.as_ref().unwrap();
@@ -289,7 +288,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     let min_res = c_min
         .image()
         .generate(ImageRequest::new(
-            openai::provider()
+            openai::OpenAi::from_env()
                 .api_key("test")
                 .base_url("https://openai.test/v1")
                 .image("gpt-image-2"),
@@ -313,7 +312,8 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     c_def
         .image()
         .generate(ImageRequest::new(
-            openai_compatible::image_model("https://compatible.test/v1", "flux-schnell"),
+            openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .image("flux-schnell"),
             "A lighthouse",
         ))
         .await
@@ -322,17 +322,22 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(
             ImageRequest::new(
-                openai_compatible::image_model("https://compatible.test/v1", "flux-schnell"),
+                openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .image("flux-schnell"),
                 "A lighthouse",
             )
-            .native_entry("response_format", "url"),
+            .provider_options(opencode_ai::providers::openai::OpenAiImageOptions {
+                response_format: Some("url".into()),
+                ..Default::default()
+            }),
         )
         .await
         .unwrap();
     c_def
         .image()
         .generate(ImageRequest::new(
-            openai_compatible::image_model("https://compatible.test/v1", "openai/gpt-image-2"),
+            openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                .image("openai/gpt-image-2"),
             "A lighthouse",
         ))
         .await
@@ -341,10 +346,11 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .image()
         .generate(
             ImageRequest::new(
-                openai_compatible::image_model("https://compatible.test/v1", "image-alias"),
+                openai_compatible::OpenAiCompatible::new("https://compatible.test/v1")
+                    .image("image-alias"),
                 "A lighthouse",
             )
-            .native_entry("response_format", Value::Null),
+            .http(HttpOptions::default().body(json!({ "response_format": null }))),
         )
         .await
         .unwrap();
@@ -364,7 +370,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
     );
 
     // 4. OpenAI-style URL, data URL, b64_json+null url, and empty item
-    let dall_e = openai::provider()
+    let dall_e = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .image("dall-e-3");
@@ -451,7 +457,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .transport(Arc::new(t_sse))
         .build()
         .unwrap();
-    let mini = openai::provider()
+    let mini = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://openai.test/v1")
         .image("gpt-image-1-mini");
@@ -461,7 +467,7 @@ async fn openai_images_options_precedence_defaults_url_results_and_sse_events() 
         .await
         .unwrap();
     let err = s1.next().await.unwrap().unwrap_err();
-    assert!(matches!(err.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(err.reason(), AiErrorReason::ContentFilter));
     assert!(err.message().contains("rejected by the safety system"));
 
     let mut s2 = c_sse
@@ -485,21 +491,21 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_mp.clone()))
         .build()
         .unwrap();
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .base_url("https://api.openai.test/v1")
         .image("future-model");
     c_mp.image()
         .generate(
             ImageRequest::new(model.clone(), "Combine these images")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .image(MediaAsset::from_data_url("data:image/jpeg;base64,BAUG").unwrap())
-                .native_entry(
-                    "mask",
-                    serde_json::to_value(MediaAsset::bytes(vec![7, 8, 9], "image/png")).unwrap(),
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default()
+                        .mask(MediaAsset::from_bytes(vec![7, 8, 9], "image/png"))
+                        .quality("high"),
                 )
-                .native_entry("quality", "high")
-                .native_entry("future_option", true)
+                .http(HttpOptions::default().body(json!({ "future_option": true })))
                 .http(
                     HttpOptions::default()
                         .header("content-type", "application/json")
@@ -538,12 +544,11 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
     c_je.image()
         .generate(
             ImageRequest::new(model.clone(), "Combine these images")
-                .image(MediaAsset::url_only("https://example.test/source.png"))
-                .image(MediaAsset::provider_ref_only("openai", "file_123"))
-                .native_entry(
-                    "mask",
-                    serde_json::to_value(MediaAsset::provider_ref_only("openai", "file_mask"))
-                        .unwrap(),
+                .image(MediaAsset::from_url("https://example.test/source.png"))
+                .image(MediaAsset::from_provider_ref("openai", "file_123"))
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default()
+                        .mask(MediaAsset::from_provider_ref("openai", "file_mask")),
                 )
                 .http(HttpOptions::default().body(obj(json!({ "future_option": true })))),
         )
@@ -567,7 +572,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_cg.clone()))
         .build()
         .unwrap();
-    let cg_model = openai::builder()
+    let cg_model = openai::OpenAi::builder()
         .base_url("https://chatgpt.com/backend-api/codex")
         .build()
         .api_key("test")
@@ -575,7 +580,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
     c_cg.image()
         .generate(
             ImageRequest::new(cg_model, "Add a red cap")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
         )
         .await
         .unwrap();
@@ -600,7 +605,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_or.clone()))
         .build()
         .unwrap();
-    let or = openrouter::provider()
+    let or = openrouter::OpenRouter::from_env()
         .api_key("test")
         .base_url("https://openrouter.test/v1");
     c_or.image()
@@ -622,9 +627,11 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
     c_or.image()
         .generate(
             ImageRequest::new(or.image("openai/gpt-image-1-mini"), "Combine these images")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
-                .image(MediaAsset::url_only("https://example.test/source.png"))
-                .native_entry("quality", "low"),
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
+                .image(MediaAsset::from_url("https://example.test/source.png"))
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default().quality("low"),
+                ),
         )
         .await
         .unwrap();
@@ -653,10 +660,10 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .image()
         .generate(
             ImageRequest::new(or.image("openai/gpt-image-1-mini"), "Paint")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
-                .native_entry(
-                    "mask",
-                    serde_json::to_value(MediaAsset::bytes(vec![7, 8, 9], "image/png")).unwrap(),
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default()
+                        .mask(MediaAsset::from_bytes(vec![7, 8, 9], "image/png")),
                 ),
         )
         .await
@@ -678,7 +685,7 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .transport(Arc::new(t_v.clone()))
         .build()
         .unwrap();
-    let vg = vercel_ai_gateway::provider()
+    let vg = vercel_ai_gateway::VercelAiGateway::from_env()
         .api_key("test")
         .base_url("https://gateway.test/v1");
     c_v.image()
@@ -720,7 +727,9 @@ async fn openai_edits_multipart_json_chatgpt_openrouter_vercel_and_sizing_confli
         .generate(
             ImageRequest::new(model.clone(), "x")
                 .aspect("16:9")
-                .native_entry("size", "1024x1024"),
+                .provider_options(
+                    opencode_ai::providers::openai::OpenAiImageOptions::default().size("1024x1024"),
+                ),
         )
         .await
         .unwrap_err();
@@ -781,7 +790,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("test")
         .base_url("https://generativelanguage.test/v1beta/")
         .header("x-default", "yes")
@@ -797,18 +806,25 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .image()
         .generate(
             ImageRequest::new(model, "A robot tending a rooftop garden")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
-                .image(MediaAsset::provider_ref(
-                    "google",
-                    "https://generativelanguage.googleapis.com/v1beta/files/123",
-                    "image/webp",
-                ))
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
+                .image(
+                    MediaAsset::from_provider_ref(
+                        "google",
+                        "https://generativelanguage.googleapis.com/v1beta/files/123",
+                    )
+                    .media_type("image/webp"),
+                )
                 .aspect("16:9")
                 .resolution("0.5K")
-                .native_entry("seed", 42)
-                .native_entry("thinkingLevel", "HIGH")
-                .native_entry("includeThoughts", true)
-                .native_entry("futureOption", true)
+                .provider_options(opencode_ai::providers::google::GoogleImageOptions {
+                    seed: Some(42),
+                    thinking_level: Some("HIGH".into()),
+                    include_thoughts: Some(true),
+                })
+                .http(
+                    HttpOptions::default()
+                        .body(json!({ "generationConfig": { "futureOption": true } })),
+                )
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
@@ -868,7 +884,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
     );
 
     // 2. Safety stop, blocked prompt, text decline, URL input rejection, n > 1 rejection
-    let g_model = google::provider()
+    let g_model = google::Google::from_env()
         .api_key("test")
         .base_url("https://google.test/v1beta")
         .image("gemini-3.1-flash-image");
@@ -903,14 +919,14 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .generate(ImageRequest::new(g_model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(e1.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(e1.reason(), AiErrorReason::ContentFilter));
     assert!(e1.message().contains("finish reasons: IMAGE_SAFETY"));
     let e2 = c_err
         .image()
         .generate(ImageRequest::new(g_model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(e2.reason(), AiErrorReason::ContentFilter { .. }));
+    assert!(matches!(e2.reason(), AiErrorReason::ContentFilter));
     assert!(e2.message().contains("PROHIBITED_CONTENT"));
     let e3 = c_err
         .image()
@@ -924,7 +940,7 @@ async fn google_images_inputs_options_candidates_thoughts_safety_and_declines() 
         .image()
         .generate(
             ImageRequest::new(g_model.clone(), "edit")
-                .image(MediaAsset::url_only("https://example.test/i.png")),
+                .image(MediaAsset::from_url("https://example.test/i.png")),
         )
         .await
         .unwrap_err();
@@ -981,7 +997,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let model = xai::provider()
+    let model = xai::Xai::from_env()
         .api_key("test")
         .base_url("https://api.xai.test/v1")
         .image("future-model");
@@ -991,9 +1007,9 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .image()
         .generate(
             ImageRequest::new(model.clone(), "Combine")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
-                .image(MediaAsset::url_only("https://example.test/source.jpg"))
-                .image(MediaAsset::provider_ref_only("xai", "file_123")),
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
+                .image(MediaAsset::from_url("https://example.test/source.jpg"))
+                .image(MediaAsset::from_provider_ref("xai", "file_123")),
         )
         .await
         .unwrap();
@@ -1002,7 +1018,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .image()
         .generate(
             ImageRequest::new(model.clone(), "Edit")
-                .image(MediaAsset::provider_ref_only("xai", "file_123")),
+                .image(MediaAsset::from_provider_ref("xai", "file_123")),
         )
         .await
         .unwrap();
@@ -1012,10 +1028,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
         .generate(ImageRequest::new(model.clone(), "x"))
         .await
         .unwrap_err();
-    assert!(matches!(
-        all_mod.reason(),
-        AiErrorReason::ContentFilter { .. }
-    ));
+    assert!(matches!(all_mod.reason(), AiErrorReason::ContentFilter));
     // 4. Partially withheld -> remaining images + warning
     let partial = client
         .image()
@@ -1053,7 +1066,7 @@ async fn xai_images_edits_moderation_warnings_and_custom_auth() {
     );
 
     // 5. Custom request-level auth hook using hostname
-    let custom_model = xai::provider()
+    let custom_model = xai::Xai::from_env()
         .base_url("https://api.xai.test/v1")
         .auth(AuthSource::custom(|req, _| {
             let host = url::Url::parse(&req.url)
@@ -1117,7 +1130,7 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
         .build()
         .unwrap();
 
-    let ws_model = alibaba::provider_workspace("cn-beijing", "llm-fixture")
+    let ws_model = alibaba::Alibaba::workspace("cn-beijing", "llm-fixture")
         .api_key("test")
         .header("x-default", "yes")
         .image("wan2.7-image-pro");
@@ -1125,19 +1138,23 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
         .image()
         .generate(
             ImageRequest::new(ws_model, "Put the clock from image 1 into image 2")
-                .image(MediaAsset::url_only("https://example.test/clock.png"))
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png"))
+                .image(MediaAsset::from_url("https://example.test/clock.png"))
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png"))
                 .n(NonZeroU32::new(2).unwrap())
-                .native_entry("size", "1024*768")
-                .native_entry("seed", 7)
-                .native_entry("negativePrompt", "blurry")
-                .native_entry("watermark", false)
-                .native_entry("thinkingMode", true)
-                .native_entry("bbox_list", json!([[], [[1, 2, 3, 4]]]))
-                .http(
-                    HttpOptions::default()
-                        .body(obj(json!({ "parameters": { "watermark": true } }))),
-                ),
+                .provider_options(opencode_ai::providers::alibaba::AlibabaImageOptions {
+                    size: Some("1024*768".into()),
+                    seed: Some(7),
+                    negative_prompt: Some("blurry".into()),
+                    watermark: Some(false),
+                    thinking_mode: Some(true),
+                    ..Default::default()
+                })
+                .http(HttpOptions::default().body(json!({
+                    "parameters": {
+                        "watermark": true,
+                        "bbox_list": [[], [[1, 2, 3, 4]]]
+                    }
+                }))),
         )
         .await
         .unwrap();
@@ -1153,15 +1170,15 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
 
     // Regional hosts and explicit base_url
     for model in [
-        alibaba::provider("ap-southeast-1")
+        alibaba::Alibaba::region("ap-southeast-1")
             .unwrap()
             .api_key("test")
             .image("qwen-image-2.0"),
-        alibaba::provider("us-east-1")
+        alibaba::Alibaba::region("us-east-1")
             .unwrap()
             .api_key("test")
             .image("qwen-image-2.0"),
-        alibaba::provider_base_url("https://token-plan.example/api/v1")
+        alibaba::Alibaba::from_base_url("https://token-plan.example/api/v1")
             .api_key("test")
             .image("qwen-image-2.0"),
     ] {
@@ -1183,7 +1200,7 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
     );
 
     // 400 error message, empty choices InvalidOutput, provider ref rejected, 4K rejected
-    let qwen = alibaba::provider("ap-southeast-1")
+    let qwen = alibaba::Alibaba::region("ap-southeast-1")
         .unwrap()
         .api_key("test")
         .image("qwen-image-2.0");
@@ -1211,7 +1228,7 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
         .image()
         .generate(
             ImageRequest::new(qwen.clone(), "test")
-                .image(MediaAsset::provider_ref_only("alibaba", "file-1")),
+                .image(MediaAsset::from_provider_ref("alibaba", "file-1")),
         )
         .await
         .unwrap_err();
@@ -1241,16 +1258,19 @@ async fn alibaba_images_workspace_regions_errors_and_validation() {
 #[tokio::test]
 async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
     assert_eq!(
-        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::base_url(
-            "https://proxy.test/client/v4/accounts/a/ai/v1"
-        ))
+        cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+            CloudflareWorkersAiConfig::base_url("https://proxy.test/client/v4/accounts/a/ai/v1")
+        )
         .image("@cf/leonardo/lucid-origin")
+        .unwrap()
         .base_url(),
         Some("https://proxy.test/client/v4/accounts/a/ai/run")
     );
-    let bad_gw = cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::base_url(
-        "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
-    ))
+    let bad_gw = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::base_url(
+            "https://gateway.ai.cloudflare.com/v1/a/g/workers-ai/v1",
+        ),
+    )
     .api_key("test");
     let cfg_err = bad_gw
         .image_with("@cf/black-forest-labs/flux-1-schnell", Default::default())
@@ -1278,21 +1298,30 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
         .transport(Arc::new(t.clone()))
         .build()
         .unwrap();
-    let workers =
-        cloudflare_workers_ai::provider(CloudflareWorkersAiConfig::account("test-account"))
-            .api_key("test");
+    let workers = cloudflare_workers_ai::CloudflareWorkersAi::from_config(
+        CloudflareWorkersAiConfig::account("test-account"),
+    )
+    .api_key("test");
 
     // 1. JSON Run API + base64 envelope
     let res = client
         .image()
         .generate(
-            ImageRequest::new(workers.image("@cf/leonardo/lucid-origin"), "A red apple")
-                .native_entry("width", 512)
-                .native_entry("height", 256)
-                .native_entry("seed", 7)
-                .native_entry("steps", 4)
-                .native_entry("guidance", 3)
-                .http(HttpOptions::default().body(obj(json!({ "guidance": 5 })))),
+            ImageRequest::new(
+                workers.image("@cf/leonardo/lucid-origin").unwrap(),
+                "A red apple",
+            )
+            .provider_options(
+                opencode_ai::providers::cloudflare_workers_ai::CloudflareWorkersAiImageOptions {
+                    width: Some(512),
+                    height: Some(256),
+                    seed: Some(7),
+                    steps: Some(4),
+                    guidance: Some(3.0),
+                    ..Default::default()
+                },
+            )
+            .http(HttpOptions::default().body(json!({ "guidance": 5 }))),
         )
         .await
         .unwrap();
@@ -1310,7 +1339,9 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
     let missing = client
         .image()
         .generate(ImageRequest::new(
-            workers.image("@cf/black-forest-labs/flux-1-schnell"),
+            workers
+                .image("@cf/black-forest-labs/flux-1-schnell")
+                .unwrap(),
             "test",
         ))
         .await
@@ -1325,11 +1356,13 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
         .image()
         .generate(
             ImageRequest::new(
-                workers.image("@cf/black-forest-labs/flux-2-klein-4b"),
+                workers
+                    .image("@cf/black-forest-labs/flux-2-klein-4b")
+                    .unwrap(),
                 "Put cat",
             )
-            .image(MediaAsset::bytes(vec![1, 2], "image/png"))
-            .image(MediaAsset::base64("AwQ=", "image/jpeg")),
+            .image(MediaAsset::from_bytes(vec![1, 2], "image/png"))
+            .image(MediaAsset::from_base64("AwQ=", "image/jpeg")),
         )
         .await
         .unwrap();
@@ -1342,10 +1375,10 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
         .image()
         .generate(
             ImageRequest::new(
-                workers.image("@cf/lykon/dreamshaper-8-lcm"),
+                workers.image("@cf/lykon/dreamshaper-8-lcm").unwrap(),
                 "Make it green",
             )
-            .image(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+            .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
         )
         .await
         .unwrap();
@@ -1359,17 +1392,20 @@ async fn cloudflare_workers_ai_run_url_json_multipart_and_limits() {
     let e_n = client
         .image()
         .generate(
-            ImageRequest::new(workers.image("@cf/black-forest-labs/flux-2-dev"), "t")
-                .n(NonZeroU32::new(2).unwrap()),
+            ImageRequest::new(
+                workers.image("@cf/black-forest-labs/flux-2-dev").unwrap(),
+                "t",
+            )
+            .n(NonZeroU32::new(2).unwrap()),
         )
         .await
         .unwrap_err();
     let e_imgs = client
         .image()
         .generate(
-            ImageRequest::new(workers.image("@cf/lykon/dreamshaper-8-lcm"), "t")
-                .image(MediaAsset::bytes(vec![1], "image/png"))
-                .image(MediaAsset::bytes(vec![2], "image/png")),
+            ImageRequest::new(workers.image("@cf/lykon/dreamshaper-8-lcm").unwrap(), "t")
+                .image(MediaAsset::from_bytes(vec![1], "image/png"))
+                .image(MediaAsset::from_bytes(vec![2], "image/png")),
         )
         .await
         .unwrap_err();
@@ -1407,7 +1443,7 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .unwrap();
 
     // DeepInfra uses singular `image` upload field and rejects >1 image
-    let di = deepinfra::provider()
+    let di = deepinfra::DeepInfra::from_env()
         .api_key("test")
         .image("PrunaAI/p-image-Edit");
     let generated = client
@@ -1416,19 +1452,19 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .await
         .unwrap();
     assert_eq!(
-        client.bytes(&generated.images[0]).await.unwrap(),
+        client.media().bytes(&generated.images[0]).await.unwrap(),
         Bytes::from_static(&[1, 2, 3])
     );
     let edited = client
         .image()
         .generate(
             ImageRequest::new(di.clone(), "Add a hat")
-                .image(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+                .image(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
         )
         .await
         .unwrap();
     assert_eq!(
-        client.bytes(&edited.images[0]).await.unwrap(),
+        client.media().bytes(&edited.images[0]).await.unwrap(),
         Bytes::from_static(&[4, 5, 6])
     );
     assert!(
@@ -1441,15 +1477,15 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
         .image()
         .generate(
             ImageRequest::new(di, "Add a hat")
-                .image(MediaAsset::bytes(vec![1], "image/png"))
-                .image(MediaAsset::bytes(vec![2], "image/png")),
+                .image(MediaAsset::from_bytes(vec![1], "image/png"))
+                .image(MediaAsset::from_bytes(vec![2], "image/png")),
         )
         .await
         .unwrap_err();
     assert!(multi_err.message().contains("take one input image"));
 
     // Azure resource + api-key header + api-version=v1
-    let az = azure::resource("my-res")
+    let az = azure::Azure::resource("my-res")
         .build()
         .unwrap()
         .api_key("az-key")
@@ -1470,7 +1506,9 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // DigitalOcean
-    let do_m = digitalocean::provider().api_key("do-key").image("img-1");
+    let do_m = digitalocean::DigitalOcean::from_env()
+        .api_key("do-key")
+        .image("img-1");
     client
         .image()
         .generate(ImageRequest::new(do_m, "x"))
@@ -1482,10 +1520,11 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // Google Vertex Express Mode
-    let gv = google_vertex::provider()
+    let gv = google_vertex::GoogleVertex::builder()
         .api_key("gv-key")
         .build()
-        .image("gemini-3.1-flash-image");
+        .image("gemini-3.1-flash-image")
+        .unwrap();
     client
         .image()
         .generate(ImageRequest::new(gv, "x"))
@@ -1502,13 +1541,18 @@ async fn deepinfra_azure_digitalocean_vertex_and_meta_image_wiring() {
     );
 
     // Meta conflict native.size + aspect rejected before sending
-    let meta_m = meta::provider().api_key("m-key").image("muse-image-1.0");
+    let meta_m = meta::Meta::from_env()
+        .api_key("m-key")
+        .image("muse-image-1.0");
     let meta_err = client
         .image()
         .generate(
             ImageRequest::new(meta_m, "x")
                 .aspect("16:9")
-                .native_entry("size", "512x512"),
+                .provider_options(opencode_ai::providers::meta::MetaImageOptions {
+                    size: Some("512x512".into()),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap_err();
@@ -1540,7 +1584,9 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
         .clock(Arc::new(ManualClock::new()))
         .build()
         .unwrap();
-    let model = minimax::provider().api_key("test").image("image-01");
+    let model = minimax::MiniMax::from_env()
+        .api_key("test")
+        .image("image-01");
 
     // 1. Full request + 24h expiry on URL
     let res = client
@@ -1549,11 +1595,13 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
             ImageRequest::new(model.clone(), "A girl")
                 .n(NonZeroU32::new(2).unwrap())
                 .aspect("16:9")
-                .image(MediaAsset::url_only("https://example.test/face.jpg"))
-                .native_entry("responseFormat", "url")
-                .native_entry("response_format", "base64")
-                .native_entry("promptOptimizer", true)
-                .native_entry("seed", 7),
+                .image(MediaAsset::from_url("https://example.test/face.jpg"))
+                .provider_options(opencode_ai::providers::minimax::MiniMaxImageOptions {
+                    response_format: Some("base64".into()),
+                    prompt_optimizer: Some(true),
+                    seed: Some(7),
+                    ..Default::default()
+                }),
         )
         .await
         .unwrap();
@@ -1581,7 +1629,9 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
     let b2: Value = serde_json::from_str(&t.calls()[1].body).unwrap();
     assert_eq!((&b2["width"], &b2["height"]), (&json!(2048), &json!(1152)));
 
-    let live = minimax::provider().api_key("test").image("image-01-live");
+    let live = minimax::MiniMax::from_env()
+        .api_key("test")
+        .image("image-01-live");
     let live_err = client
         .image()
         .generate(ImageRequest::new(live.clone(), "x").aspect("5:4"))
@@ -1627,9 +1677,9 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
             .unwrap_err();
         let actual = match err.reason() {
             AiErrorReason::RateLimit { .. } => "RateLimit",
-            AiErrorReason::Authentication { .. } => "Authentication",
+            AiErrorReason::Authentication => "Authentication",
             AiErrorReason::QuotaExceeded { .. } => "QuotaExceeded",
-            AiErrorReason::ContentFilter { .. } => "ContentFilter",
+            AiErrorReason::ContentFilter => "ContentFilter",
             AiErrorReason::InvalidRequest { .. } => "InvalidRequest",
             AiErrorReason::Provider { .. } => "Provider",
             other => panic!("unexpected {other:?}"),
@@ -1662,7 +1712,7 @@ async fn minimax_images_presets_limits_and_status_code_mapping() {
             .await
             .unwrap_err()
             .reason(),
-        AiErrorReason::ContentFilter { .. }
+        AiErrorReason::ContentFilter
     ));
     assert!(matches!(
         c_blk
@@ -1701,7 +1751,7 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
         .build()
         .unwrap();
 
-    let model = zai::provider()
+    let model = zai::Zai::from_env()
         .api_key("test")
         .base_url("https://api.z.ai.test/api/paas/v4")
         .header("x-default", "yes")
@@ -1718,15 +1768,20 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
         .image()
         .generate(
             ImageRequest::new(model.clone(), "A red circle")
-                .native_entry("quality", "hd")
-                .native_entry("userID", "alias-user")
-                .native_entry("user_id", "raw-user")
-                .native_entry("future_option", true)
+                .provider_options(opencode_ai::providers::zai::ZaiImageOptions {
+                    quality: Some("hd".into()),
+                    user_id: Some("raw-user".into()),
+                    ..Default::default()
+                })
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
                         .query_param("trace", "request")
-                        .body(obj(json!({ "quality": "final", "user_id": "final-user" }))),
+                        .body(json!({
+                            "quality": "final",
+                            "user_id": "final-user",
+                            "future_option": true
+                        })),
                 ),
         )
         .await
@@ -1768,7 +1823,8 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
     let e_img = client
         .image()
         .generate(
-            ImageRequest::new(model.clone(), "edit").image(MediaAsset::bytes(vec![1], "image/png")),
+            ImageRequest::new(model.clone(), "edit")
+                .image(MediaAsset::from_bytes(vec![1], "image/png")),
         )
         .await
         .unwrap_err();
@@ -1787,7 +1843,9 @@ async fn zai_images_precedence_expiry_and_invalid_structures() {
 
 #[tokio::test]
 async fn image_n_rejects_zero_as_invalid_request_before_sending() {
-    let model = openai::provider().api_key("test").image("gpt-image-2");
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .image("gpt-image-2");
     let err = ImageRequest::new(model, "A lighthouse")
         .try_n(0)
         .unwrap_err();

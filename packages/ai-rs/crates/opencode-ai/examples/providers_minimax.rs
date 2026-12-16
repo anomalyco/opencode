@@ -2,18 +2,18 @@
 
 #[cfg(feature = "minimax")]
 mod example {
+    use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
     use opencode_ai::providers::minimax;
     use opencode_ai::{Client, Request, Result, Secret};
-    use serde_json::json;
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region minimax
         // Without `.api_key(...)`, MiniMax reads `MINIMAX_API_KEY`.
         // Default language API is Messages; Chat Completions and Responses are also served.
-        let provider = minimax::provider().api_key(Secret::new("fixture"));
+        let provider = minimax::MiniMax::from_env().api_key(Secret::new("fixture"));
         let messages = provider.model("MiniMax-M3");
-        let _chat = minimax::chat_model(&provider, "MiniMax-M3");
-        let _responses = minimax::responses_model(&provider, "MiniMax-M3");
+        let _chat = provider.chat("MiniMax-M3");
+        let _responses = provider.responses("MiniMax-M3");
 
         let answer = client
             .text(
@@ -21,7 +21,7 @@ mod example {
                     messages,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("thinking", json!({ "type": "adaptive" }))
+                .provider_options(AnthropicOptions::new().thinking(AnthropicThinking::adaptive()))
                 .max_tokens(1536),
             )
             .await?;

@@ -55,6 +55,7 @@ type StepEvent = {
   kind: "step"
   seq: number
   messageID: SessionMessage.ID
+  modelKey: string
   prompt: number
   input: number
   output: number
@@ -159,7 +160,8 @@ const resolvePrompt = Effect.fnUntraced(function* (
   const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
   const mounted = Boolean(sc && loc && loc.directory === directory && loc.workspaceID === workspaceID)
   const catalog = Option.getOrUndefined(yield* Effect.serviceOption(Model.Service))
-  const modelName = (model && catalog ? (yield* catalog.get(model.providerID, model.id))?.name : undefined) ?? model?.id
+  const info = model && catalog ? yield* catalog.get(model.providerID, model.id) : undefined
+  const modelName = info?.name ?? model?.id
   const sel = mounted ? yield* sc!.select(sessionID).pipe(Effect.orElseSucceed(() => undefined)) : undefined
 
   let values = rawValues
@@ -182,7 +184,10 @@ const resolvePrompt = Effect.fnUntraced(function* (
       ? ["execute"]
       : []
   const rawBase = sel?.agent.info.system ?? SessionSystemPrompt.make(toolNames)
-  const baseText = sel?.agent.info.system || !model ? rawBase : OptimizePlugin.apply(rawBase, model.id, toolNames)
+  const baseText =
+    sel?.agent.info.system || !model
+      ? rawBase
+      : OptimizePlugin.apply(rawBase, { id: model.id, name: modelName, family: info?.family }, toolNames)
   const baseSrc = sel?.agent.info.system
     ? `agent/${sel.agent.id}`
     : baseText !== rawBase
@@ -355,6 +360,7 @@ function projectMessages(
           kind: "step",
           seq,
           messageID: m.id,
+          modelKey: `${m.model.providerID}/${m.model.id}`,
           prompt,
           input: nonNeg(t.input),
           output: nonNeg(t.output),
@@ -638,6 +644,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
   const dims: SCU.MediaDim[] = []
   let top = { tok: -1, label: "" }
   let prevPrompt: number | undefined
+  let prevModelKey: string | undefined
   let lastStep: StepEvent | undefined
   let totIn = 0
   let totCr = 0
@@ -688,7 +695,8 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
       if (ev.part.tokens > 0) pendingEvs.push(ev)
       continue
     }
-    const isFirst = prevPrompt === undefined
+    const modelChanged = prevModelKey !== undefined && prevModelKey !== ev.modelKey
+    const isFirst = prevPrompt === undefined || modelChanged
     const delta = isFirst ? ev.prompt : ev.prompt - prevPrompt!
     // When a provider drops prior-turn thinking on a new user turn, prompt tokens drop sharply.
     if (!isFirst && delta < 0) {
@@ -722,7 +730,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     for (const [cat, tok] of pending) if (tok > best) [primary, best] = [cat, tok]
     if (!primary && isFirst && prompt.system.length > 0) primary = "baseline"
     const label = (top.label || (isFirst ? "initial request" : "continuation")).slice(0, 64)
-    const { kind: _k, ...nums } = ev
+    const { kind: _k, modelKey: _m, ...nums } = ev
     steps.push({
       ...nums,
       delta,
@@ -732,8 +740,9 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     totIn += ev.input
     totCr += ev.cacheRead
     totCw += ev.cacheWrite
-    if (steps.length > 1 && ev.prompt > 0 && ev.cacheRead / ev.prompt < 0.5) misses += 1
+    if (steps.length > 1 && !modelChanged && ev.prompt > 0 && ev.cacheRead / ev.prompt < 0.5) misses += 1
     prevPrompt = ev.prompt
+    prevModelKey = ev.modelKey
     lastStep = ev
     pending.clear()
     pendingEvs = []

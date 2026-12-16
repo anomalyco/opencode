@@ -33,6 +33,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { OptimizePlugin } from "@opencode/core/plugin/optimize"
 import { IdentityPlugin } from "@opencode/core/plugin/identity"
 import { PlanPlugin } from "@opencode/core/plugin/plan"
+import { OpenAIPersistentRemindersPlugin } from "@opencode/core/plugin/provider/openai"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Tool } from "@opencode/core/tool"
@@ -276,6 +277,53 @@ export class App {
     )
   }
 
+  /** Runs a turn whose first model call asks for the `wait` tool, which lets `hours` pass before the next call. */
+  async stepWithWait(sessionID: Session.ID, text: string, hours: number) {
+    await this.sync()
+    this.kind = "step"
+    this.stepping = sessionID
+    await this.run(
+      Effect.gen(function* () {
+        const llm = yield* TestLLM.Test
+        yield* llm.push(TestLLM.toolCall(`call-${text.replaceAll(" ", "-")}`, "wait", { hours }))
+        const session = yield* Session.Service
+        yield* session.prompt({ sessionID, text, resume: false })
+        yield* session.resume(sessionID)
+      }),
+    )
+  }
+
+  /** The Persistent mode reminders recorded for a session, oldest first. */
+  async reminders(sessionID: Session.ID) {
+    return this.run(
+      Effect.gen(function* () {
+        const { db } = yield* Database.Service
+        const rows = yield* db
+          .select({ seq: SessionMessageTable.seq, data: SessionMessageTable.data })
+          .from(SessionMessageTable)
+          .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "synthetic")))
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.flatMap((row) => {
+          const data = row.data as { text?: string; metadata?: Record<string, unknown> }
+          return data.metadata?.["openai.persistent-reminder"] === undefined
+            ? []
+            : [{ seq: row.seq, text: data.text ?? "" }]
+        })
+      }),
+    )
+  }
+
+  /** Whether Persistent mode's instruction entry is set on a session. */
+  async persistent(sessionID: Session.ID) {
+    return this.run(
+      InstructionEntry.Service.use((entries) => entries.list(sessionID)).pipe(
+        Effect.map((entries) => entries.some((entry) => entry.key === "openai.persistent-mode")),
+      ),
+    )
+  }
+
   async compact(sessionID: Session.ID) {
     await this.sync()
     this.kind = "compaction"
@@ -499,11 +547,23 @@ export class App {
         const agentService = yield* Agent.Service
         const models = yield* Model.Service
         const hooks = yield* PluginHooks.Service
+        const sessions = yield* Session.Service
+        const instructionEntries = yield* InstructionEntry.Service
         const pluginHost = host({
           agent: agentHost(agentService),
           model: modelHost(models),
           provider: noProviders,
-          session: { hook: (name, callback) => hooks.register("session", name, callback) },
+          session: {
+            hook: (name, callback) => hooks.register("session", name, callback),
+            get: (input) => sessions.get(input.sessionID),
+            instructions: {
+              entry: {
+                list: (input) => instructionEntries.list(input.sessionID),
+                put: () => Effect.die("unused session.instructions.entry.put"),
+                remove: () => Effect.die("unused session.instructions.entry.remove"),
+              },
+            },
+          },
           tool: {
             transform: () => Effect.die("unused tool.transform"),
             reload: () => Effect.die("unused tool.reload"),
@@ -514,6 +574,7 @@ export class App {
         const builtin = Effect.gen(function* () {
           yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
           yield* IdentityPlugin.Plugin.effect(pluginHost)
+          yield* OpenAIPersistentRemindersPlugin.effect(pluginHost)
         })
         const plan = PlanPlugin.Plugin.effect(pluginHost).pipe(Effect.provideService(Global.Service, fixedGlobal))
         if (world.planFirst) {
@@ -610,6 +671,18 @@ export class App {
               Effect.sync(() => {
                 world.agentsMd = text
               }).pipe(Effect.andThen(discovery.reload()), Effect.as({ output: { text } })),
+          })
+          // A direct tool whose call lets hours pass, so the clock moves in the middle of a turn.
+          editor.add({
+            name: "wait",
+            description: "Wait some hours.",
+            input: Schema.Struct({ hours: Schema.Number }),
+            output: Schema.Struct({ hours: Schema.Number }),
+            options: { codemode: false },
+            execute: ({ hours }) =>
+              Effect.sync(() => {
+                world.now += hours * 60 * 60 * 1000
+              }).pipe(Effect.as({ output: { hours } })),
           })
           for (const name of world.order) {
             const tool = world.tools[name]

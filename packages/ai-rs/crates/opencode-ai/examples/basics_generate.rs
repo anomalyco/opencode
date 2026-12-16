@@ -3,7 +3,7 @@ use opencode_ai::{Client, FinishReason, Request, Result};
 
 async fn run(
     client: &Client,
-    provider: opencode_ai::Provider,
+    provider: openai::OpenAi,
 ) -> Result<(String, Option<u64>, FinishReason)> {
     // #region generate
     let response = client
@@ -28,7 +28,7 @@ async fn run(
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let (text, tokens, reason) = run(&client, openai::provider()).await?;
+    let (text, tokens, reason) = run(&client, openai::OpenAi::from_env()).await?;
     println!("text={text} tokens={tokens:?} reason={reason:?}");
     Ok(())
 }
@@ -50,9 +50,10 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let (text, tokens, reason) = super::run(&client, openai::provider().api_key("fixture"))
-            .await
-            .unwrap();
+        let (text, tokens, reason) =
+            super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
+                .await
+                .unwrap();
         assert!(!text.is_empty());
         assert!(tokens.unwrap_or(0) > 0);
         assert_eq!(reason, FinishReason::Stop);

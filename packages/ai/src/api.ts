@@ -10,6 +10,7 @@ import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
 import { flattenRequest, wrapSystemUpdate } from "./protocols/shared.js"
 import { RequestExecutor } from "./route/executor.js"
+import { Send } from "./route/send.js"
 import { httpError, responseHttp } from "./route/executor-service.js"
 import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -411,14 +412,29 @@ export function http(
   }
 }
 
+const defined = <A extends object>(value: A): Partial<A> =>
+  Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<A>
+
+const mergeRecord = <A extends Readonly<Record<string, string>>>(
+  base: A | undefined,
+  next: A | undefined,
+): A | undefined => {
+  if (next === undefined) return base
+  const clean = defined(next) as A
+  return base === undefined ? clean : ({ ...base, ...clean } as A)
+}
+
 // `with` copies `this`, so a spread variant keeps its own fields; each API's `with` is typed by its record.
 function withLanguage(this: Language, patch: LanguagePatch): Language {
   return {
     ...this,
-    ...patch,
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
     options: mergeByModel(this.options, patch.options, mergeRequestOptions),
     capabilities: mergeByModel(this.capabilities, patch.capabilities, mergeCapabilities),
-    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) => ({ ...base, ...next })),
+    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) =>
+      base === undefined || next === undefined ? (next ?? base) : { ...base, ...defined(next) },
+    ),
   }
 }
 
@@ -437,11 +453,9 @@ const mergeByModel = <A extends object>(
 function withMedia<A extends Media | Decision | Embedding>(this: A, patch: MediaPatch): A {
   return {
     ...this,
-    ...patch,
-    headers:
-      this.headers === undefined || patch.headers === undefined
-        ? (patch.headers ?? this.headers)
-        : { ...this.headers, ...patch.headers },
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
+    headers: mergeRecord(this.headers, patch.headers),
   }
 }
 
@@ -488,10 +502,7 @@ export const make = <const Name extends string>(input: {
   kind: input.kind,
   compact: undefined,
   run: (request, runtime, options) => {
-    const execute = RequestExecutor.withTimeout(
-      RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
-      request.http?.timeout,
-    )
+    const execute = Send.execute(runtime.http.execute, request.http)
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
     return Stream.unwrap(
       resolveApiKey(request.model.auth, request.apiKey).pipe(

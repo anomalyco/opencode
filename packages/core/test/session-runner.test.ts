@@ -59,6 +59,7 @@ import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
+import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Tool } from "@opencode/core/tool"
 import type { Info as ToolInfo } from "@opencode/schema/tool"
 import {
@@ -106,6 +107,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Expected } from "./lib/session-message"
 import { permissionLayer } from "./lib/permission"
 import { agentHost, modelHost, host, noProviders } from "./plugin/host"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
 import { languageModel } from "../../ai/test/lib/model"
@@ -248,6 +250,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     currentModel: model,
     credentialID: undefined as Credential.ID | undefined,
     compaction,
+    experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
     systemBaseline: "Initial context",
     systemRemoved: false,
@@ -446,17 +449,23 @@ const layer = Layer.unwrap(
       load: () => Effect.succeed(Instructions.empty),
     })
     const mcpInstructions = Layer.mock(McpInstructions.Service, { load: () => Effect.succeed(Instructions.empty) })
-    const config = Config.testLayer([
-      new Document({
-        type: "document",
-        info: new Info({
-          compaction: new ConfigCompaction.Info({
-            buffer: 3_000,
-            keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+    const config = Layer.mock(Config.Service, {
+      entries: () =>
+        Effect.sync(() => [
+          new Document({
+            type: "document",
+            info: new Info({
+              compaction: new ConfigCompaction.Info({
+                buffer: 3_000,
+                keep: new ConfigCompaction.Keep({ tokens: 1_000 }),
+              }),
+              ...(state.experimental === undefined ? {} : { experimental: state.experimental }),
+            }),
           }),
-        }),
-      }),
-    ])
+        ]),
+      compatibility: () => Effect.succeed({ claude: [], agents: [] }),
+      changes: () => Stream.never,
+    })
     const promptModels = Layer.mock(Model.Service, {
       get: () => Effect.undefined,
       all: () => Effect.succeed([]),
@@ -1313,6 +1322,36 @@ describe("SessionRunnerLLM", () => {
     expect(idles).toEqual([2])
   })
 
+  scenario("records step hook messages ahead of the step's prompt, once per step and not per retry", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        firsts.push(event.first)
+        event.messages.push({ text: `Reminder ${firsts.length}`, metadata: { reminder: true } })
+      }),
+    )
+    yield* hooks.register("session", "retry", (event) =>
+      Effect.sync(() => {
+        event.decision = { retry: true, delay: 0 }
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.complete({ reason: "content-filter", raw: "refusal", detail: "Output flagged by safety filter." }),
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.text("Done", "text-done"),
+    )
+
+    yield* s.runPrompt("Start")
+
+    expect(s.requests).toHaveLength(3)
+    expect(firsts).toEqual([true, false])
+    const context = yield* s.context
+    expect(context.map((message) => message.type)).toEqual(["synthetic", "user", "assistant", "synthetic", "assistant"])
+    expect(context[0]).toMatchObject({ type: "synthetic", text: "Reminder 1", metadata: { reminder: true } })
+    expect(context[3]).toMatchObject({ type: "synthetic", text: "Reminder 2" })
+    expect(s.requests[0]?.messages.map((message) => message.role)).toEqual(["user", "user"])
+  })
   scenario("passes background work of the session and its descendants to the idle hook", function* (s) {
     const jobs = yield* Job.Service
     const hooks = yield* PluginHooks.Service
@@ -1746,7 +1785,11 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(2)
       expect(messageRoles(s.requests[1])?.slice(0, 3)).toEqual(["user", "assistant", "tool"])
       expect(s.requests[0]?.toolChoice).toBeUndefined()
-      expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+      expect(s.requests[1]?.toolChoice).toBeUndefined()
+      expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: expect.stringContaining("last step") }],
+      })
       expect(
         (yield* recordedEventTypes(sessionID)).filter(
           (type) => type === "session.step.started.1" || type === "session.moved.1",
@@ -2990,6 +3033,29 @@ describe("SessionRunnerLLM", () => {
     expect(yield* s.inbox).toEqual([])
   })
 
+  scenario("runs the step hook again, not as the first step, when a compaction takes over the boundary", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    yield* s.runPrompt("Earlier work")
+    yield* s.admit("STEER_A")
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) => Effect.sync(() => firsts.push(event.first)))
+    const preparing = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    s.systemLoadHook = Deferred.succeed(preparing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Earlier work checkpoint", "summary"),
+      TestLLM.text("Steer complete", "steer"),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* Deferred.await(preparing)
+    yield* s.session.compact({ sessionID })
+    yield* Deferred.succeed(release, undefined)
+    yield* Fiber.join(run)
+
+    expect(s.requests).toHaveLength(3)
+    expect(firsts).toEqual([true, false])
+  })
+
   for (const outcome of ["cancelled", "failed"] as const) {
     scenario(`preserves both earlier steers when prioritized compaction is ${outcome}`, function* (s) {
       yield* s.llm.push(TestLLM.text("Active complete", "active"))
@@ -3723,6 +3789,68 @@ describe("SessionRunnerLLM", () => {
     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
   })
 
+  for (const { source, prepare, minutes, usage } of [
+    {
+      source: "DeepSeek",
+      prepare: 54,
+      minutes: 60,
+      usage: { prompt_cache_hit_tokens: 200_000, prompt_cache_miss_tokens: 10_000 },
+    },
+    {
+      source: "Anthropic",
+      prepare: 54,
+      minutes: 60,
+      usage: { cache_creation: { ephemeral_1h_input_tokens: 200_000, ephemeral_5m_input_tokens: 0 } },
+    },
+    {
+      source: "OpenAI",
+      prepare: 27,
+      minutes: 30,
+      usage: { input_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens: 200_000, ttl_12h_tokens: 0 } } },
+    },
+    {
+      source: "OpenAI",
+      prepare: 648,
+      minutes: 720,
+      usage: { input_tokens_details: { cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 200_000 } } },
+    },
+  ]) {
+    scenario(`idle compaction keeps the next prompt separate (${source}, ${minutes}m)`, function* (s) {
+      s.experimental = new ConfigExperimental.Info({ idle_compaction: true })
+      s.currentModel = largeOutputModel
+      yield* s.llm.push(
+        TestLLM.complete(
+          {
+            reason: "stop",
+            usage: {
+              inputTokens: 210_000,
+              nonCachedInputTokens: 10_000,
+              ...(source === "DeepSeek" ? { cacheReadInputTokens: 200_000 } : { cacheWriteInputTokens: 200_000 }),
+              native: { openai: usage },
+              outputTokens: 10,
+            },
+          },
+          StreamEvent.textStart({ id: "answer" }),
+          StreamEvent.textDelta({ id: "answer", text: "First answer" }),
+          StreamEvent.textEnd({ id: "answer" }),
+        ),
+        TestLLM.text("## Objective\n- Resume work", "summary"),
+        TestLLM.text("Done", "reply"),
+      )
+      yield* s.runPrompt("Start work")
+      yield* TestClock.adjust((prepare - 1) * 60_000)
+      expect(s.requests).toHaveLength(1)
+      yield* TestClock.adjust("1 minute")
+      expect(s.requests).toHaveLength(2)
+      expect((yield* s.messages).some((message) => message.type === "compaction")).toBeFalse()
+      yield* TestClock.adjust((minutes - prepare + 1) * 60_000)
+      yield* s.runPrompt("Follow-up")
+      expect(s.requests).toHaveLength(3)
+      expect(userTexts(s.requests[2]).at(-1)).toBe("Follow-up")
+      expect((yield* s.context).map((message) => message.type)).toEqual(["compaction", "user", "assistant"])
+    })
+  }
+
   scenario("does not resend a rejected conversation unchanged when compacting", function* (s) {
     const filler = "context ".repeat(1_000)
     // The provider counts far more than the characters suggest, so only its rejection shows the conversation is too long.
@@ -4026,6 +4154,36 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("records step hook messages after an automatic compaction, without compacting again", function* (s) {
+    const store = yield* SessionStore.Service
+    const hooks = yield* PluginHooks.Service
+    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-first", 3_950))
+    yield* s.runPrompt("Earlier question ".repeat(180))
+
+    s.currentModel = compactModel
+    s.requests.length = 0
+    const firsts: boolean[] = []
+    yield* hooks.register("session", "experimental.step", (event) =>
+      Effect.sync(() => {
+        firsts.push(event.first)
+        event.messages.push({ text: `Reminder ${firsts.length}` })
+      }),
+    )
+    yield* s.llm.push(
+      TestLLM.text("## Objective\n- Preserve the task", "text-summary"),
+      TestLLM.textWithUsage("Continued", "text-final", 3_950),
+    )
+    yield* s.runPrompt("Recent exact request ".repeat(180))
+
+    expect(s.requests).toHaveLength(2)
+    expect(firsts).toEqual([true, false])
+    expect(JSON.stringify(s.requests[1].messages)).toContain("Reminder 2")
+    expect((yield* store.context(sessionID)).map((message) => message.type)).toEqual([
+      "compaction",
+      "synthetic",
+      "assistant",
+    ])
+  })
   scenario("automatically persists native windows, retains earlier users, and waits for fresh usage", function* (s) {
     s.currentModel = openai().model("native")
     modelLimits.set("native", { context: 11_000, output: 1_000 })
@@ -4050,7 +4208,11 @@ describe("SessionRunnerLLM", () => {
     )
     yield* s.runPrompt("Second real request")
     expect(s.requests).toHaveLength(4)
-    expect(s.requests[2].toolChoice).not.toEqual({ type: "none" })
+    expect(s.requests[2].toolChoice).toBeUndefined()
+    expect(s.requests[2].messages.at(-1)).not.toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect(s.executions).toEqual(["continue"])
     expect(JSON.stringify(s.requests[2].messages)).toContain("first")
     const installed = (yield* s.messages).filter((message) => message.type === "compaction")
@@ -5092,8 +5254,8 @@ describe("SessionRunnerLLM", () => {
         type: "tool-result",
         id: "hosted-search",
         name: "web_search",
-        // The generic replay result derives from canonical stored content.
-        result: { type: "text", value: '[{"title":"Effect"}]' },
+        // JSON hosted results round-trip as structured JSON so provider replay items restore verbatim.
+        result: { type: "json", value: [{ title: "Effect" }] },
         providerExecuted: true,
         native: { openai: { blockType: "web_search_tool_result" } },
       },
@@ -6604,18 +6766,82 @@ describe("SessionRunnerLLM", () => {
 
     expect(s.requests).toHaveLength(2)
     expect(s.requests[0]?.toolChoice).toBeUndefined()
-    expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
-    // Protocols with native "none" keep these definitions for prompt caching.
-    expect(s.requests[1]?.tools.map((tool) => tool.name)).toContain("echo")
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.tools).toEqual(s.requests[0]?.tools)
+    expect(s.requests[1]?.system).toEqual(s.requests[0]?.system)
+    expect(s.requests[1]?.messages.slice(0, s.requests[0]!.messages.length)).toEqual([...s.requests[0]!.messages])
     expect(s.requests[1]?.messages.at(-1)).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["done"])
     expect(yield* s.context).toMatchObject([
       Expected.user("Finish at the limit"),
       Expected.assistant({}, [Expected.completedTool({ id: "call-terminal" }, {})]),
-      Expected.assistant({}, [Expected.failedTool({ id: "call-forbidden" }, {})]),
+      Expected.assistant({}, [
+        Expected.failedTool({ id: "call-forbidden" }, { error: { message: expect.stringContaining("last step") } }),
+      ]),
+    ])
+  })
+
+  scenario("allows structured_output on an agent's configured final step while refusing other tools", function* (s) {
+    s.experimental = new ConfigExperimental.Info({ codemode_agents: true })
+    const agents = yield* Agent.Service
+    yield* agents.transform((editor) =>
+      editor.update(Agent.ID.make("build"), (agent) => {
+        agent.steps = 2
+      }),
+    )
+    const tools = yield* Tool.Service
+    const outputs: Array<unknown> = []
+    yield* transformTools(
+      tools,
+      {
+        [CodeModeAgents.OUTPUT_TOOL]: {
+          name: CodeModeAgents.OUTPUT_TOOL,
+          description: "Return structured result",
+          input: Schema.Struct({ answer: Schema.String }),
+          output: Schema.Struct({ answer: Schema.String }),
+          execute: (input) =>
+            Effect.sync(() => {
+              outputs.push(input)
+              return { output: input, content: "recorded" }
+            }),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.session.setMetadata({
+      sessionID,
+      metadata: { [CodeModeAgents.METADATA_KEY]: { childID: sessionID, structured: true } },
+    })
+    yield* s.admit("Return structured result at the limit")
+    yield* s.llm.push(
+      TestLLM.toolCall("call-work", "echo", { text: "work" }),
+      TestLLM.toolCalls(
+        StreamEvent.toolCall({ id: "call-blocked", name: "echo", input: { text: "blocked" } }),
+        StreamEvent.toolCall({ id: "call-output", name: CodeModeAgents.OUTPUT_TOOL, input: { answer: "final" } }),
+      ),
+    )
+
+    yield* s.resume
+
+    expect(s.requests).toHaveLength(2)
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.tools).toEqual(s.requests[0]?.tools)
+    expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining(CodeModeAgents.OUTPUT_TOOL) }],
+    })
+    expect(s.executions).toEqual(["work"])
+    expect(outputs).toEqual([{ answer: "final" }])
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Return structured result at the limit"),
+      Expected.assistant({}, [Expected.completedTool({ id: "call-work" }, {})]),
+      Expected.assistant({}, [
+        Expected.failedTool({ id: "call-blocked" }, { error: { message: expect.stringContaining("last step") } }),
+        Expected.completedTool({ id: "call-output" }, {}),
+      ]),
     ])
   })
 
@@ -6641,7 +6867,16 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests).toHaveLength(3)
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.tools).not.toEqual([])
-    expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
+    expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
+    expect(s.requests[2]?.toolChoice).toBeUndefined()
+    expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
+    expect(s.requests[2]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect(s.executions).toEqual(["before", "after"])
   })
 
@@ -7761,14 +7996,13 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.tools.map((tool) => tool.name)).toContain("echo")
     expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
-    expect(s.requests[2]?.toolChoice).toMatchObject({ type: "none" })
-    // The final step keeps tool definitions to preserve provider prompt caching.
-    expect(s.requests[2]?.tools.map((tool) => tool.name)).toContain("echo")
+    expect(s.requests[2]?.toolChoice).toBeUndefined()
+    expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
     expect(s.requests[2]?.messages.at(-1)).toMatchObject({
       role: "assistant",
-      content: [{ type: "text", text: expect.stringContaining("MAXIMUM STEPS REACHED") }],
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["recovered"])
     const eventTypes = yield* recordedEventTypes(sessionID)
@@ -8166,7 +8400,11 @@ describe("SessionRunnerLLM", () => {
 
     expect(s.requests).toHaveLength(2)
     expect(s.requests[0]?.toolChoice).toBeUndefined()
-    expect(s.requests[1]?.toolChoice).toMatchObject({ type: "none" })
+    expect(s.requests[1]?.toolChoice).toBeUndefined()
+    expect(s.requests[1]?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: expect.stringContaining("last step") }],
+    })
     expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.failed.2")).toHaveLength(2)
   })
 
@@ -8512,5 +8750,52 @@ describe("SessionRunnerLLM", () => {
     expect(defect).toBeInstanceOf(Error)
     if (!(defect instanceof Error)) return
     expect(defect.message).toBe("Tool input delta before start: call-1")
+  })
+
+  scenario("replays provider-executed Responses hosted tool items verbatim on follow-up turns", function* (s) {
+    s.currentModel = openai({ apiKey: "test" }).model("gpt-5")
+    const hostedItem = {
+      type: "web_search_call",
+      id: "ws_hosted_1",
+      status: "completed",
+      action: { type: "search", query: "weather in Paris" },
+    }
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({
+          id: "ws_hosted_1",
+          name: "web_search",
+          input: hostedItem.action,
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.toolResult({
+          id: "ws_hosted_1",
+          name: "web_search",
+          result: { type: "json", value: hostedItem },
+          providerExecuted: true,
+          native: { openai: { itemId: "ws_hosted_1" } },
+        }),
+        StreamEvent.textStart({ id: "msg_1" }),
+        StreamEvent.textDelta({ id: "msg_1", text: "It is sunny." }),
+        StreamEvent.textEnd({ id: "msg_1", native: { openai: { itemId: "msg_1" } } }),
+      ),
+      TestLLM.text("Still sunny.", "msg_2"),
+    )
+
+    yield* s.runPrompt("Weather in Paris?")
+    yield* s.runPrompt("And tomorrow?")
+
+    const compiled = yield* compileRequest(s.requests[1]!)
+    const input = (compiled.body as { input: ReadonlyArray<Record<string, unknown>> }).input
+    expect(input).toContainEqual(hostedItem)
+    expect(
+      input.some(
+        (item) =>
+          item.type === "message" &&
+          item.role === "user" &&
+          JSON.stringify(item.content).includes("web_search_call"),
+      ),
+    ).toBe(false)
   })
 })

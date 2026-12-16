@@ -33,7 +33,6 @@ struct Envelope {
 enum EnvelopeResult {
     Direct(system_one::WireResponse),
     Completed {
-        #[allow(dead_code)]
         state: CompletedTag,
         result: system_one::WireResponse,
     },
@@ -78,7 +77,11 @@ impl DecisionProtocol for CloudflareRunDecisionsProtocol {
             )
         })?;
         let inner = match envelope.result {
-            EnvelopeResult::Direct(res) | EnvelopeResult::Completed { result: res, .. } => res,
+            EnvelopeResult::Direct(res)
+            | EnvelopeResult::Completed {
+                state: CompletedTag::Completed,
+                result: res,
+            } => res,
         };
         system_one::to_response(inner, request, request.model.metadata_key(), ID, body)
     }

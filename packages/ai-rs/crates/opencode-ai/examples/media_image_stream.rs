@@ -4,12 +4,11 @@
 
 #[cfg(feature = "image")]
 mod example {
-    use futures_util::StreamExt;
     use opencode_ai::providers::openai::{self, OpenAiImageOptions};
     use opencode_ai::{Client, ImageRequest, Result};
 
     pub async fn run(client: &Client, api_key: Option<&str>) -> Result<Vec<&'static str>> {
-        let mut provider = openai::provider();
+        let mut provider = openai::OpenAi::from_env();
         if let Some(key) = api_key {
             provider = provider.api_key(key);
         }
@@ -23,7 +22,7 @@ mod example {
                     provider.image("gpt-image-2"),
                     "A paper boat on a pond, flat illustration",
                 )
-                .native(
+                .provider_options(
                     OpenAiImageOptions::default()
                         .quality("low")
                         .partial_images(1)

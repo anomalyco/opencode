@@ -75,7 +75,7 @@ ai.image.generate({ model: googleProvider, prompt: "A lighthouse", resolution: 2
 ai.image.generate({ model: googleProvider, prompt: "A lighthouse", native: { includeThoughts: "yes" } })
 
 const googleInteractionsImage = Google.google({ apiKey: "test" }).image("paper-volcano-eap", {
-  api: "google-interactions-images",
+  api: "interactions-images",
 })
 ai.image.generate({
   model: googleInteractionsImage,
@@ -93,7 +93,7 @@ ai.image.generate({
 })
 ai.image.start({
   model: GoogleVertex.googleVertex({ accessToken: "t", project: "p" }).image("gemini-nano-banana-3", {
-    api: "google-interactions-images",
+    api: "interactions-images",
   }),
   prompt: "A lighthouse",
   native: { response_format: { delivery: "uri", gcs_uri: "gs://bucket/out/" } },

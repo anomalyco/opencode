@@ -3,45 +3,74 @@ title: "API-oversigt"
 description: "Autentificér med OpenCode Console-API'et ved hjælp af personlige API-nøgler eller nøgler til tjenestekonti, og afgræns, hvad hver nøgle kan gøre."
 ---
 
-Console-API'et lader dine scripts og integrationer kalde modeller og eksportere forbrug. Hver anmodning autentificeres med en
-API-nøgle.
+Console-API'et lader dine scripts og integrationer kalde modeller, eksportere forbrug og administrere medlemmer, tags,
+roller og invitationer i arbejdsområdet. Hver anmodning autentificeres med en API-nøgle.
 
 ```bash
 curl --fail-with-body "https://opencode.ai/inference/v1/models" \
   --header "Authorization: Bearer oc_sk_..."
 ```
 
-| API                                       | Endpoints                                         |
-| ----------------------------------------- | ------------------------------------------------- |
-| [Modeller](/console/api/models)           | `https://opencode.ai/console/api/v1/models`       |
-| [Inferens](/console/api/inference)        | `https://opencode.ai/inference/...`               |
-| [Udbydere](/console/api/providers)        | `https://opencode.ai/inference/custom/...`        |
-| [Forbrugseksport](/console/api/usage-export) | `https://opencode.ai/console/api/v2/usage/export` |
+| API                                                     | Endpoints                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| [Modeller](/console/api/models)                         | `https://opencode.ai/console/api/v1/models`                                                                                    |
+| [Inferens](/console/api/inference)                      | `https://opencode.ai/inference/...`                                                                                            |
+| [Responses WebSocket](/console/api/responses-websocket) | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| [Billeder](/console/api/images)                         | Udbyderspecifikke native API'er                                                                                                |
+| [Videoer](/console/api/videos)                          | Udbyderspecifikke native API'er                                                                                                |
+| [Batch-API](/console/api/batches)                       | `https://opencode.ai/inference/v1/batches`                                                                                     |
+| [AI SDK](/console/api/ai-sdk)                           | `@opencode/ai-sdk-provider`                                                                                                    |
+| [Udbydere](/console/api/providers)                      | `https://opencode.ai/inference/custom/...`                                                                                     |
+| [Forbrugseksport](/console/api/usage-export)            | `https://opencode.ai/console/api/v2/usage/export`                                                                              |
+| [Budgetpolitikker](/console/api/budget-policies) | `https://opencode.ai/console/api/v2/budget-policies` |
+| [Administration](/console/api/management)               | `https://opencode.ai/console/api/v2/...`                                                                                       |
+
+## Opdagelse
+
+Tre offentlige URL'er beskriver API'et, og ingen af dem kræver en nøgle:
+
+| URL                                               | Hvad den returnerer                                                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `https://opencode.ai/console/api/v2`              | Et JSON-indeks over hvert endpoint, en nøgle kan nå, med dets `access` og `conditional_access` samt udrulningens `links`. |
+| `https://opencode.ai/console/api/v2/llms.txt`     | Agentreferencen i Markdown, som også findes på `https://opencode.ai/console/llms.txt`.                                    |
+| `https://opencode.ai/console/api/v2/openapi.json` | OpenAPI 3.1-dokumentet.                                                                                                   |
+
+Indekset og OpenAPI-dokumentet angiver, hvad en nøgle skal have for hver operation, som `access` i indekset og
+`x-required-access` i dokumentet. Et tilgangsomfang, som en operation kun kræver i visse anmodninger, har
+`conditional_access` i indekset og `x-conditional-access` i dokumentet, begge som en liste af `{ when, requires }`-regler.
+En værdi i svaret, hvis sæt af mulige værdier kan vokse, f.eks. en fejls `code`, er en åben streng med denne udgaves værdier i `x-known-values`.
+
+Hvert svar under `/console/api/v2` bærer en `Link`-header, der angiver OpenAPI-dokumentet og agentreferencen, og en sti,
+der ikke matcher noget endpoint, returnerer `404 not_found` med de URL'er i sit `hint`. Alle tre dokumenter dækker
+Console-API'et på `/console/api/v1` og `/console/api/v2`, ikke [Inferens](/console/api/inference)- eller
+[Batch-API](/console/api/batches)-API'erne.
 
 ## API-nøgler
 
-Både medlemmer af arbejdsområdet og tjenestekonti kan have API-nøgler. Send en nøgle som bearer-token.
+Både medlemmer af arbejdsområdet og tjenestekonti kan have API-nøgler. Send en nøgle som et bearer-token.
 
 ```text
 Authorization: Bearer oc_sk_...
 ```
 
-|                  | Personlig API-nøgle                                    | Nøgle til tjenestekonto                                                   |
-| ---------------- | ------------------------------------------------------ | ------------------------------------------------------------------------- |
-| Oprettet af      | Ethvert medlem, til sig selv                           | Ejere og administratorer                                                  |
-| Oprettet i       | **Account › Personal API keys**                        | **Settings › Service accounts**                                           |
-| Handler som      | Medlemmet, der oprettede den                           | Tjenestekontoen                                                           |
-| Forbruget tæller med i | Medlemmets [budget](/console/budgets#member-budgets)   | Tjenestekontoens [budget](/console/budgets#service-account-budgets)        |
-| Bedst til        | Dine egne scripts og [harnesses](/console/harnesses)   | CI, delte maskiner og integrationer                                       |
+|                      | Personlig API-nøgle                                  | Nøgle til tjenestekonto                                             |
+| -------------------- | ---------------------------------------------------- | ------------------------------------------------------------------- |
+| Oprettet af          | Ethvert medlem, til sig selv                         | Ejere og administratorer                                            |
+| Oprettet i           | **Account › Personal API keys**                      | **Settings › Service accounts**                                     |
+| Handler som          | Medlemmet, der oprettede den                         | Tjenestekontoen                                                     |
+| Forbrug tæller med i | Medlemmets [budget](/console/budgets#member-budgets) | Tjenestekontoens [budget](/console/budgets#service-account-budgets) |
+| Bedst til            | Dine egne scripts og [harnesses](/console/harnesses) | CI, delte maskiner og integrationer                                 |
 
-- Hver nøgle virker i ét arbejdsområde, som vælges, når den oprettes. Der er ikke brug for nogen arbejdsområde-header.
+- Hver nøgle virker i ét arbejdsområde, som vælges, når den oprettes. Der skal ikke angives nogen header for
+  arbejdsområdet.
 - Den fulde nøgle vises kun én gang, lige efter du har oprettet den. Derefter viser Console kun dens præfiks.
 - **Expiration** er valgfri: **Never**, **1 day**, **7 days**, **30 days** eller **Custom** (1 til 365 dage). En udløbet
   nøgle kan ikke fornyes, så opret en ny.
 
 ## Personlige API-nøgler
 
-En personlig nøgle bruges til at handle på dine vegne. Din rolle, dine [budgetter](/console/budgets#member-budgets) og dine modelregler gælder også for nøglen.
+En personlig nøgle handler som dig. Din rolle, dine [budgetter](/console/budgets#member-budgets) og modelreglerne gælder
+for den.
 
 1. Åbn **Account** i kontomenuen, og find **Personal API keys**.
 2. Klik på **Add API key**.
@@ -53,13 +82,15 @@ En personlig nøgle bruges til at handle på dine vegne. Din rolle, dine [budget
 oc_sk_1a2b3c4d5e6f_...
 ```
 
-Nøglen følger din aktuelle adgang til arbejdsområdet. Hvis din rolle ændres, ændres det, nøglen kan gøre, også. Hvis
-arbejdsområdet håndhæver [SSO](/console/sso#sso-enforcement), virker nøglen kun, mens du har en aktiv SSO-session, medmindre
-du er ejer.
+Nøglen følger din aktuelle adgang til arbejdsområdet. Hvis din rolle ændres, ændres det, nøglen kan, også. Hvis
+arbejdsområdet håndhæver [SSO](/console/sso#sso-enforcement), virker nøglen kun, mens du har en aktiv SSO-session,
+medmindre du er ejer.
 
 ## Tjenestekonti
 
-En tjenestekonto er et medlem af arbejdsområdet, der ikke er en person, og som har egne API-nøgler, eget forbrug og eget [budget](/console/budgets#service-account-budgets). Brug en tjenestekonto til automatisering, så forbruget ikke knyttes til en person. Ejere og administratorer administrerer tjenestekonti.
+En tjenestekonto er et ikke-menneskeligt medlem af arbejdsområdet med sine egne API-nøgler, sit eget forbrug og sit
+eget [budget](/console/budgets#service-account-budgets). Brug en til automatisering, så forbruget ikke er knyttet til en
+person. Ejere og administratorer administrerer dem.
 
 1. Åbn **Settings › Service accounts**, og klik på **Add Service Account**, og giv den et navn, f.eks. `CI Pipeline`.
 2. Åbn tjenestekontoen, og klik på **Add API Key**.
@@ -70,87 +101,115 @@ En tjenestekonto er et medlem af arbejdsområdet, der ikke er en person, og som 
 export SERVICE_API_KEY="oc_sk_..."
 ```
 
-Ejere og administratorer kan senere omdøbe en nøgle til en tjenestekonto eller ændre dens tilladelser med **Edit…** i
-nøglens handlingsmenu.
+Ejere og administratorer kan senere omdøbe en tjenestekontonøgle eller ændre dens tilladelser med **Edit…** i nøglens
+handlingsmenu.
 
 ## Tilladelser
 
-Hver nøgle har et tilladelsesniveau, som vælges under **Permissions**, når du opretter den.
+Hver nøgle har en tilladelsesforudindstilling, som vælges under **Permissions**, når du opretter den.
 
-| Tilladelser    | Tillader                                                                             |
-| -------------- | ------------------------------------------------------------------------------------ |
-| **All**        | Alt, hvad medlemmet eller tjenestekontoen kan, undtagen **This account's API keys**. |
-| **Restricted** | Kun de ressourcer, du vælger.                                                       |
-| **Read only**  | Læseadgang til alle ressourcer. Nøglen kan vise modeller, men ikke kalde dem.        |
+| Tilladelser     | Tillader                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **Models only** | List og kald modeller og intet andet. Hver ny nøgle starter her, både personlige nøgler og tjenestekontonøgler.                |
+| **Read only**   | Læseadgang til alle ressourcer. Nøglen kan liste modeller, men ikke kalde dem.                                                 |
+| **Full access** | Alt, hvad medlemmet eller tjenestekontoen kan, undtagen de skrivehandlinger, der er nævnt under [Begrænsninger](#limitations). |
+| **Custom**      | Kun de ressourcer, du vælger.                                                                                                  |
 
-En nøgle kan aldrig mere end den konto, den handler på vegne af. En personlig nøgle er begrænset af medlemmets aktuelle rolle; en nøgle til en tjenestekonto er begrænset af, hvad [tjenestekonti kan gøre](#limitations).
+Til [administrations-API'et](/console/api/management) skal du vælge **Custom**, fordi skrivehandlingerne til
+administration kun følger med den. **Read only** og **Full access** dækker læseadgangen.
 
-### Begrænsede nøgler
+En nøgle gør aldrig mere end den bruger, den handler som. En personlig nøgle begrænses af medlemmets aktuelle rolle, og en
+tjenestekontonøgle af tjenestekontoens administratorrolle.
 
-Angiv hver ressource til **None**, **Read** eller **Write**. **Write** omfatter **Read**.
+### Brugerdefinerede nøgler
 
-| Ressource                   | Niveauer              |
-| --------------------------- | --------------------- |
-| **Models**                  | **Read**, **Request** |
-| **Usage**                   | **Read**              |
-| **Budgets**                 | **Read**, **Write**   |
-| **Members**                 | **Read**, **Write**   |
-| **Providers**               | **Read**, **Write**   |
-| **Billing**                 | **Read**, **Write**   |
-| **Workspace settings**      | **Read**, **Write**   |
-| **SSO**                     | **Read**              |
-| **Service accounts**        | **Read**              |
-| **This account's API keys** | **Write**             |
+Vælg et niveau for hver ressource: **None**, **Read** eller **Write**, hvor **Models** tilbyder **Read** og **Request**,
+og et **Write**-niveau omfatter **Read**.
 
-**Models › Read** viser modeller, og **Models › Request** kalder dem også gennem [Inference](/console/api/inference)- og
-[Providers](/console/api/providers)-API'erne. En nøgle, der kun kalder modeller, skal f.eks. have:
+**Modeller og runtime**
+
+| Ressource  | Niveauer              |
+| ---------- | --------------------- |
+| **Models** | **Read**, **Request** |
+
+**Administration af arbejdsområdet**
+
+| Ressource                   | Niveauer            |
+| --------------------------- | ------------------- |
+| **Usage**                   | **Read**            |
+| **Budgets**                 | **Read**, **Write** |
+| **Email threads**           | **Write**           |
+| **Members and invitations** | **Read**, **Write** |
+| **Member tags**             | **Write**           |
+| **Member roles**            | **Write**           |
+| **Providers**               | **Read**, **Write** |
+| **Billing**                 | **Read**, **Write** |
+| **Workspace settings**      | **Read**, **Write** |
+| **SSO**                     | **Read**            |
+| **Service accounts**        | **Read**            |
+| **This account's API keys** | **Write**           |
+
+Rækkerne for runtime (**MCP servers**, **Skills and Instructions**, **Artifacts** og **Agents**) og **Email threads**
+(kun tjenestekontonøgler) vises kun, når arbejdsområdet slår de funktioner til.
+
+**Members and invitations**, **Member tags** og **Member roles** er administrationsskrivehandlingerne. Kun en
+**Custom**-nøgle kan have deres skriveniveau: **Full access** udelader det, og intet andet tilgangsomfang indebærer
+det. **Member tags** og **Member roles** står separat fra **Members and invitations**, så en nøgle, der kan tagge
+personer, ikke kan invitere eller fjerne dem uden også at have den række. **Member roles** kan give **Member** eller
+**Admin**, aldrig **Owner**. I People-UI'et vises medlemstags som **groups**.
+
+**Models › Read** lister modeller, og **Models › Request** kalder dem også gennem [Inferens](/console/api/inference)- og
+[Udbydere](/console/api/providers)-API'erne. En nøgle, der kun kalder modeller, skal f.eks. have:
 
 ```text
-Permissions: Restricted
-Models:      Request
+Permissions: Models only
 ```
 
-Nøgler, der blev oprettet som **Inference only** før de afgrænsede tilladelser, vises som **Restricted** med **Models** sat
-til **Request**.
+Nøgler, der blev oprettet som **Inference only** før tilladelser pr. ressource, vises som **Models only**.
 
 ### Hvem kan give hvad
 
-- **Members** kan kun oprette personlige nøgler, der viser og kalder modeller. Console viser “This key can list and call
-  models as you.” i stedet for tilladelsesvalg.
-- **Owners and admins** kan give deres personlige nøgler **All**, **Restricted** eller **Read only** op til deres egen rolle.
-  Standard er **Restricted** med **Models** sat til **Request**. Hvis de senere nedgraderes, begrænses deres nøgler
-  tilsvarende.
-- **Service account keys** er som standard **All**. Ejere og administratorer vælger deres tilladelser.
+- **Members** kan kun oprette personlige nøgler til eget brug: modeller plus de runtime-ressourcer, deres arbejdsområde
+  stiller til rådighed. Console viser afkrydsningsfelter i stedet for tilladelsesforudindstillinger.
+- **Owners and admins** kan give deres personlige nøgler **Models only**, **Read only**, **Full access** eller
+  **Custom** op til deres egen rolle. Hvis de senere nedgraderes, indskrænkes deres nøgler tilsvarende.
+- **Service account keys** starter også ved **Models only**. Ejere og administratorer vælger deres tilladelser.
 
 ### Begrænsninger
 
-Nogle handlinger kræver altid en person, der er logget ind på Console, og oprettelse af nøgler med en nøgle er stærkt
-begrænset.
+Nogle handlinger kræver altid en person, der er logget ind i Console, og de følsomme skrivehandlinger kræver en
+**Custom**-nøgle.
 
-- Ingen API-nøgle kan ændre SSO-indstillinger eller slette arbejdsområdet.
-- Nøgler til tjenestekonti kan ikke invitere medlemmer, ændre roller, fjerne medlemmer, administrere fakturering, ændre
-  arbejdsområdeindstillinger, administrere modeller eller oprette eller fjerne tjenestekonti, heller ikke med **All**.
-- **This account's API keys** er kun tilgængelig på nøgler til tjenestekonti, og **All** omfatter den ikke. En nøgle med den
-  kan kun oprette og tilbagekalde nøgler til sin egen tjenestekonto. Nye nøgler skal være **Restricted**, holde sig inden
-  for den oprettende nøgles tilladelser og kan ikke omfatte **This account's API keys**.
-- Personlige nøgler kan aldrig få **This account's API keys**, og ingen API-nøgle kan oprette eller tilbagekalde personlige
+- Ingen API-nøgle kan ændre SSO-indstillinger, slette arbejdsområdet, betale, købe kredit eller ændre
+  faktureringsoplysninger eller betalingsmetoder. Det gælder også en ejers personlige nøgle og en **Full access**-nøgle.
+- En tjenestekontonøgle kan ikke oprette eller fjerne tjenestekonti eller oprette eller tilbagekalde personlige
   API-nøgler.
+- **Full access** udelader fem følsomme skrivehandlinger: `members:write`, `members:tags:write`, `members:roles:write`,
+  `keys:write` og `email:write`. Giv dem under **Workspace management** på en **Custom**-nøgle. At invitere eller fjerne personer, ændre deres tags eller roller, oprette nøgler og skrive e-mail-tråde kræver
+  altid en af dem.
+- **This account's API keys** er kun tilgængelig på tjenestekontonøgler, og **Full access** omfatter den ikke. En nøgle
+  med den kan kun oprette og tilbagekalde nøgler til sin egen tjenestekonto. Nye nøgler skal være **Custom**, holde sig
+  inden for den oprettende nøgles tilladelser og kan ikke omfatte **This account's API keys**.
+- Personlige nøgler kan aldrig få **This account's API keys**, og ingen API-nøgle kan oprette eller tilbagekalde
+  personlige API-nøgler.
 
 Anmodninger uden for en nøgles tilladelser returnerer HTTP `403`.
 
 ## Tilbagekaldelse
 
-| Nøgle                 | Hvem kan tilbagekalde den | Hvor                                                                              |
-| --------------------- | ------------------------- | --------------------------------------------------------------------------------- |
-| Personlig API-nøgle   | Medlemmet, der ejer den   | **Account › Personal API keys**, derefter **Revoke**                              |
-| Personlig API-nøgle   | Ejere og administratorer  | Medlemmets side i **Settings › Members** under **API Keys**                       |
-| Nøgle til tjenestekonto | Ejere og administratorer | Tjenestekontoens side i **Settings › Service accounts** under **API Keys**        |
+| Nøgle                   | Hvem kan tilbagekalde den | Hvor                                                                       |
+| ----------------------- | ------------------------- | -------------------------------------------------------------------------- |
+| Personlig API-nøgle     | Medlemmet, der ejer den   | **Account › Personal API keys**, derefter **Revoke**                       |
+| Personlig API-nøgle     | Ejere og administratorer  | Medlemmets side i **Settings › Members** under **API Keys**                |
+| Nøgle til tjenestekonto | Ejere og administratorer  | Tjenestekontoens side i **Settings › Service accounts** under **API Keys** |
 
 Nøgler tilbagekaldes også automatisk:
 
-- Når en person forlader et arbejdsområde, fjernes fra det eller får adgangen fjernet via [SCIM](/console/scim), tilbagekaldes alle
-  nøgler, personen har oprettet i arbejdsområdet, også nøgler til tjenestekonti. Andre nøgler til samme tjenestekonto virker fortsat.
-  fortsat.
+- Når en person forlader et arbejdsområde, fjernes fra det eller afvikles via [SCIM](/console/scim), tilbagekaldes
+  personens personlige nøgler i det.
+- Tjenestekontonøgler, som personen har oprettet, bevares, når personen forsvinder, medmindre du vælger at tilbagekalde
+  dem, når medlemmet fjernes (eller sender `revoke_team_keys: true` i
+  [administrations-API'et](/console/api/management#remove-a-member)). Nøgler, som andre har oprettet, virker fortsat.
 - Fjernelse af en tjenestekonto tilbagekalder alle dens nøgler.
 
 Tilbagekaldte og udløbne nøgler holder op med at virke med det samme og returnerer HTTP `401`.

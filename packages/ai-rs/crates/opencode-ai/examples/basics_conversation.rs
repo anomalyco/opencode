@@ -1,7 +1,7 @@
 use opencode_ai::providers::openai;
 use opencode_ai::{Client, Message, Request, Result};
 
-async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<String> {
+async fn run(client: &Client, provider: openai::OpenAi) -> Result<String> {
     // #region conversation
     let model = provider.model("gpt-4.1-mini");
     let first = Request::messages(
@@ -26,7 +26,7 @@ async fn run(client: &Client, provider: opencode_ai::Provider) -> Result<String>
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    println!("{}", run(&client, openai::provider()).await?);
+    println!("{}", run(&client, openai::OpenAi::from_env()).await?);
     Ok(())
 }
 
@@ -47,7 +47,7 @@ mod tests {
             .transport(Arc::new(transport.clone()))
             .build()
             .unwrap();
-        let answer = super::run(&client, openai::provider().api_key("fixture"))
+        let answer = super::run(&client, openai::OpenAi::from_env().api_key("fixture"))
             .await
             .unwrap();
         assert!(

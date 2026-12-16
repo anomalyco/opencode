@@ -5,7 +5,7 @@ import { HttpClientRequest } from "effect/http"
 import { ai, StreamEvent, Media, Message, ToolCallPart, ToolDefinition, MediaPart } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
-import * as OpenAICompatibleChat from "../../src/protocols/openai-compatible-chat.js"
+import { OpenAIChat } from "../../src/protocols/openai-chat.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -18,7 +18,7 @@ const decodeJson = Schema.decodeUnknownSync(Json)
 const model = languageModel({
   id: "deepseek-chat",
   provider: "deepseek",
-  api: OpenAICompatibleChat.api.with({
+  api: OpenAIChat.api.with({
     baseURL: "https://api.deepseek.test/v1/",
     query: { "api-version": "2026-01-01" },
     auth: Auth.bearer("test-key"),
@@ -37,7 +37,7 @@ const request = ai.request({
 const copilot = languageModel({
   id: "gemini-3-pro",
   provider: "github-copilot",
-  api: OpenAICompatibleChat.api.with({ baseURL: "https://api.githubcopilot.test", metadataKey: "github-copilot" }),
+  api: OpenAIChat.api.with({ baseURL: "https://api.githubcopilot.test", metadataKey: "github-copilot" }),
 })
 const copilotRequest = ai.request({ model: copilot, prompt: "Read the project." })
 
@@ -63,7 +63,7 @@ describe("OpenAI-compatible Chat route", () => {
           model: languageModel({
             id: "video-model",
             provider: "custom",
-            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+            api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
           }),
           messages: [
             Message.user([
@@ -161,7 +161,7 @@ describe("OpenAI-compatible Chat route", () => {
             model: languageModel({
               id: "claude-sonnet-5",
               provider: "custom",
-              api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+              api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
               capabilities:
                 cacheFormat === undefined
                   ? undefined
@@ -213,7 +213,7 @@ describe("OpenAI-compatible Chat route", () => {
       const compatible = languageModel({
         id: "custom-model",
         provider: "custom",
-        api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+        api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
         compatibility: { maxTokensField: "max_completion_tokens" },
       })
       const prepared = yield* compileRequest(ai.request({ model: compatible, prompt: "Say hello.", maxTokens: 20 }))
@@ -228,7 +228,7 @@ describe("OpenAI-compatible Chat route", () => {
       const prepare = (provider: string, baseURL: string, id: string) =>
         compileRequest(
           ai.request({
-            model: languageModel({ id, provider, api: OpenAICompatibleChat.api.with({ baseURL }) }),
+            model: languageModel({ id, provider, api: OpenAIChat.api.with({ baseURL }) }),
             prompt: "Use a tool.",
             tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: {} })],
           }),
@@ -324,7 +324,7 @@ describe("OpenAI-compatible Chat route", () => {
               model: languageModel({
                 id: item.model,
                 provider: item.provider,
-                api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+                api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
               }),
               messages: [
                 Message.assistant([ToolCallPart.make({ id: item.id, name: "lookup", input: {} })]),
@@ -360,7 +360,7 @@ describe("OpenAI-compatible Chat route", () => {
           const selected = languageModel({
             id: item.id,
             provider: "custom",
-            api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+            api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
             compatibility: "override" in item ? { requireAssistantAfterTool: item.override } : undefined,
           })
           const prepared = yield* compileRequest(
@@ -412,7 +412,7 @@ describe("OpenAI-compatible Chat route", () => {
           const selected = languageModel({
             id: item.id,
             provider: item.provider,
-            api: OpenAICompatibleChat.api.with({ baseURL: item.baseURL }),
+            api: OpenAIChat.api.with({ baseURL: item.baseURL }),
             compatibility: "compatibility" in item ? item.compatibility : undefined,
           })
           const prepared = yield* compileRequest(
@@ -604,7 +604,7 @@ describe("OpenAI-compatible Chat route", () => {
       const compatible = languageModel({
         id: "custom-model",
         provider: "custom",
-        api: OpenAICompatibleChat.api.with({ baseURL: "https://api.custom.test/v1" }),
+        api: OpenAIChat.api.with({ baseURL: "https://api.custom.test/v1" }),
         compatibility: { requireFinishReason: false },
       })
       const response = yield* ai
