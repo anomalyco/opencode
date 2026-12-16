@@ -78,6 +78,10 @@ pub fn classify(href: &str, base: &str, directory: &str, home: &str) -> Link {
         let (raw, lines) = split_line_suffix(raw);
         return Link::Skill { path: format!("skill://{}", collapse(&format!("{skill}/{}", decode(raw)))), lines };
     }
+    // `artifact_create` gives its view route relative to the server: a web page, not a file.
+    if browser_policy::preview::artifact_link(href, "").is_some() {
+        return Link::Web(href.to_owned());
+    }
     // `lnx:/home/kit/a.md:12` reads as a scheme, so a machine's file is told apart first.
     if !file_url && let Some(link) = machine(href, base) {
         return link;
@@ -277,13 +281,7 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
         }
     }
     match classified {
-        Link::Web(url) => {
-            let m = tx.mods();
-            let plain = !m.shift && !m.ctrl && !m.cmd && !m.alt && !m.logo;
-            if !(plain && host.try_open_artifact_link(sid, &url)) {
-                open_web(host, Some(sid), href, from.is_some(), tx);
-            }
-        }
+        Link::Web(_) => open_web(host, Some(sid), href, from.is_some(), tx),
         Link::Heading(h) => {
             if let Some(f) = from {
                 markdown::scroll_to_heading(host, sid, f, &h, tx);
