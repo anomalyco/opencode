@@ -3,7 +3,7 @@
 //! with the first three sites' tiles, opening the turn in the Sources plugin's tab through a
 //! link only that plugin takes. Off unless Knobs › Experiments › Sources is on.
 
-use opencode_kit::model::{Message, Part, ToolStatus, Transcript};
+use opencode_kit::model::{Message, Part, ToolPayload, ToolStatus, Transcript};
 use rune::{El, Shadow, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -74,11 +74,68 @@ pub fn of(t: &Transcript, message: usize) -> Option<Chip> {
                         meet_page(p);
                     }
                 }
+                "execute" if has_web_calls(payload) => {
+                    steps += script_sources(&payload.raw_metadata(), &mut meet_page);
+                }
                 _ => {}
             }
         }
     }
     (steps > 0).then(|| Chip { prompt: prompt.clone(), count, sites })
+}
+
+fn has_web_calls(payload: &ToolPayload) -> bool {
+    payload.summary().execute().is_some_and(|exec| exec.group.web_searches > 0 || exec.group.pages > 0)
+}
+
+// Read only the web calls' source fields, skipping unrelated inputs and large result bodies.
+fn script_sources(raw: &str, mut meet_page: impl FnMut((String, String, String))) -> usize {
+    #[derive(serde::Deserialize)]
+    struct Script<'a> {
+        #[serde(borrow, rename = "toolCalls")]
+        calls: Vec<&'a serde_json::value::RawValue>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Link {
+        url: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Search {
+        #[serde(default)]
+        sources: Vec<Link>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "tool")]
+    enum Call {
+        #[serde(rename = "websearch")]
+        Search { status: String, metadata: Option<Search> },
+        #[serde(rename = "webfetch", alias = "fetch")]
+        Fetch { status: String, input: Link },
+    }
+
+    let Ok(script) = serde_json::from_str::<Script<'_>>(raw) else { return 0 };
+    let mut steps = 0;
+    for raw in script.calls {
+        match serde_json::from_str::<Call>(raw.get()) {
+            Ok(Call::Search { status, metadata }) => {
+                steps += 1;
+                if status == "completed" && let Some(search) = metadata {
+                    for p in search.sources.iter().filter_map(|link| page(&link.url)) {
+                        meet_page(p);
+                    }
+                }
+            }
+            Ok(Call::Fetch { status, input }) => {
+                let Some(p) = page(&input.url) else { continue };
+                steps += 1;
+                if matches!(status.as_str(), "running" | "completed") {
+                    meet_page(p);
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    steps
 }
 
 /// Hashes the source-chip inputs of assistant step `a` into `h` for `projection::shape` without
@@ -105,6 +162,10 @@ pub(crate) fn hash_assistant_sources(a: &opencode_kit::model::Assistant, h: &mut
                     matches!(status, ToolStatus::Error).hash(h);
                     hash_page_parts(parts, h);
                 }
+            }
+            "execute" if has_web_calls(payload) => {
+                3u8.hash(h);
+                payload.summary().metadata_hash.hash(h);
             }
             _ => {}
         }

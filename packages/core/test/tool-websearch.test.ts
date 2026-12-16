@@ -152,6 +152,34 @@ describe("WebSearchTool registration", () => {
     }),
   )
 
+  codeModeIt.effect("keeps search links without snippets in Code Mode call metadata", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup
+      yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+      const result = yield* executeTool(fixture.registry, {
+        sessionID,
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call-execute-search",
+          name: "execute",
+          input: { code: 'await tools.websearch({ query: "effect typescript" })' },
+        },
+      })
+      expect(result).toMatchObject({
+        status: "completed",
+        metadata: {
+          toolCalls: [
+            {
+              tool: "websearch",
+              metadata: { sources: [{ url: "https://example.com", title: "Search results" }] },
+            },
+          ],
+        },
+      })
+    }),
+  )
+
   it.effect("returns flat results and keeps the provider in metadata", () =>
     Effect.gen(function* () {
       const fixture = yield* setup

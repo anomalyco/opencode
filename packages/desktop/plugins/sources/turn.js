@@ -157,7 +157,21 @@ function identity(url) {
     return `${s ? s.site : ""}${path}${query}`;
 }
 
-function step(content) {
+function nestedResults(metadata) {
+    const out = [];
+    if (metadata && Array.isArray(metadata.sources)) {
+        for (const hit of metadata.sources) {
+            const source = hit && typeof hit.url === "string" ? turn.source(hit.url) : null;
+            if (source) {
+                source.title = typeof hit.title === "string" && hit.title !== hit.url ? hit.title : null;
+                out.push(source);
+            }
+        }
+    }
+    return out;
+}
+
+function step(content, nested = false) {
     if (
         content === null ||
         typeof content !== "object" ||
@@ -179,7 +193,7 @@ function step(content) {
             id,
             query: typeof args.query === "string" ? args.query : "",
             status: st,
-            results: st === "completed" ? results(output(content)) : [],
+            results: st !== "completed" ? [] : nested ? nestedResults(content.state.metadata) : results(output(content)),
             error: errorOf(content),
         };
     } else if (content.name === "webfetch") {
@@ -208,6 +222,31 @@ turn.sources = function (messages) {
                 const s = step(c);
                 if (s) {
                     steps.push(s);
+                }
+                if (!c || c.type !== "tool" || c.name !== "execute" || !status(c)) {
+                    continue;
+                }
+                const calls = c.state.metadata && c.state.metadata.toolCalls;
+                if (!Array.isArray(calls)) {
+                    continue;
+                }
+                for (let i = 0; i < calls.length; i++) {
+                    const call = calls[i];
+                    if (!call || !["websearch", "webfetch", "fetch"].includes(call.tool)) {
+                        continue;
+                    }
+                    const nested = step(
+                        {
+                            type: "tool",
+                            id: `${c.id}:${i}`,
+                            name: call.tool === "fetch" ? "webfetch" : call.tool,
+                            state: call,
+                        },
+                        true,
+                    );
+                    if (nested) {
+                        steps.push(nested);
+                    }
                 }
             }
         }

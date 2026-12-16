@@ -172,7 +172,17 @@ export const Plugin = {
                     })
                     .join("\n\n")
                 : NO_RESULTS
-              return { output, content, metadata: { provider: result.providerID } }
+              // Code Mode keeps nested tool metadata but not the search result text.
+              return {
+                output,
+                content,
+                metadata: {
+                  provider: result.providerID,
+                  ...(context.codemode && {
+                    sources: result.results.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url })),
+                  }),
+                },
+              }
             }).pipe(
               Effect.mapError((error) => {
                 const fallback = `Unable to search the web for ${input.query}`
