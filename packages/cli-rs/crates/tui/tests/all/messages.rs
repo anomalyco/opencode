@@ -2,11 +2,16 @@
 
 use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use opencode_api::generated::{SessionID, SessionMessageInfo};
 use opencode_local::cli_config::{Info, Session, Verbosity};
 use opencode_tui::{Deps, Route};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
+use opentui::prelude::{Event, Modifiers, MouseButton, MouseEvent, MouseEventKind, Widget};
+use opentui::testing::TestApp;
 use serde_json::{Value, json};
 
 const ID: &str = "ses_m";
@@ -675,40 +680,119 @@ fn a_long_running_shell_call_shows_the_background_hint() {
     assert!(h.app.wait_until(WAIT, || { !h.app.text().contains("background") }));
 }
 
-#[test]
-fn a_click_on_the_background_hint_moves_the_running_work() {
+/// A transcript whose last turn runs a shell, after `filler` prompts, mounted with the app's own options: a click moves
+/// no focus, so the prompt keeps it for `session.background`.
+fn hinted(session: Value, filler: usize) -> Screen {
     let tool = json!({
         "type": "tool", "id": "call_1", "name": "bash", "time": { "created": 2000, "ran": 2000 },
         "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
     });
-    let fake = fake(
-        session(json!({})),
-        vec![user("msg_1", 1000, "Build it"), assistant("msg_2", 2000, json!([tool]))],
-        Vec::new(),
-    );
+    let mut messages: Vec<Value> =
+        (0..filler).map(|n| user(&format!("msg_0{n:02}"), 100 + n as u64, "Earlier")).collect();
+    messages.extend([user("msg_1", 1000, "Build it"), assistant("msg_2", 2000, json!([tool]))]);
+    let fake = fake(session, messages, Vec::new());
     let log = fake.log();
     let deps = Deps {
         config: support::config(Info { animations: Some(false), ..Info::default() }),
         route: Route::Session { id: SessionID(ID.into()) },
         ..support::deps(Arc::new(fake))
     };
-    // The app's own options: a click moves no focus, so the prompt keeps it for `session.background`.
     let options = opentui::AppOptions { capture_stderr: false, ..opencode_tui::app::options() };
-    let h = support::mount_on(
-        opentui::testing::TestApp::with_options(80, 30, options),
-        deps,
-        opencode_tui::Args::default(),
-    );
-    // `session.background` runs while the session does.
-    h.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
-    h.wait_for("esc interrupt");
+    let harness = support::mount_on(TestApp::with_options(80, 30, options), deps, opencode_tui::Args::default());
+    Screen { harness, log }
+}
+
+impl Screen {
+    fn running(&self) {
+        self.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
+        self.wait_for("esc interrupt");
+    }
+
+    fn posts(&self) -> usize {
+        let path = format!("/api/session/{ID}/background");
+        self.log.lock().unwrap().iter().filter(|seen| seen.path == path).count()
+    }
+
+    /// Counts `session.background`'s dispatches, ahead of the commands that run it.
+    fn dispatches(&self) -> (Rc<Cell<u32>>, opentui::keymap::Disposer) {
+        let count = Rc::new(Cell::new(0));
+        let counted = count.clone();
+        let spy = TuiCommand::new("session.background", move |_, _| {
+            counted.set(counted.get() + 1);
+            false
+        });
+        (count, self.tui.keymap.layer(KeymapLayer::global(vec![spy]).priority(10)).unwrap())
+    }
+}
+
+#[test]
+fn a_click_on_the_background_hint_moves_the_running_work() {
+    let h = hinted(session(json!({})), 0);
+    h.running();
     let (x, y) = h.find("Press ctrl+b");
     h.app.hover(x + 10, y);
     assert_eq!(h.app.mouse_pointer(), opentui::prelude::MousePointer::POINTER);
-    let path = format!("/api/session/{ID}/background");
-    let posts = || log.lock().unwrap().iter().filter(|seen| seen.path == path).count();
     h.app.click(x + 10, y);
-    h.wait("the click moved nothing", || posts() == 1);
+    h.wait("the click moved nothing", || h.posts() == 1);
+}
+
+/// TS's prompt command keeps the key while a completion shows (`auto()?.visible`).
+#[test]
+fn a_click_on_the_background_hint_waits_for_an_open_completion() {
+    let h = hinted(session(json!({})), 0);
+    h.running();
+    h.app.type_text("/");
+    h.wait_for("/compact");
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.click(x + 10, y);
+    h.app.press("escape");
+    h.wait_gone("/compact");
+    assert_eq!(h.posts(), 0, "a click with the completion open moved the work");
+    h.app.advance(std::time::Duration::from_millis(600));
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || h.posts() == 1);
+    assert_eq!(h.posts(), 1);
+}
+
+/// A read-only child has no prompt; the session route's command moves the work (TS's route `session.background`).
+#[test]
+fn a_click_on_the_background_hint_of_a_read_only_child_moves_the_work() {
+    let h = hinted(session(json!({ "parentID": "ses_parent" })), 0);
+    // Running, so the prompt's command would take the click if it stayed enabled without its prompt.
+    h.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
+    h.wait_for("⠋");
+    let (x, y) = h.find("Press ctrl+b");
+    assert!(!h.textarea().is_shown(), "the child shows a prompt:\n{}", h.app.text());
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || h.posts() == 1);
+}
+
+/// A release after the wheel moved the hint away from the pressed cell is no click on it.
+#[test]
+fn a_click_on_the_background_hint_needs_the_release_on_the_hint() {
+    let h = hinted(session(json!({})), 20);
+    h.running();
+    let (dispatched, _spy) = h.dispatches();
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.event(Event::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        x: x + 10,
+        y,
+        modifiers: Modifiers::NONE,
+    }));
+    h.app.scroll(x + 10, y, false);
+    let row = h.app.text().lines().position(|line| line.contains("Press ctrl+b"));
+    assert_ne!(row, Some(y as usize), "the wheel did not move the hint:\n{}", h.app.text());
+    h.app.mouse(MouseEventKind::Up(MouseButton::Left), x + 10, y);
+    assert_eq!(dispatched.get(), 0, "a release off the hint ran session.background");
+    // Back at the bottom, the same cell is a click on the hint again.
+    h.app.scroll(x + 10, y, true);
+    h.wait("the wheel did not bring the hint back", || {
+        h.app.text().lines().nth(y as usize).is_some_and(|line| line.contains("Press ctrl+b"))
+    });
+    h.app.advance(std::time::Duration::from_millis(600));
+    h.app.click(x + 10, y);
+    assert_eq!(dispatched.get(), 1);
 }
 
 #[test]

@@ -171,6 +171,8 @@ pub fn run(input: Input) -> error::Result<()> {
         .inspect_err(|error| log::warn!("mini could not capture stderr: {error}"))
         .ok();
     let result = app.run();
+    // A loop that ended without `close` (a signal, the input's end) leaves records the app no longer reaches.
+    program_status::clear(&mut mini.program.borrow_mut(), |_| release_program_status());
     if let Some(stderr) = stderr {
         stderr.stop();
     }
@@ -733,7 +735,7 @@ impl Mini {
             })
         };
         if let Err(error) = result.and_then(|()| self.write_entry()) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -1002,7 +1004,7 @@ impl Mini {
         if let Err(error) = self.writer.borrow_mut().append(commit) {
             log::warn!("mini scrollback write failed: {error}");
             if self.footer.is_split() {
-                cx.fail(error);
+                self.abort(cx, error);
             }
         }
     }
@@ -1017,7 +1019,7 @@ impl Mini {
 
     fn complete(&self, cx: &mut Cx<'_>) {
         if let Err(error) = self.writer.borrow_mut().complete(false) {
-            cx.fail(error);
+            self.abort(cx, error);
         }
     }
 
@@ -1628,7 +1630,7 @@ impl Mini {
                 self.exit_splash.set(true);
             }
         }
-        program_status::clear(&mut self.program.borrow_mut(), |record| self.app.set_program_status(record.status()));
+        self.clear_status();
         if cfg!(target_os = "linux") {
             self.app.set_title("");
         }
@@ -1835,6 +1837,17 @@ impl Mini {
         }
         self.status.set_text(spans);
         self.report_status();
+    }
+
+    /// The root's clear, which TS's runtime `finally` sends however mini ends; nothing once it went.
+    fn clear_status(&self) {
+        program_status::clear(&mut self.program.borrow_mut(), |record| self.app.set_program_status(record.status()));
+    }
+
+    /// Ends the loop with `error`, clearing OSC 7501 while the terminal still takes it.
+    fn abort(&self, cx: &mut Cx<'_>, error: impl Into<opentui::Error>) {
+        self.clear_status();
+        cx.fail(error);
     }
 
     /// OSC 7501 (`createProgramStatus`): the session's record and the root summary, until the footer closes.
@@ -2125,6 +2138,17 @@ fn usage_cache_label(usage: &replay::Usage) -> Option<String> {
         .map(|percent| format!("{} cache", opencode_tui_ui::locale::format_percent(percent)))
 }
 
+/// OSC 7501's root clear straight to the terminal, for an exit the app no longer reaches it on: after its loop, or from
+/// the CLI's signal teardown. A terminal without the protocol ignores it; a restored Windows console might print it.
+pub fn release_program_status() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    out.write_all(b"\x1b]7501;state=clear\x1b\\").and_then(|()| out.flush()).is_ok()
+}
+
 /// The session waits for input while a permission or form shows, and works while a turn, a queued prompt or a subagent
 /// runs.
 fn pending(id: &str, title: Option<&str>, blocker: Option<ProgramKind>, working: bool) -> Option<Pending> {
@@ -2174,6 +2198,8 @@ mod tests {
             let session = pending("ses_mini", None, blocker, working);
             program_status::sync(&mut sent, session.as_slice(), &mut deliver);
         }
+        program_status::clear(&mut sent, &mut deliver);
+        // `close` cleared it, so the clear after the loop sends nothing.
         program_status::clear(&mut sent, &mut deliver);
         let blocked = |kind| format!("{:?}", opentui::native::ProgramState::Blocked(Some(kind)));
         let (question, permission) = (blocked(ProgramKind::Question), blocked(ProgramKind::Permission));

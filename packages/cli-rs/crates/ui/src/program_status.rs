@@ -60,9 +60,10 @@ pub fn sync(sent: &mut Sent, sessions: &[Pending], deliver: impl FnMut(&Record) 
     update(sent, &reports(sessions), deliver);
 }
 
-/// `onCleanup`: clears the root before the terminal is released; the terminal drops every record with it.
+/// `onCleanup`: clears the root before the terminal is released; the terminal drops every record with it. Sends nothing
+/// while the terminal holds none, so a second clear is a no-op.
 pub fn clear(sent: &mut Sent, deliver: impl FnOnce(&Record) -> bool) {
-    if deliver(&Record::clear(ROOT)) {
+    if !sent.is_empty() && deliver(&Record::clear(ROOT)) {
         sent.clear();
     }
 }
@@ -247,6 +248,26 @@ mod tests {
         assert_eq!(all["ses_a"].state, ProgramState::Done);
         assert_eq!(all["ses_b"].state, ProgramState::Error);
         assert_eq!(summary(&[done, failed]).0, ProgramState::Error);
+    }
+
+    #[test]
+    fn a_clear_takes_every_record_once() {
+        for state in [working("ses_a", "A"), blocked("ses_a", ProgramKind::Permission)] {
+            let mut sent = Sent::default();
+            sync(&mut sent, std::slice::from_ref(&state), |_| true);
+            assert_eq!(sent.len(), 2);
+            let mut cleared = Vec::new();
+            for _ in 0..2 {
+                clear(&mut sent, |record| {
+                    cleared.push((record.state, record.id.clone()));
+                    true
+                });
+            }
+            assert_eq!(cleared, [(ProgramState::Clear, String::new())], "{state:?}");
+            assert!(sent.is_empty());
+        }
+        // A terminal that took nothing gets nothing.
+        clear(&mut Sent::default(), |_| panic!("cleared a terminal that holds no record"));
     }
 
     #[test]
