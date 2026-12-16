@@ -351,37 +351,74 @@ pub(crate) fn visit_pending_deleted_tabs<'a>(
     }
 }
 
-/// Drops detached tabs matching `gone` from pending (uncommitted) delete undo offers so an
-/// external deletion during the undo window is never re-persisted by `save_tabs`.
-pub(crate) fn prune_pending_deleted_tabs(
+/// Drops matching `(server, gone)` hidden sessions and detached tabs from pending (uncommitted)
+/// delete undo offers so an external deletion during the undo window is neither re-persisted by
+/// `save_tabs` nor resurrected by Undo or a failed deferred delete.
+pub(crate) fn prune_pending_deleted(
     s: &mut App,
-    gone: impl Fn(&crate::session_menu::DeletedTab) -> bool,
+    server: &ServerKey,
+    gone: &[String],
+    tab_matches: impl Fn(&crate::session_menu::DeletedTab) -> bool,
 ) -> bool {
+    let is_gone = |id: &str| gone.iter().any(|g| g == id);
     let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| match &offer.what {
-        Undoable::Deleted { tabs, .. } => tabs.iter().any(&gone),
-        Undoable::DeletedMany(all) => all.iter().any(|entry| entry.tabs.iter().any(&gone)),
+        Undoable::Deleted { server: srv, session, hidden, tabs } => {
+            tabs.iter().any(&tab_matches)
+                || (*srv == *server && (is_gone(session.as_str()) || hidden.iter().any(|h| is_gone(h.id.as_str()))))
+        }
+        Undoable::DeletedMany(all) => all.iter().any(|entry| {
+            entry.tabs.iter().any(&tab_matches)
+                || (entry.server == *server
+                    && (is_gone(entry.session.as_str()) || entry.hidden.iter().any(|h| is_gone(h.id.as_str()))))
+        }),
         _ => false,
     });
     if !any {
         return false;
     }
     let mut removed = false;
-    for offer in &mut s.composer_ext.undos.offers {
-        match &mut offer.what {
-            Undoable::Deleted { tabs, .. } => {
-                let before = tabs.len();
-                tabs.retain(|item| !gone(item));
-                removed |= tabs.len() != before;
-            }
-            Undoable::DeletedMany(all) => {
-                for entry in all {
-                    let before = entry.tabs.len();
-                    entry.tabs.retain(|item| !gone(item));
-                    removed |= entry.tabs.len() != before;
+    let mut dismissed = Vec::new();
+    s.composer_ext.undos.offers.retain_mut(|offer| match &mut offer.what {
+        Undoable::Deleted { server: srv, session, hidden, tabs } => {
+            let (bt, bh) = (tabs.len(), hidden.len());
+            tabs.retain(|item| !tab_matches(item));
+            if *srv == *server {
+                hidden.retain(|h| !is_gone(h.id.as_str()));
+                if is_gone(session.as_str()) {
+                    dismissed.push(offer.toast);
+                    removed = true;
+                    return false;
                 }
             }
-            _ => {}
+            removed |= tabs.len() != bt || hidden.len() != bh;
+            true
         }
+        Undoable::DeletedMany(all) => {
+            let ba = all.len();
+            all.retain_mut(|entry| {
+                let (bt, bh) = (entry.tabs.len(), entry.hidden.len());
+                entry.tabs.retain(|item| !tab_matches(item));
+                if entry.server == *server {
+                    entry.hidden.retain(|h| !is_gone(h.id.as_str()));
+                    if is_gone(entry.session.as_str()) {
+                        removed = true;
+                        return false;
+                    }
+                }
+                removed |= entry.tabs.len() != bt || entry.hidden.len() != bh;
+                true
+            });
+            removed |= all.len() != ba;
+            if all.is_empty() {
+                dismissed.push(offer.toast);
+                return false;
+            }
+            true
+        }
+        _ => true,
+    });
+    for toast in dismissed {
+        crate::status_toast::dismiss_id(s, toast);
     }
     removed
 }

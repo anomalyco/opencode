@@ -498,9 +498,11 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
             let here = crate::servers::runtime::active(s).clone();
             let owns_tab = has_session_tab(s, &here, &id);
+            let is_routed = s.route == Route::here(id.clone());
+            let has_parent = is_routed && !owns_tab && surviving_parent_for(s, &id, std::slice::from_ref(&id), None, Some(&id)).is_some();
             let in_closed = !owns_tab && Tracked::untracked(&s.gestures.closed).entries().any(|e| !e.tab.is_draft() && e.tab.server == here && e.tab.id == id);
             let mut pruned = false;
-            if owns_tab || in_closed {
+            if owns_tab || (in_closed && !has_parent) {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
@@ -508,12 +510,16 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 if owns_tab {
                     return pruned;
                 }
+            } else if in_closed {
+                s.gestures.closed.remove_on(&here, |cid| cid == id);
+                s.save_tabs();
+                pruned = true;
             }
             // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back
-            // to Home only when no open tab owns `id` or its parent family.
+            // to Home only when no open tab owns `id` or its parent family and no surviving parent exists.
             let root = crate::session_state::tab_root_of(s, &here, &id);
             let has_tab = s.tabs.iter().any(|t| !t.is_draft() && t.server == here && t.id == *root);
-            if s.route == Route::here(id.clone()) && !has_tab {
+            if is_routed && !has_tab && !has_parent {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
@@ -523,7 +529,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let is_fork_source = Tracked::untracked(&s.sessions)
                 .iter()
                 .any(|x| x.fork_source() == Some(id.as_str()));
-            if has_tab || is_fork_source || s.services.session_states.get(here.as_str(), &id).is_some() {
+            if has_tab || has_parent || is_fork_source || s.services.session_states.get(here.as_str(), &id).is_some() {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }

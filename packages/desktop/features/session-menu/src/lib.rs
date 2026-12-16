@@ -142,6 +142,16 @@ impl Menus {
         self.generating.has(server, session)
     }
 
+    /// Whether any in-flight delete on `server` references a session in `gone`.
+    pub fn has_sent_delete(&self, server: &ServerKey, gone: &[String]) -> bool {
+        self.sent.has_match(server, gone)
+    }
+
+    /// Drops matching `(server, gone)` sessions from in-flight deletes.
+    pub fn prune_sent_deletes(&mut self, server: &ServerKey, gone: &[String]) {
+        self.sent.prune(server, gone);
+    }
+
     /// Whether `t`'s title is being edited.
     pub fn renames(&self, t: &Target) -> bool {
         matches!(&self.rename, rename::Edit::Arming { target, .. } | rename::Edit::Editing { target, .. } if target == t)

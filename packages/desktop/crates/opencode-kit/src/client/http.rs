@@ -423,6 +423,9 @@ impl Answer {
         let kind = match self.status {
             200..=299 => return None,
             300..=399 => WireKind::Redirected { status: self.status, location: self.location.clone() },
+            404 if self.content_type.split(';').next().is_some_and(|t| t.trim().eq_ignore_ascii_case("text/html")) => {
+                WireKind::NotOpenCode { status: self.status, what: kind_of(&self.content_type, self.body.is_empty()) }
+            }
             400.. => {
                 let (tag, message) = explanation(&self.content_type, &self.body);
                 WireKind::Status { status: self.status, tag, message }

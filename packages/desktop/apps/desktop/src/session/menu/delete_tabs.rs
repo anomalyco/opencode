@@ -254,7 +254,16 @@ impl App {
             });
             pending_changed |= slot.in_flight.len() != before_in_flight;
         }
-        pending_changed |= crate::undo::prune_pending_deleted_tabs(self, |item| item.matches(server, gone));
+        pending_changed |= crate::undo::prune_pending_deleted(self, server, gone, |item| item.matches(server, gone));
+        if self
+            .kernel
+            .slots
+            .try_untracked(&super::MENUS)
+            .is_some_and(|m| m.has_sent_delete(server, gone))
+        {
+            self.kernel.slots.get_mut(&super::MENUS).prune_sent_deletes(server, gone);
+            pending_changed = true;
+        }
 
         let is_inbox = self.tab_layout() == crate::layout_state::TabLayout::Inbox;
         let shown_uid = self.current_tab().and_then(|uid| {
@@ -272,23 +281,24 @@ impl App {
                     })
             );
         let is_removed_tab = |t: &Tab| !t.is_draft() && t.server == *server && is_gone(&t.id);
-        let next_tab = if !is_inbox && shown_uid.is_some() {
-            let mut first_removed_vis: Option<usize> = None;
+        let next_tab = if !is_inbox && let Some(active_uid) = shown_uid.as_deref() {
+            let mut before_shown = 0usize;
+            let mut seen_shown = false;
             let mut surviving_vis: Vec<String> = Vec::new();
-            let mut vis_idx = 0usize;
             for t in self.tabs.iter() {
-                if !self.tab_visible(t) {
+                if t.uid_eq(active_uid) {
+                    seen_shown = true;
+                }
+                if !self.tab_visible(t) || is_removed_tab(t) {
                     continue;
                 }
-                if is_removed_tab(t) {
-                    first_removed_vis.get_or_insert(vis_idx);
-                } else {
-                    surviving_vis.push(t.uid());
+                if !seen_shown {
+                    before_shown += 1;
                 }
-                vis_idx += 1;
+                surviving_vis.push(t.uid());
             }
             (!surviving_vis.is_empty()).then(|| {
-                let idx = first_removed_vis.unwrap_or(0).min(surviving_vis.len() - 1);
+                let idx = before_shown.min(surviving_vis.len() - 1);
                 surviving_vis.swap_remove(idx)
             })
         } else {

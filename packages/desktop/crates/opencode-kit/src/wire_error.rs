@@ -64,6 +64,17 @@ impl WireError {
         }
     }
 
+    /// Whether OpenCode answered `404` with a structured session/resource-not-found JSON error
+    /// (`SessionNotFoundError` or legacy `NotFoundError`), rather than a reverse-proxy or
+    /// captive-portal HTML/text/untagged 404 or another 404 tag such as `LocationNotFoundError`.
+    pub fn is_opencode_not_found(&self) -> bool {
+        matches!(
+            &self.kind,
+            WireKind::Status { status: 404, tag: Some(t), .. }
+                if matches!(t.as_str(), "SessionNotFoundError" | "NotFoundError")
+        )
+    }
+
     /// The server's own explanation, when it sent one.
     pub fn message(&self) -> Option<&str> {
         match &self.kind {

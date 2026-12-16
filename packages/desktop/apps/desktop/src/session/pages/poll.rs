@@ -375,7 +375,8 @@ impl crate::App {
                         }
                         let is_opening = self.opening.as_ref().is_some_and(|o| o.id == key.id);
                         let is_routed = self.route == crate::Route::here(key.id.clone());
-                        let active_srv = (error.status() == Some(404))
+                        let active_srv = error
+                            .is_opencode_not_found()
                             .then(|| crate::servers::runtime::active(self).clone());
                         let owns_tab = active_srv.as_ref().is_some_and(|srv| {
                             Tracked::untracked(&self.tabs)
