@@ -26,9 +26,7 @@
             openssl
             git
           ];
-          # The CLI embeds the @parcel/watcher binding, which links libstdc++/libgcc_s;
-          # put the compiler runtime on the loader path, as the package wrapper does for
-          # that runtime.
+          # The native @parcel/watcher binding needs libstdc++ and libgcc_s.
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           '';

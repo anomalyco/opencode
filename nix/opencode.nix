@@ -49,10 +49,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   env.MODELS_DEV_API_JSON = "${models-dev}/dist/_api.json";
   env.OPENCODE_DISABLE_MODELS_FETCH = true;
   env.OPENCODE_VERSION = finalAttrs.version;
-  # The Desktop client discovers the CLI service through service.json, which only
-  # the latest, dev, beta, and next channels register under; prod registers
-  # service-prod.json and Desktop would never find the service.
-  env.OPENCODE_CHANNEL = "latest";
+  env.OPENCODE_CHANNEL = "prod";
   env.NODE_OPTIONS = "--max-old-space-size=4096";
 
   buildPhase = ''
