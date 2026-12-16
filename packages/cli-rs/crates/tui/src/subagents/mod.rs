@@ -1,5 +1,5 @@
 //! The family tree of subagent and Code Mode sessions, shared by the child
-//! view's chrome, the session popup (`Subagents · Shell · Scripts · Terminals`), and the permission and form docks.
+//! view's chrome, the session popup (`Subagents · Shell · Scripts/Jobs · Terminals`), and the permission and form docks.
 //!
 //! Everything here reads metadata only: session infos, statuses, jobs and the per-location asks. Nothing reads a
 //! transcript of a session the user did not open.
@@ -199,30 +199,52 @@ impl<'a> Family<'a> {
 }
 
 /// The work running in the background of a session, as its prompt footer and Quiet's live line count it: every agent
-/// working below it (`N agents`), the Code Mode scripts it runs, and its running shells.
+/// working below it (`N agents`), its running shells, and the scripts and image/video jobs it runs itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Busy {
     pub agents: usize,
     pub scripts: usize,
     pub shells: usize,
+    pub images: usize,
+    pub videos: usize,
 }
 
 impl Busy {
     pub fn read(state: &State, id: &SessionID) -> Self {
         let jobs = state.jobs(id);
+        let (scripts, images, videos) = crate::plugins::host::listed_job_counts(&jobs, id);
         Self {
             agents: Family::read(state, id).agents_below(state, id.as_str()),
-            scripts: jobs.iter().filter(|job| crate::plugins::host::is_script(job, id)).count(),
+            scripts,
             shells: state
                 .session_shells(id)
                 .into_iter()
                 .filter(|shell| shell.info.status == SessionMessageShellStatus::Running)
                 .count(),
+            images,
+            videos,
         }
     }
 
     pub fn any(self) -> bool {
-        self.agents + self.scripts + self.shells > 0
+        self.agents + self.scripts + self.shells + self.images + self.videos > 0
+    }
+
+    /// One pill for the most pressing live work, and the popup tab it opens: subagents (`3 agents`), else background
+    /// jobs (scripts, images, videos, or `jobs` when mixed), else shells.
+    pub fn pill(self) -> Option<(String, &'static str)> {
+        let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
+        match (self.agents, self.scripts, self.images, self.videos, self.shells) {
+            (1.., _, _, _, _) => Some((agents(self.agents), "subagents")),
+            (0, 1.., 0, 0, _) => Some((plural(self.scripts, "script"), "jobs")),
+            (0, 0, 1.., 0, _) => Some((plural(self.images, "image"), "jobs")),
+            (0, 0, 0, 1.., _) => Some((plural(self.videos, "video"), "jobs")),
+            (0, s, i, v, _) if s > 0 || i > 0 || v > 0 => {
+                Some((plural(s.saturating_add(i).saturating_add(v), "job"), "jobs"))
+            }
+            (0, 0, 0, 0, 1..) => Some((plural(self.shells, "shell"), "shell")),
+            _ => None,
+        }
     }
 }
 

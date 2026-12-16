@@ -12,6 +12,7 @@ use super::sidebar_context::{self, Last, Snapshot, Usage, cache_line, money};
 use super::{hidden, kept};
 
 use crate::prelude::*;
+use crate::subagents::Busy;
 
 /// The footer's plugin ID; the host answers it reads it answers no other plugin.
 pub(crate) const ID: &str = "opencode.prompt.footer";
@@ -155,6 +156,8 @@ struct Model {
     prompt: PromptInput,
     width: u16,
     scripts: usize,
+    images: usize,
+    videos: usize,
     subagents: usize,
     shells: usize,
     goal: Option<Rc<Goal>>,
@@ -280,6 +283,8 @@ impl Footer {
             prompt: input.prompt.unwrap_or(PromptInput { shell: false, show_details: true }),
             width: self.width,
             scripts: last.map_or(0, |last| last.scripts),
+            images: last.map_or(0, |last| last.images),
+            videos: last.map_or(0, |last| last.videos),
             subagents: last.map_or(0, |last| last.running),
             shells: last.map_or(0, |last| last.shells),
             goal: input.session_id.as_deref().and_then(|session| goals.goal(session)),
@@ -293,7 +298,7 @@ impl Footer {
             hidden,
             status_label: if quiet
                 && !hidden
-                && last.is_none_or(|last| last.running + last.scripts + last.shells == 0)
+                && last.is_none_or(|last| last.running + last.scripts + last.images + last.videos + last.shells == 0)
                 && let Some(session) = input.session_id.as_deref()
             {
                 if self.status_key.is_empty() {
@@ -348,17 +353,22 @@ fn view(model: &Model, session: &str) -> Node {
             .layout(Layout::default().shrink(false));
         return root(false, vec![hint]);
     }
-    let plural = |count: usize, what: &str| format!("{count} {what}{}", if count == 1 { "" } else { "s" });
     // One pill for the most pressing live work, which opens the session popup on its tab:
-    // subagents (`⠋ 3 agents`, every one working below), else scripts, else shells. The popup's tabs count the rest.
+    // subagents (`⠋ 3 agents`, every one working below), else background jobs (scripts, images, videos, or `jobs` when
+    // mixed), else shells. The popup's tabs count the rest.
     // In Quiet the live line above the prompt counts them instead, while the reader has it in view.
-    let pill = match (model.subagents, model.scripts, model.shells) {
-        _ if model.hidden => None,
-        (1.., _, _) => Some((plural(model.subagents, "agent"), "subagents")),
-        (0, 1.., _) => Some((plural(model.scripts, "script"), "scripts")),
-        (0, 0, 1..) => Some((plural(model.shells, "shell"), "shell")),
-        _ => None,
-    };
+    let pill = (!model.hidden)
+        .then(|| {
+            Busy {
+                agents: model.subagents,
+                scripts: model.scripts,
+                shells: model.shells,
+                images: model.images,
+                videos: model.videos,
+            }
+            .pill()
+        })
+        .flatten();
     // Two spaces part the items, as the row's own gap does.
     let separator = "  ";
     // The palette hint keeps its place before the indicator does: the indicator gets the room the pill and the hint
@@ -954,6 +964,31 @@ mod tests {
             assert!((cost * 100.0).round() < 10_000.0 || decimals < 2, "cents from $100: {cost}: {text}");
             let half = 0.5 * scale / 10_f64.powi(decimals);
             assert!((digits.parse::<f64>().unwrap() * scale - cost).abs() <= half + 1e-9, "{cost}: {text}");
+        }
+    }
+
+    #[test]
+    fn activity_pill_prioritizes_and_names_background_jobs() {
+        let cases = [
+            ((0, 0, 0, 0, 0), None),
+            ((0, 0, 0, 0, 1), Some(("1 shell", "shell"))),
+            ((0, 0, 0, 0, 2), Some(("2 shells", "shell"))),
+            ((0, 1, 0, 0, 2), Some(("1 script", "jobs"))),
+            ((0, 2, 0, 0, 0), Some(("2 scripts", "jobs"))),
+            ((0, 0, 1, 0, 1), Some(("1 image", "jobs"))),
+            ((0, 0, 2, 0, 0), Some(("2 images", "jobs"))),
+            ((0, 0, 0, 1, 1), Some(("1 video", "jobs"))),
+            ((0, 0, 0, 3, 0), Some(("3 videos", "jobs"))),
+            ((0, 1, 1, 0, 0), Some(("2 jobs", "jobs"))),
+            ((0, 1, 0, 2, 0), Some(("3 jobs", "jobs"))),
+            ((0, 0, 1, 2, 1), Some(("3 jobs", "jobs"))),
+            ((0, 1, 1, 2, 1), Some(("4 jobs", "jobs"))),
+            ((1, 0, 0, 0, 0), Some(("1 agent", "subagents"))),
+            ((2, 1, 1, 1, 1), Some(("2 agents", "subagents"))),
+        ];
+        for ((sub, scr, img, vid, sh), want) in cases {
+            let busy = Busy { agents: sub, scripts: scr, shells: sh, images: img, videos: vid };
+            assert_eq!(busy.pill(), want.map(|(l, t)| (l.to_owned(), t)));
         }
     }
 }

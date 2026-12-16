@@ -890,6 +890,7 @@ impl abi::Read for Reader<'_> {
         self.session(id, |state, id| {
             let jobs = state.jobs(id);
             let owned = state.owned_jobs(&jobs);
+            let (scripts, images, videos) = listed_job_counts(&jobs, id);
             abi::Family {
                 members: state
                     .family(id)
@@ -905,7 +906,9 @@ impl abi::Read for Reader<'_> {
                     .collect(),
                 cost: state.cost(id),
                 shells: state.session_shells(id).len(),
-                scripts: jobs.iter().filter(|job| is_script(job, id)).count(),
+                scripts,
+                images,
+                videos,
             }
         })
     }
@@ -1137,14 +1140,14 @@ impl abi::Read for Reader<'_> {
                 .map(|(label, _)| label);
             return label.map(Value::String);
         }
-        // A session's background work, `session.busy.<id>` as `[agents, scripts, shells]`, counted as Quiet's live line
-        // counts it. Only the built-in footer gets it.
+        // A session's background work, `session.busy.<id>` as `[agents, scripts, shells, images, videos]`, counted as
+        // Quiet's live line counts it. Only the built-in footer gets it.
         if let Some(id) = name.strip_prefix(super::sidebar_context::BUSY) {
             if self.built_in != Some(super::prompt_footer::ID) {
                 return None;
             }
             let busy = self.session(id, crate::subagents::Busy::read);
-            return Some(Value::from(vec![busy.agents, busy.scripts, busy.shells]));
+            return Some(Value::from(vec![busy.agents, busy.scripts, busy.shells, busy.images, busy.videos]));
         }
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";
@@ -1921,9 +1924,29 @@ pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> 
     opencode_tui_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
-/// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).
-pub(crate) fn is_script(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
-    matches!(job, opencode_api::generated::JobInfo::Codemode(_)) && job.session_id() == session.0
+/// A background job the session itself runs that appears in the prompt footer and the Jobs tab (TS `listedJobs`).
+pub(crate) fn is_listed_job(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
+    use opencode_api::generated::{JobInfo, JobStatus};
+    job.session_id() == session.0
+        && job.status() == Some(&JobStatus::Running)
+        && matches!(job, JobInfo::Codemode(_) | JobInfo::Image(_) | JobInfo::Video(_))
+}
+
+/// Counts `session`'s own running background jobs matching [`is_listed_job`] as `(scripts, images, videos)`.
+pub(crate) fn listed_job_counts(
+    jobs: &[&opencode_api::generated::JobInfo],
+    session: &SessionID,
+) -> (usize, usize, usize) {
+    let (mut scripts, mut images, mut videos) = (0, 0, 0);
+    for job in jobs.iter().copied().filter(|job| is_listed_job(job, session)) {
+        match job {
+            opencode_api::generated::JobInfo::Codemode(_) => scripts += 1,
+            opencode_api::generated::JobInfo::Image(_) => images += 1,
+            opencode_api::generated::JobInfo::Video(_) => videos += 1,
+            _ => {}
+        }
+    }
+    (scripts, images, videos)
 }
 
 #[cfg(test)]
