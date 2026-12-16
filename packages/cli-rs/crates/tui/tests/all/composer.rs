@@ -825,3 +825,215 @@ fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
     }));
     assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
 }
+
+#[test]
+fn jobs_tab_lists_media_jobs_updates_progress_cancels_and_renames_to_scripts() {
+    let script = json!({
+        "kind": "codemode", "id": "cm_1", "sessionID": "ses_a",
+        "status": "running", "title": "Reindex", "time": { "started": FUTURE },
+    });
+    let video = json!({
+        "kind": "video", "id": "video_1", "sessionID": "ses_a", "status": "running",
+        "path": "/work/out/clip.mp4", "progress": { "progress": 0.42 }, "time": { "started": FUTURE },
+    });
+    let image = json!({
+        "kind": "image", "id": "image_1", "sessionID": "ses_a", "status": "running",
+        "path": r"C:\work\out\hero", "model": "opencode/painter",
+        "progress": { "message": "Queued" }, "time": { "started": FUTURE },
+    });
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": [script, video, image] })),
+        MemoryRoute::body("POST", "/api/experimental/job/video_1/cancel", 204, None, ""),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    shell_started(&harness);
+    assert!(harness.wait(|harness| harness.app.text().contains("3 jobs")), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("1 shell"));
+
+    let (x, y) = harness.at("3 jobs").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+    let text = harness.app.text();
+    let header = text.lines().find(|line| line.contains("Subagents") && line.contains("esc")).unwrap();
+    assert!(header.contains("Jobs") && !header.contains("Scripts"), "{header:?}");
+    assert!(text.contains("Script Reindex"), "{text}");
+    assert!(text.contains("Video  clip.mp4") && text.contains("42% 0:00"), "{text}");
+    assert!(text.contains("Image  hero opencode/painter") && text.contains("Queued 0:00"), "{text}");
+    assert!(text.contains("ctrl+d cancel"), "{text}");
+
+    let emit_job = |id: &str, info: Value| {
+        harness.memory.emit(&json!({
+            "id": id, "created": 10, "type": "experimental.job.updated",
+            "location": { "directory": "/project" }, "data": { "info": info },
+        }));
+    };
+    let mut video_mid = video.clone();
+    video_mid["progress"] = json!({ "progress": 4, "total": 5 });
+    emit_job("evt_v_mid", video_mid);
+    assert!(harness.wait(|harness| harness.app.text().contains("80% 0:00")), "{}", harness.app.text());
+
+    // Enter, filter, and Subagents toggles are ignored on the Jobs tab.
+    harness.app.press("down");
+    harness.app.press("return");
+    harness.app.press("ctrl+a");
+    harness.app.press("ctrl+f");
+    harness.app.press("/");
+    harness.app.render();
+    assert!(harness.requests("POST", "/api/experimental/job/video_1/cancel").is_empty());
+    assert!(harness.app.text().contains("clip.mp4"));
+    assert!(!harness.app.text().contains("Filter by title"));
+
+    // First ctrl+d cancels a media job immediately.
+    harness.app.press("ctrl+d");
+    assert!(harness.wait(|harness| harness.requests("POST", "/api/experimental/job/video_1/cancel").len() == 1));
+
+    let mut video_done = video.clone();
+    video_done["status"] = json!("cancelled");
+    emit_job("evt_v_done", video_done);
+    assert!(harness.wait(|harness| !harness.app.text().contains("clip.mp4")), "{}", harness.app.text());
+    assert!(harness.app.text().contains("Jobs") && harness.app.text().contains("hero"));
+
+    // With only the script left, the tab renames back to Scripts in place and drops the kind prefix.
+    let mut image_done = image.clone();
+    image_done["status"] = json!("completed");
+    emit_job("evt_i_done", image_done);
+    assert!(harness.wait(|harness| !harness.app.text().contains("hero")), "{}", harness.app.text());
+    let text = harness.app.text();
+    let header = text.lines().find(|line| line.contains("Subagents") && line.contains("esc")).unwrap();
+    assert!(header.contains("Scripts") && !header.contains("Jobs"), "{header:?}");
+    assert!(text.contains("Reindex") && !text.contains("Script Reindex"), "{text}");
+
+    harness.app.press("escape");
+    assert!(harness.wait(|harness| harness.app.text().contains("1 script")), "{}", harness.app.text());
+
+    let mut script_done = script.clone();
+    script_done["status"] = json!("completed");
+    let video_2 = json!({
+        "kind": "video", "id": "video_2", "sessionID": "ses_a", "status": "running",
+        "path": "/work/reel.mp4", "time": { "started": FUTURE },
+    });
+    emit_job("evt_v2", video_2.clone());
+    emit_job("evt_s_done", script_done);
+    assert!(harness.wait(|harness| harness.app.text().contains("1 video")), "{}", harness.app.text());
+
+    let (x, y) = harness.at("1 video").unwrap();
+    harness.app.click(x, y);
+    assert!(harness.wait(|harness| harness.app.text().contains("Video  reel.mp4")), "{}", harness.app.text());
+
+    let mut video_2_err = video_2;
+    video_2_err["status"] = json!("error");
+    emit_job("evt_v2_err", video_2_err);
+    assert!(harness.wait(|harness| !harness.app.text().contains("Jobs")), "{}", harness.app.text());
+
+    harness.app.press("escape");
+    assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
+}
+
+#[test]
+fn jobs_tab_filters_to_own_running_jobs_and_truncates_long_media_rows() {
+    let jobs = vec![
+        json!({
+            "kind": "image", "id": "img_long", "sessionID": "ses_a", "status": "running",
+            "path": format!("/work/海报_{}.png", "x".repeat(120)),
+            "model": "opencode/very-long-model",
+            "progress": { "message": "Rendering frame 12 of 480 with temporal denoising" },
+            "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "img_model", "sessionID": "ses_a", "status": "running",
+            "path": "/work/still.png",
+            "model": format!("opencode/{}", "m".repeat(120)),
+            "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "video", "id": "vid_child", "sessionID": "ses_c", "status": "running",
+            "path": "/work/child.mp4", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "shell", "id": "sh_job", "sessionID": "ses_a", "status": "running",
+            "shellID": "sh_1", "command": "bun dev", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "subagent", "id": "sub_job", "sessionID": "ses_a", "childSessionID": "ses_c",
+            "agent": "explore", "description": "scan", "status": "running", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "image", "id": "img_done", "sessionID": "ses_a", "status": "completed",
+            "path": "/work/done.png", "model": "m", "time": { "started": FUTURE },
+        }),
+        json!({
+            "kind": "future", "id": "u_1", "sessionID": "ses_a", "status": "running",
+            "time": { "started": FUTURE },
+        }),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+        MemoryRoute::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    assert!(harness.wait(|harness| harness.app.text().contains("1 working")), "{}", harness.app.text());
+
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    harness.app.press("right");
+    harness.app.press("right");
+    assert!(harness.wait(|harness| harness.app.text().contains("海报_")), "{}", harness.app.text());
+
+    let text = harness.app.text();
+    let edge = text.lines().find(|line| line.contains("esc")).unwrap().trim_end().chars().count();
+    for needle in ["海报_", "still.png"] {
+        let line = text.lines().find(|line| line.contains(needle)).unwrap().trim_end().to_owned();
+        let width = unicode_width::UnicodeWidthStr::width(line.as_str());
+        assert_eq!(width, edge, "{needle}: {line:?}");
+        assert!(line.ends_with("0:00") && line.contains('…'), "{needle}: {line:?}");
+    }
+    for hidden in ["child.mp4", "bun dev", "done.png", "scan", "u_1"] {
+        assert!(
+            !text.contains(hidden),
+            "unexpected {hidden} in:
+{text}"
+        );
+    }
+
+    harness.app.resize(34, 24);
+    harness.app.render();
+    assert!(harness.app.text().contains("0:00"), "{}", harness.app.text());
+}
+
+#[test]
+fn removing_the_active_jobs_tab_resets_subagents_selection() {
+    let harness = mount_family();
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows().len() == 3), "{}", harness.app.text());
+    let first = harness.rows()[0];
+    let job = |id: &str, path: &str| {
+        json!({
+            "kind": "video", "id": id, "sessionID": "ses_a", "status": "running",
+            "path": path, "time": { "started": FUTURE },
+        })
+    };
+    let (v1, v2) = (job("v_1", "/work/a.mp4"), job("v_2", "/work/b.mp4"));
+    let emit = |id: &str, info: Value| {
+        harness.memory.emit(&json!({
+            "id": id, "created": 10, "type": "experimental.job.updated",
+            "location": { "directory": "/project" }, "data": { "info": info },
+        }));
+    };
+    emit("evt_1", v1.clone());
+    emit("evt_2", v2.clone());
+    assert!(harness.wait(|harness| harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    harness.app.press("right");
+    harness.app.press("right");
+    assert!(harness.wait(|harness| harness.app.text().contains("b.mp4")), "{}", harness.app.text());
+    harness.app.press("down");
+    let (mut e1, mut e2) = (v1, v2);
+    e1["status"] = json!("completed");
+    e2["status"] = json!("completed");
+    emit("evt_3", e1);
+    emit("evt_4", e2);
+    assert!(harness.wait(|harness| !harness.app.text().contains("Jobs")), "{}", harness.app.text());
+    assert_eq!(harness.focused(), [first]);
+}

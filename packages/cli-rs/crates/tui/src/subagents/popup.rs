@@ -1,12 +1,12 @@
 //! The session popup over the dimmed transcript, drawn as a `Select`. `Subagents`, `Shell`,
-//! `Scripts` (while the session runs one) and `Terminals` (while the server offers them) share one dialog, which
-//! replaces the old bottom drawer.
+//! `Scripts` (renamed `Jobs` while an image or video job runs, shown while the session runs any) and `Terminals`
+//! (while the server offers them) share one dialog, which replaces the old bottom drawer.
 //!
 //! `Subagents` shows the whole family as one indented tree (2 cells a level, `▾`/`▸` folds only where a branch
 //! shows). Keys: `↑`/`↓` move, `Enter` opens any row, `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, `space`
 //! folds and unfolds a branch (or a click on its `▾`/`▸`), typing filters across every level, `ctrl+f` lists failed
 //! rows and `ctrl+a` every row (each again goes back to active rows), `ctrl+d` twice stops the row and everything
-//! below it, `esc` clears a filter and then closes. Shells kill and scripts cancel on `ctrl+d`; `Enter` shows a
+//! below it, `esc` clears a filter and then closes. Shells kill and jobs cancel on `ctrl+d`; `Enter` shows a
 //! shell's output or a terminal, and folds a script.
 //!
 //! At most [`CAP`] rows mount, whatever the family's size. Spinners and clocks tick only while the popup shows a
@@ -15,10 +15,11 @@
 use std::collections::HashSet;
 
 use opencode_api::generated::{
-    JobInfo, LocationQueryInput, SessionMessageAssistantContentItem, SessionMessageAssistantToolState,
+    JobInfo, JobProgress, LocationQueryInput, SessionMessageAssistantContentItem, SessionMessageAssistantToolState,
     SessionMessageShellStatus, ShellRemoveInput,
 };
 use opencode_tui_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
+use opencode_tui_ui::locale::{string_width, truncate_width};
 use opencode_tui_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL};
 use opentui::widget::Input;
 
@@ -40,16 +41,17 @@ pub(crate) const KEY: &str = "sessions";
 pub(crate) enum Tab {
     Subagents,
     Shell,
-    Scripts,
+    Jobs,
     Terminals,
 }
 
 impl Tab {
-    fn label(self) -> &'static str {
+    fn label(self, mixed_jobs: bool) -> &'static str {
         match self {
             Tab::Subagents => "Subagents",
             Tab::Shell => "Shell",
-            Tab::Scripts => "Scripts",
+            Tab::Jobs if mixed_jobs => "Jobs",
+            Tab::Jobs => "Scripts",
             Tab::Terminals => "Terminals",
         }
     }
@@ -58,7 +60,7 @@ impl Tab {
         match name {
             "subagents" => Some(Tab::Subagents),
             "shell" => Some(Tab::Shell),
-            "scripts" => Some(Tab::Scripts),
+            "jobs" => Some(Tab::Jobs),
             "terminals" => Some(Tab::Terminals),
             _ => None,
         }
@@ -167,6 +169,8 @@ struct State {
     show: Show,
     /// The family's failed sessions.
     failed: usize,
+    /// True when the session's listed jobs include an image or video job, renaming `Scripts` to `Jobs`.
+    mixed_jobs: bool,
 }
 
 impl State {
@@ -202,7 +206,7 @@ pub struct Popup {
 struct Widgets {
     cx: Rc<DialogCx>,
     tab_bar: View,
-    tab_labels: RefCell<Vec<(Tab, Text)>>,
+    tab_labels: RefCell<Vec<(Tab, &'static str, Text)>>,
     /// The rows and the empty state.
     body: View,
     slots: Vec<Slot>,
@@ -275,13 +279,17 @@ impl Popup {
     /// rows; other families' changes do not.
     fn sync(self: &Rc<Self>, tui: &Tui, changes: &Changes) {
         let bits = Touched::INFO | Touched::STATUS | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS;
+        let tab = self.state.borrow().tab();
         let family = changes.all()
             || (changes.any(bits)
                 && tui.data.read(|state| {
                     let root = state.root(&self.session);
                     changes.sessions_with(state, bits).any(|id| state.root(id) == root)
                 }))
-            || (self.state.borrow().tab() == Tab::Shell && changes.any_location());
+            || (tab == Tab::Shell && changes.any_location())
+            || (tab == Tab::Jobs
+                && changes.has(&self.session, Touched::CONTENT | Touched::SHAPE)
+                && self.state.borrow().rows.iter().any(|row| row.kind == Some("Script")));
         if family {
             self.rebuild(tui);
             self.draw();
@@ -456,12 +464,13 @@ impl Popup {
     fn rebuild(self: &Rc<Self>, tui: &Tui) {
         let names = super::names(tui);
         let session = &self.session;
-        let (tabs, rows, failed, working) = {
+        let (tabs, rows, failed, working, mixed_jobs) = {
             let state = self.state.borrow();
             tui.data.read(|store| {
-                let scripts = scripts(store, session);
+                let listed = listed_jobs(store, session);
+                let mixed_jobs = listed.iter().any(|job| !matches!(job, JobInfo::Codemode(_)));
                 let mut tabs = vec![Tab::Subagents, Tab::Shell];
-                tabs.extend((!scripts.is_empty()).then_some(Tab::Scripts));
+                tabs.extend((!listed.is_empty()).then_some(Tab::Jobs));
                 tabs.extend(tui.terminals.available().then_some(Tab::Terminals));
                 let tab = shown(state.tab(), &tabs);
                 let (rows, failed, working) = match tab {
@@ -477,10 +486,10 @@ impl Popup {
                         (built.rows, built.failed, built.working)
                     }
                     Tab::Shell => (shell_rows(store, session), state.failed, Vec::new()),
-                    Tab::Scripts => (script_rows(store, session, &scripts), state.failed, Vec::new()),
+                    Tab::Jobs => (job_rows(store, session, &listed), state.failed, Vec::new()),
                     Tab::Terminals => (terminal_rows(tui, session), state.failed, Vec::new()),
                 };
-                (tabs, rows, failed, working)
+                (tabs, rows, failed, working, mixed_jobs)
             })
         };
         // The root, the working sessions, then the first leaf rows shown (a settled family's newest), so their children
@@ -508,17 +517,23 @@ impl Popup {
             && terminals(&rows) > 0
             && state.selected == Some(Key::Terminal(None))
             && state.tab() == Tab::Terminals;
-        state.tab = Some(shown(state.tab(), &tabs));
+        let next_tab = shown(state.tab(), &tabs);
+        let switched = next_tab != state.tab();
+        state.tab = Some(next_tab);
         state.tabs = tabs;
         state.rows = rows;
         state.failed = failed;
-        if listed {
+        state.mixed_jobs = mixed_jobs;
+        if listed || switched {
             state.selected = None;
+        }
+        if switched {
+            state.offset = 0;
         }
         // A row that went leaves the selection at its place; else the current item, else the first.
         if state.selected_index().is_none() {
             let last = state.rows.len().saturating_sub(1);
-            let kept = previous.filter(|_| !listed).and_then(|index| state.rows.get(index.min(last)));
+            let kept = previous.filter(|_| !listed && !switched).and_then(|index| state.rows.get(index.min(last)));
             let current = kept.or_else(|| state.rows.iter().find(|row| row.current)).or(state.rows.first());
             state.selected = current.and_then(|row| row.key.clone());
         }
@@ -703,7 +718,7 @@ impl Popup {
         }
     }
 
-    /// Subagents arm on the first `ctrl+d` and stop on the second; shells are killed and scripts cancelled at once.
+    /// Subagents arm on the first `ctrl+d` and stop on the second; shells are killed and jobs cancelled at once.
     fn stop(self: &Rc<Self>) {
         let Some(tui) = self.tui.upgrade() else { return };
         let Some(row) = self.state.borrow().selected_row().cloned() else { return };
@@ -713,7 +728,7 @@ impl Popup {
                 let cancel = tui.data.job_cancel(id);
                 tui.app.runtime().spawn(async move {
                     if let Err(error) = cancel.await {
-                        log::warn!("failed to cancel the script: {error}");
+                        log::warn!("failed to cancel the job: {error}");
                     }
                 });
                 return;
@@ -800,7 +815,7 @@ impl Popup {
         }
         state.offset = state.offset.min(state.rows.len().saturating_sub(cap));
         let tab = state.tab();
-        self.draw_tabs(view, theme, &state.tabs, tab);
+        self.draw_tabs(view, theme, &state.tabs, tab, state.mixed_jobs);
         // The dialog's width; the footer band's text inside its padding; a row's text past the bar and its padding.
         let dialog = DialogSize::Large.width().min(u32::from(tui.app.size().0).saturating_sub(2)) as usize;
         let band = dialog.saturating_sub(2 * DIALOG_INSET as usize);
@@ -811,7 +826,7 @@ impl Popup {
             (_, Tab::Subagents, Show::Failed) => "No failed subagents".to_owned(),
             (_, Tab::Subagents, Show::All) => "No subagents in this family yet".to_owned(),
             (_, Tab::Shell, _) => "No shell commands".to_owned(),
-            (_, Tab::Scripts | Tab::Terminals, _) => "Nothing running".to_owned(),
+            (_, Tab::Jobs | Tab::Terminals, _) => "Nothing running".to_owned(),
         };
         view.empty_text.set_text(message);
         view.empty.visible(state.rows.is_empty());
@@ -849,9 +864,11 @@ impl Popup {
                 (Color::TRANSPARENT, theme.text.base)
             };
             let dim = if focused { theme.text.action.secondary.focused } else { theme.text.muted };
+            let job_dim = if focused { foreground } else { theme.text.muted };
             live |= row.glyph == Some(Glyph::Working) || row.badge.contains('⠋');
             clocks |= row.clock.is_some();
-            // Right: the model, muted, where the row is wide; then optional spend and the live status/clock badge.
+            // Right: the model, muted, where the row is wide; then optional job progress, optional spend, and the live
+            // status/clock badge.
             let cost = (!armed).then_some(row.cost.as_deref()).flatten();
             let status = status_of(row, armed);
             let shown_w = badge_len(cost, &status);
@@ -864,14 +881,27 @@ impl Popup {
                 (_, Tone::Error) => theme.text.feedback.error.base,
                 (_, Tone::Muted) => theme.text.muted,
             };
-            let prefix = if tree { 2 * row.depth + 2 } else { 0 } + if row.glyph.is_some() { 2 } else { 0 };
+            let kind =
+                (tab == Tab::Jobs && state.mixed_jobs).then_some(row.kind).flatten().map(|kind| format!("{kind:<6} "));
+            let prefix = if tree { 2 * row.depth + 2 } else { 0 }
+                + if row.glyph.is_some() { 2 } else { 0 }
+                + kind.as_ref().map_or(0, |kind| width(kind));
             let parent = row.parent.as_ref().map(|parent| format!("  in {}", cut(parent, 24))).unwrap_or_default();
             let room = |right: usize| inner.saturating_sub(right + 2 + prefix + width(&parent));
-            let model = row.model.as_ref().filter(|model| inner >= 76 && room(total_badge_w + width(model) + 2) >= 32);
-            let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
+            let measure = |text: &str| cell_width(text, &tui.app);
+            let progress = row.progress.as_deref().and_then(|text| fit_progress(text, room(total_badge_w), &measure));
+            let progress_width = progress.as_ref().map_or(0, |text| measure(text) + 1);
+            let model = row
+                .model
+                .as_ref()
+                .filter(|model| inner >= 76 && room(total_badge_w + progress_width + width(model) + 2) >= 32);
+            let right_width = total_badge_w + progress_width + model.map_or(0, |model| width(model) + 2);
             let mut right = Vec::new();
             if let Some(model) = model {
                 right.push(Span::styled(format!("{model}  "), Style::new().fg(dim)));
+            }
+            if let Some(progress) = progress {
+                right.push(Span::styled(format!("{progress} "), Style::new().fg(job_dim)));
             }
             if pad > 0 {
                 right.push(Span::raw(" ".repeat(pad)));
@@ -908,7 +938,30 @@ impl Popup {
                     Style::new().fg(if focused { foreground } else { glyph.color(theme) }),
                 ));
             }
-            spans.push(Span::styled(cut(&row.title, room(right_width).max(8)), Style::new().fg(foreground)));
+            if let Some(kind) = kind {
+                spans.push(Span::styled(kind, Style::new().fg(job_dim)));
+            }
+            let title_room = room(right_width);
+            if tab == Tab::Jobs {
+                let title_width = measure(&row.title);
+                match row.detail.as_deref().filter(|_| title_width < title_room) {
+                    Some(detail) => {
+                        spans.push(Span::styled(row.title.clone(), Style::new().fg(foreground)));
+                        let gap = usize::from(title_width > 0);
+                        if let Some(rest) = title_room.checked_sub(title_width + gap).filter(|&rest| rest >= 1) {
+                            let shown = fit_text(detail, rest, &measure);
+                            if shown != "…" || detail == "…" {
+                                let text = if gap > 0 { format!(" {shown}") } else { shown };
+                                spans.push(Span::styled(text, Style::new().fg(job_dim)));
+                            }
+                        }
+                    }
+                    None => spans
+                        .push(Span::styled(fit_text(&row.title, title_room, &measure), Style::new().fg(foreground))),
+                }
+            } else {
+                spans.push(Span::styled(cut(&row.title, title_room.max(8)), Style::new().fg(foreground)));
+            }
             if !parent.is_empty() {
                 spans.push(Span::styled(parent, Style::new().fg(dim)));
             }
@@ -946,15 +999,21 @@ impl Popup {
         }
     }
 
-    /// The tab labels, built again only when the tabs change, and lit for the open one. They never wrap.
-    fn draw_tabs(self: &Rc<Self>, view: &Widgets, theme: &Theme, tabs: &[Tab], open: Tab) {
-        let same = view.tab_labels.borrow().iter().map(|(tab, _)| *tab).eq(tabs.iter().copied());
+    /// The tab labels, built again only when the tabs or their labels change, and lit for the open one.
+    fn draw_tabs(self: &Rc<Self>, view: &Widgets, theme: &Theme, tabs: &[Tab], open: Tab, mixed_jobs: bool) {
+        let same = view
+            .tab_labels
+            .borrow()
+            .iter()
+            .map(|(tab, text, _)| (*tab, *text))
+            .eq(tabs.iter().map(|&tab| (tab, tab.label(mixed_jobs))));
         if !same {
             view.tab_bar.clear();
-            let labels: Vec<(Tab, Text)> = tabs
+            let labels: Vec<(Tab, &'static str, Text)> = tabs
                 .iter()
                 .map(|&tab| {
-                    let label = Text::new(&view.cx.app, tab.label())
+                    let text = tab.label(mixed_jobs);
+                    let label = Text::new(&view.cx.app, text)
                         .wrap(WrapMode::None)
                         .shrink(0.0)
                         .mouse_pointer(MousePointer::POINTER);
@@ -968,12 +1027,12 @@ impl Popup {
                         tui.app.defer(move |_| popup.switch_to(tab));
                     });
                     view.tab_bar.add(&label);
-                    (tab, label)
+                    (tab, text, label)
                 })
                 .collect();
             *view.tab_labels.borrow_mut() = labels;
         }
-        for (tab, label) in view.tab_labels.borrow().iter() {
+        for (tab, _, label) in view.tab_labels.borrow().iter() {
             let lit = *tab == open;
             label.fg(if lit { theme.text.base } else { theme.text.muted }).attributes(if lit {
                 Attributes::BOLD
@@ -1119,7 +1178,7 @@ fn footer_parts(state: &State, tab: Tab, width: usize) -> FooterParts {
             fold.into_iter().chain(stop).collect()
         }
         (Tab::Shell, Some(_)) => vec![item("ctrl+d", "kill", Popup::stop)],
-        (Tab::Scripts, Some(_)) => vec![item("ctrl+d", "cancel", Popup::stop)],
+        (Tab::Jobs, Some(_)) => vec![item("ctrl+d", "cancel", Popup::stop)],
         _ => Vec::new(),
     };
     FooterParts { matches, left, right, armed }
@@ -1157,44 +1216,140 @@ fn kill(tui: &Tui, session: &SessionID, id: &str) {
     });
 }
 
-/// The Code Mode scripts the session runs in the background.
-fn scripts(state: &opencode_store::State, session: &SessionID) -> Vec<JobInfo> {
-    let jobs = state.jobs(session);
-    jobs.into_iter().filter(|job| crate::plugins::host::is_script(job, session)).cloned().collect()
+/// The running scripts and image/video jobs the session itself owns (TS `listedJobs`).
+fn listed_jobs(state: &opencode_store::State, session: &SessionID) -> Vec<JobInfo> {
+    state.jobs(session).into_iter().filter(|job| crate::plugins::host::is_listed_job(job, session)).cloned().collect()
 }
 
-/// A script's row: the first line of its code once it moved to the background, else the job's title.
-fn script_rows(state: &opencode_store::State, session: &SessionID, scripts: &[JobInfo]) -> Vec<Row> {
+/// A job's row (TS `jobLabel` / `jobProgress`): scripts use the first line of their code (else title), while
+/// images and videos show the output file's basename, with the model inline for images.
+fn job_rows(state: &opencode_store::State, session: &SessionID, jobs: &[JobInfo]) -> Vec<Row> {
     let messages = state.messages(session);
-    scripts
-        .iter()
+    jobs.iter()
         .map(|job| {
-            let code = messages
-                .iter()
-                .flat_map(|message| match message {
-                    SessionMessageInfo::Assistant(message) => message.content.as_slice(),
-                    _ => &[],
-                })
-                .filter_map(|part| {
-                    let SessionMessageAssistantContentItem::Tool(tool) = part else { return None };
-                    let SessionMessageAssistantToolState::Completed(done) = &tool.state else { return None };
-                    let owner =
-                        done.metadata.as_ref().and_then(|metadata| metadata.get("jobID")).and_then(Value::as_str);
-                    (tool.name == "execute" && owner == Some(job.id()))
-                        .then(|| done.input.get("code")?.as_str())
-                        .flatten()
-                })
-                .next_back();
-            let line = code.and_then(|code| code.split('\n').map(str::trim).find(|line| !line.is_empty()));
+            let (kind, title, detail) = match job {
+                JobInfo::Codemode(_) => ("Script", single_line(script_label(messages, job)), None),
+                JobInfo::Image(image) => {
+                    let model = single_line(&image.model);
+                    let detail = model.trim();
+                    ("Image", single_line(basename(&image.path)), (!detail.is_empty()).then(|| detail.to_owned()))
+                }
+                JobInfo::Video(video) => ("Video", single_line(basename(&video.path)), None),
+                _ => unreachable!("listed_jobs only retains codemode, image, and video jobs"),
+            };
             Row {
                 key: Some(Key::Job(job.id().to_owned())),
                 glyph: Some(Glyph::Working),
-                title: line.or(job.title()).unwrap_or("Script").to_owned(),
+                kind: Some(kind),
+                title,
+                detail,
+                progress: job_progress(job.progress()),
                 clock: Some(job.time_started()),
                 ..Row::default()
             }
         })
         .collect()
+}
+
+fn script_label<'a>(messages: &'a [SessionMessageInfo], job: &'a JobInfo) -> &'a str {
+    let code = messages
+        .iter()
+        .flat_map(|message| match message {
+            SessionMessageInfo::Assistant(message) => message.content.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|part| {
+            let SessionMessageAssistantContentItem::Tool(tool) = part else { return None };
+            let SessionMessageAssistantToolState::Completed(done) = &tool.state else { return None };
+            let owner = done.metadata.as_ref().and_then(|metadata| metadata.get("jobID")).and_then(Value::as_str);
+            (tool.name == "execute" && owner == Some(job.id())).then(|| done.input.get("code")?.as_str()).flatten()
+        })
+        .next_back();
+    code.and_then(|code| code.split('\n').map(str::trim).find(|line| !line.is_empty()))
+        .or(job.title())
+        .unwrap_or("Script")
+}
+
+/// The path's final segment across `/` and `\\` separators, else the whole path (TS `jobLabel`).
+fn basename(path: &str) -> &str {
+    match path.rsplit(['/', '\\']).next() {
+        Some(name) if !name.is_empty() => name,
+        _ => path,
+    }
+}
+
+/// A job's progress as its row shows it: percentage when `progress` is set, else `message` or `phase` (TS `jobProgress`).
+fn job_progress(progress: Option<&JobProgress>) -> Option<String> {
+    let progress = progress?;
+    if let Some(value) = progress.progress.filter(|value| !value.is_nan()) {
+        let share = match progress.total {
+            Some(total) if total.is_finite() && total != 0.0 => value / total,
+            _ => value,
+        };
+        return Some(format!("{}%", (share.clamp(0.0, 1.0) * 100.0).round() as u8));
+    }
+    progress
+        .message
+        .as_deref()
+        .or(progress.phase.as_deref())
+        .map(|text| single_line(text).trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn cell_width(text: &str, app: &App) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    app.session().context().text_width(text, app.width_method()).unwrap_or_else(|_| string_width(text) as u32) as usize
+}
+
+/// Truncates `text` to `limit` cells under `measure`, stepping back past ZWJ sequences when `Wcwidth` widens them.
+fn fit_text(text: &str, limit: usize, measure: &impl Fn(&str) -> usize) -> String {
+    if limit == 0 {
+        return String::new();
+    }
+    if measure(text) <= limit {
+        return text.to_owned();
+    }
+    if limit == 1 {
+        return "…".to_owned();
+    }
+    let out = truncate_width(text, limit);
+    if measure(&out) <= limit {
+        return out;
+    }
+    let mut trimmed = out.strip_suffix('…').unwrap_or(&out).to_owned();
+    loop {
+        while trimmed.ends_with('‍') {
+            trimmed.pop();
+        }
+        if trimmed.is_empty() {
+            return "…".to_owned();
+        }
+        let mut candidate = trimmed.clone();
+        candidate.push('…');
+        if measure(&candidate) <= limit {
+            return candidate;
+        }
+        trimmed.pop();
+    }
+}
+
+/// Fits a job's progress string ahead of its elapsed badge while reserving at least 12 cells for the title.
+fn fit_progress(text: &str, avail: usize, measure: &impl Fn(&str) -> usize) -> Option<String> {
+    let limit = avail.saturating_sub(13).min(28);
+    if measure(text) <= limit {
+        return Some(text.to_owned());
+    }
+    if limit < 4 {
+        return None;
+    }
+    let shown = fit_text(text, limit, measure);
+    (shown != "…").then_some(shown)
+}
+
+fn single_line(text: &str) -> String {
+    text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect()
 }
 
 /// The session's terminals, the shown one marked, then `+ New terminal`.
@@ -1211,4 +1366,84 @@ fn terminal_rows(tui: &Tui, session: &SessionID) -> Vec<Row> {
         })
         .chain([Row { key: Some(Key::Terminal(None)), title: "+ New terminal".to_owned(), ..Row::default() }])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basename_handles_posix_windows_trailing_and_utf8_paths() {
+        for (input, want) in [
+            ("/work/out/hero", "hero"),
+            (r"C:\work\out\clip.mp4", "clip.mp4"),
+            ("clip.mp4", "clip.mp4"),
+            ("/work/out/", "/work/out/"),
+            ("/", "/"),
+            ("", ""),
+            ("/work/海报.png", "海报.png"),
+        ] {
+            assert_eq!(basename(input), want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn job_progress_formats_share_clamps_and_falls_back_to_message_or_phase() {
+        assert_eq!(job_progress(None), None);
+        assert_eq!(job_progress(Some(&JobProgress::default())), None);
+        let p = |progress, total, message: Option<&str>, phase: Option<&str>| JobProgress {
+            progress,
+            total,
+            message: message.map(str::to_owned),
+            phase: phase.map(str::to_owned),
+            ..JobProgress::default()
+        };
+        assert_eq!(job_progress(Some(&p(Some(0.42), None, Some("Rendering"), None))).as_deref(), Some("42%"));
+        assert_eq!(job_progress(Some(&p(Some(0.0), Some(0.0), None, None))).as_deref(), Some("0%"));
+        assert_eq!(job_progress(Some(&p(Some(3.0), Some(12.0), None, None))).as_deref(), Some("25%"));
+        assert_eq!(job_progress(Some(&p(Some(7.0), Some(5.0), None, None))).as_deref(), Some("100%"));
+        assert_eq!(job_progress(Some(&p(Some(-0.2), None, None, None))).as_deref(), Some("0%"));
+        assert_eq!(job_progress(Some(&p(Some(f64::NAN), None, None, Some("queue")))).as_deref(), Some("queue"));
+        assert_eq!(
+            job_progress(Some(&p(None, None, Some("Queued\nnext"), Some("render")))).as_deref(),
+            Some("Queued next")
+        );
+        assert_eq!(job_progress(Some(&p(None, None, Some(""), Some("render")))), None);
+        assert_eq!(job_progress(Some(&p(None, None, Some("   "), Some("render")))), None);
+        assert_eq!(job_progress(Some(&p(None, None, None, Some("finalizing")))).as_deref(), Some("finalizing"));
+    }
+
+    #[test]
+    fn fit_progress_respects_title_budget_and_caps_long_messages() {
+        assert_eq!(fit_progress("5%", 14, &string_width), None);
+        assert_eq!(fit_progress("5%", 15, &string_width).as_deref(), Some("5%"));
+        assert_eq!(fit_progress("42%", 15, &string_width), None);
+        assert_eq!(fit_progress("42%", 16, &string_width).as_deref(), Some("42%"));
+        assert_eq!(fit_progress("100%", 16, &string_width), None);
+        assert_eq!(fit_progress("100%", 17, &string_width).as_deref(), Some("100%"));
+        let long = "Rendering frame 12 of 480 with denoising";
+        let shown = fit_progress(long, 60, &string_width).unwrap();
+        assert_eq!(string_width(&shown), 28);
+        assert!(shown.ends_with('…'));
+        // Under Wcwidth, a ZWJ family emoji widens to 8 cells; fit_text must not overflow or leave a trailing ZWJ.
+        let wcwidth =
+            |text: &str| text.chars().map(|ch| unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)).sum::<usize>();
+        let cut = fit_text("👨‍👩‍👧‍👦", 5, &wcwidth);
+        assert!(wcwidth(&cut) <= 5, "{cut:?}");
+        assert!(cut.ends_with('…') && !cut.trim_end_matches('…').ends_with('‍'), "{cut:?}");
+    }
+
+    #[test]
+    fn single_line_replaces_control_chars_without_splitting_emoji() {
+        assert_eq!(single_line("a\nb\rc\td"), "a b c d");
+        assert_eq!(single_line("clip_👨‍👩‍👧‍👦.mp4"), "clip_👨‍👩‍👧‍👦.mp4");
+    }
+
+    #[test]
+    fn tab_name_and_label_follow_mixed_jobs() {
+        assert_eq!(Tab::named("jobs"), Some(Tab::Jobs));
+        assert_eq!(Tab::named("scripts"), None);
+        assert_eq!(Tab::Jobs.label(false), "Scripts");
+        assert_eq!(Tab::Jobs.label(true), "Jobs");
+    }
 }
