@@ -748,19 +748,24 @@ impl App {
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }
+        if home && crate::projects::home::is_verifying(self) {
+            return;
+        }
         let scratch = start_location::scratch_default(self);
-        let here = if home && scratch {
-            self.home_selected().map(|p| p.directory.clone())
+        let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
+            Some(start_location::Here::Selected(dir))
+        } else if home && scratch {
+            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
         } else if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()),
-                Route::Draft(_) => Some(self.draft_dir().to_owned()),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
+                Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }
         };
-        let here = here.filter(|d| !opencode_kit::path::is_scratch(d));
+        let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
         if here.is_none() && scratch {
             return self.start_scratch(start_location::Scratch::New, tx);
         }
