@@ -705,7 +705,7 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
     {
         AiErrorReason::QuotaExceeded { retry_after }
     } else if matches!(input.status, Some(401) | Some(403))
-        || any_in(AUTH_CODES)
+        || (input.status.is_none_or(|s| s < 500) && any_in(AUTH_CODES))
         || (input.status == Some(400) && AUTH_TEXT.as_ref().is_some_and(|re| re.is_match(&text)))
     {
         AiErrorReason::Authentication
@@ -836,6 +836,27 @@ mod tests {
             AiErrorReason::QuotaExceeded { .. }
         ));
         assert!(!quota.is_retryable());
+    }
+
+    #[test]
+    fn classifies_5xx_auth_error_codes_as_retryable_provider_errors() {
+        let body = r#"{"error":{"type":"authentication_error","message":"Account authentication is unavailable"}}"#;
+        for status in [500, 503] {
+            let err = classify(Some(status), body, BTreeMap::new());
+            assert!(matches!(
+                err.reason(),
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::Internal,
+                    ..
+                }
+            ));
+            assert!(err.is_retryable());
+        }
+        for status in [None, Some(400), Some(401), Some(403)] {
+            let err = classify(status, body, BTreeMap::new());
+            assert!(matches!(err.reason(), AiErrorReason::Authentication));
+            assert!(!err.is_retryable());
+        }
     }
 
     #[test]

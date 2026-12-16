@@ -735,10 +735,10 @@ describe("provider error rawBody classification", () => {
     const body = { error: { type: "authentication_error", message: "Account authentication is unavailable" } }
     for (const status of [500, 503]) {
       const reason = classifyProviderFailure({ message: body.error.message, status, rawBody: JSON.stringify(body) })
-      expect(reason._tag).toBe("Provider")
+      expect(reason).toMatchObject({ _tag: "Provider", problem: "internal" })
       expect(new AIError({ reason }).isRetryable).toBe(true)
     }
-    for (const status of [401, 403]) {
+    for (const status of [undefined, 400, 401, 403]) {
       const reason = classifyProviderFailure({ message: body.error.message, status, rawBody: JSON.stringify(body) })
       expect(reason._tag).toBe("Authentication")
       expect(new AIError({ reason }).isRetryable).toBe(false)
