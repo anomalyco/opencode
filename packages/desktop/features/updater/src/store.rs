@@ -5,13 +5,15 @@
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune_update::model::UpdateError;
-use rune_update::store::{FailedApply, InstalledRelease, StoreData, UpdateStore};
+use rune_update::store::{
+    ApplyFailureKind, FailedApply, InstalledRelease, StoreData, UpdateStore,
+};
 use rune_update::trust::SequenceState;
 use serde_json::Value;
 
@@ -28,6 +30,46 @@ const KEY_INSTALLED_RELEASE: &str = "rune.installedRelease";
 const KEY_FAILED_APPLY: &str = "rune.failedApply";
 const FAILED_APPLY_FILE: &str = "failed-apply.json";
 const FAILED_APPLY_CORRUPT_FILE: &str = "failed-apply.json.corrupt";
+/// Caps diagnostic reads of `failed-apply.json` (normal records are ~150 bytes).
+const MAX_FAILED_APPLY_DIAG_BYTES: u64 = 16 * 1024;
+
+/// Non-sensitive summary of the persisted `InstalledRelease` record (omits raw SHA-256).
+#[derive(Clone, Debug)]
+pub struct InstalledReleaseSummary {
+    pub version: String,
+    pub sequence: Option<u64>,
+    pub has_sha256: bool,
+}
+
+/// Non-sensitive summary of the persisted `FailedApply` record (omits digests and raw text).
+#[derive(Clone, Debug)]
+pub struct FailedApplySummary {
+    pub version: String,
+    pub count: u32,
+    pub kind: &'static str,
+}
+
+/// Strictly read-only, privacy-safe projection of persisted updater store state.
+///
+/// Explicitly omits `rollout_bucket`, raw bundle receipts (`(dev, ino)`), sequence payloads,
+/// archive digests, and raw error strings.
+#[derive(Clone, Debug, Default)]
+pub struct StoreDiagnostic {
+    pub ready_version: Option<String>,
+    pub installed_release: Option<InstalledReleaseSummary>,
+    pub has_staged_bundle: bool,
+    pub has_installed_bundle: bool,
+    pub failed_apply: Option<FailedApplySummary>,
+}
+
+const fn apply_failure_kind_str(kind: ApplyFailureKind) -> &'static str {
+    match kind {
+        ApplyFailureKind::MechanismBlocked => "mechanism_blocked",
+        ApplyFailureKind::ReplacementCrashed => "replacement_crashed",
+        ApplyFailureKind::VerificationFailed => "verification_failed",
+        ApplyFailureKind::RollbackFailed => "rollback_failed",
+    }
+}
 
 /// Process-wide serialization lock so concurrent `UpdateStore::modify` calls never interleave
 /// read-modify-write cycles across `failed_apply`, `installed_release`, or `ready_version`.
@@ -89,6 +131,92 @@ fn sync_parent_dir(_dir: &Path) -> Result<(), UpdateError> {
 
 fn read_failed_apply_mirror() -> Option<FailedApply> {
     read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok())
+}
+
+fn read_regular_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT (0x0020_0000): opens the link itself instead of following.
+        opts.custom_flags(0x0020_0000);
+    }
+    #[cfg(not(windows))]
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
+        return None;
+    }
+    let file = opts.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.len() > max_bytes {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        if (meta.file_attributes() & 0x0000_0400) != 0 {
+            return None;
+        }
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(4096));
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .ok()?;
+    ((buf.len() as u64) <= max_bytes).then_some(buf)
+}
+
+/// Reads `failed-apply.json` without renaming or quarantining corrupt files, falling back to the
+/// `plugin.updater` KV mirror just like `read_failed_apply_durable`.
+fn read_failed_apply_readonly(read_file: fn(&Path, u64) -> Option<Vec<u8>>) -> Option<FailedApply> {
+    if let Some(dir) = crate::updates_dir()
+        && !net_trust::sidecar::is_reparse_or_symlink(&dir)
+        && let Some(bytes) = read_file(&dir.join(FAILED_APPLY_FILE), MAX_FAILED_APPLY_DIAG_BYTES)
+        && let Ok(parsed) = serde_json::from_slice::<FailedApply>(&bytes)
+    {
+        return Some(parsed);
+    }
+    read_failed_apply_mirror()
+}
+
+/// Worker-thread-safe, non-mutating read of persisted updater store diagnostics using a
+/// caller-supplied bounded nofollow reader for `failed-apply.json`.
+///
+/// Unlike `UpdateStore::load`, this never quarantines or renames a corrupt `failed-apply.json`.
+/// Returns `None` before `crate::configure` has registered host configuration.
+pub fn read_store_diagnostic_with(
+    read_file: fn(&Path, u64) -> Option<Vec<u8>>,
+) -> Option<StoreDiagnostic> {
+    crate::registered_config()?;
+    let _guard = STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let ready_version = read_non_null(KEY_READY)
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty());
+    let installed_release = read_non_null(KEY_INSTALLED_RELEASE)
+        .and_then(parse_installed_release)
+        .map(|r| InstalledReleaseSummary {
+            version: r.version,
+            sequence: r.sequence,
+            has_sha256: !r.sha256.is_empty(),
+        });
+    let has_staged_bundle = read_non_null(KEY_STAGED_BUNDLE).is_some();
+    let has_installed_bundle = read_non_null(KEY_INSTALLED_BUNDLE).is_some();
+    let failed_apply = read_failed_apply_readonly(read_file).map(|f| FailedApplySummary {
+        version: f.version,
+        count: u32::from(f.count),
+        kind: apply_failure_kind_str(f.kind),
+    });
+    Some(StoreDiagnostic {
+        ready_version,
+        installed_release,
+        has_staged_bundle,
+        has_installed_bundle,
+        failed_apply,
+    })
+}
+
+/// Worker-thread-safe, non-mutating read of persisted updater store diagnostics.
+pub fn read_store_diagnostic() -> Option<StoreDiagnostic> {
+    read_store_diagnostic_with(read_regular_bounded)
 }
 
 fn read_failed_apply_durable() -> Result<Option<FailedApply>, UpdateError> {
