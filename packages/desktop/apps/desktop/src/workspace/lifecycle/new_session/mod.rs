@@ -671,13 +671,14 @@ impl App {
                 }
             }
         } else if let Some(next) = follow_up {
-            let mut existing = self.capture_draft(&draft);
-            if existing.is_empty() {
-                self.apply_draft(&draft, next);
-            } else {
-                merge_saved_drafts(&mut existing, next);
-                self.apply_draft(&draft, existing);
+            let mut out = self.capture_draft(&draft);
+            if let Some(text) = fallback_text {
+                let caret = text.len();
+                let entry = opencode_ui::prompt_history::Entry { text, pills: Vec::new() };
+                merge_saved_drafts(&mut out, crate::rewind::SavedDraft { entry, caret, ..Default::default() });
             }
+            let merged = if out.is_empty() { next } else { merge_saved_drafts(&mut out, next); out };
+            self.apply_draft(&draft, merged);
         } else if let Some(text) = fallback_text {
             let entry = opencode_ui::prompt_history::Entry { text, pills: Vec::new() };
             let caret = entry.text.len();
