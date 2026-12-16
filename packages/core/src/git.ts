@@ -17,6 +17,7 @@ export class Repository extends Schema.Class<Repository>("Git.Repository")({
   worktree: AbsolutePath,
   gitDirectory: AbsolutePath,
   commonDirectory: AbsolutePath,
+  objectFormat: Schema.optional(Schema.Literals(["sha1", "sha256"])),
 }) {}
 
 // Included from $GIT_DIR/config via include.path (git >= 1.7.10); OpenCode owns
@@ -214,14 +215,21 @@ const layer = Layer.effect(
       if (!dotgit) return undefined
 
       const cwd = path.dirname(dotgit)
-      const result = yield* run(cwd, proc, ["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"])
-      const [gitDir, commonDir, topLevel] = result.text.split(/\r?\n/)
+      const result = yield* run(cwd, proc, [
+        "rev-parse",
+        "--git-dir",
+        "--git-common-dir",
+        "--show-object-format",
+        "--show-toplevel",
+      ])
+      const [gitDir, commonDir, format, topLevel] = result.text.split(/\r?\n/)
       if (!gitDir || !commonDir) return undefined
 
       return new Repository({
         worktree: AbsolutePath.make(topLevel ? resolvePath(cwd, topLevel) : cwd),
         gitDirectory: AbsolutePath.make(resolvePath(cwd, gitDir)),
         commonDirectory: AbsolutePath.make(resolvePath(cwd, commonDir)),
+        objectFormat: format === "sha1" || format === "sha256" ? format : undefined,
       })
     })
 
@@ -453,6 +461,7 @@ const layer = Layer.effect(
         worktree: input.worktree,
         gitDirectory: input.gitDirectory,
         commonDirectory: input.gitDirectory,
+        objectFormat: input.seed?.objectFormat,
       })
       if (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD"))) {
         yield* initRepository({ ...input, directory: input.gitDirectory })
@@ -485,7 +494,7 @@ const layer = Layer.effect(
       yield* repositoryOperation(
         "create",
         new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
-        ["init"],
+        input.seed?.objectFormat ? ["init", `--object-format=${input.seed.objectFormat}`] : ["init"],
       )
       yield* Effect.gen(function* () {
         yield* fs.writeFileString(path.join(input.directory, snapshotConfigFile), snapshotConfig)
