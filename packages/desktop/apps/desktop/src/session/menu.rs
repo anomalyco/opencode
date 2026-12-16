@@ -1,5 +1,6 @@
 //! Desktop host adapter for `opencode-feature-session-menu` (`features/session-menu`).
 
+pub(crate) mod archive_confirm;
 mod delete_tabs;
 
 pub use opencode_feature_session_menu::*;
@@ -260,7 +261,8 @@ impl SessionMenuHost for App {
     }
 
     fn archive_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        crate::servers::runtime::with_server(self, server, |s| App::archive_session(s, id, tx));
+        let request = archive_confirm::Request::Session { server: server.clone(), id: id.to_owned(), row: None };
+        archive_confirm::ask(self, request, tx);
     }
 
     fn unarchive_session(&mut self, server: &ServerKey, id: &str) {
@@ -381,6 +383,12 @@ impl Feature<App> for SessionMenuFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&MENUS);
         builder.register_slot(&DELETED_TABS);
+        builder.register_slot(&archive_confirm::ARCHIVE_CONFIRM);
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(archive_confirm::OVERLAY_ID)
+                .with_render(crate::overlays::layer::ACTION_DIALOG, archive_confirm::dialog)
+                .with_dismiss(archive_confirm::cancel),
+        );
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "rename",
@@ -479,7 +487,10 @@ impl Feature<App> for SessionMenuFeature {
                 opencode_i18n::key!("command.session.archive"),
                 crate::commands::order::SESSION_ARCHIVE,
                 |s, tx| match s.open_root_archived() {
-                    Some((id, false)) => App::archive_session(s, &id, tx),
+                    Some((id, false)) => {
+                        let server = crate::servers::runtime::active(s).clone();
+                        archive_confirm::ask(s, archive_confirm::Request::Session { server, id, row: None }, tx);
+                    }
                     Some((id, true)) => App::unarchive_session(s, &id),
                     None => {}
                 },

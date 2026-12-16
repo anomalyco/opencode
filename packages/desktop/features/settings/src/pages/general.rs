@@ -172,6 +172,8 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Moved below Follow-up behavior (`packages/app/src/settings/general/general.tsx:327-337`, `opencode#67951`).
     gen_switch("settings-shared-side-panel", "shared-side-panel-switch", key!("settings.general.row.sharedSidePanel.title"), key!("settings.general.row.sharedSidePanel.description"), |s| s.shared_side_panel, |x, on| x.shared_side_panel = on)
         .keywords("right side panel review sidebar persist keep open sessions switch"),
+    gen_switch("settings-confirm-archive", "confirm-archive-switch", key!("rune.settings.general.row.confirmArchive.title"), key!("rune.settings.general.row.confirmArchive.description"), |s| s.confirm_archive, |x, on| x.confirm_archive = on)
+        .keywords("archive confirm ask dialog sessions"),
     // `QuestionSubmitKeySetting` (`settings/general/general.tsx:140-168`): only shown for Classic
     // question UI; the New question UI always sends with Enter (`general.tsx:339-341`, `opencode#68047`).
     gen_select(

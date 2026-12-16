@@ -64,7 +64,11 @@ pub(super) fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::Pointe
             Some("rename") => s.open_rename_dialog(&target),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
-            Some("archive") => s.on_inbox_row(&key, |s, id| s.archive_session(id, tx)),
+            Some("archive") => {
+                let (server, id) = s.inbox_target(&key);
+                let request = crate::session_menu::archive_confirm::Request::Session { server, id, row: None };
+                crate::session_menu::archive_confirm::ask(s, request, tx);
+            }
             Some("unarchive") => s.on_inbox_row(&key, |s, id| s.unarchive_session(id)),
             Some("delete") => {
                 let (server, id) = s.inbox_target(&key);

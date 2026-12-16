@@ -687,8 +687,9 @@ fn open_menu(
             "mute" => preferences::update(s, Kind::Muted, &target.server, &target.id, !muted),
             "hide" => preferences::update(s, Kind::Hidden, &target.server, &target.id, true),
             "archive" => {
-                let id = target.id.clone();
-                s.archive_session(&id, tx);
+                let server = crate::servers::runtime::active(s).clone();
+                let request = crate::session_menu::archive_confirm::Request::Session { server, id: target.id.clone(), row: None };
+                crate::session_menu::archive_confirm::ask(s, request, tx);
             }
             other => crate::session_menu::run(s, &target, other, tx),
         }

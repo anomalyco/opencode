@@ -13,6 +13,11 @@ use super::model::{HideAction, PinTarget};
 use super::{BULK_DELETE_OVERLAY_ID, SIDEBAR_SELECTION, clear, summary};
 
 pub(crate) fn archive_selected(s: &mut App, tx: &mut Tx) {
+    crate::session_menu::archive_confirm::ask(s, crate::session_menu::archive_confirm::Request::Selection, tx);
+}
+
+/// [`archive_selected`], once confirmed when Settings › Confirm before archiving is on.
+pub(crate) fn archive_selected_now(s: &mut App, tx: &mut Tx) {
     let targets = summary(s).archivable;
     if targets.is_empty() {
         return;
