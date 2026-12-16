@@ -604,11 +604,14 @@ fn disconnect_provider(s: &mut dyn SettingsHost, id: &str, name: &str) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DisconnectProvider {
-        server,
-        id: id.to_owned(),
-        name: name.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::DisconnectProvider {
+            server,
+            id: id.to_owned(),
+            name: name.to_owned(),
+        },
+    });
 }
 
 fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, label: &str, tx: &mut Tx) {
@@ -618,12 +621,15 @@ fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, 
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ActivateAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label: label.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ActivateAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label: label.to_owned(),
+        },
+    });
 }
 
 fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, last: bool, tx: &mut Tx) {
@@ -641,13 +647,16 @@ fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, la
         .map(|c| c.label.clone())
         .unwrap_or_default();
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RemoveAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label,
-        last,
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RemoveAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label,
+            last,
+        },
+    });
 }
 
 fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
@@ -655,5 +664,8 @@ fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RenameAccount { server, credential, label }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RenameAccount { server, credential, label },
+    });
 }
