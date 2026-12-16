@@ -289,7 +289,10 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             let opens = codemode::mcp_expandable(s, cx.session, sum, name, sum.repeat_count());
             Display::of(s, cx, c, opens).open()
         }
-        _ => false,
+        _ => {
+            let has_content = lists::generic_has_content(c);
+            Display::of(s, cx, c, has_content).open()
+        }
     }
 }
 

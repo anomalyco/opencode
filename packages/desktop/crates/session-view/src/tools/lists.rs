@@ -369,9 +369,11 @@ pub(super) fn loaded_item<S: TimelineHost>(s: &S, p: &Pal, label: &str, values: 
 }
 
 /// Any other tool, an MCP server's: "Called `tool`", the first of its description, query, URL,
-/// path, pattern or name, and up to three more of its plain inputs.
+/// path, pattern or name, and up to three more of its plain inputs. Expanding it shows every
+/// input and the result (opencode#55961).
 pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let d = Display::of(s, cx, c, false);
+    let has_content = generic_has_content(c);
+    let d = Display::of(s, cx, c, has_content);
     let sum = c.summary();
     let subtitle = sum.generic_subtitle().map(str::to_owned);
     let args = sum
@@ -380,5 +382,114 @@ pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         .map(|ci| ci.generic_args.iter().map(ToString::to_string).collect())
         .unwrap_or_default();
     let t = Trigger { title: opencode_i18n::t!("ui.basicTool.called", tool = c.name).into(), subtitle, args, ..Default::default() };
-    still(trigger(s, p, cx, c, d, t, Press::None, None))
+    let press = if has_content { Press::Toggle(super::key(c.id)) } else { Press::None };
+    let line = trigger(s, p, cx, c, d, t, press, None);
+    if !has_content {
+        return still(line);
+    }
+    disclosure(s, line, d, || generic_body::<S>(p, c))
+}
+
+pub(super) fn generic_has_content(c: &Call) -> bool {
+    !c.summary().input.empty_input || super::output_len(c) > 0
+}
+
+fn generic_entries(input: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(map) = input.as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(key, value)| {
+            let text = match value {
+                serde_json::Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
+            (key.clone(), text)
+        })
+        .collect()
+}
+
+fn generic_text<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    if raw.len() >= 2048 {
+        let content = super::log::visible::<S>(p, raw, crate::style::TOOL_CODE, p.text, false, 20.0);
+        super::console::capped(content)
+    } else {
+        readable(p, text(raw.to_owned()).font(crate::style::TOOL_CODE).color(p.text).wrap_anywhere()).w_full()
+    }
+}
+
+fn generic_body<S: TimelineHost>(p: &Pal, c: &Call) -> El {
+    let input = c.payload.input();
+    let entries = generic_entries(&input);
+    let out = output(c);
+    let mut fields = col().key("generic-tool-fields").w_full().gap(8.0);
+    for (i, (key, value)) in entries.iter().enumerate() {
+        fields = fields.child(
+            col()
+                .key(format!("input-{i}"))
+                .w_full()
+                .gap(2.0)
+                .child(text(key.clone()).font(UI).color(p.muted).wrap_anywhere())
+                .child(generic_text::<S>(p, value)),
+        );
+    }
+    if !out.is_empty() {
+        fields = fields.child(
+            col()
+                .key("output")
+                .w_full()
+                .gap(2.0)
+                .child(text(opencode_i18n::t!("ui.basicTool.output")).font(UI).color(p.muted))
+                .child(generic_text::<S>(p, &out)),
+        );
+    }
+    let card = col()
+        .key("generic-tool-card")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .radius(6.0)
+        .fill(p.layer1)
+        .border(crate::scroller::border_width(0.5), p.border)
+        .border_layout()
+        .hover_group()
+        .hover_motion(INSTANT, INSTANT)
+        .child(fields);
+    body(card, false, crate::timeline::rhythm::S - 6.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opencode_kit::model::{ToolPayload, ToolStatus};
+    use serde_json::json;
+
+    #[test]
+    fn generic_entries_keep_full_input_values() {
+        let long = "x".repeat(300);
+        let input = json!({ "command": long, "nested": { "a": 1 }, "count": 2, "ok": true });
+        let entries = generic_entries(&input);
+        let value = |key: &str| entries.iter().find(|(k, _)| k == key).unwrap().1.clone();
+        assert_eq!(value("command"), long);
+        assert!(value("nested").contains('\n'));
+        assert_eq!(value("count"), "2");
+        assert_eq!(value("ok"), "true");
+    }
+
+    #[test]
+    fn generic_has_content_checks_input_and_output() {
+        let status = ToolStatus::Completed;
+        let empty = ToolPayload::default();
+        let empty = Call::from_payload("id", "messageSession", &status, &empty);
+        assert!(!generic_has_content(&empty));
+
+        let input = ToolPayload::new("messageSession", json!({ "path": "a.ts" }), json!({}));
+        let with_input = Call::from_payload("id", "messageSession", &status, &input);
+        assert!(generic_has_content(&with_input));
+
+        let payload_output = ToolPayload::new("messageSession", json!({}), json!({ "output": "ok" }));
+        let with_output = Call::from_payload("id", "messageSession", &status, &payload_output);
+        assert_eq!(output(&with_output).as_ref(), "ok");
+        assert!(generic_has_content(&with_output));
+    }
 }
