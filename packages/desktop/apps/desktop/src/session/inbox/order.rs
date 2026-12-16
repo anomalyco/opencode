@@ -417,14 +417,19 @@ impl App {
     }
 
     /// Handles a server-pushed `session.archived` event for session `id` on `server`.
-    /// Preserves [`Self::on_server_inbox_removed`] in Inbox layout; in tab-strip layouts, queues
-    /// matching open non-draft session tabs not already pending close through
+    /// Preserves [`Self::on_server_inbox_removed`] in Inbox layout; in tab-strip layouts, skips
+    /// sessions with an archive or unarchive move still in flight (so an Archive followed by Undo
+    /// before its SSE echo arrives does not re-close the restored tab) and queues matching open
+    /// non-draft session tabs not already pending close through
     /// [`crate::tabs::strip_motion::close`] so the active page switches away and closed tabs
     /// remain recoverable via recently closed (`⇧⌘T`). Returns `true` when navigation moved or a
     /// tab was closed.
     pub(crate) fn on_server_session_archived(&mut self, server: &ServerKey, id: &str, tx: &mut rune::Tx) -> bool {
         if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
             return self.on_server_inbox_removed(server, id, &[], true, tx);
+        }
+        if self.sidebar_inbox.moves.pending(server, id) {
+            return false;
         }
         let uids: Vec<String> = self
             .tabs
