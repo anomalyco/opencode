@@ -562,17 +562,18 @@ fn has_indented_fence(body: &str) -> bool {
     })
 }
 
-/// Floor-bucket table widths to 4 pt steps below `content_w` across all pane resizes.
-pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
-    let bucket = |r: [f32; 4]| {
-        let max_w = crate::style::content_w().max(0.0);
-        let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
-        (if w >= max_w { max_w } else { (w / 4.0).floor() * 4.0 }).to_bits()
-    };
-    rune::memo::layout_with("timeline-area", bucket).or_else(|| s.timeline_frame().map_or_else(
-        || s.active_session_id().and_then(|id| rune::memo::layout_with(&format!("scroll-{id}"), bucket)),
-        |f| rune::memo::layout_with(f, bucket),
-    )).map_or_else(crate::style::content_w, f32::from_bits)
+fn has_math_fence(body: &str) -> bool {
+    body.lines().any(|line| {
+        let Some(info) = strip_fence_open(strip_container_prefix(line)) else { return false };
+        let lang = info.trim_start_matches([' ', '\t']).split(|c: char| c.is_whitespace() || matches!(c, ',' | '{')).next().unwrap_or("");
+        lang.eq_ignore_ascii_case("math") || lang.eq_ignore_ascii_case("latex") || lang.contains(['&', '\\'])
+    })
+}
+
+/// Conservative check for display math (`$$`, `\[`, standalone `$` line, or math/latex fence).
+pub(crate) fn may_display_math(body: &str, has_fence: bool) -> bool {
+    body.contains("$$") || body.contains("\\[") || (has_fence && has_math_fence(body))
+        || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"))
 }
 
 /// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
@@ -580,22 +581,20 @@ pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
 /// when the second flag is `true`, `code_card` evaluates narrow-pane Wrap button visibility via a
 /// per-block boolean `layout_with` predicate so `MarkdownStyle`'s hash and `rune-kit` block memos
 /// (including syntax highlighting) stay hot across pane resize drags.
-pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) {
+pub(crate) fn markdown_width_for<S: TimelineHost>(s: &S, session: Option<&str>, body: &str) -> (f32, bool) {
     let has_fence = body.contains("```") || body.contains("~~~");
-    let may_display_math = body.contains("$$")
-        || body.contains("\\[")
-        || (has_fence && rune_kit::math::may_have_math_fence(body))
-        || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"));
-    if may_display_math || (has_fence && has_indented_fence(body)) {
-        (crate::genui::width(s), false)
+    if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
+        (crate::genui::width_for(s, session), false)
     } else if may_have_table(body) {
-        (block_width(s), false)
+        (crate::genui::block_width_for(s, session), false)
     } else if has_fence && has_mermaid_fence(body) {
-        (crate::genui::diagram_width(s), false)
+        (crate::genui::diagram_width_for(s, session), false)
     } else {
         (crate::style::content_w(), has_fence)
     }
 }
+
+pub(crate) fn markdown_width<S: TimelineHost>(s: &S, body: &str) -> (f32, bool) { markdown_width_for(s, None, body) }
 
 pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, steps: &[Step<'_>]) -> u64 {
     let mut h = DefaultHasher::new();

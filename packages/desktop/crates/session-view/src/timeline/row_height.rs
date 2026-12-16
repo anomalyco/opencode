@@ -11,7 +11,7 @@ use crate::{TimelineHost, palette::Pal};
 use super::{RowContent, RowSpec};
 
 pub(super) use text_scan::{
-    FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
+    FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_INDENT_FENCE, FLAG_LINK, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE,
     FLAG_SES, FLAG_SES_RAW, FLAG_TICK, FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, with_reply, text_scan, text_scan_prefix, text_scan_prose,
 };
 
@@ -35,17 +35,17 @@ const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 #[derive(Clone, Copy)]
 pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) widthless: u64, pub(super) col_w: Option<f32> }
 
-/// Clamp to the reading column; narrower panes round to 4 pt buckets, invalid widths to zero.
+/// Clamp to the reading column; narrower panes floor to 4 pt buckets, invalid widths to zero.
 fn col_bucket(r: [f32; 4]) -> u32 {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
     let raw = r[2] - sides;
     if raw <= 0.0 { return 0; }
     if opencode_ui::readability::table_width() != opencode_ui::readability::TableWidth::Column {
-        return (raw / 4.0).round().max(1.0) as u32;
+        return if raw >= max_w && (raw / 4.0).floor() * 4.0 <= max_w { u32::MAX } else { (raw / 4.0).floor() as u32 };
     }
     let w = raw.min(max_w);
-    if w >= max_w { u32::MAX } else { (w / 4.0).round() as u32 }
+    if w >= max_w { u32::MAX } else { (w / 4.0).floor() as u32 }
 }
 
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
@@ -62,8 +62,8 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
         // Unmeasured first cold paint: every row is capped at `max_w` (`wrap.rs`).
         None | Some(u32::MAX) => max_w,
         Some(0) => return None,
-        // Add half a 4 pt bucket so reconstructed width is always `>= actual_w`.
-        Some(b) => ((b as f32) * 4.0 + 2.0).min(max_w),
+        // Add a full 4 pt bucket so reconstructed width is always `>= actual_w`.
+        Some(b) => ((b as f32) * 4.0 + 4.0).min(max_w),
     };
     (w.is_finite() && w >= MIN_ESTIMATE_COL_W).then_some(w)
 }

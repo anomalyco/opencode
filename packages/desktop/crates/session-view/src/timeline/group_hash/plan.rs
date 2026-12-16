@@ -39,8 +39,8 @@ pub(crate) struct Dependencies {
     markdown: bool,
     ui: bool,
     fence: bool,
-    indented_fence: bool,
-    column_width: bool,
+    exact_width: bool,
+    table_width: bool,
     links: bool,
     videos: bool,
     images: bool,
@@ -62,6 +62,9 @@ impl Dependencies {
                 Step::Thought { msg, index, body, .. } => {
                     exact.push(format!("r-{msg}-{index}").into_boxed_str());
                     deps.math |= body.may_have_math();
+                    if !deps.math && body.may_have_fence() {
+                        deps.math = super::may_display_math(&body.as_cow(), true);
+                    }
                     deps.diagram |= body.may_have_mermaid();
                 }
                 Step::Notice(n) => exact.push(format!("ev-{}", n.id).into_boxed_str()),
@@ -76,18 +79,23 @@ impl Dependencies {
                     deps.links |= body.may_have_tick();
                     deps.markdown |= body.may_have_image() || url;
                     deps.videos |= url;
-                    deps.column_width |= math;
-                    if fence || ses || !deps.column_width || !deps.videos {
+                    let need_exact = !deps.exact_width && (math || fence);
+                    let need_math_fence = !deps.math && fence;
+                    let need_table = !deps.exact_width && !deps.table_width;
+                    if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table || !deps.videos {
                         body.with_str(|b| {
-                            if fence {
-                                deps.ui |= crate::genui::may_have_ui(b, false);
-                                if super::has_indented_fence(b) {
-                                    deps.indented_fence = true;
-                                    deps.column_width = true;
+                            if fence && !deps.ui {
+                                deps.ui = crate::genui::may_have_ui(b, false);
+                            }
+                            if need_exact || need_math_fence {
+                                let display_math = super::may_display_math(b, fence);
+                                deps.math |= display_math;
+                                if !deps.exact_width && (display_math || (fence && super::has_indented_fence(b))) {
+                                    deps.exact_width = true;
                                 }
                             }
-                            if !deps.column_width {
-                                deps.column_width |= super::may_have_table(b);
+                            if !deps.exact_width && !deps.table_width {
+                                deps.table_width = super::may_have_table(b);
                             }
                             if !deps.videos {
                                 deps.videos |= b.contains('[') && opencode_kit::path::mentions_video(b);
@@ -162,22 +170,23 @@ impl Dependencies {
         Some(h.finish())
     }
 
-    pub(crate) fn text_stamp<S: TimelineHost>(&self, s: &S) -> Option<u64> {
-        if !self.ui && self.sessions.is_empty() && !self.fence && !self.column_width {
+    pub(crate) fn text_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
+        if !self.ui && self.sessions.is_empty() && !self.fence && !self.exact_width && !self.table_width {
             return None;
         }
         let mut h = DefaultHasher::new();
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
-        if ui_on || self.column_width {
-            let width = if ui_on || self.math || self.indented_fence { crate::genui::width(s) } else { super::block_width(s) };
-            width.to_bits().hash(&mut h);
+        if ui_on || self.exact_width {
+            crate::genui::width_for(s, Some(session)).to_bits().hash(&mut h);
+        } else if self.table_width {
+            crate::genui::block_width_for(s, Some(session)).to_bits().hash(&mut h);
         }
         if ui_on {
-            s.active_session_id().hash(&mut h);
+            session.hash(&mut h);
         }
         if self.fence {
-            (crate::copied::stamp(s), s.wrap_code_blocks(), s.timeline_frame().or_else(|| s.active_session_id())).hash(&mut h);
+            (crate::copied::stamp(s), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
         }
         if !self.sessions.is_empty() {
             let mut any = false;
@@ -226,9 +235,9 @@ impl Dependencies {
             s.copied_state().session_stamp(session), s.session_directory(session),
             self.links.then(|| s.code_links_version(session)),
             self.math.then(crate::timeline::math_version_tracked),
-            self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width(s).to_bits())),
+            self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width_for(s, Some(session)).to_bits())),
             self.media_stamp(s, session),
-            self.text_stamp(s),
+            self.text_stamp(s, session),
             super::code_wrap_stamp(s.code_wrap_overrides(), key),
         ).hash(&mut h);
         h.finish()

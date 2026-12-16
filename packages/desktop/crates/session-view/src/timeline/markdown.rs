@@ -30,7 +30,7 @@ fn table_bleed_style_inner(
     md_width: &dyn Fn(&str) -> (f32, bool),
 ) -> (rune_kit::MarkdownStyle, bool, f32, f32) {
     use opencode_ui::readability::{TableWidth, table_width};
-    use row_height::{FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MATH, FLAG_MERMAID, FLAG_PIPE};
+    use row_height::{FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_INDENT_FENCE, FLAG_MERMAID, FLAG_PIPE};
     let col_w = crate::style::content_w().max(0.0);
     let tw = table_width();
     let may_pipe = scan.is_none_or(|sc| sc.has(FLAG_PIPE));
@@ -43,7 +43,7 @@ fn table_bleed_style_inner(
         return bleed;
     }
     let (width, bool_code_ov) = match scan {
-        Some(sc) if !sc.has(FLAG_PIPE) && !sc.has(FLAG_MATH) => {
+        Some(sc) if !sc.has(FLAG_PIPE) && !sc.has(FLAG_DISPLAY_MATH) => {
             if !sc.has(FLAG_FENCE) {
                 (crate::style::content_w(), false)
             } else if sc.has(FLAG_INDENT_FENCE) {
@@ -54,6 +54,7 @@ fn table_bleed_style_inner(
                 (crate::style::content_w(), true)
             }
         }
+        Some(sc) if !sc.has(FLAG_PIPE) => (genui_w(), false),
         _ => md_width(body),
     };
     (markdown_style(p, p.text, width), bool_code_ov, col_w, 0.0)
@@ -63,6 +64,7 @@ fn table_bleed_style_inner(
 fn table_bleed_style<S: TimelineHost>(
     s: &S,
     p: &Pal,
+    session: &str,
     body: &str,
     allow_bleed: bool,
     scan: Option<row_height::TextScan>,
@@ -72,10 +74,10 @@ fn table_bleed_style<S: TimelineHost>(
         body,
         allow_bleed,
         scan,
-        &|| crate::genui::pane_width(s),
-        &|| crate::genui::width(s),
-        &|| crate::genui::diagram_width(s),
-        &|b| group_hash::markdown_width(s, b),
+        &|| crate::genui::pane_width_for(s, Some(session)),
+        &|| crate::genui::width_for(s, Some(session)),
+        &|| crate::genui::diagram_width_for(s, Some(session)),
+        &|b| group_hash::markdown_width_for(s, Some(session), b),
     )
 }
 
@@ -313,7 +315,8 @@ fn apply_chip_rewrite(
     added: crate::session_chips::RewriteAdded,
 ) -> row_height::TextScan {
     use row_height::{
-        FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW, FLAG_TICK, FLAG_VIDEO,
+        FLAG_DISPLAY_MATH, FLAG_FENCE, FLAG_IMG, FLAG_LINK, FLAG_MATH, FLAG_PIPE, FLAG_SES_RAW,
+        FLAG_TICK, FLAG_VIDEO,
     };
     scan.flags |= FLAG_LINK;
     if added.has_raw {
@@ -329,7 +332,7 @@ fn apply_chip_rewrite(
         scan.flags |= FLAG_PIPE;
     }
     if added.has_inline_math || (added.has_math_word && scan.has(FLAG_FENCE)) {
-        scan.flags |= FLAG_MATH;
+        scan.flags |= FLAG_MATH | FLAG_DISPLAY_MATH;
     }
     if added.has_video {
         scan.flags |= FLAG_VIDEO;
@@ -430,7 +433,7 @@ fn markdown_view_inner<S: TimelineHost>(
                     links.clone(),
                 )
             },
-            table_bleed: &|body, allow| table_bleed_style(s, p, body, allow, scan),
+            table_bleed: &|body, allow| table_bleed_style(s, p, session, body, allow, scan),
             try_split: &|body, style, bool_code_ov, max_w, pl| {
                 stream_prefix::try_render_split(
                     s,
@@ -460,11 +463,11 @@ fn markdown_view_inner<S: TimelineHost>(
                     fade
                 }
             },
-            md_width: &|seg| group_hash::markdown_width(s, seg),
+            md_width: &|seg| group_hash::markdown_width_for(s, Some(session), seg),
             styled_wrap: &|scope, body, eff_fade, style, bool_code_ov, highlights, whole| {
                 let wrap = crate::style::CodeWrap::of(s, scope).with_overflow_frame(
                     bool_code_ov
-                        .then(|| crate::genui::column_frame_key(s))
+                        .then(|| crate::genui::column_frame_key_for(s, Some(session)))
                         .flatten(),
                 );
                 crate::style::markdown_styled_wrap_scanned::<S, _>(

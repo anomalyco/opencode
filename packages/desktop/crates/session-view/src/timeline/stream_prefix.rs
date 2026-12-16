@@ -537,7 +537,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let copied = crate::copied::shared(s);
     let settled = &src[..info.split];
     let tail = &src[info.split..];
-    let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key(s)).flatten();
+    let overflow_frame = bool_code_ov.then(|| crate::genui::column_frame_key_for(s, Some(session))).flatten();
     let table_doc_key = stream_key.map(|k| k.source_id).unwrap_or_else(|| {
         let mut h = DefaultHasher::new();
         (Rc::as_ptr(&s.media_store().markdown).addr(), row_key).hash(&mut h);
