@@ -39,6 +39,7 @@ export interface Listed {
   readonly modalities?: readonly ("text" | "image" | "pdf")[]
   readonly tools?: boolean
   readonly reasoning?: boolean
+  readonly efforts?: readonly string[]
   readonly cost?: Model.Info["cost"][number]
 }
 
@@ -97,6 +98,11 @@ const OpenRouterModel = Schema.Struct({
     ),
   ),
   supported_parameters: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+  reasoning: Schema.optional(
+    Schema.Struct({ supported_efforts: Schema.Array(Schema.NonEmptyString) }).pipe(
+      Schema.catchDecoding(() => Effect.succeedNone),
+    ),
+  ),
   pricing: Schema.optional(
     Schema.NullOr(
       Schema.Struct({ prompt: Price, completion: Price, input_cache_read: Price, input_cache_write: Price }),
@@ -363,13 +369,12 @@ export const GatewayDiscoveryPlugin = define({
             // Only the gateway's own prices: it may charge more or less than the model's maker.
             model.cost = item.cost ? [item.cost] : []
             const spelled = { ...model, package: model.package ?? providerPackage }
-            const efforts = known?.variants.map((variant): string => variant.id) ?? []
-            model.variants =
-              efforts.length > 0
-                ? [...Variant.resolve(spelled, [{ type: "effort", values: efforts }])]
-                : item.reasoning
-                  ? [...Variant.resolve(spelled)]
-                  : []
+            const effort =
+              item.efforts ?? (known?.variants.length ? known.variants.map((variant) => variant.id) : undefined)
+            const reasoning = item.reasoning ?? effort !== undefined
+            model.variants = reasoning
+              ? [...Variant.resolve(spelled, effort ? Variant.supports({ supported: true, effort }) : undefined)]
+              : []
           })
         }
       }
@@ -499,6 +504,7 @@ function openrouter(item: typeof OpenRouterModel.Type): Listed {
     ...positive("input", item.max_input_tokens),
     ...positive("output", item.max_output_tokens ?? item.top_provider?.max_completion_tokens),
     ...(inputs ? { modalities: modalities(inputs) } : {}),
+    ...(item.reasoning ? { efforts: item.reasoning.supported_efforts } : {}),
     ...(parameters
       ? {
           tools: parameters.includes("tools"),
