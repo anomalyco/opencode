@@ -43,7 +43,6 @@ impl FilesHost for App {
         fn open_in_path(&self, rel: &str) -> Option<String>;
         fn side_open(&self) -> bool;
         fn active_file_tab(&self) -> Option<(String, Option<String>)>;
-        fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool;
         fn ensure_session_review(&mut self, sid: &str);
     }
     crate::kernel::forward_self_to!(crate::open_in =>
