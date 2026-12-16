@@ -94,6 +94,14 @@ impl<T> Source<T> {
         }
     }
 
+    /// When a pending debounce or timeout comes due, if one is armed.
+    pub fn next_due(&self) -> Option<f64> {
+        match self {
+            Source::Debouncing { due, .. } | Source::Loading { due, .. } => Some(*due),
+            Source::Unasked | Source::Ready { .. } | Source::Failed { .. } => None,
+        }
+    }
+
     /// Still answering the current query (`selectPaletteSearchLoading`).
     pub fn loading(&self) -> bool {
         matches!(self, Source::Debouncing { .. } | Source::Loading { .. })
