@@ -750,9 +750,10 @@ impl App {
         }
         let scratch = start_location::scratch_default(self);
         let here = if home && scratch {
-            self.home_selected().map(|p| p.directory.clone())
+            crate::projects::home::selected_directory(self).or_else(|| self.home_selected().map(|p| p.directory.clone()))
         } else if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+            crate::projects::home::selected_directory(self)
+                .or_else(|| self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone()))
         } else {
             match &*self.route {
                 Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()),

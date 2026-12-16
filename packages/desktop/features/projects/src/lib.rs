@@ -548,6 +548,22 @@ pub fn apply_project_opened(
     } else {
         ensure_local_project(host, if root == "/" { &dir } else { &root }, Some(&location.project_id))
     };
+    // Register secondary checkouts (e.g. a second clone sharing the same Git project ID) on the
+    // project's checkout root rather than collapsing them onto the canonical primary worktree.
+    let checkout_root = if location.project_id != "global" && project_id != "global" {
+        let proj_dir = clean_dir(&location.project_directory);
+        if proj_dir.is_empty() || proj_dir == "/" { dir.clone() } else { proj_dir }
+    } else {
+        dir.clone()
+    };
+    if !dir.is_empty()
+        && !checkout_root.is_empty()
+        && host
+            .project(&project_id)
+            .is_some_and(|p| !path::same(path::trim(&p.directory), path::trim(&checkout_root)))
+    {
+        opencode_kit::project::add_project_sandbox(&project_id, checkout_root.clone());
+    }
     // The picker already installed the draft. Only adopt a canonicalized path if the
     // user is still on that folder; a late reply mustn't reset a later choice.
     if !dir.is_empty() && dir != requested && path::same(host.draft_dir(), requested) {
@@ -557,7 +573,7 @@ pub fn apply_project_opened(
         .project(&project_id)
         .map_or_else(|| if root == "/" { dir.clone() } else { root.clone() }, |p| p.directory.clone());
     touch_project(host, &project_id);
-    home::note_project_opened(host, requested, &dir, &resolved, tx);
+    home::note_project_opened(host, requested, &checkout_root, &resolved, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

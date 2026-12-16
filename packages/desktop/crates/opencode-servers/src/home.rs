@@ -40,6 +40,8 @@ impl Selection {
 pub struct Project {
     pub id: String,
     pub worktree: String,
+    /// Known secondary checkouts (linked worktrees or additional clones) of this project.
+    pub directories: Vec<String>,
 }
 
 /// A server Home lists (`HomeServerSnapshot`, `:11-18`).
@@ -170,7 +172,7 @@ impl State {
                     return base.servers.first().map(|s| Selection::server(s.key.clone())).unwrap_or_default();
                 };
                 let Some(dir) = &target.directory else { return Selection::server(entry.key.clone()) };
-                Selection { server: Some(entry.key.clone()), directory: Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree.clone())) }
+                Selection { server: Some(entry.key.clone()), directory: Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree)) }
             }
         }
     }
@@ -211,7 +213,21 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
                     }
                     Effects::none()
                 }
-                Some(project) => choose(state, Selection { server: Some(adding.server), directory: Some(project.worktree) }),
+                Some(project) => {
+                    if !project.worktree.is_empty()
+                        && let Some(base) = state.base_mut()
+                        && let Some(entry) = base.servers.iter_mut().find(|s| s.key == adding.server)
+                        && find_project(entry, &project.worktree).is_none()
+                        && let Some(existing) = entry
+                            .used_projects
+                            .iter_mut()
+                            .chain(entry.all_projects.iter_mut())
+                            .find(|p| p.id == project.id && p.id != "global")
+                    {
+                        existing.directories.push(project.worktree.clone());
+                    }
+                    choose(state, Selection { server: Some(adding.server), directory: Some(project.worktree) })
+                }
             }
         }
         Event::WorktreesListed { attempt } => {
@@ -279,7 +295,7 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         (None, _) => (first.key.clone(), None, None),
         (Some(e), None) => (e.key.clone(), None, None),
         (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None),
-        (Some(e), Some(dir)) => (e.key.clone(), None, find_project(e, dir).cloned()),
+        (Some(e), Some(dir)) => (e.key.clone(), None, find_project(e, dir)),
     };
     let mut next = match verify {
         Some(directory) => State::Verifying { base, server, directory },
@@ -325,7 +341,7 @@ fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
     let current = state.selection();
     let entry = state.base()?.servers.iter().find(|s| Some(&s.key) == current.server.as_ref())?;
     let dir = current.directory.as_ref().filter(|_| entry.connected)?;
-    Some((entry.key.clone(), find_project(entry, dir)?.id.clone()))
+    Some((entry.key.clone(), find_project(entry, dir)?.id))
 }
 
 /// `findProject` (`:333-337`): matched by `sameDirectory` (`packages/util/src/path.ts:60-72`).
@@ -334,13 +350,20 @@ fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
 /// `used_projects` first and falls back to `all_projects` so a known server project outside
 /// `usedProjectIDs` stays selected instead of being silently cleared (which caused New session
 /// to open in the wrong folder).
-fn find_project<'a>(server: &'a ServerSnapshot, directory: &str) -> Option<&'a Project> {
+fn find_project(server: &ServerSnapshot, directory: &str) -> Option<Project> {
     let key = same_directory_key(directory);
-    server
-        .used_projects
-        .iter()
-        .chain(server.all_projects.iter())
-        .find(|p| same_directory_key(&p.worktree) == key)
+    let projects = || server.used_projects.iter().chain(server.all_projects.iter());
+    if let Some(p) = projects().find(|p| same_directory_key(&p.worktree) == key) {
+        return Some(p.clone());
+    }
+    projects().find_map(|p| {
+        let matched_dir = p.directories.iter().find(|d| same_directory_key(d) == key)?;
+        Some(Project {
+            id: p.id.clone(),
+            worktree: matched_dir.clone(),
+            directories: p.directories.clone(),
+        })
+    })
 }
 
 /// `comparablePath` (`packages/util/src/path.ts:51-57`): forward slashes for Windows paths, no
