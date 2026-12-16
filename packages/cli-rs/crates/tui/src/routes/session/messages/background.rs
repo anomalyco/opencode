@@ -22,8 +22,28 @@ struct Inner {
 }
 
 impl Hint {
-    pub fn new(app: &App, theme: &Theme) -> Self {
-        let text = Text::new(app, "").fg(theme.text.muted);
+    pub fn new(tui: &Tui, theme: &Theme) -> Self {
+        let app = &tui.app;
+        let text = Text::new(app, "").fg(theme.text.muted).align_self(Align::Start);
+        // A plain click (`plainClick` and a release on the pressed cell) runs the shortcut's command.
+        let (weak, pressed) = (tui.weak(), Cell::new(None));
+        text.mouse_pointer(MousePointer::POINTER).on_mouse(move |cx, event| {
+            let plain = [Modifiers::CTRL, Modifiers::ALT, Modifiers::SHIFT]
+                .into_iter()
+                .all(|modifier| !event.modifiers.contains(modifier));
+            match event.kind {
+                MouseEventKind::Down(MouseButton::Left) => pressed.set(plain.then_some((event.x, event.y))),
+                MouseEventKind::Drag(_) => pressed.set(None),
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let Some(tui) = weak.upgrade() else { return };
+                    if pressed.take() == Some((event.x, event.y)) && plain && tui.app.selected_text().is_none() {
+                        cx.stop_propagation();
+                        tui.keymap.dispatch("session.background", None);
+                    }
+                }
+                _ => {}
+            }
+        });
         let root = View::new(app)
             .margin_edge(Edge::Top, 1)
             .padding_edge(Edge::Left, 3)
