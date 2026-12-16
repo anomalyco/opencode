@@ -53,6 +53,7 @@ impl App {
             })
     }
 
+    #[allow(dead_code)]
     pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
         self.bind_preview_tab_for(tab_id, None, sid);
     }

@@ -359,36 +359,6 @@ impl App {
         }
     }
 
-    /// Closes every live browser tab owned by session `sid` without recording `ClosedSideTab`
-    /// (`⇧⌘T`) history (used on permanent session deletion and cross-window tab tear-out so
-    /// CEF renderer processes never leak and strips stay clean even for subagent keys).
-    pub fn close_browser_tabs_for_session(&mut self, sid: &str) {
-        let ids = self.workspace_panes.browser.session_tabs.remove(sid).unwrap_or_default();
-        if ids.is_empty() {
-            return;
-        }
-        let root = self.panel_root(sid).to_owned();
-        for id in ids {
-            let key = panel_key(PLUGIN, &id.to_string());
-            let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
-            let mut pruned = false;
-            if let Some(st) = side.sessions.get_mut(&root)
-                && st.tab_state.tabs.all.iter().any(|k| k == &key)
-            {
-                close_empty_side_tab(st, &key);
-                pruned = true;
-            }
-            if !pruned {
-                for st in side.sessions.values_mut() {
-                    if st.tab_state.tabs.all.iter().any(|k| k == &key) {
-                        close_empty_side_tab(st, &key);
-                    }
-                }
-            }
-            self.forget_browser_tab(id);
-        }
-    }
-
     /// Exact set of logically visible browser tabs across `Side`, `Split`, and `Bottom` panes
     /// (including third-party plugin tabs rendering `ui.browserSurface` and `pane_active`
     /// fallbacks; empty when on Home, Settings, narrow layout, hidden/minimized window, or
@@ -685,11 +655,13 @@ impl App {
                 // Files code viewer ("show source", never `file://`). Agent tabs stay refused.
                 let is_agent = self.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| t.prompts.agent_driven);
                 if !is_agent
-                    && let Some(sid) = self.browser_tab_session(tab_id).map(str::to_owned)
+                    && let Some((srv, sid)) = self.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()))
                 {
                     self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                        s.close_browser_tab_for_session(&sid, tab_id, tx);
-                        s.open_workspace_file_source(&sid, &doc, false, None, true, tx);
+                        s.close_browser_tab_for_session_on(&srv, &sid, tab_id, tx);
+                        if srv == *crate::servers::runtime::active(s) {
+                            s.open_workspace_file_source(&sid, &doc, false, None, true, tx);
+                        }
                     }));
                     changed = true;
                 }
@@ -704,11 +676,18 @@ impl App {
                     changed = true;
                     continue;
                 }
-                let owner_sid = self.browser_tab_session(closed_id).map(str::to_owned);
+                let owner = self.browser_tab_owner(closed_id).map(|(k, s)| (k.clone(), s.to_owned()));
                 self.purge_browser_tab_state(closed_id);
-                if let Some(sid) = owner_sid {
+                if let Some((srv, sid)) = owner {
                     let key = panel_key(PLUGIN, &closed_id.to_string());
-                    close_empty_side_tab(self.session_side_mut(&sid), &key);
+                    if srv == *crate::servers::runtime::active(self) {
+                        close_empty_side_tab(self.session_side_mut(&sid), &key);
+                    } else {
+                        let root = crate::session_state::tab_root_of(self, &srv, &sid).into_owned();
+                        if let Some(st) = self.kernel.slots.get_mut(&crate::panels::SIDE).sessions.get_mut(&root) {
+                            close_empty_side_tab(st, &key);
+                        }
+                    }
                     changed = true;
                 }
                 if fatal_close {

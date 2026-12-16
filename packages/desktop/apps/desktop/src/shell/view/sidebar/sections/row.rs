@@ -156,7 +156,7 @@ fn tab_meta<'a>(
     let raw_mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && raw_mark != Some(TabItemStatus::Busy);
     let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
-    let heard = if draft || preview_only { None } else { s.session_browser_heard(&t.id) };
+    let heard = if draft || preview_only { None } else { s.session_browser_heard(&t.server, &t.id) };
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     TabMeta { uid, draft, face, target, marked, active, picked, raw_mark, muted, has_draft, heard, shortcut }
 }

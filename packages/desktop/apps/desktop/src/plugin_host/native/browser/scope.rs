@@ -148,25 +148,27 @@ impl TabScope {
         {
             return Err("Third-party plugins cannot control or attach DevTools to preview tabs.".into());
         }
-        let Some(owner) = app.browser_tab_session(id) else {
+        let Some((owner_srv, owner)) = app.browser_tab_owner(id) else {
             if self.tool_sid.is_none() && self.is_builtin_browser && self.in_flight.is_empty() {
                 return Ok(());
             }
             return Err(tab_refusal(id, "does not belong to an open session."));
         };
+        let active_srv = crate::servers::runtime::active(app);
         let allowed = match &self.tool_sid {
             Some(target) => {
-                target.as_deref() == Some(owner)
-                    || self.tool_caller.as_ref().and_then(Option::as_deref) == Some(owner)
+                owner_srv == active_srv
+                    && (target.as_deref() == Some(owner)
+                        || self.tool_caller.as_ref().and_then(Option::as_deref) == Some(owner))
             }
             None => {
                 if !mutate && self.is_builtin_browser {
                     true
                 } else {
-                    app.panel_shows(owner)
+                    app.browser_panel_shows(owner_srv, owner)
                         && (self.is_builtin_browser
                             || self.resolve_in_flight(owner).is_some_and(|target| {
-                                (target == owner || app.panel_shows(target))
+                                (target == owner || app.browser_panel_shows(owner_srv, target))
                                     && self.in_flight.iter().all(|entry| {
                                         entry.target.as_deref() == Some(target)
                                             && (target == owner
@@ -241,6 +243,6 @@ fn tab_refusal(id: u64, why: &str) -> String {
 /// Whether a third-party plugin may hear passive signals (`Browser.Changed` / `Browser.Picked`)
 /// about `tab_id`: strictly limited to non-isolated tabs of the side panel on the page.
 pub(super) fn tab_visible_to_third_party(app: &App, tab_id: u64) -> bool {
-    app.browser_tab_session(tab_id).is_some_and(|owner| app.panel_shows(owner))
+    app.browser_tab_owner(tab_id).is_some_and(|(srv, owner)| app.browser_panel_shows(srv, owner))
         && app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| !t.context.is_isolated())
 }

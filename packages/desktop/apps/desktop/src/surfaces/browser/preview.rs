@@ -444,26 +444,26 @@ impl App {
         id
     }
 
-    pub(crate) fn finish_opened_browser_tab(
-        &mut self, sid: Option<&str>, id: u64, target_pane: Option<SessionPane>,
+    pub(crate) fn finish_opened_browser_tab_for(
+        &mut self, owner: Option<&ServerKey>, sid: Option<&str>, id: u64, target_pane: Option<SessionPane>,
         steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
         let is_agent = matches!(driver, Some(browser_pane::TabDriver::Agent));
         if let Some(d) = driver {
             self.workspace_panes.browser.host.set_tab_driver(id, d);
         }
-        self.attach_browser_tab_to_session(sid, id, target_pane, steal_focus);
+        self.attach_browser_tab_to_session_for(owner, sid, id, target_pane, steal_focus);
         if is_agent {
             self.mark_browser_tab_unseen(id);
         }
         id
     }
 
-    pub(crate) fn open_refused_with_driver(
-        &mut self, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>,
+    pub(crate) fn open_refused_with_driver_for(
+        &mut self, owner: Option<&ServerKey>, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>,
         steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
-        let id = self.open_refused_browser_tab(sid, code, target_pane, steal_focus);
+        let id = self.open_refused_browser_tab_for(owner, sid, code, target_pane, steal_focus);
         if let Some(d) = driver {
             self.workspace_panes.browser.host.set_tab_driver(id, d);
         }
@@ -482,7 +482,7 @@ impl App {
         target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
         if !self.browser_preview_supported() {
-            return self.open_refused_with_driver(sid, "browser.preview.unsupported", target_pane, steal_focus, driver);
+            return self.open_refused_with_driver_for(owner, sid, "browser.preview.unsupported", target_pane, steal_focus, driver);
         }
         let id = if self.use_mock_browser() {
             let tag = spec.tag();
@@ -494,9 +494,10 @@ impl App {
             self.workspace_panes.browser.host.open_preview_tab(display_url, spec, driver.is_some())
         };
         self.bind_preview_tab_for(id, owner, sid);
-        self.finish_opened_browser_tab(sid, id, target_pane, steal_focus, driver)
+        self.finish_opened_browser_tab_for(owner, sid, id, target_pane, steal_focus, driver)
     }
 
+    #[allow(dead_code)]
     pub(crate) fn reopen_resolved_preview_tab(&mut self, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
         self.reopen_resolved_preview_tab_for(id, None, sid, display_url, spec);
     }
@@ -525,34 +526,41 @@ impl App {
     pub(crate) fn open_refused_browser_tab(
         &mut self, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>, steal_focus: bool,
     ) -> u64 {
+        self.open_refused_browser_tab_for(None, sid, code, target_pane, steal_focus)
+    }
+
+    pub(crate) fn open_refused_browser_tab_for(
+        &mut self, owner: Option<&ServerKey>, sid: Option<&str>, code: &str, target_pane: Option<SessionPane>, steal_focus: bool,
+    ) -> u64 {
         let id = if self.use_mock_browser() {
             let id = self.insert_mock_blank_tab("about:blank", "");
             self.workspace_panes.browser.host.set_mock_refusal(id, code);
             id
         } else {
-            let ctx = self.browser_context_for_session(sid);
+            let ctx = self.browser_context_for_session_for(owner, sid);
             self.workspace_panes.browser.host.open_refused_tab(code, ctx)
         };
-        self.attach_browser_tab_to_session(sid, id, target_pane, steal_focus);
+        self.attach_browser_tab_to_session_for(owner, sid, id, target_pane, steal_focus);
         id
     }
 
-    pub(crate) fn attach_browser_tab_to_session(
+    pub(crate) fn attach_browser_tab_to_session_for(
         &mut self,
+        owner: Option<&ServerKey>,
         sid: Option<&str>,
         id: u64,
         target_pane: Option<SessionPane>,
         steal_focus: bool,
     ) {
         if let Some(sid) = sid {
-            self.workspace_panes
-                .browser
-                .session_tabs
-                .entry(sid.to_owned())
-                .or_default()
-                .push(id);
+            let srv = owner
+                .cloned()
+                .unwrap_or_else(|| self.browser_server_for_session(Some(sid)));
+            self.workspace_panes.browser.tabs_entry(&srv, sid).push(id);
             let key = panel_key(PLUGIN, &id.to_string());
-            if steal_focus {
+            if srv != *crate::servers::runtime::active(self) {
+                self.append_off_checkout_side_tab(&srv, sid, &key);
+            } else if steal_focus {
                 self.open_side_tab_for_session(sid, &key, target_pane, false, false);
             } else {
                 self.keeping_keyboard(|s| {

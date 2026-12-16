@@ -54,12 +54,12 @@ impl SessionMenuHost for App {
         App::root_of(self, id)
     }
 
-    fn browser_audio(&self, id: &str) -> Option<bool> {
-        self.session_browser_audio(id)
+    fn browser_audio(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.session_browser_audio(server, id)
     }
 
-    fn set_browser_muted(&mut self, id: &str, muted: bool) {
-        self.set_session_browser_muted(id, muted);
+    fn set_browser_muted(&mut self, server: &ServerKey, id: &str, muted: bool) {
+        self.set_session_browser_muted(server, id, muted);
     }
 
     fn session_marks(&self, root_id: &str) -> SessionMarks {

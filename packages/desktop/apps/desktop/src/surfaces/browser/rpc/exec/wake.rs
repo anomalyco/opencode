@@ -421,7 +421,7 @@ fn has_active_tab_rpc(att: &SessionAttachment, tab_id: u64) -> bool {
 
 /// Returns `true` if `tab_id` itself currently has active agent RPC work or live trace/CPU/heap
 /// profiling, without consulting any server checkout's session state or ancestry.
-pub(crate) fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
+fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
     let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
     st.active_trace_host == Some(tab_id)
         || st.router.owners_of(tab_id).iter().any(|owner| {
@@ -435,13 +435,12 @@ pub(crate) fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
 /// live trace/CPU/heap profiling, or a busy agent turn (O(1) via `EventRouter`).
 pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     let active_srv = crate::servers::runtime::active(app);
-    if let Some(sid) = app.browser_tab_session(tab_id) {
-        let srv = app.browser_server_for_session(Some(sid));
-        let busy = if srv == *active_srv {
+    if let Some((srv, sid)) = app.browser_tab_owner(tab_id) {
+        let busy = if srv == active_srv {
             app.session_busy(sid) || app.subtree_busy(sid)
         } else {
-            super::super::reconcile::session_busy_on(app, &srv, sid)
-                || super::super::reconcile::parked_session_busy(app, &srv, sid)
+            super::super::reconcile::session_busy_on(app, srv, sid)
+                || super::super::reconcile::parked_session_busy(app, srv, sid)
         };
         if busy {
             return true;

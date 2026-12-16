@@ -114,9 +114,9 @@ impl ExecPhase {
                 app.workspace_panes.browser.host.stop(st.host_id);
                 if let Some(item) = st.pending_close_tab() {
                     if let Some(tx) = tx {
-                        let sid = att.session_id.clone();
+                        let (server, sid) = (att.server_key.clone(), att.session_id.clone());
                         super::agent_tabs::close_failed_open_if_eligible(
-                            app, &sid, att.frames.get(&st.host_id), &item, Some("cancelled"), Some(tx),
+                            app, &server, &sid, att.frames.get(&st.host_id), &item, Some("cancelled"), Some(tx),
                         );
                     } else {
                         // Queue full session+UI close for the next `poll` tick or `dispose_cleanup`.
