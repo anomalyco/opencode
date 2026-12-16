@@ -13,6 +13,17 @@ use crate::TimelineHost;
 use crate::timeline::{GroupLocs, stamp_cache};
 use crate::turns::{Loc, Step, plan::GroupPlan};
 
+const MCP_THRESHOLD_CAP: usize = 16;
+
+enum McpWidths {
+    Exact(Box<[f32]>),
+    ExactClamped,
+}
+
+impl Default for McpWidths {
+    fn default() -> Self { Self::Exact(Box::default()) }
+}
+
 /// Shared between the settled stamp and its plan. Only these host reads can
 /// invalidate a mounted body; a closed header has no body dependencies.
 #[derive(Default)]
@@ -21,17 +32,18 @@ pub(crate) struct Dependencies {
     exact: Box<[Box<str>]>,
     shells: Box<[Box<str>]>,
     sessions: Box<[Box<str>]>,
+    mcp_widths: McpWidths,
     pub(crate) math: bool,
     pub(crate) diagram: bool,
     pub(crate) fallback: bool,
     markdown: bool,
     ui: bool,
     fence: bool,
+    indented_fence: bool,
     column_width: bool,
     links: bool,
     videos: bool,
     images: bool,
-    width_sensitive: bool,
 }
 
 impl Dependencies {
@@ -44,6 +56,7 @@ impl Dependencies {
         let mut exact = Vec::new();
         let mut shells = Vec::new();
         let mut sessions: Vec<Box<str>> = Vec::new();
+        let (mut mcp, mut mcp_overflow) = (Vec::new(), false);
         for st in steps {
             match st {
                 Step::Thought { msg, index, body, .. } => {
@@ -68,7 +81,10 @@ impl Dependencies {
                         body.with_str(|b| {
                             if fence {
                                 deps.ui |= crate::genui::may_have_ui(b, false);
-                                deps.column_width |= super::has_indented_fence(b);
+                                if super::has_indented_fence(b) {
+                                    deps.indented_fence = true;
+                                    deps.column_width = true;
+                                }
                             }
                             if !deps.column_width {
                                 deps.column_width |= super::may_have_table(b);
@@ -89,7 +105,12 @@ impl Dependencies {
                 _ => {
                     let Some(t) = st.tool_ref() else { continue };
                     deps.images |= !t.files.is_empty();
-                    deps.width_sensitive |= crate::turns::codemode::split_tool_namespace(t.name).is_some();
+                    if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
+                        && let Some(need) = crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count())
+                        && need.is_finite() && need > 0.0 && !mcp.contains(&need)
+                    {
+                        if mcp.len() == MCP_THRESHOLD_CAP { mcp_overflow = true; mcp.clear(); } else { mcp.push(need); }
+                    }
                     if matches!(t.name, "shell" | "bash") {
                         let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
                         if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
@@ -102,11 +123,14 @@ impl Dependencies {
         deps.exact = exact.into_boxed_slice();
         deps.shells = shells.into_boxed_slice();
         deps.sessions = sessions.into_boxed_slice();
+        mcp.sort_by(f32::total_cmp);
+        deps.mcp_widths = if mcp_overflow { McpWidths::ExactClamped } else { McpWidths::Exact(mcp.into_boxed_slice()) };
         deps
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        size_of::<Self>() + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
+        let mcp = match &self.mcp_widths { McpWidths::Exact(ts) => size_of_val(ts.as_ref()), McpWidths::ExactClamped => 0 };
+        size_of::<Self>() + mcp + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
             .map(|ids| size_of_val(ids.as_ref()) + ids.iter().map(|id| id.len()).sum::<usize>()).sum::<usize>()
     }
 
@@ -146,7 +170,7 @@ impl Dependencies {
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
         if ui_on || self.column_width {
-            let width = if ui_on || self.math || self.fence { crate::genui::width(s) } else { super::block_width(s) };
+            let width = if ui_on || self.math || self.indented_fence { crate::genui::width(s) } else { super::block_width(s) };
             width.to_bits().hash(&mut h);
         }
         if ui_on {
@@ -173,7 +197,20 @@ impl Dependencies {
         let mut h = DefaultHasher::new();
         ids_disclosure_stamp(s.expanded(), session, Some(key), &self.ids, &self.exact).hash(&mut h);
         self.fallback.then(|| s.script_file_version(session)).hash(&mut h);
-        self.width_sensitive.then(|| crate::tools::column_min(s, session, crate::style::content_w()).to_bits()).hash(&mut h);
+        let mcp_stamp = match &self.mcp_widths {
+            McpWidths::Exact(ts) if ts.is_empty() => 0u32,
+            McpWidths::Exact(ts) => {
+                let (len, mut buf) = (ts.len(), [0.0f32; MCP_THRESHOLD_CAP]);
+                buf[..len].copy_from_slice(ts);
+                let count = move |w: f32| buf[..len].partition_point(|&t| t <= w) as u32;
+                let (max_w, hit) = crate::tools::column_layout(s, session, count);
+                hit.unwrap_or_else(|| count(max_w))
+            }
+            McpWidths::ExactClamped => {
+                crate::tools::column_min(s, session, crate::style::content_w()).to_bits()
+            }
+        };
+        mcp_stamp.hash(&mut h);
         if !self.shells.is_empty() {
             s.shell_output_version().hash(&mut h);
             for id in &self.shells {

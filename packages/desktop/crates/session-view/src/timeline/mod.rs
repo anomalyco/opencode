@@ -264,7 +264,7 @@ struct TimelineVirtualEnv {
     row_ctx: stamp_cache::TimelineRowCtx,
     pal: Pal,
     sticky: f32,
-    layout: u64,
+    layout: row_height::LayoutInfo,
     est: Option<(f32, Option<Box<str>>)>,
 }
 
@@ -408,7 +408,7 @@ fn timeline_inner<S: TimelineHost>(
             row_ctx,
             pal: *p,
             sticky,
-            layout,
+            layout: layout_info,
             est,
         });
         let (env_vis, env_key, env_row, env_h) = (

@@ -250,7 +250,7 @@ fn script_summary_from(
 /// evaluated directly from [`opencode_kit::model::ToolSummary`] without materializing `input`.
 /// Returns `None` when there are no args (never expands), `Some(INFINITY)` when args always
 /// expand (> 3 entries or long/multiline/nested values), or the exact overflow threshold.
-fn mcp_min_width(
+pub(crate) fn mcp_min_width(
     sum: &opencode_kit::model::ToolSummary,
     tool_name: &str,
     repeat: Option<u64>,
