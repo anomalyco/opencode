@@ -178,6 +178,12 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
   }
 }
 
+/** A model that serves Auto without the router. Auto-only models need the router's session token, so they don't count. */
+export function autoFallback(remote: Snapshot) {
+  const models = Array.from(remote.values())
+  return models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
+}
+
 /** Auto before the account's model list is known. A request uses the picked model's own limits, not these. */
 export function pendingAuto(baseURL: string, tiers: readonly string[] = standardTiers) {
   const route = routeFor(auto, "chat", baseURL)
