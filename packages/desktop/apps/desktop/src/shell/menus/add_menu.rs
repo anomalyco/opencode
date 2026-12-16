@@ -350,9 +350,11 @@ impl App {
         pending.push_back((req_id, entry));
     }
 
-    fn take_pending_exec(&mut self, id: &str) -> Option<PendingExec> {
+    fn take_pending_exec(&mut self, id: &str, server: &opencode_kit::servers::ServerKey) -> Option<PendingExec> {
         let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        let pos = pending.iter().position(|(req_id, _)| req_id == id)?;
+        let pos = pending.iter().position(|(req_id, entry)| {
+            req_id == id && crate::servers::runtime::same_peer_key(&entry.server, server)
+        })?;
         pending.remove(pos).map(|(_, entry)| entry)
     }
 
@@ -464,7 +466,8 @@ impl App {
     /// Server confirmed an in-flight `/command` or `!shell` request: settle and drop its
     /// [`PendingExec`] snapshot without touching any newly staged composer files or blobs.
     pub(crate) fn confirm_pending_exec(&mut self, id: &str) -> bool {
-        self.take_pending_exec(id).is_some()
+        let server = crate::servers::runtime::active(self).clone();
+        self.take_pending_exec(id, &server).is_some()
     }
 
     /// Server refused or failed an in-flight `/command` or `!shell` request: restore draft text,
@@ -472,19 +475,50 @@ impl App {
     /// user has already started a new draft, leave it untouched and keep the failed entry in
     /// prompt recall history so it remains accessible.
     pub(crate) fn fail_pending_exec(&mut self, id: &str, error: &opencode_kit::wire_error::WireError) -> bool {
-        let Some(exec) = self.take_pending_exec(id) else {
+        let server = crate::servers::runtime::active(self).clone();
+        let Some(exec) = self.take_pending_exec(id, &server) else {
             return false;
         };
         crate::status_toast::from_wire(self, error.clone());
-        if exec.server != *crate::servers::runtime::active(self) || exec.target.is_empty() {
+        if exec.target.is_empty() {
             return true;
         }
+        let is_draft = exec.target.starts_with("draft_");
+        let same_srv = |other: &opencode_kit::servers::ServerKey| {
+            crate::servers::runtime::same_peer_key(other, &exec.server)
+        };
+        let (shown_key_matches, shown_srv_matches) = {
+            let r = self.kernel.slots.get(&crate::restore::RESTORE);
+            match r.shown.as_deref() {
+                Some(shown) if shown == exec.target.as_str() => {
+                    let srv_ok = match r.shown_server() {
+                        Some(sv) => same_srv(sv),
+                        None if is_draft => self.tab(&exec.target).is_none_or(|t| same_srv(&t.server)),
+                        None => matches!(
+                            &*self.route,
+                            Route::Session { server: route_srv, id }
+                                if *id == exec.target && same_srv(route_srv)
+                        ),
+                    };
+                    (true, srv_ok)
+                }
+                Some(_) => (false, false),
+                None => match &*self.route {
+                    Route::Session { server: route_srv, id } if *id == exec.target => (true, same_srv(route_srv)),
+                    Route::Draft(id) if *id == exec.target => {
+                        (true, self.tab(&exec.target).is_none_or(|t| same_srv(&t.server)))
+                    }
+                    _ => (false, false),
+                },
+            }
+        };
         let mut restored = false;
-        if self.composer_holds(&exec.target) {
+        if shown_key_matches && shown_srv_matches {
             let composer_empty = self.composer.text.is_empty()
                 && !self.composer_ext.attach.any()
-                && !self.has_any_draft_blobs()
-                && !self.kernel.slots.get(&crate::quote::QUOTE).any();
+                && !self.kernel.slots.get(&crate::restore::RESTORE).has_any_draft_blobs(&exec.target)
+                && !self.kernel.slots.get(&crate::quote::QUOTE).any()
+                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
             if composer_empty {
                 if exec.shell {
                     self.composer_mode(Event::Shell);
@@ -496,24 +530,51 @@ impl App {
                 }
                 restored = true;
             }
-        } else if self.capture_draft(&exec.target).is_empty() {
-            if exec.shell {
-                self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
+        } else if !shown_key_matches {
+            let draft_open = !is_draft || self.tabs.iter().any(|t| t.is_draft() && t.id == exec.target);
+            let can_park = draft_open
+                && {
+                    let r = self.kernel.slots.get(&crate::restore::RESTORE);
+                    let owner_ok = is_draft
+                        || match r.draft_owner(&exec.target) {
+                            Some(owner) => same_srv(owner),
+                            None => {
+                                !self.tabs.iter().any(|t| !t.is_draft() && t.id == exec.target && !same_srv(&t.server))
+                                    && !matches!(
+                                        &*self.route,
+                                        Route::Session { server: route_srv, id }
+                                            if *id == exec.target && !same_srv(route_srv)
+                                    )
+                            }
+                        };
+                    owner_ok
+                        && r.drafts.get(&exec.target).is_none_or(crate::restore::DraftText::is_empty)
+                        && r.parked.get(&exec.target).is_none_or(crate::restore::Parked::is_empty)
+                        && !r.has_any_draft_blobs(&exec.target)
+                }
+                && self.kernel.slots.get(&crate::queue::QUEUE_OPS).edit_any(&exec.target).is_none();
+            if can_park {
+                if exec.shell {
+                    self.kernel.slots.get_mut(&ADD_MENU).park(exec.target.clone(), Mode::Shell);
+                }
+                let caret = exec.draft.text.len();
+                let parked = crate::restore::Parked::from_parts(
+                    exec.draft.pills.clone(),
+                    Some(caret),
+                    exec.files,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                );
+                if !is_draft {
+                    self.kernel
+                        .slots
+                        .get_mut(&crate::restore::RESTORE)
+                        .set_draft_owner(exec.target.clone(), exec.server);
+                }
+                self.park_draft(exec.target, exec.draft.text.clone(), parked);
+                restored = true;
             }
-            let caret = exec.draft.text.len();
-            self.apply_draft(
-                &exec.target,
-                crate::rewind::SavedDraft {
-                    entry: exec.draft.clone(),
-                    caret,
-                    files: exec.files,
-                    dehydrated: Vec::new(),
-                    paths: Vec::new(),
-                    context: Vec::new(),
-                    quotes: Vec::new(),
-                },
-            );
-            restored = true;
         }
         if restored {
             self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&exec.draft, exec.shell);
