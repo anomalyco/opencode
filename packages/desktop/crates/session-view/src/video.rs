@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use opencode_ui::video_overlay::{self, Effect, Event as OverlayEvent, Overlay};
+use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
 use pulldown_cmark::{Event, Parser, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
 
@@ -48,19 +48,26 @@ struct Presentation {
     shown: bool,
     inspecting: bool,
     compact: bool,
+    speed: speed::State,
+    rate: f32,
     accessible_second: Option<u64>,
 }
 
 struct Clip {
     player: Player,
     overlay: Cell<Overlay>,
+    speed: Cell<speed::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
 }
 
+impl AsRef<Player> for Clip {
+    fn as_ref(&self) -> &Player { &self.player }
+}
+
 impl Clip {
     fn new(player: Player) -> Self {
-        Self { player, overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
+        Self { player, speed: Cell::default(), overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
     }
 
     fn observe(&self, event: OverlayEvent, tx: &mut Tx) -> bool {
@@ -71,13 +78,20 @@ impl Clip {
         was != state.shown()
     }
 
+    fn speed_event(&self, event: speed::Event) {
+        let mut state = self.speed.get();
+        if let Some(rate) = speed::step(&mut state, event) { self.player.set_rate(rate); }
+        self.speed.set(state);
+    }
+
     fn shown(&self) -> bool {
-        self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
+        self.speed.get() == speed::State::Choosing || self.overlay.get().shown() || self.track.dragging() || crate::style::hover_none()
     }
 
     fn presentation_changed(&self, animate_hide: bool, tx: &mut Tx) -> bool {
         let next = Presentation {
             face: ClipFace::of(&self.player), size: self.player.natural_size(), length: self.player.duration(),
+            speed: self.speed.get(), rate: self.player.rate(),
             inspecting: self.track.dragging(), shown: self.shown(), compact: self.track.compact(&self.player),
             accessible_second: tx.assistive_technology().then(|| self.track.position(&self.player) as u64),
         };
