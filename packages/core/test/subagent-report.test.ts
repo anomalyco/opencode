@@ -9,6 +9,8 @@ import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Flag } from "@opencode/core/flag"
 import { Instance } from "@opencode/core/instance/service"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Job } from "@opencode/core/job"
 import { JobTable } from "@opencode/core/job/sql"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -30,6 +32,7 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStopTree } from "@opencode/core/session/stop-tree"
+import { Session } from "@opencode/core/session/session"
 import { SubagentCompletion } from "@opencode/core/session/subagent-completion"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
@@ -1049,6 +1052,57 @@ describe("SubagentReport under subagent_join", () => {
       expect(reports).toHaveLength(1)
       expect(text(reports[0])).toContain("Nested child done")
       expect(text(reports[0])).not.toContain('state="running"')
+    }),
+  )
+
+  it.effect("releases a held child when Session.cancelInbox cancels the last blocking grandchild row", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_join_cancel_inbox_parent")
+      const child = sessionID("ses_join_cancel_inbox_child")
+      const grandchild = sessionID("ses_join_cancel_inbox_grandchild")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Cancelled inbox" })
+      yield* seedSessions(database, [grandchild], { parent_id: child, agent: "explore", title: "Grandchild" })
+      const pendingID = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id: pendingID,
+        sessionID: grandchild,
+        item: { type: "user", payload: { text: "nested pending prompt" }, delivery: "queue" },
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, replies(database, child, "Cancelled inbox child done"), {
+        join: true,
+      })
+      const execution = Context.get(context, SessionExecution.Service)
+      const sessions = yield* Session.make().pipe(
+        Effect.provideService(SessionExecution.Service, execution),
+        // Cancelling an inbox row never acquires a Session's Location services.
+        Effect.provideService(
+          Instance.Service,
+          Instance.Service.of({ provide: () => () => Effect.die("Session.cancelInbox should not provide instances") }),
+        ),
+        Effect.provide(AppNodeBuilder.build(LayerNode.group([CodeModeRepl.node, FSUtil.node]))),
+        Effect.provideService(Scope.Scope, scope),
+      )
+      yield* SubagentJob.start(jobs, execution, recoveryFor(parent, child, "Cancelled inbox"), {
+        stopTree: stopTreeFor(jobs, execution),
+      })
+      yield* execution.awaitIdle(child)
+
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
+      expect((yield* jobs.get(child))?.status).toBe("running")
+
+      yield* sessions.operations.cancelInbox(grandchild, pendingID)
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toHaveLength(1)
+      expect(text(reports[0])).toContain("Cancelled inbox child done")
+      yield* jobs.wait({ id: child })
+      expect((yield* jobs.get(child))?.status).not.toBe("running")
     }),
   )
 
