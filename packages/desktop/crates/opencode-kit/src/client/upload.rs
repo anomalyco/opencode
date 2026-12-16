@@ -125,7 +125,7 @@ impl Server {
         #[cfg(not(target_arch = "wasm32"))]
         let timeout = None;
         let req = self
-            .dress(agent.post(format!("{}{path}", self.base)), &[], timeout)
+            .dress(agent.post(self.endpoint_url(&path)), &[], timeout)
             .header("Content-Type", "application/octet-stream")
             .header("Content-Length", size.to_string());
         let mut reader = Progress { body, sent: 0, report: sent, stopped: false };
