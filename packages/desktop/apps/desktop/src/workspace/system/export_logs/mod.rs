@@ -42,6 +42,8 @@ mod perf_v1 {
 #[cfg(not(target_arch = "wasm32"))]
 mod redact;
 #[cfg(not(target_arch = "wasm32"))]
+mod window;
+#[cfg(not(target_arch = "wasm32"))]
 mod zip;
 
 #[cfg(target_arch = "wasm32")]

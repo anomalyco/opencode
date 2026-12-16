@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::diagnostics::{self, DiagnosticBundle};
 use super::redact::Redactor;
 use super::trace_sanitize::sanitize_perf_v1_trace;
+use super::window::{self, WindowOutcome};
 use super::zip::{Zip, dos_time, stamp};
 
 /// Files older than 24 hours stay out (`EXPORT_WINDOW`).
@@ -225,6 +226,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let mut used_names: HashSet<String> = HashSet::from(["manifest.json".to_owned()]);
     let mut included: Vec<String> = Vec::new();
     let mut truncated: Vec<String> = Vec::new();
+    let mut window_trimmed: Vec<String> = Vec::new();
     let mut redacted_files_count: usize = 0;
     let mut excluded_binary_count: usize = 0;
 
@@ -273,13 +275,42 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         }
         match read_tail(&f.path) {
             Ok(Some((raw, was_truncated))) => {
-                let Some(cleaned) = redactor.redact_log_file(&entry_name, &raw, was_truncated) else {
+                let is_binary = raw[..raw.len().min(8 * 1024)].contains(&0);
+                let (payload, redact_truncated, trimmed_old) =
+                    if window::should_filter_entry(&entry_name) && !is_binary {
+                        match window::filter_log(&raw, was_truncated, cutoff) {
+                            WindowOutcome::Undated => (raw, was_truncated, false),
+                            WindowOutcome::AllOutsideWindow => {
+                                skipped.push(json!({
+                                    "file": entry_name,
+                                    "reason": "outside_window",
+                                }));
+                                continue;
+                            }
+                            WindowOutcome::Filtered {
+                                bytes,
+                                trimmed_old,
+                                partial_first_already_dropped,
+                            } => {
+                                drop(raw);
+                                (bytes, was_truncated && !partial_first_already_dropped, trimmed_old)
+                            }
+                        }
+                    } else {
+                        (raw, was_truncated, false)
+                    };
+                let Some(cleaned) =
+                    redactor.redact_log_file(&entry_name, &payload, redact_truncated)
+                else {
                     excluded_binary_count += 1;
                     skipped.push(json!({ "file": entry_name, "reason": "binary_excluded" }));
                     continue;
                 };
                 if was_truncated {
                     truncated.push(entry_name.clone());
+                }
+                if trimmed_old {
+                    window_trimmed.push(entry_name.clone());
                 }
                 zip.add(&entry_name, &cleaned)?;
                 included.push(entry_name);
@@ -339,6 +370,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         "serverLogs": server_logs.iter().map(|d| redactor.redact_path(d)).collect::<Vec<_>>(),
         "included": included,
         "truncated": truncated,
+        "windowTrimmed": window_trimmed,
         "skipped": skipped,
     });
     redactor.redact_json(&mut manifest);
@@ -484,6 +516,9 @@ fn collect(
         let Ok(ft) = e.file_type() else { continue };
         let file_name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
+            if file_name.to_ascii_lowercase().ends_with(".trim") {
+                continue;
+            }
             let mut next_rel = rel_dir.to_vec();
             next_rel.push(file_name);
             collect(&path, prefix, &next_rel, cutoff, redactor, out, skipped);
@@ -494,7 +529,9 @@ fn collect(
         }
         let Ok(meta) = e.metadata() else { continue };
         let modified_ms = modified_millis(&meta);
-        if modified_ms < cutoff {
+        let is_last_fault =
+            prefix == "desktop" && rel_dir.is_empty() && file_name == "last-fault.txt";
+        if !is_last_fault && modified_ms < cutoff {
             continue;
         }
         let mut rel = rel_dir.to_vec();
@@ -696,6 +733,7 @@ fn should_skip(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     lower.ends_with(".heapsnapshot")
         || lower.ends_with(".lock")
+        || lower.ends_with(".trim")
         || lower.ends_with(".dmp")
         || lower.ends_with(".sqlite")
         || lower.ends_with(".sqlite-wal")
