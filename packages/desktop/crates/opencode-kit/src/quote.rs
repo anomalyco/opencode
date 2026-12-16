@@ -208,6 +208,27 @@ pub enum CommentOrigin {
     File,
 }
 
+/// Which side of a diff a file comment's line refers to (`"deletions"` / `"additions"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DiffSide {
+    #[serde(rename = "deletions")]
+    Deletions,
+    #[serde(rename = "additions")]
+    Additions,
+}
+
+impl DiffSide {
+    pub(crate) fn from_wire(s: &str) -> Option<Self> {
+        match s { "deletions" => Some(Self::Deletions), "additions" => Some(Self::Additions), _ => None }
+    }
+    const fn as_wire(self) -> &'static str {
+        match self { Self::Deletions => "deletions", Self::Additions => "additions" }
+    }
+    const fn label(self) -> &'static str {
+        match self { Self::Deletions => "old version", Self::Additions => "new version" }
+    }
+}
+
 /// A comment on lines of a file (Desktop's `PromptFileComment`, `comment-note.ts:8-15`): `path`
 /// as the workspace names it, its 1-based lines, the comment, and the first two of the lines
 /// (`previewSelectedLines`). `id` is the line comment it came from, which the composer's card
@@ -216,6 +237,10 @@ pub enum CommentOrigin {
 pub struct FileComment {
     pub path: String,
     pub lines: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<DiffSide>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_side: Option<DiffSide>,
     pub comment: String,
     pub preview: Option<String>,
     pub origin: Option<CommentOrigin>,
@@ -224,6 +249,11 @@ pub struct FileComment {
 }
 
 impl FileComment {
+    /// Whether either end of the comment refers to the diff's removed (`deletions`) side.
+    pub fn touches_deletions(&self) -> bool {
+        self.side == Some(DiffSide::Deletions) || self.end_side == Some(DiffSide::Deletions)
+    }
+
     /// `formatCommentNote`: the lines in order, or "this file".
     pub fn prompt_text(&self) -> String {
         let mut out = String::new();
@@ -235,15 +265,21 @@ impl FileComment {
         use std::fmt::Write as _;
 
         let comment = self.comment.trim();
-        out.reserve(76 + self.path.len() + comment.len());
+        out.reserve(108 + self.path.len() + comment.len());
         out.push_str("The user made the following comment regarding ");
-        match self.lines.map(|(a, b)| (a.min(b), a.max(b))) {
+        match self.lines {
             None => out.push_str("this file"),
-            Some((a, b)) if a == b => {
-                write!(out, "line {a}").ok();
-            }
             Some((a, b)) => {
-                write!(out, "lines {a} through {b}").ok();
+                let (a, b, sa, sb) = if a <= b { (a, b, self.side, self.end_side) } else { (b, a, self.end_side, self.side) };
+                match (sa, sb) {
+                    (Some(s1), Some(s2)) if s1 != s2 => {
+                        write!(out, "line {a} ({}) through line {b} ({})", s1.label(), s2.label()).ok();
+                    }
+                    _ => {
+                        if a == b { write!(out, "line {a}").ok(); } else { write!(out, "lines {a} through {b}").ok(); }
+                        if let Some(s) = sa.or(sb) { write!(out, " ({})", s.label()).ok(); }
+                    }
+                }
             }
         }
         out.push_str(" of ");
@@ -258,11 +294,14 @@ impl FileComment {
         let mut m = serde_json::Map::with_capacity(5);
         m.insert("path".into(), self.path.as_str().into());
         if let Some((a, b)) = self.lines {
-            let mut sel = serde_json::Map::with_capacity(4);
+            let cap = 4 + usize::from(self.side.is_some()) + usize::from(self.end_side.is_some());
+            let mut sel = serde_json::Map::with_capacity(cap);
             sel.insert("startLine".into(), a.into());
             sel.insert("endLine".into(), b.into());
             sel.insert("startChar".into(), 0u32.into());
             sel.insert("endChar".into(), 0u32.into());
+            if let Some(s) = self.side { sel.insert("side".into(), s.as_wire().into()); }
+            if let Some(s) = self.end_side { sel.insert("endSide".into(), s.as_wire().into()); }
             m.insert("selection".into(), Value::Object(sel));
         }
         m.insert("comment".into(), self.comment.trim().into());
@@ -287,12 +326,14 @@ impl FileComment {
         let comment = v["comment"].as_str()?.to_owned();
         let line = |k: &str| v["selection"][k].as_u64().and_then(|n| u32::try_from(n).ok());
         let lines = line("startLine").zip(line("endLine"));
+        let side = |k: &str| lines.and_then(|_| v["selection"][k].as_str()).and_then(DiffSide::from_wire);
+        let (side, end_side) = (side("side"), side("endSide"));
         let origin = match v["origin"].as_str() {
             Some("review") => Some(CommentOrigin::Review),
             Some("file") => Some(CommentOrigin::File),
             _ => None,
         };
-        Some(FileComment { path, lines, comment, preview: v["preview"].as_str().map(str::to_owned), origin, id: None })
+        Some(FileComment { path, lines, side, end_side, comment, preview: v["preview"].as_str().map(str::to_owned), origin, id: None })
     }
 
     /// The card's `:3` or `:3-5` (`CommentCard`).
@@ -693,6 +734,8 @@ pub(crate) struct WireCommentFields {
     pub(crate) path: Option<String>,
     pub(crate) preview: Option<String>,
     pub(crate) lines: Option<(u32, u32)>,
+    pub(crate) side: Option<DiffSide>,
+    pub(crate) end_side: Option<DiffSide>,
 }
 
 impl PromptComment {
@@ -725,6 +768,8 @@ impl PromptComment {
                 Some(PromptComment::File(FileComment {
                     path: f.path?,
                     lines: f.lines,
+                    side: f.lines.and(f.side),
+                    end_side: f.lines.and(f.end_side),
                     comment: f.comment?,
                     preview: f.preview,
                     origin,
