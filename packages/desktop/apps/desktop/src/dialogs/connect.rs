@@ -33,11 +33,14 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
 /// Resolves the start directory for a new session on the currently checked-out server before
 /// `close_settings()` returns to the window's underlying route (preserving remote-server context).
 fn connected_start_dir(s: &App) -> Option<String> {
-    let here = s
-        .home_selected()
-        .or_else(|| s.last_used_project())
-        .or_else(|| s.projects.first())
-        .map(|p| p.directory.clone());
+    let here = crate::projects::home::selected_directory(s)
+        .map(crate::start_location::Here::Selected)
+        .or_else(|| {
+            s.home_selected()
+                .or_else(|| s.last_used_project())
+                .or_else(|| s.projects.first())
+                .map(|p| crate::start_location::Here::Page(p.directory.clone()))
+        });
     crate::start_location::resolve(s, here)
         .filter(|d| !d.is_empty())
         .or_else(|| crate::start_location::server_directory(s).filter(|d| !d.is_empty()).map(str::to_owned))

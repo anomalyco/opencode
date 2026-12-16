@@ -7,6 +7,7 @@ mod blocks;
 mod cache;
 mod index;
 mod pictures;
+mod quote;
 mod tables;
 mod virtualize;
 
@@ -603,12 +604,13 @@ pub fn rendered<H: FilesHost + 'static>(
                         },
                     )
                     .key(flat_scope_key(sid, path));
+                    // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
                     match eager.properties.as_deref() {
                         Some(list) => col()
                             .w_full()
                             .child(crate::frontmatter::view::<H>(p, sid, path, list, shown))
                             .child(text),
-                        None => text,
+                        None => col().w_full().child(text),
                     }
                 },
             );

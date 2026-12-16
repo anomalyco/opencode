@@ -149,6 +149,11 @@ impl App {
         if agent {
             return;
         }
+        // A server-relative artifact route has nowhere to open but the artifact preview, which didn't take it.
+        if allow_artifacts && browser_policy::preview::artifact_link(trimmed, "").is_some() {
+            crate::status_toast::fail(self, opencode_i18n::t!("plugin.browser.failed.unavailable.title").to_owned(), String::new());
+            return;
+        }
         // Non-HTTP(S) scheme: validate the ORIGINAL string without trimming away unsafe characters.
         match classify_app_link(href, AppSchemeSource::Conversation) {
             // Official `app-links.ts:22-29` & `render.tsx:212`: safe `mailto:` opens in OS mail client.

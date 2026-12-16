@@ -11,7 +11,7 @@ use opencode_search::query::{HighlightEvent, upsert_latest};
 use rune::Tx;
 
 use crate::entries::{Listed, MATCHES, active, asks_sessions, cached_matches_for, files_session, searching};
-use crate::shown::{Effect, Event, Shown};
+use crate::shown::{Effect, Event, LOADING_AFTER, Shown};
 use crate::{Reply, Restore, SwitcherHost, restore_replied, search, servers};
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
@@ -88,13 +88,28 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
     }
     // The other servers' sessions (`servers.rs`), each source on its own.
     changed |= servers::poll_remotes(host, now, tx);
-    let (sessions_were, files_were) = {
+    let (sessions_were, files_were, sessions_due, files_due) = {
         let sw = host.switcher();
-        (sw.sessions.status(), sw.files.status())
+        (sw.sessions.status(), sw.files.status(), sw.sessions.next_due(), sw.files.next_due())
     };
-    sessions_step(host, search::Event::Tick { now }, tx);
-    files_step(host, search::Event::Tick { now }, tx);
-    {
+    let mut ticked = false;
+    match sessions_due {
+        Some(due) if now + 1e-9 >= due => {
+            sessions_step(host, search::Event::Tick { now }, tx);
+            ticked = true;
+        }
+        Some(due) => tx.wake_at(due),
+        None => {}
+    }
+    match files_due {
+        Some(due) if now + 1e-9 >= due => {
+            files_step(host, search::Event::Tick { now }, tx);
+            ticked = true;
+        }
+        Some(due) => tx.wake_at(due),
+        None => {}
+    }
+    if ticked {
         let sw = host.switcher();
         changed |= sessions_were != sw.sessions.status() || files_were != sw.files.status();
     }
@@ -225,36 +240,58 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, tx: &mu
 }
 
 /// Steps what the list shows (`shown.rs`) when the query changed, answers landed, or it waits.
-fn step_shown(host: &mut dyn SwitcherHost, rows: Option<bool>, tx: &mut Tx) -> bool {
-    let before = host.switcher().shown.clone();
+fn step_shown(host: &mut dyn SwitcherHost, mut rows: Option<bool>, tx: &mut Tx) -> bool {
     let now = tx.clock();
-    let q = host.switcher().query().to_owned();
-    let tick_effect = host.switcher_mut().shown.step(Event::Tick { now });
-    let mut effects = vec![tick_effect];
-    let needs_seen = {
-        let shown = &host.switcher().shown;
-        rows.is_some() || shown.query() != q || matches!(shown, Shown::Waiting { .. })
+    let (same_query, waiting_due) = {
+        let sw = host.switcher();
+        let due = match &sw.shown {
+            Shown::Waiting { since, .. } => Some(*since + LOADING_AFTER),
+            _ => None,
+        };
+        (sw.shown.query() == sw.query(), due)
     };
-    if needs_seen {
+    if waiting_due.is_none() && rows.is_none() && same_query {
+        return false;
+    }
+    if let Some(due) = waiting_due
+        && same_query
+        && now < due
+        && searching(host)
+    {
+        let h: &dyn SwitcherHost = host;
+        let has_rows = *rows.get_or_insert_with(|| !cached_matches_for(h, h.switcher().query()).is_empty());
+        if !has_rows {
+            tx.wake_at(due);
+            return false;
+        }
+    }
+    let q = host.switcher().query().to_owned();
+    let mut next = host.switcher().shown.clone();
+    let tick_effect = next.step(Event::Tick { now });
+    let needs_seen = rows.is_some() || next.query() != q || matches!(next, Shown::Waiting { .. });
+    let seen_effect = if needs_seen {
         let has_rows = rows.unwrap_or_else(|| !cached_matches_for(host, &q).is_empty());
         let is_searching = searching(host);
         let failed = host.switcher().failed_now();
-        effects.push(host.switcher_mut().shown.step(Event::Seen {
+        next.step(Event::Seen {
             query: &q,
             rows: has_rows,
             searching: is_searching,
             failed,
             now,
-        }));
-    }
-    for effect in effects {
+        })
+    } else {
+        Effect::None
+    };
+    for effect in [tick_effect, seen_effect] {
         if let Effect::WakeAt(at) = effect {
             tx.wake_at(at);
         }
     }
     // "Loading" and "No results" appear in place, as rows do.
-    let changed = host.switcher().shown != before;
+    let changed = next != host.switcher().shown;
     if changed {
+        host.switcher_mut().shown = next;
         tx.instant();
     }
     changed

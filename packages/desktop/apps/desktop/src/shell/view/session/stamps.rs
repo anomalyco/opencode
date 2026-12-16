@@ -698,7 +698,7 @@ fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
             if it.text.contains("![") || it.text.contains("://") || it.text.contains("www.") { flags |= MEDIA_MD; }
         }
     }
-    let rich = (flags & MEDIA_VIDEO != 0) || (s.settings.transcript_media() && (flags & MEDIA_GALLERY != 0));
+    let rich = (flags & MEDIA_VIDEO != 0) || (s.settings.transcript_media() && (flags & MEDIA_GALLERY != 0 || crate::session::media::index(s, shown).is_some_and(|i| !i.is_empty())));
     let eff = (flags & (MEDIA_FILES | MEDIA_MD)) | if rich { MEDIA_VIDEO } else { 0 };
     if eff == 0 { return (0, 0); }
     let media_id = rune::Tracked::id(&s.composer_ext.attach.store);

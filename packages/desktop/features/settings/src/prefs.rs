@@ -349,6 +349,23 @@ impl crate::Settings {
     pub fn sources(&self) -> bool {
         self.sources.unwrap_or(false)
     }
+
+    /// Experimental › Find previews (`findPreviews`): hover the match count in Find to preview
+    /// results before jumping (off by default).
+    pub fn find_previews(&self) -> bool {
+        self.find_previews.unwrap_or(false)
+    }
+
+    /// Experimental › Sidebar sections: off unless turned on.
+    pub fn sidebar_sections(&self) -> bool {
+        self.sidebar_sections.unwrap_or(false)
+    }
+
+    /// Experimental › Tab groups (`general.tabGroups`, #64407): opt-in (`false` by default) in
+    /// every build while preserving any explicit `Some(true)` / `Some(false)` saved by the user.
+    pub fn tab_groups(&self) -> bool {
+        self.tab_groups.unwrap_or(false)
+    }
 }
 
 /// Desktop's sound effects (`shell/notifications/sound.ts`), by id and label key.

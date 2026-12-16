@@ -109,6 +109,7 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         let open_ids: Vec<String> = stored
             .all
             .iter()
+            .filter(|k| host.side_tab_on_active_server(k))
             .filter_map(|k| k.strip_prefix(p.plugin).and_then(|rest| rest.strip_prefix(':')).map(str::to_owned))
             .collect();
         let ctx = PanelSessionCtx {
@@ -121,6 +122,9 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
         launchers.extend(p.launcher_entries(host, &ctx).into_iter().map(|(desc, launch)| (p.plugin, desc, launch)));
         for tab in p.list(host, &ctx) {
             let key = panel_key(p.plugin, &tab.id);
+            if !host.side_tab_on_active_server(&key) {
+                continue;
+            }
             let pane = if tab.pinned {
                 SessionPane::Side
             } else if stored.all.contains(&key) {
@@ -129,7 +133,7 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
                 .all
                 .iter()
                 .rev()
-                .find(|k| k.strip_prefix(p.plugin).is_some_and(|rest| rest.starts_with(':')))
+                .find(|k| host.side_tab_on_active_server(k) && k.strip_prefix(p.plugin).is_some_and(|rest| rest.starts_with(':')))
             {
                 session_tab_pane(stored, sib)
             } else {
@@ -145,6 +149,9 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
     strip.extend(entries.iter().filter(|e| e.tab.pinned).cloned());
     for want_first in [true, false] {
         for key in &stored.all {
+            if !host.side_tab_on_active_server(key) {
+                continue;
+            }
             if let Some(entry) = entries.iter().find(|e| e.key == *key && !e.tab.pinned)
                 && entry.tab.first == want_first
             {

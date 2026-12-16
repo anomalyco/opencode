@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use rune::Tx;
 
-use super::links::{Link, classify, link_directory, open_link};
+use super::links::{
+    Link, classify, is_workspace_root, link_directory, open_link, open_workspace_directory,
+    reveal_outside_file,
+};
 use crate::{FilesHost, FilesJob, ResolvedCodeLink};
 
 /// What is known about one path (`LinkExistsEntry`, without its expiry: a document's checks go
@@ -77,7 +80,7 @@ mod shadow;
 mod syntax;
 pub use media::{MediaProbe, reply_media_found};
 pub(crate) use replies::Replies;
-pub(crate) use resolve::{execute_check_code_path, execute_resolve_code_link};
+pub(crate) use resolve::{absolute_path_is_dir, execute_check_code_path, execute_resolve_code_link};
 use resolve::resolve_reply_path;
 use shadow::{outside_paths_in, shadowed_by_outside};
 pub use syntax::{path_line_suffix, reads_as_path};
@@ -317,6 +320,7 @@ pub(crate) fn apply_code_link_resolved(
     }
     match target {
         Some(ResolvedCodeLink::Picker(query)) => open_file_picker(host, &query, tx),
+        Some(ResolvedCodeLink::Directory(dir_path)) => open_directory_link(host, sid, &dir_path, tx),
         Some(ResolvedCodeLink::File(file)) => {
             let href = match lines {
                 Some((a, b)) => format!("{file}:{a}-{b}"),
@@ -326,6 +330,23 @@ pub(crate) fn apply_code_link_resolved(
         }
         None => open_link(host, sid, None, code, tx),
     }
+}
+
+fn open_directory_link(host: &mut dyn FilesHost, sid: &str, dir_path: &str, tx: &mut Tx) {
+    if !is_absolute_link(dir_path) {
+        return open_workspace_directory(host, sid, dir_path, tx);
+    }
+    let dir = link_directory(host, sid);
+    let phys = host.session_physical_directory(sid);
+    for root in [Some(dir.as_str()), phys.as_deref()].into_iter().flatten() {
+        if !root.is_empty() && let Some(rel) = crate::data::relative_path(dir_path, root) {
+            return open_workspace_directory(host, sid, &rel, tx);
+        }
+    }
+    if is_workspace_root(dir_path, &dir, phys.as_deref()) {
+        return open_workspace_directory(host, sid, "", tx);
+    }
+    reveal_outside_file(host, dir_path);
 }
 
 /// The side region's Open file picker, its filter holding `query` (`renderer.tsx` `openPicker`).

@@ -389,13 +389,106 @@ pub fn request_dock<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
     )
 }
 
+fn prompt_multiline(edit: &TextEdit, scope: &str, min_editor_h: f32) -> bool {
+    edit.text.contains('\n')
+        || (scope.is_empty()
+            && !edit.text.is_empty()
+            && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5)
+                .unwrap_or(false))
+}
+
+fn build_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
+    let shell = s.composer_shell_mode();
+    let prompt_font = if shell {
+        SHELL_PROMPT
+    } else {
+        crate::style::bubble_font(p.dark)
+    };
+    let min_editor_h = editor_min_h(prompt_font);
+    let edit = s.composer_edit();
+    let fade = s.composer_held_height().is_some() || prompt_multiline(edit, scope, min_editor_h);
+    let empty = edit.text.is_empty();
+    let ghost = (!edit.is_composing() && !shell)
+        .then(|| s.composer_ghost_text())
+        .flatten();
+    let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
+    let placeholder = match ghost {
+        Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
+        _ if empty => (s.composer_placeholder(), p.faint),
+        _ => (String::new(), p.faint),
+    };
+    let assistive = s.assistive();
+    let active_option = assistive.then(|| s.composer_active_option()).flatten();
+    let prompt = prompt_field_face(
+        p,
+        PromptFieldSpec {
+            edit,
+            prompt_font,
+            min_editor_h,
+            shell,
+            assistive,
+            active_option,
+            placeholder,
+            spellcheck: s.composer_spellcheck() && !shell,
+        },
+    )
+    .on_edit(S::composer_edit_mut)
+    .pill_style(composer_pill_style(
+        p,
+        edit,
+        s.composer_attachments(),
+        s.composer_path_attachments(),
+    ))
+    .on_pill_secondary(S::composer_on_pill_secondary)
+    .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
+    .on_input_change(S::composer_on_change)
+    .on_input_key(S::composer_on_key)
+    .on_input_paste(attachments::paste::<S>)
+    .on_submit(|s: &mut S, tx: &mut rune::Tx| {
+        if !tx.key_repeat() {
+            s.composer_send(tx);
+        }
+    });
+    prompt_pad_frame(p, prompt, fade, ghost, empty)
+}
+
 /// Renders the shared composer (`key("composer")`).
 pub fn composer<S: ComposerHost>(s: &S, p: &Pal) -> El {
     composer_in(s, p, "")
 }
 
+/// Renders the shared composer (`key("composer")`) with only the inner prompt pad mounted inside
+/// `region`, keeping `.matched()` launch-flight wrappers, attachment chips, toolbar controls, and
+/// scroll-bar chrome outside the [`rune::RetainedRegion`] boundary.
+pub fn composer_with_region<S: ComposerHost, P: std::ops::Deref<Target = Pal>>(
+    s: &S,
+    p: &Pal,
+    region: &rune::RetainedRegion,
+    sync_pal: impl Fn(&S, &mut rune::Cx<S>) -> P + 'static,
+) -> El {
+    composer_build(s, p, "", move |_, _, _| {
+        col()
+            .key("editor-pad-host")
+            .transition(Transition::none())
+            .w_full()
+            .retained(region, move |s: &S, cx: &mut rune::Cx<S>| {
+                let p = sync_pal(s, cx);
+                build_prompt_pad(s, &p, "")
+            })
+    })
+}
+
 /// Renders the shared composer, keyed `{scope}-composer` when `scope` isn't empty.
 pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
+    composer_build(s, p, scope, build_prompt_pad)
+}
+
+fn composer_build<S: ComposerHost>(
+    s: &S,
+    p: &Pal,
+    scope: &str,
+    make_pad: impl FnOnce(&S, &Pal, &str) -> El,
+) -> El {
     let docked = s.composer_docked_actions() && scope.is_empty();
     let shell = s.composer_shell_mode();
     let prompt_font = if shell {
@@ -453,59 +546,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
     .on_hover_change(|s: &mut S, inside, _: &mut rune::Tx| {
         s.composer_set_hovered(inside);
     });
-    let edit = s.composer_edit();
-    let multiline = edit.text.contains('\n')
-        || (scope.is_empty()
-            && !edit.text.is_empty()
-            && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5)
-                .unwrap_or(false));
-    let fade = held.is_some() || multiline;
+    let fade = held.is_some() || prompt_multiline(s.composer_edit(), scope, min_editor_h);
     match face {
         Some(face) => box_el.children(face),
         None => {
-            let empty = edit.text.is_empty();
-            let ghost = (!edit.is_composing() && !shell)
-                .then(|| s.composer_ghost_text())
-                .flatten();
-            let ghost_color = |kind: &str| if kind == "status" { p.muted } else { p.faint };
-            let placeholder = match ghost {
-                Some((gt, kind)) if empty => (gt.to_owned(), ghost_color(kind)),
-                _ if empty => (s.composer_placeholder(), p.faint),
-                _ => (String::new(), p.faint),
-            };
-            let assistive = s.assistive();
-            let active_option = assistive.then(|| s.composer_active_option()).flatten();
-            let prompt = prompt_field_face(
-                p,
-                PromptFieldSpec {
-                    edit,
-                    prompt_font,
-                    min_editor_h,
-                    shell,
-                    assistive,
-                    active_option,
-                    placeholder,
-                    spellcheck: s.composer_spellcheck() && !shell,
-                },
-            )
-            .on_edit(S::composer_edit_mut)
-            .pill_style(composer_pill_style(
-                p,
-                edit,
-                s.composer_attachments(),
-                s.composer_path_attachments(),
-            ))
-            .on_pill_secondary(S::composer_on_pill_secondary)
-            .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
-            .on_input_change(S::composer_on_change)
-            .on_input_key(S::composer_on_key)
-            .on_input_paste(attachments::paste::<S>)
-            .on_submit(|s: &mut S, tx: &mut rune::Tx| {
-                if !tx.key_repeat() {
-                    s.composer_send(tx);
-                }
-            });
-            let pad = prompt_pad_frame(p, prompt, fade, ghost, empty);
+            let pad = make_pad(s, p, scope);
             let scrolled = crate::scroller::scroller("editor-scroll")
                 .bar(crate::scroller::Bar::Styled(crate::scroller::native_bar(p)))
                 .build::<S>(p, prompt_viewport_face(fade, held.is_some()), pad);

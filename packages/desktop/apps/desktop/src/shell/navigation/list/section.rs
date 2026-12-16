@@ -81,6 +81,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         SectionHeading::Project { server: Some(srv), project_id: Some(_), .. } => srv.clone(),
         _ => crate::servers::runtime::active(s).clone(),
     });
+    let hidden_draft = sec.collapsed
+        && sec.hidden_sessions.iter().any(|(srv, id)| crate::view::sidebar::pins::session_has_draft(s, srv, id, false));
     let hdr_ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -92,7 +94,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             opencode_i18n::locale().id(),
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
-            (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
+            (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), hidden_draft),
             (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
         )
@@ -191,11 +193,15 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                     }
                 });
             }
+            if hidden_draft {
+                hdr = hdr.description_static(t!("rune.sidebar.unsentDraft"));
+            }
             hdr = if tray {
                 hdr
                     .child(title_el)
                     .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
                     .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .child(
                         icon(&ic::CHEVRON_DOWN, 12.0)
                             .color(p.icon_muted)
@@ -212,6 +218,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                             .mirror_in_rtl()
                     }))
                     .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .children(hidden_mark)
             };
         }

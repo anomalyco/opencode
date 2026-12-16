@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
 - **Bedrock Converse:** user messages and tool results now accept inline audio and `s3://` audio URLs.
 - **Cohere Chat:** tool results can include images alongside text, keeping each image with its tool call.
 - **Inline audio input:** Chat Completions, Mistral Chat and Meta Responses encode user and tool-result audio as native `input_audio` parts, including Alibaba Chat's data URL format.
@@ -29,6 +30,9 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 - **Runnable examples:** added Promise and Effect examples in `packages/ai/examples/`, tested offline against recorded cassettes.
 
 ### Changed
+
+- **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
+- **OpenAI Chat `systemUpdates`:** Chat Completions models declaring `capabilities.systemUpdates: true` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
 
 - **Breaking: Error reasons moved onto `AIError`:** standalone error classes (`InvalidRequestError`, `RateLimitError`, `AuthenticationError`, `QuotaExceededError`, `ContentPolicyError`, `AnswerCutOffError`, `ProviderInternalError`, `TransportError`, `InvalidProviderOutputError`, `UnknownProviderError`, `TimeoutError`, `JobIncompleteError`, `UnsupportedOperationError`, `ProviderConfigurationError`) are now static members of `AIError` (`AIError.RateLimit`, `AIError.InvalidRequest`, `AIError.Incomplete`, and so on). Tag renames: `ContentPolicy` to `ContentFilter`, `ProviderInternal` and `UnknownProvider` to `Provider` (with `problem: "internal" | "incomplete-stream" | "unknown"`), `Transport` to `Network`, `InvalidProviderOutput` to `InvalidOutput`, `UnsupportedOperation` to `Unsupported`, and `AnswerCutOff` to `Incomplete`. `ProviderConfiguration` is now an `AIError` reason, and `ContextOverflow`, `PayloadTooLarge`, `MediaLimit`, and `InvalidReasoning` are dedicated reasons.
 - **Breaking: Effect layer renames:** `AI.fetchLayer` is now `AI.layerFetch`, `AI.middleware` is now `AI.layerMiddleware`, and `TestLLM.testLayer` is now `TestLLM.layer`.

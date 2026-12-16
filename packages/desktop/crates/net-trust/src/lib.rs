@@ -366,11 +366,15 @@ mod native {
         }
         store.roots.shrink_to_fit();
         let store_bytes = root_store_bytes(&store, borrowed_prefix);
-        eprintln!(
-            "net-trust: read {count} roots from the system store in {} us ({} total unique roots)",
-            started.elapsed().as_micros(),
-            store.roots.len(),
-        );
+        std::io::Write::write_fmt(
+            &mut std::io::stderr(),
+            format_args!(
+                "net-trust: read {count} roots from the system store in {} us ({} total unique roots)\n",
+                started.elapsed().as_micros(),
+                store.roots.len(),
+            ),
+        )
+        .ok();
         let config = finish_client_config(store);
         SHARED_RUSTLS_BYTES.store(store_bytes, Ordering::Release);
         config

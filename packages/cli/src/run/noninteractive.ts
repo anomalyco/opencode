@@ -191,7 +191,10 @@ export async function runNonInteractivePrompt(input: Input) {
         if (error instanceof ClientError && error.reason === "UnsupportedContentType") return []
         throw error
       })
-    const running = jobs.filter((job) => job.time.started >= since)
+    // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
+    const running = jobs.filter(
+      (job) => job.time.started >= since && !(job.kind === "shell" && job.persistent === true),
+    )
     running.forEach((job) => {
       state.jobSessions.add(job.sessionID)
       if (job.kind === "subagent") state.jobSessions.add(job.childSessionID)
@@ -204,6 +207,20 @@ export async function runNonInteractivePrompt(input: Input) {
     // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
     const active = await input.client.session.active()
     return Object.keys(active).some((sessionID) => state.jobSessions.has(sessionID)) ? running : undefined
+  }
+
+  // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
+  const stopPersistentShells = async () => {
+    const since = (await state.admission?.catch(() => undefined))?.time.created
+    if (since === undefined) return
+    const jobs = await input.client.experimental.job
+      .list({ sessionID: input.sessionID, descendants: true })
+      .catch(() => [])
+    await Promise.all(
+      jobs
+        .filter((job) => job.time.started >= since && job.kind === "shell" && job.persistent === true)
+        .map((job) => input.client.experimental.job.cancel({ id: job.id }).catch(() => {})),
+    )
   }
 
   const lifecycle = async () => {
@@ -305,6 +322,7 @@ export async function runNonInteractivePrompt(input: Input) {
   } finally {
     controller.abort()
     void stream.return?.(undefined).catch(() => {})
+    await stopPersistentShells()
   }
 }
 

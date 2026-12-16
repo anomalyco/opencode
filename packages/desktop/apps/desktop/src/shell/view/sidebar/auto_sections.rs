@@ -3,6 +3,8 @@
 //! anomalyco/opencode#66350): each project's or server's tabs under a header that collapses
 //! them, then the tabs with no project after a divider.
 
+use opencode_i18n::t;
+
 use super::*;
 use crate::tabs::auto_groups::{self, Group, Kind, Mark};
 use crate::view::tab_strip::Sections;
@@ -71,6 +73,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::sessio
     };
     let tag = g.server.as_ref().filter(|_| g.spans_servers).and_then(crate::servers::runtime::tag);
     let mark_kind = marks.and_then(|snap| auto_groups::mark_with(s, g, snap));
+    let hidden_draft = g.collapsed && super::pins::any_hidden_tab_draft(s, &g.all);
     let hover_none = session_view::style::hover_none();
     let icons_ver = project.map(|_| {
         let _ = &*s.appearance_state.icons;
@@ -89,7 +92,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::sessio
             session_view::scroller::device_scale().to_bits(),
             hover_none,
             icons_ver,
-            (g.key.as_str(), label.as_str(), tag.as_deref(), project_key, mark_kind.map(|m| m as u8), g.collapsed, first),
+            (g.key.as_str(), label.as_str(), tag.as_deref(), project_key, mark_kind.map(|m| m as u8), hidden_draft, g.collapsed, first),
         )
             .hash(&mut h);
         h.finish()
@@ -107,7 +110,7 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::sessio
             Mark::Unread => dot(Dot::Unread),
         });
         let key = g.key.clone();
-        row()
+        let header_row = row()
             .key(hdr_key.clone())
             .role("button")
             .label(label.clone())
@@ -131,10 +134,12 @@ fn header(s: &App, p: &Pal, g: &Group, first: bool, marks: Option<&crate::sessio
             .child(el().key("lead").size(16.0, 16.0).center().child(lead))
             .child(text(label).key("name").font(HEADER).color(p.muted).group_color(p.text).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto))
             .children(tag.map(|tag| text(tag).key("server").font(HEADER).color(p.faint).shrink().min_w(0.0).truncate()))
+            .children(hidden_draft.then(|| super::pins::draft_mark(p)))
             .children(mark)
             .child(session_view::style::hover_reveal(
                 icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if g.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl(),
-            ))
+            ));
+        if hidden_draft { header_row.description_static(t!("rune.sidebar.unsentDraft")) } else { header_row }
     })
 }
 

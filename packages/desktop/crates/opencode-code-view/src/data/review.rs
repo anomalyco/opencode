@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use rune_kit::diff::{DiffMode, FileDiff, FileStatus, parse, parse_folded};
+use rune_kit::diff::{DiffMode, FileDiff, FileStatus, parse, parse_folded, strip_ansi};
 use rune_kit::{FileNode, FileTree, TreeModel};
 use serde_json::Value;
 
@@ -183,6 +183,11 @@ pub(super) fn parse_diff_fields(raw_file: &str, status_str: &str, patch: &str) -
     if file.is_empty() {
         return None;
     }
+    // Strip ANSI escapes (e.g. `color.ui=always` / `color.diff=always`) before bare-hunk and
+    // full-context header checks; `strip_ansi` borrows without allocating when no ESC is present,
+    // and passing the cleaned slice avoids a second allocation inside `parse` / `parse_folded`.
+    let clean = strip_ansi(patch);
+    let patch: &str = &clean;
     let trimmed = patch.trim_start();
     let fold_full = full_context_header(patch);
     let parse_one = |p: &str| {
@@ -197,7 +202,7 @@ pub(super) fn parse_diff_fields(raw_file: &str, status_str: &str, patch: &str) -
     let parsed = if trimmed.starts_with("@@ ") {
         let old_hdr = if status_str == "added" { Cow::Borrowed("/dev/null") } else { Cow::Owned(format!("a/{file}")) };
         let new_hdr = if status_str == "deleted" { Cow::Borrowed("/dev/null") } else { Cow::Owned(format!("b/{file}")) };
-        let full = format!("--- {old_hdr}\n+++ {new_hdr}\n{patch}");
+        let full = format!("--- {old_hdr}\n+++ {new_hdr}\n{trimmed}");
         parse_one(&full)
     } else {
         // Any file header rune-kit reads: git's, or the `Index:` and `===` lines jsdiff writes
@@ -249,7 +254,7 @@ const REVIEW_CONTEXT: u32 = 4;
 
 /// Whether the patch comes from a producer that writes full context (a git header, or jsdiff's
 /// `---`/`+++` lines ending in a tab), so a single hunk from its first line is the whole file:
-/// Desktop's `completePatch` test.
+/// Desktop's `completePatch` test. Expects ANSI escapes to be stripped by the caller.
 fn full_context_header(patch: &str) -> bool {
     let header = patch.find("\n@@ ").map_or(patch, |i| &patch[..i]);
     let tabbed = |l: &str, p: &str| l.starts_with(p) && l.trim_end_matches('\r').ends_with('\t');
@@ -350,7 +355,7 @@ pub fn prepare_narrow_paths(paths: &[String], files: &[FileDiff]) -> Vec<(String
 /// Prepares one single-file inline narrow diff reusing an already-extracted `Side::New` `Arc<str>`
 /// from the main review `DiffSyntaxData` when available, preserving expandable context (`Sources`
 /// / `attached_texts`) and exact `sole_side` metrics without duplicating the full-file string body.
-fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) -> PreparedDiffDoc {
+pub fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) -> PreparedDiffDoc {
     let Some(shared) = shared else {
         return DiffDocState::inline_prepared(file);
     };

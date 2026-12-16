@@ -10,6 +10,8 @@ pub mod history;
 pub mod machine;
 pub mod popover;
 
+use std::cell::Cell;
+
 use rune::{Key, KeyEvent, TextEdit, Tx};
 use session_view::composer::history::Entry;
 
@@ -24,6 +26,9 @@ pub struct Suggest {
     pub state: Popover,
     /// The search field of the commands menu and of the history list.
     pub search: TextEdit,
+    /// Latest sanitized `"composer"` height recorded during view build so keyboard handlers
+    /// (`open_history`, outside the view-build scope) can hold the composer's height.
+    composer_height: Cell<Option<f32>>,
 }
 
 /// Object-safe host boundary for the composer suggestion machine, keyboard routing, and history
@@ -181,7 +186,7 @@ pub fn suggest(host: &mut dyn SuggestionsHost, event: Event<'_>, tx: &mut Tx) ->
     for effect in step.effects {
         apply_suggestion(host, effect, tx);
     }
-    if open {
+    if was || host.suggest().state.is_open() {
         refresh_suggestions(host, tx);
     }
     step.handled
@@ -200,7 +205,12 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::SetText(text) => put_end(&Entry { text, pills: Vec::new() }, host.composer_mut()),
         Effect::Mention(key) => host.pick_mention(&key),
-        Effect::Command { id, menu } => host.pick_command(&id, menu, tx),
+        Effect::Command { id, menu } => {
+            host.pick_command(&id, menu, tx);
+            if !host.suggest().state.is_open() && directory_argument(&host.composer().text, host).is_some() {
+                suggest_input(host, tx);
+            }
+        }
         Effect::FocusEditor => {
             host.suggest_mut().search.focused = false;
             if host.auto_focus_composer(tx) {
@@ -463,8 +473,8 @@ fn open_history(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
         let composer = host.composer();
         Saved { entry: Entry::of(composer), caret: composer.focus }
     };
-    let height = rune::memo::layout_size("composer").map(|[_, h]| h);
     let s = host.suggest_mut();
+    let height = s.composer_height.get();
     s.search = TextEdit::new("");
     s.search.focused = true;
     host.composer_mut().focused = false;

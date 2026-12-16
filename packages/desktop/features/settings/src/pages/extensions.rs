@@ -72,10 +72,13 @@ pub fn load(s: &mut dyn SettingsHost) {
         s.sync_mcp(dir);
     }
     s.sync_catalogs(active_dir.as_deref());
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadExtensions {
-        server: key,
-        active_dir,
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: key.clone(),
+        request: SettingsRequest::LoadExtensions {
+            server: key,
+            active_dir,
+        },
+    });
 }
 
 /// Steps the plugin-update state machine and executes its returned side effects.
@@ -85,22 +88,31 @@ pub fn dispatch_update(s: &mut dyn SettingsHost, event: UpdateEvent, _tx: &mut T
     for effect in effects {
         match effect {
             UpdateEffect::Check { attempt } => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::CheckPluginUpdates {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                    attempt,
-                }));
+                    request: SettingsRequest::CheckPluginUpdates {
+                        server: server.clone(),
+                        attempt,
+                    },
+                });
             }
             UpdateEffect::Update { id, target } => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::UpdatePlugin {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                    id,
-                    target,
-                }));
+                    request: SettingsRequest::UpdatePlugin {
+                        server: server.clone(),
+                        id,
+                        target,
+                    },
+                });
             }
             UpdateEffect::Refresh => {
-                s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins {
+                s.spawn_job(SettingsJob::ForServer {
                     server: server.clone(),
-                }));
+                    request: SettingsRequest::ReloadPlugins {
+                        server: server.clone(),
+                    },
+                });
             }
             UpdateEffect::Failed { message } => {
                 s.toast_fail(t!("common.requestFailed").into(), message);
@@ -118,28 +130,40 @@ fn on_extensions_page(s: &dyn SettingsHost) -> bool {
 
 /// Called on `plugin.updated` SSE: refreshes the plugin list when Settings › Extensions is open.
 pub fn on_plugin_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let server = s.settings_pages().extensions.server.clone();
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let server = s.settings_pages().extensions.server.clone();
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadPlugins { server },
+    });
 }
 
 /// Called on `skill.updated` SSE: refreshes the skill list when Settings › Extensions is open
 /// (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
 pub fn on_skill_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let server = s.settings_pages().extensions.server.clone();
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadSkills { server }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let server = s.settings_pages().extensions.server.clone();
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadSkills { server },
+    });
 }
 
 /// Called on `config.updated` SSE: refreshes Console extension sources when Extensions is open.
 pub fn on_config_updated(s: &mut dyn SettingsHost) {
-    if on_extensions_page(s) {
-        let st = &s.settings_pages().extensions;
-        let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-        s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
+    if !on_extensions_page(s) || s.settings_pages().extensions.server != s.active_server_key() {
+        return;
     }
+    let st = &s.settings_pages().extensions;
+    let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir },
+    });
 }
 
 /// Clears cached `Unsupported` update state for `server` on reconnect so an upgraded server can
@@ -163,13 +187,19 @@ fn select_tab(s: &mut dyn SettingsHost, tab: ExtensionsTab, tx: &mut Tx) {
 fn retry_sources(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let st = &s.settings_pages().extensions;
     let (server, active_dir) = (st.server.clone(), st.active_dir.clone());
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadConsoleSources { server, active_dir }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadConsoleSources { server, active_dir },
+    });
 }
 
 fn retry_plugins(s: &mut dyn SettingsHost, _tx: &mut Tx) {
     let server = s.settings_pages().extensions.server.clone();
     s.settings_pages_mut().extensions.plugins = None;
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ReloadPlugins { server }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ReloadPlugins { server },
+    });
 }
 
 #[inline(never)]

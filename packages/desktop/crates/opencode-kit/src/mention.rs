@@ -2,6 +2,7 @@
 //! the server keeps with each a `mention {start, end, text}` in UTF-16 units, as byte ranges.
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -400,6 +401,35 @@ impl SessionRef {
     pub fn label<'a>(&'a self, id: &'a str) -> &'a str {
         if self.title.trim().is_empty() { short_session_id(id) } else { self.title.trim() }
     }
+
+    /// Shortened inline display label capped at [`SESSION_CHIP_MAX_TITLE`] characters.
+    pub fn short_label<'a>(&'a self, id: &'a str) -> Cow<'a, str> {
+        short_session_label(self.label(id))
+    }
+}
+
+/// Maximum Unicode scalar values shown inline for a session mention chip (matching mobile).
+pub const SESSION_CHIP_MAX_TITLE: usize = 40;
+
+/// Shortens a session title for inline chip display, returning a borrowed slice when it already fits.
+pub fn short_session_label(title: &str) -> Cow<'_, str> {
+    let trimmed = title.trim();
+    if trimmed.contains('\n') {
+        let flat: String = trimmed.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        return Cow::Owned(short_session_label(&flat).into_owned());
+    }
+    let mut chars = trimmed.char_indices();
+    let Some((cut, _)) = chars.nth(SESSION_CHIP_MAX_TITLE - 1) else {
+        return Cow::Borrowed(trimmed);
+    };
+    if chars.next().is_none() {
+        return Cow::Borrowed(trimmed);
+    }
+    let prefix = trimmed[..cut].trim_end();
+    let mut out = String::with_capacity(prefix.len() + '…'.len_utf8());
+    out.push_str(prefix);
+    out.push('…');
+    Cow::Owned(out)
 }
 
 /// How many letters follow `ses_` in a full session id: 26 from a server, fewer in fixtures.
@@ -568,7 +598,10 @@ pub fn bubble_marks(body: &str, mentions: &[UserMention], title: impl Fn(&str) -
         out.push_str(&body[at..r.start]);
         let start = out.len();
         match &session {
-            Some((id, t)) => out.push_str(t.as_deref().unwrap_or_else(|| short_session_id(id))),
+            Some((id, t)) => match t.as_deref() {
+                Some(title) => out.push_str(&short_session_label(title)),
+                None => out.push_str(short_session_id(id)),
+            },
             None => {
                 let raw = &body[r.clone()];
                 out.push_str(raw.strip_prefix('@').filter(|s| !s.is_empty()).unwrap_or(raw));

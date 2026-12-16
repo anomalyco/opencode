@@ -173,6 +173,8 @@ pub(super) struct StripCtx<'a> {
     pub can_tear: bool,
     pub touch_controls: bool,
     pub hover_none: bool,
+    /// Which browser pages you hear (`App::browser_heard_stamp`): a session's tab shows a speaker.
+    pub heard: u64,
 }
 
 /// The strip keyed `key`, running `orientation`. A horizontal one shares `viewport` points
@@ -219,6 +221,7 @@ pub(super) struct TabMeta<'a> {
     pub target: Target,
     pub mark: Option<TabItemStatus>,
     pub muted: bool,
+    pub has_draft: bool,
     pub marked: bool,
     pub menu_open: bool,
     pub routed: bool,
@@ -229,6 +232,7 @@ fn compute_tab_meta<'a>(
     s: &'a App,
     t: &'a crate::tabs::Tab,
     uid: &str,
+    is_active: bool,
     ctx: StripCtx<'a>,
     marks_snap: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
 ) -> TabMeta<'a> {
@@ -245,10 +249,11 @@ fn compute_tab_meta<'a>(
     let muted = !draft
         && crate::session_menu::preferences::muted(&t.server, &t.id)
         && mark != Some(TabItemStatus::Busy);
+    let has_draft = !draft && super::sidebar::pins::session_has_draft(s, &t.server, &t.id, is_active);
     let routed =
         !draft && ctx.routed_session.is_some_and(|(server, root)| *server == t.server && root == t.id);
     let on_shelf = routed && ctx.routed_on_shelf;
-    TabMeta { face, target: tgt, mark, muted, marked, menu_open, routed, on_shelf }
+    TabMeta { face, target: tgt, mark, muted, has_draft, marked, menu_open, routed, on_shelf }
 }
 
 /// Checks whether a cross-window drag is hovering over `tab_drag` without cloning an idle
@@ -312,6 +317,7 @@ fn strip_memo_ver(
         (ctx.active_index, ctx.switching, ctx.spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         (ctx.show_hints, ctx.sel_on, ctx.sel_mod, sel_active, hide_avatars),
         (ctx.can_tear, ctx.touch_controls, ctx.hover_none, ctx.width_lock_bits, previewed, sidebar_w_bits),
+        ctx.heard,
     )
         .hash(&mut h);
     for (idx, ((&tab_i, t), m)) in indices.iter().zip(tabs.iter()).zip(metas.iter()).enumerate() {
@@ -332,7 +338,7 @@ fn strip_memo_ver(
             m.face.title.as_ref(),
             m.face.dir,
             project_key,
-            (m.mark, m.muted, m.marked, m.menu_open, m.routed, m.routed.then_some(m.on_shelf)),
+            (m.mark, m.muted, m.has_draft, m.marked, m.menu_open, m.routed, m.routed.then_some(m.on_shelf)),
         )
             .hash(&mut h);
     }
@@ -480,7 +486,7 @@ fn strip(
         // incoming cross-window drag), while passing `drag_pressed` separately so `slot_ver`
         // invalidates when Rune's `tab_strip` switches motion springs between `REFLOW` and `SNAP`.
         drag_active: drag_moving, drag_pressed, switching, spring, routed_session, routed_on_shelf, show_hints,
-        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none,
+        sel_on, sel_mod, sel_active, can_tear, touch_controls, hover_none, heard: s.browser_heard_stamp(),
     };
     let (metas, strip_ver) = if let Some(ver) = cached_strip_ver {
         cache::subscribe_hit(s, tabs_len);
@@ -492,7 +498,7 @@ fn strip(
         let metas = can_memo_strip.then(|| {
             let tabs = tabs_opt.get_or_insert_with(|| indices.iter().filter_map(|&i| tabs_ref.get(i)).collect());
             let marks_snap = s.marks_snapshot();
-            tabs.iter().map(|&t| compute_tab_meta(s, t, t.uid_str(), ctx, Some(&marks_snap))).collect::<Vec<_>>()
+            tabs.iter().enumerate().map(|(i, &t)| compute_tab_meta(s, t, t.uid_str(), ctx.active_index == Some(i), ctx, Some(&marks_snap))).collect::<Vec<_>>()
         });
         let ver = metas.as_deref().map(|all| {
             let tabs = tabs_opt.as_deref().expect("tabs populated with metas");
@@ -543,7 +549,7 @@ fn strip(
                 let meta = match metas.as_deref() {
                     Some(all) => &all[index],
                     None => {
-                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx, lazy_marks.as_ref());
+                        computed = compute_tab_meta(s, tabs[index], &nav_ids_for_tabs[index], ctx.active_index == Some(index), ctx, lazy_marks.as_ref());
                         &computed
                     }
                 };

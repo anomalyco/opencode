@@ -29,6 +29,19 @@ impl KeyMatch for FilesKeyMatch {
 /// Callback invoked when a popup/context menu closes with the picked item ID (or `None` when dismissed).
 pub type MenuPick = Box<dyn FnOnce(&mut dyn FilesHost, Option<&str>, &mut Tx)>;
 
+/// Selection update emitted by a rendered Markdown file view.
+pub enum MarkdownSelection<'a> {
+    Cleared,
+    Dragging,
+    Selected {
+        text: std::borrow::Cow<'a, str>,
+        truncated: bool,
+        backward: bool,
+        ident: Vec<(String, std::ops::Range<usize>)>,
+        marks: Vec<rune::TextMark>,
+    },
+}
+
 /// One external application entry offered by the host's "Open in" menus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenInMenuOption {
@@ -74,6 +87,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 
@@ -456,11 +470,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
         false
     }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
-        false
-    }
 
     /// Ensures session `sid`'s review diff metadata is loaded (called when opening a file link).
     fn ensure_session_review(&mut self, sid: &str) {
@@ -477,4 +486,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn spawn_job(&mut self, job: FilesJob) {
         let _ = job;
     }
+
+    /// Selection update from rendered Markdown file `(sid, path)` in viewport `scroll_key`.
+    fn on_markdown_selection_change(&mut self, _sid: &str, _path: &str, _scroll_key: &str, _selection: MarkdownSelection<'_>, _tx: &mut Tx) {}
+    /// Whether `selected` prose from rendered Markdown file `(sid, path)` may be quoted now.
+    fn can_quote_markdown_selection(&self, _sid: &str, _path: &str, _selected: &str) -> bool { false }
+    /// Quotes `selected` prose from rendered Markdown file `(sid, path)` into the composer.
+    fn quote_markdown_selection(&mut self, _sid: &str, _path: &str, _selected: &str, _tx: &mut Tx) {}
 }

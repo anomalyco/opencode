@@ -224,14 +224,42 @@ fn is_nushell(shell: &str) -> bool {
 }
 
 #[cfg(unix)]
+const SHELL_ENV_START: &[u8] = b"\0__OPENCODE_SHELL_ENV_START__\0";
+#[cfg(unix)]
+const SHELL_ENV_END: &[u8] = b"\0__OPENCODE_SHELL_ENV_END__\0";
+
+// Format-split so `BASH_EXECUTION_STRING` under `set -a` never contains the literal assembled sentinel.
+#[cfg(unix)]
+const POSIX_PROBE_CMD: &str = "printf '\\000__OPENCODE_%s__\\000' SHELL_ENV_START && env -0 && printf '\\000__OPENCODE_%s__\\000' SHELL_ENV_END";
+#[cfg(unix)]
+const POSIX_PROBE_CMD_ABS: &str = "printf '\\000__OPENCODE_%s__\\000' SHELL_ENV_START && /usr/bin/env -0 && printf '\\000__OPENCODE_%s__\\000' SHELL_ENV_END";
+
+#[cfg(unix)]
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|window| window == needle)
+}
+
+#[cfg(unix)]
+fn is_valid_env_name(k: &str) -> bool {
+    !k.is_empty() && !k.bytes().any(|b| b == b'=' || b <= 0x20 || b == 0x7f)
+}
+
+#[cfg(unix)]
 fn parse_shell_env(out: &[u8]) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    for entry in String::from_utf8_lossy(out).split('\0') {
-        if entry.is_empty() {
-            continue;
-        }
+    let Some(start) = find_subslice(out, SHELL_ENV_START) else {
+        return env;
+    };
+    let payload_start = start + SHELL_ENV_START.len();
+    let Some(end_rel) = find_subslice(&out[payload_start..], SHELL_ENV_END) else {
+        return env;
+    };
+    let payload_end = payload_start + end_rel;
+    let payload = &out[payload_start..payload_end];
+    for record in payload.split(|&b| b == b'\0') {
+        let entry = String::from_utf8_lossy(record);
         if let Some((k, v)) = entry.split_once('=')
-            && !k.is_empty()
+            && is_valid_env_name(k)
         {
             env.insert(k.to_owned(), v.to_owned());
         }
@@ -247,7 +275,7 @@ enum Probe {
 }
 
 #[cfg(unix)]
-fn probe_shell(shell: &str, mode: &str) -> Probe {
+fn probe_shell(shell: &str, args: &[&str]) -> Probe {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -257,7 +285,7 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
         cmd.env_remove(key);
     }
     let mut child = match cmd
-        .args([mode, "-c", "env -0"])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -308,20 +336,62 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
     if env.is_empty() { Probe::Unavailable } else { Probe::Loaded(env) }
 }
 
+#[cfg(unix)]
+fn default_posix_shell() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else if Path::new("/bin/bash").is_file() {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }
+}
+
+/// Probes Nushell with separate short flags (Nushell does not combine `-il`) and explicit external
+/// `printf`/`env -0` framed by NUL sentinels so older versions where bare `env` was a built-in
+/// still emit NUL-delimited pairs and startup/logout output is ignored. Falls back once to the
+/// platform default POSIX login shell while preserving `SHELL`.
+#[cfg(unix)]
+fn load_nushell_env(shell: String) -> Option<BTreeMap<String, String>> {
+    let has_usr_bin_env = Path::new("/usr/bin/env").is_file();
+    let printf = if Path::new("/usr/bin/printf").is_file() { "/usr/bin/printf" } else { "^printf" };
+    let env_bin = if has_usr_bin_env { "/usr/bin/env" } else { "^env" };
+    let nu_cmd = format!(
+        "{printf} '\\000__OPENCODE_%s__\\000' SHELL_ENV_START; {env_bin} -0; let c = $env.LAST_EXIT_CODE; if $c == 0 {{ {printf} '\\000__OPENCODE_%s__\\000' SHELL_ENV_END }}; exit $c"
+    );
+    let nu_probe = match probe_shell(&shell, &["-i", "-l", "-c", &nu_cmd]) {
+        Probe::Unavailable => probe_shell(&shell, &["-l", "-c", &nu_cmd]),
+        other => other,
+    };
+    if let Probe::Loaded(env) = nu_probe {
+        return Some(env);
+    }
+    let posix_cmd = if has_usr_bin_env { POSIX_PROBE_CMD_ABS } else { POSIX_PROBE_CMD };
+    let Probe::Loaded(mut env) = probe_shell(default_posix_shell(), &["-l", "-c", posix_cmd])
+    else {
+        return None;
+    };
+    env.insert("SHELL".into(), shell);
+    Some(env)
+}
+
 /// `loadShellEnv` (`packages/desktop/src/main/service/shell-env.ts:99-129`): tries `-il` first,
 /// returns `None` on timeout without falling back, falls back to `-l` on non-zero/error.
+/// Unlike the legacy Electron implementation, probes frame output with NUL-delimited sentinels
+/// (`opencode#67777`) and Nushell is probed via [`load_nushell_env`] instead of returning `None`
+/// immediately (`opencode#70716`).
 #[cfg(unix)]
 fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
     let env_shell = std::env::var_os("SHELL").and_then(|s| s.into_string().ok());
     let login = super::process::login_shell();
     let shell = resolve_user_shell(env_shell.as_deref(), login.as_deref());
     if is_nushell(&shell) {
-        return None;
+        return load_nushell_env(shell);
     }
-    match probe_shell(&shell, "-il") {
+    match probe_shell(&shell, &["-il", "-c", POSIX_PROBE_CMD]) {
         Probe::Loaded(env) => Some(env),
         Probe::Timeout => None,
-        Probe::Unavailable => match probe_shell(&shell, "-l") {
+        Probe::Unavailable => match probe_shell(&shell, &["-l", "-c", POSIX_PROBE_CMD]) {
             Probe::Loaded(env) => Some(env),
             Probe::Timeout | Probe::Unavailable => None,
         },

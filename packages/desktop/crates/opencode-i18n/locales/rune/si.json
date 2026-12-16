@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ටර්මිනලයට පේළි {{count}} අලවන්නද?",
   "rune.terminal.paste.titleOne": "ටර්මිනලයට පාලන අක්ෂර අලවන්නද?",
   "rune.textRendering.default.mac": "පෙරනිමි (antialiased)",
+  "rune.tips.mobile.description": "ලෝකයේ ඕනෑම තැනක සිට ඔබේ දුරකථනයෙන් OpenCode වෙත පිවිසෙන්න.",
+  "rune.tips.mobile.title": "දුරකථනයෙන් ඉදිරියට යන්න",
   "rune.toast.renameFailed": "සැසියේ නම වෙනස් කළ නොහැකි විය",
   "rune.toast.renameNoAnswer": "සේවාදායකය නව මාතෘකාව නියමිත වේලාවට තහවුරු නොකළ නිසා, එය අවසන් වරට පිළිගත් මාතෘකාව නැවත පැමිණ ඇත. මොහොතකින් නැවත උත්සාහ කරන්න.",
   "rune.tool.failed": "{{tool}} අසාර්ථක විය",

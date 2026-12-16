@@ -114,6 +114,8 @@ pub(super) fn render_opt_lazy(
         let embed_guard = crate::plugin_host::native::embeds::begin_surface_render();
         let dnd_guard = super::dnd::begin_surface_render(surface);
         let _split_guard = super::split_pane::begin_surface_render();
+        #[cfg(not(target_arch = "wasm32"))]
+        let _browser_surface_guard = crate::surfaces::browser::view::begin_surface_render();
         let perf_spans = crate::shell::perf::active_span_handle(app);
         let perf_label = perf_spans.as_ref().map(|_| crate::shell::perf::spans::bundled_plugin_label(plugin.tier, &plugin.manifest.id));
         let (res, rec) = crate::shell::perf::spans::record_opt(

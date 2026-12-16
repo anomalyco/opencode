@@ -264,7 +264,7 @@ struct TimelineVirtualEnv {
     row_ctx: stamp_cache::TimelineRowCtx,
     pal: Pal,
     sticky: f32,
-    layout: u64,
+    layout: row_height::LayoutInfo,
     est: Option<(f32, Option<Box<str>>)>,
 }
 
@@ -330,6 +330,7 @@ fn timeline_inner<S: TimelineHost>(
     let eager = EAGER_ROWS.get();
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
+    marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
     chrome::record_scroll_facts(
@@ -407,7 +408,7 @@ fn timeline_inner<S: TimelineHost>(
             row_ctx,
             pal: *p,
             sticky,
-            layout,
+            layout: layout_info,
             est,
         });
         let (env_vis, env_key, env_row, env_h) = (

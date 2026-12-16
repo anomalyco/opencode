@@ -281,7 +281,15 @@ pub struct LineGroup {
 /// Extracts per-line media galleries from `markdown` in document order, deduplicating against
 /// explicit `![...](path)` Markdown images, earlier lines in the same reply, and `skip`.
 pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, HashMap<String, String>) {
-    if !markdown.contains('`') {
+    reply_groups(markdown, skip, None)
+}
+
+pub(crate) fn reply_groups(
+    markdown: &str,
+    skip: &[String],
+    indexed: Option<&[super::index::ReplyAsset]>,
+) -> (Vec<LineGroup>, HashMap<String, String>) {
+    if indexed.map_or_else(|| !markdown.contains('`'), |rows| rows.is_empty()) {
         return (Vec::new(), HashMap::new());
     }
     // Collect explicit Markdown image sources first so mentions never duplicate them.
@@ -316,9 +324,16 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
             Event::Start(tag) => match tag {
                 Tag::Image { dest_url, .. } => {
                     seen.push(dest_url.replace('\\', "/"));
-                    tag_stack.push(TagKind::Other);
+                    // Alt text belongs to the explicit image, not to an independent gallery.
+                    link_depth += 1;
+                    tag_stack.push(TagKind::Link);
                 }
-                Tag::Link { .. } => {
+                Tag::Link { dest_url, .. } => {
+                    if let (Some(block), Some(rows)) = (block_stack.last_mut(), indexed)
+                        && let Some(row) = rows.iter().find(|row| row.text.as_ref() == dest_url.as_ref())
+                    {
+                        block.mentions.push(row.path.to_string());
+                    }
                     link_depth += 1;
                     tag_stack.push(TagKind::Link);
                 }
@@ -374,7 +389,24 @@ pub fn extract_line_groups(markdown: &str, skip: &[String]) -> (Vec<LineGroup>, 
                 }
                 _ => {}
             },
+            Event::Text(text) if link_depth == 0 && code_block_depth == 0 && indexed.is_some() => {
+                if let (Some(block), Some(rows)) = (block_stack.last_mut(), indexed) {
+                    for row in rows {
+                        if row.occurs_in(&text) {
+                            block.mentions.push(row.path.to_string());
+                        }
+                    }
+                }
+            }
             Event::Code(text) if link_depth == 0 && code_block_depth == 0 => {
+                if let Some(rows) = indexed {
+                    if let Some(block) = block_stack.last_mut()
+                        && let Some(row) = rows.iter().find(|row| row.text.as_ref() == text.trim())
+                    {
+                        block.mentions.push(row.path.to_string());
+                    }
+                    continue;
+                }
                 let raw = &markdown[range.clone()];
                 let trimmed = raw.trim_matches('`');
                 let media = media_mention_path(&text);

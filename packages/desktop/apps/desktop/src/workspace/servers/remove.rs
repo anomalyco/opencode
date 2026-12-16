@@ -149,24 +149,41 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+                || matches!(&*self.route, crate::Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+                self.hibernate_browser_tabs_for_session(&server, &id);
             }
         }
         if !removed_uids.is_empty() {
             self.save_tabs();
         }
-        if *crate::servers::runtime::active(self) == *key
-            && let Some(first) = crate::servers::registry::visible(self).first()
-        {
-            crate::servers::runtime::switch(self, &first.key());
+        let _ = super::snap::prune_closed_for_server(self, key);
+        let next_visible = crate::servers::registry::visible(self)
+            .iter()
+            .map(crate::servers::registry::Entry::key)
+            .find(|k| k != key);
+        if let Some(ref next_key) = next_visible {
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::settings::SETTINGS_PAGES)
+                .is_some_and(|sp| sp.server.key == *key)
+            {
+                self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = next_key.clone();
+            }
+            if crate::projects::home::server(self) == *key {
+                crate::projects::home::focus(self, next_key);
+            }
+            if *crate::servers::runtime::active(self) == *key {
+                crate::servers::runtime::switch(self, next_key);
+            }
         }
         self.forget_server_queues(key);
-        if rune::Tracked::untracked(&self.location).has_server(key) {
-            self.location.forget_server(key);
+        if rune::Tracked::untracked(&self.location).has_server(key)
+            && self.location.forget_server(key)
+        {
+            opencode_kernel::AppOverlays::on_overlay_closed(self, crate::view::move_recovery::OVERLAY_ID);
         }
         if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
             self.sidebar_inbox.branches.forget_server(key);

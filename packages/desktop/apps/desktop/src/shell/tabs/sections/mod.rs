@@ -14,12 +14,18 @@ pub mod select;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
-use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayRegistration, Slot};
+use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, OverlayKind, OverlayRegistration, Slot};
 use rune::{KeyEvent, Live as RuneLive, ScrollPos, Tx};
 
 pub use model::{Doc, Drop, Entry, Laid, Section};
-pub use ops::*;
+pub use ops::{
+    archive, clear_selection, close_tabs, closed_membership, delete, header_drag, header_press,
+    land, move_to, on_tab_closed, press, put_back, remove_section, reopen_tab_index,
+    reorder_section, restore_closed, run_undo, session_count, tab_drag, toggle, undo_at, ungroup,
+};
+pub(crate) use ops::{shown_items, viewport_bounds_from_items_y};
 
 use crate::App;
 use crate::tabs::Tab;
@@ -56,6 +62,7 @@ pub struct Live {
     /// Whether `sections::list` is currently viewport-banded (so focus changes only bump
     /// `BAND_FOCUS` and trigger neighbor-window rebuilds when banding is active).
     pub banded: Cell<bool>,
+    rename_arm_deadline: Cell<Option<rune::time::Instant>>,
 }
 
 impl Default for Live {
@@ -68,6 +75,7 @@ impl Default for Live {
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
             focused_key: RefCell::new(None),
             banded: Cell::new(false),
+            rename_arm_deadline: Cell::new(None),
         }
     }
 }
@@ -80,6 +88,8 @@ const ROW: &str = "sidebar.sections";
 pub const OVERLAY_ID: &str = "sidebar.sections";
 /// The name field's key.
 pub const FIELD: &str = "sidebar-section-name";
+const RENAME_ARM_TIMEOUT: Duration = Duration::from_millis(500);
+const RENAME_ARM_STEP: Duration = Duration::from_millis(16);
 /// The scroll viewport's key.
 pub const SCROLL_KEY: &str = "sidebar-sections-scroll";
 /// The items column's key inside `SCROLL_KEY`.
@@ -185,6 +195,43 @@ pub fn state(s: &App) -> &SectionsState {
 
 pub(crate) fn state_mut(s: &mut App) -> &mut SectionsState {
     s.kernel.slots.get_mut(&SECTIONS)
+}
+
+/// Steps inline section naming, resetting the bounded arming deadline on start and exit.
+pub fn naming_step(s: &mut App, event: naming::Event<'_>, tx: &mut Tx) {
+    let starting = matches!(event, naming::Event::Start { .. });
+    ops::naming_step(s, event, tx);
+    let naming = &s.kernel.slots.untracked(&SECTIONS).naming;
+    if starting || !matches!(naming, naming::Naming::Arming { .. }) {
+        s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+    }
+    if starting && matches!(naming, naming::Naming::Arming { .. }) {
+        tx.focus_when_shown(FIELD, false);
+    }
+}
+
+/// A new section of `uids` in place where the first of them stands, resetting the arming deadline.
+pub fn create(s: &mut App, uids: &[String], tx: &mut Tx) {
+    let prev = s.kernel.slots.version(&SECTIONS);
+    ops::create(s, uids, tx);
+    if s.kernel.slots.version(&SECTIONS) != prev
+        && matches!(s.kernel.slots.untracked(&SECTIONS).naming, naming::Naming::Arming { .. })
+    {
+        s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+        tx.focus_when_shown(FIELD, false);
+    }
+}
+
+/// Rename section `id` in place, resetting the arming deadline.
+pub fn start_rename(s: &mut App, id: &str, tx: &mut Tx) {
+    let prev = s.kernel.slots.version(&SECTIONS);
+    ops::start_rename(s, id, tx);
+    if s.kernel.slots.version(&SECTIONS) != prev
+        && matches!(s.kernel.slots.untracked(&SECTIONS).naming, naming::Naming::Arming { .. })
+    {
+        s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+        tx.focus_when_shown(FIELD, false);
+    }
 }
 
 /// Window-space `[x, y, w, h]` of `sidebar-sections-items`, accounting for any instant
@@ -370,7 +417,8 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
         if has_naming {
-            naming_step(s, naming::Event::Cancel, tx);
+            s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+            naming_step(s, naming::Event::Commit, tx);
             changed = true;
         }
         if has_drag {
@@ -410,10 +458,90 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         prune_live_rects(s);
         s.kernel.slots.untracked(&SECTIONS).seen_tabs_ver.set(Some(tabs_ver));
     }
-    if active && let Some(focused) = s.kernel.slots.untracked(&SECTIONS).naming.focused() {
-        let arming = matches!(s.kernel.slots.untracked(&SECTIONS).naming, naming::Naming::Arming { .. });
-        if arming || !focused {
-            naming_step(s, naming::Event::Focused(focused), tx);
+    enum NamingPoll {
+        Focused,
+        Retry { first: bool, wait: Duration },
+        Commit,
+        Blur,
+    }
+    let surface_shown = |s: &App| {
+        active
+            && active_surface(s)
+            && (*s.sidebar_open || s.peek_state().open())
+            && !s.settings_open()
+            && !s.window.is_settings()
+            && !s.kernel.overlays.has_kind(OverlayKind::Dialog)
+    };
+    let naming_action = match &s.kernel.slots.untracked(&SECTIONS).naming {
+        naming::Naming::Idle => {
+            let arm_deadline = &s.kernel.slots.untracked(&LIVE).rename_arm_deadline;
+            if arm_deadline.get().is_some() {
+                arm_deadline.set(None);
+            }
+            None
+        }
+        naming::Naming::Arming { section, field, .. } => {
+            let st = s.kernel.slots.untracked(&SECTIONS);
+            if !surface_shown(s) || st.doc.get(section).is_none() {
+                s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+                Some(NamingPoll::Commit)
+            } else if field.focused {
+                Some(NamingPoll::Focused)
+            } else {
+                let arm_deadline = &s.kernel.slots.untracked(&LIVE).rename_arm_deadline;
+                let now_inst = rune::time::Instant::now();
+                match arm_deadline.get() {
+                    None => {
+                        arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
+                        Some(NamingPoll::Retry { first: true, wait: Duration::ZERO })
+                    }
+                    Some(deadline) if now_inst >= deadline => {
+                        arm_deadline.set(None);
+                        Some(NamingPoll::Commit)
+                    }
+                    Some(deadline) => Some(NamingPoll::Retry {
+                        first: false,
+                        wait: deadline.saturating_duration_since(now_inst).min(RENAME_ARM_STEP),
+                    }),
+                }
+            }
+        }
+        naming::Naming::Editing { section, field, .. } => {
+            let arm_deadline = &s.kernel.slots.untracked(&LIVE).rename_arm_deadline;
+            if arm_deadline.get().is_some() {
+                arm_deadline.set(None);
+            }
+            let st = s.kernel.slots.untracked(&SECTIONS);
+            if st.doc.get(section).is_none() {
+                Some(NamingPoll::Commit)
+            } else if !field.focused || !surface_shown(s) {
+                Some(NamingPoll::Blur)
+            } else {
+                None
+            }
+        }
+    };
+    match naming_action {
+        None => {}
+        Some(NamingPoll::Focused) => {
+            s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+            naming_step(s, naming::Event::Focused(true), tx);
+            changed = true;
+        }
+        Some(NamingPoll::Retry { first, wait }) => {
+            if first {
+                tx.focus_when_shown(FIELD, false);
+            }
+            tx.wake_after(wait);
+        }
+        Some(NamingPoll::Commit) => {
+            s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+            naming_step(s, naming::Event::Commit, tx);
+            changed = true;
+        }
+        Some(NamingPoll::Blur) => {
+            s.kernel.slots.untracked(&LIVE).rename_arm_deadline.set(None);
+            naming_step(s, naming::Event::Focused(false), tx);
             changed = true;
         }
     }

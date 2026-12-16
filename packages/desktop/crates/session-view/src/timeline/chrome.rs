@@ -89,12 +89,14 @@ pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
 #[inline(never)]
 pub(super) fn update_visible_rows(
     marks: &crate::recall::Marks,
-    specs: &Projection,
+    specs: &std::rc::Rc<Projection>,
     shown: Range<usize>,
 ) {
     marks.set_at_top(shown.start == 0);
+    let shown = shown.start.min(specs.len())..shown.end.min(specs.len());
+    marks.remember_rows(specs, shown.clone());
     marks.shown(
-        (shown.start.min(specs.len())..shown.end.min(specs.len())).filter_map(|i| {
+        shown.filter_map(|i| {
             specs
                 .get(i)
                 .filter(|r| !matches!(r.content, RowContent::Gap { .. }))

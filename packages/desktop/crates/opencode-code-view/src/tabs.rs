@@ -23,6 +23,44 @@ pub fn visual_columns(line: &str) -> u32 {
     col
 }
 
+/// Returns `(visual_columns, wide_columns)` in one pass, matching [`visual_columns`] and
+/// [`expand_tabs`] tab expansion while counting every non-ASCII scalar value as 2 monospace cells
+/// (a conservative upper bound without importing `unicode-width`).
+pub(crate) fn visual_and_wide_columns(line: &str) -> (u32, u32) {
+    let mut col = 0u32;
+    if line.is_ascii() {
+        if !line.contains('\t') {
+            let n = line.len() as u32;
+            return (n, n);
+        }
+        for b in line.bytes() {
+            if b == b'\t' {
+                col = col.saturating_add(TAB - (col % TAB));
+            } else {
+                col = col.saturating_add(1);
+            }
+        }
+        return (col, col);
+    }
+    let mut wide = 0u32;
+    for ch in line.chars() {
+        if ch == '\t' {
+            let n = TAB - (col % TAB);
+            col = col.saturating_add(n);
+            wide = wide.saturating_add(n);
+        } else if ch.is_ascii() {
+            col = col.saturating_add(1);
+            wide = wide.saturating_add(1);
+        } else {
+            if !is_zero_width_combining(ch) {
+                col = col.saturating_add(1);
+            }
+            wide = wide.saturating_add(2);
+        }
+    }
+    (col, wide)
+}
+
 fn expand_line_tabs(line: &str) -> (String, TabStops) {
     let mut out = String::with_capacity(line.len() + 8);
     let mut stops = TabStops::new();

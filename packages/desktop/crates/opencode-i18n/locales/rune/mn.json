@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Терминалд {{count}} мөр буулгах уу?",
   "rune.terminal.paste.titleOne": "Терминалд удирдлагын тэмдэгт буулгах уу?",
   "rune.textRendering.default.mac": "Өгөгдмөл (зөөлрүүлсэн ирмэг)",
+  "rune.tips.mobile.description": "Дэлхийн хаанаас ч утсаараа OpenCode-д хандаарай.",
+  "rune.tips.mobile.title": "Утсан дээрээ үргэлжлүүлэх",
   "rune.toast.renameFailed": "Сессийн нэрийг өөрчилж чадсангүй",
   "rune.toast.renameNoAnswer": "Сервер шинэ гарчгийг цагтаа баталгаажуулаагүй тул сүүлд хүлээн авсан гарчиг сэргэлээ. Хэсэг хугацааны дараа дахин оролдоно уу.",
   "rune.tool.failed": "{{tool}} амжилтгүй",

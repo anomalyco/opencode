@@ -10,7 +10,8 @@ use crate::keymap::Bind;
 use crate::palette::{Elevate as _, Pal, kit};
 use crate::style::{INSTANT, UI};
 
-const COUNT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).features("\"tnum\"");
+/// Tabular 11 pt match counter text style shared by Find bars and match previews.
+pub const COUNT_FONT: TextStyle = TextStyle::new(11.0, 440.0).lh(16.0).features("\"tnum\"");
 
 /// Base single-line Find text field with accessible `placeholder` label.
 pub fn input_base(p: &Pal, prefix: &str, edit: &TextEdit, placeholder: &'static str, spellcheck: bool) -> El {
@@ -93,6 +94,23 @@ pub fn chrome(
     steps: [El; 2],
     close_btn: El,
 ) -> El {
+    let count_el = count.map(|c| text(c).key(format!("{prefix}-count")).font(COUNT_FONT).color(p.muted));
+    chrome_with_count(p, root_key, prefix, floating, focused, count_el, field, steps, close_btn)
+}
+
+/// Like [`chrome`], taking a caller-built `count_el` (for interactive match preview triggers).
+#[allow(clippy::too_many_arguments)]
+pub fn chrome_with_count(
+    p: &Pal,
+    root_key: &str,
+    prefix: &str,
+    floating: Option<f32>,
+    focused: bool,
+    count_el: Option<El>,
+    field: El,
+    steps: [El; 2],
+    close_btn: El,
+) -> El {
     let bar = row().key(root_key.to_owned());
     let bar = match (kit(p).forced, floating.is_some(), focused) {
         (Some(highlight), _, _) => {
@@ -115,7 +133,6 @@ pub fn chrome(
         Some(top) => bar.pin(None, Some(if top < 0.0 { 8.0 } else { top }), Some(8.0), None),
         None => bar,
     };
-    let count_el = count.map(|c| text(c).key(format!("{prefix}-count")).font(COUNT).color(p.muted));
     bar.transition(Transition::none())
         .h(28.0)
         .w(240.0)

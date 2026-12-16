@@ -190,7 +190,7 @@ fn draw_group<S: TimelineHost>(
         trigger = tracked;
     }
     let words = match heading {
-        Heading::Activity(a) => activity_words(s, p, session, key, a, live),
+        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
         Heading::Notice(n) => n.words(p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
@@ -224,7 +224,7 @@ fn draw_group<S: TimelineHost>(
                 s.diagrams().open_id(),
                 crate::diagram::shown_id(),
                 rune_kit::mermaid::web_ready_generation(),
-                crate::genui::diagram_width(s).to_bits(),
+                crate::genui::diagram_width_for(s, Some(session)).to_bits(),
             )
         });
         let version = chrome::hash_group_rows_version(
@@ -235,7 +235,7 @@ fn draw_group<S: TimelineHost>(
             plan.deps.media_stamp(s, session),
             diagram_ver,
             plan.deps.fallback.then(|| s.script_file_version(session)),
-            plan.deps.text_stamp(s),
+            plan.deps.text_stamp(s, session),
         );
         let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, items) = (plan.clone(), turn, plan.clone());

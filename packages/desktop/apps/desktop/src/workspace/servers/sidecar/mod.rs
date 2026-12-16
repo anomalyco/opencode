@@ -19,6 +19,7 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
+mod staging;
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
@@ -687,8 +688,7 @@ fn registration_file(reuse: bool, isolated: bool, env: Option<&BTreeMap<String, 
         return service::state_dir_with(var).map(|d| d.join("opencode").join("service.json"));
     }
     let state = if isolated { crate::dirs::data()? } else { service::state_dir_with(var)? };
-    let local = var("OPENCODE_DESKTOP_SERVER_CHANNEL").is_some_and(|v| v == "local");
-    let name = if local { "service-local.json" } else { "service.json" };
+    let name = opencode_kit::local_service::registration_filename(var);
     Some(state.join("opencode").join(name))
 }
 
@@ -774,15 +774,7 @@ fn ensure_service(mode: ConnectMode, policy: VersionPolicy, disposed: &AtomicBoo
         .ok_or_else(|| format!("Invalid background service URL: {}", discovered.endpoint.url))?;
 
     let running_version = discovered.version.or_else(|| service::read_info(&file).and_then(|i| i.version));
-    if mode == ConnectMode::Initial
-        && let (Some(staged), Some(bundled_ver)) = (resolved.staged_binary.clone(), resolved.version.clone())
-        && let Some(running_ver) = running_version.as_deref()
-    {
-        let keep = cli::kept_stages(&bundled_ver, Some(running_ver));
-        let _ = std::thread::Builder::new()
-            .name("opencode-cli-clean".into())
-            .spawn(move || cli::clean_stages(&staged, &keep));
-    }
+    cli::spawn_clean_stages(mode, &resolved, running_version.as_deref(), discovered.pid, discovered.adopted_existing);
 
     let adopted = running_version.map(|version| version_notice::AdoptedService {
         pid: Some(discovered.pid),

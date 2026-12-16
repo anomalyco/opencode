@@ -10,9 +10,12 @@ use rustc_hash::{FxHashMap, FxHasher};
 
 use super::{Assistant, Message, Notice, NoticeKind, Part};
 
+/// Above this rate, treat the first output as a buffered burst and count from dispatch.
+const MAX_DECODE_TOKENS_PER_SECOND: f64 = 3_000.0;
+
 /// Output and reasoning tokens per second while the provider streamed them, over the steps of
 /// the turn up to message `index`; `None` until every one of those steps has streamed
-/// (`SessionTurn.tokensPerSecond`, `session-turn.ts:43-56`).
+/// (`SessionTurn.tokensPerSecond`, `packages/util/src/session-turn.ts`).
 pub fn tokens_per_second(messages: &[Message], index: usize) -> Option<f64> {
     tokens_per_second_with_legacy(messages, index, legacy(messages))
 }
@@ -22,15 +25,36 @@ pub fn tokens_per_second(messages: &[Message], index: usize) -> Option<f64> {
 pub fn tokens_per_second_with_legacy(messages: &[Message], index: usize, is_legacy: bool) -> Option<f64> {
     let end = (index + 1).min(messages.len());
     let start = input_index(messages, end, is_legacy).map_or(0, |i| i + 1);
-    let (mut steps, mut output, mut total) = (0, 0, 0);
+    let (mut output, mut total) = (0.0, 0.0);
     for m in &messages[start.min(end)..end] {
         let Message::Assistant(a) = m else { continue };
-        steps += 1;
-        total += (a.streamed.get()? - a.first_token.unwrap_or(a.created)).max(0);
-        output += a.tokens().map_or(0, |t| t.output + t.reasoning);
+        let streamed = a.streamed.get()?;
+        let usage = a.tokens().unwrap_or_default();
+        let tokens = usage.output as f64 + usage.reasoning as f64;
+        let request = streamed.saturating_sub(a.created).max(0);
+        let decode = a.first_token.get().map(|first| (streamed - first).max(0));
+        // A buffered response or hidden reasoning can include tokens generated before
+        // the first output event. Count that step from dispatch, preserving other steps' windows.
+        let duration = match decode {
+            Some(ms) if tokens <= ms as f64 / 1000.0 * MAX_DECODE_TOKENS_PER_SECOND
+                && !hidden_reasoning(a, usage.reasoning) => ms,
+            _ => request,
+        };
+        total += duration as f64;
+        output += tokens;
     }
-    if steps == 0 || output == 0 || total <= 0 { return None; }
-    Some(output as f64 / (total as f64 / 1000.0))
+    if output <= 0.0 || total <= 0.0 { return None; }
+    Some(output / (total / 1000.0))
+}
+
+/// Less than one UTF-16 code unit of visible reasoning per reported reasoning token.
+fn hidden_reasoning(step: &Assistant, reasoning: u64) -> bool {
+    if reasoning == 0 { return false; }
+    let visible: u64 = step.parts.iter().filter_map(|part| match part {
+        Part::Reasoning { text, .. } => Some(text.utf16_len() as u64),
+        _ => None,
+    }).sum();
+    visible < reasoning
 }
 
 /// Whether the session has no idle markers, so a turn starts at its nearest prompt (`SessionTurn.legacy`).

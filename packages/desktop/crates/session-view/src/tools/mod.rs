@@ -45,7 +45,7 @@ pub use console::{console_open, follow as shell_follow};
 pub use details::{is_open as details_open, on_key as details_key, overlay as details_overlay};
 pub use execute::script_output_text;
 pub(crate) use execute::{
-    enter_viewable_pass, flat_output_prefix, has_error as execute_has_error, has_script_output,
+    enter_viewable_pass, error as execute_error, flat_output_prefix, has_error as execute_has_error, has_script_output,
     is_output_open as is_execute_output_open, shown_calls,
 };
 pub use files::{draws_card as file_draws_card, group as file_group, is_file_tool, shut_files};
@@ -89,7 +89,7 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     files::forget_sessions(session_ids);
     diff_cache::rest_trim(false);
 }
-pub(crate) use lists::{column_below, column_min};
+pub(crate) use lists::{column_below, column_layout, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 
@@ -146,6 +146,10 @@ impl<'a> Call<'a> {
     #[inline]
     pub fn is_script_error(&self) -> bool {
         self.name == "execute" && self.summary().script_error
+    }
+
+    pub(crate) fn script_failed(&self) -> bool {
+        self.name == "execute" && !self.is_stopped() && execute::has_error(self)
     }
 
     // Interrupted calls keep their own row (opencode#68000).
@@ -221,9 +225,9 @@ impl Display {
 }
 
 /// Whether call `c` shows open until pressed (`contentDefaultOpen`): a shell where Timeline
-/// detail expands shells, and a call failed where its category is hidden.
+/// detail expands shells, a failed script report, or a failure where its category is hidden.
 pub fn default_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
-    chrome::default_open_in(s.timeline_detail(), c)
+    c.is_script_error() || chrome::default_open_in(s.timeline_detail(), c)
 }
 
 /// Whether `status` is still under way in a turn that is `live`.
@@ -239,7 +243,28 @@ pub fn key(id: &str) -> String {
 /// The key that holds part `part` of call `id` open: one file of a patch, a nested call of an
 /// execute, its output.
 pub fn sub_key(id: &str, part: impl std::fmt::Display) -> String {
-    format!("tool:{id}/{part}")
+    let mut buf = String::new();
+    write_sub_key(&mut buf, id, part);
+    buf
+}
+
+/// Writes `tool:{id}/{part}` into `buf`, clearing it first, and returns the formatted slice.
+pub(crate) fn write_sub_key(buf: &mut String, id: impl std::fmt::Display, part: impl std::fmt::Display) -> &str {
+    buf.clear();
+    std::fmt::Write::write_fmt(buf, format_args!("tool:{id}/{part}")).ok();
+    buf.as_str()
+}
+
+/// Writes the file-accordion disclosure key `tool:{id}/file:{shown}` into `buf`, clearing it first.
+pub(crate) fn write_file_disclosure_key<'a>(buf: &'a mut String, id: impl std::fmt::Display, shown: &str) -> &'a str {
+    write_sub_key(buf, id, format_args!("file:{shown}"))
+}
+
+/// Writes a script change's file-accordion disclosure key into `buf`, clearing it first.
+pub(crate) fn write_script_file_disclosure_key<'a>(
+    buf: &'a mut String, msg: &str, script: &str, index: usize, shown: &str,
+) -> &'a str {
+    write_file_disclosure_key(buf, script::ChangeId(msg, script, index), shown)
 }
 
 /// Whether call `c` shows a body below its 28 pt trigger line (so its visual foot sits at its
@@ -269,9 +294,10 @@ pub fn shows_body_with<S: TimelineHost>(s: &S, cx: Ctx, c: &Call, after_changes:
             console::current_output_len(s, c) > log::INLINE || Display::of(s, cx, c, true).open()
         }
         "execute" => {
-            s.full_codemode(cx.session)
-                && !s.flatten_code_mode()
-                && execute::shows_flat_body(&as_flat_execute(c), after_changes)
+            (c.script_failed() && !c.summary().job_id_is_non_null())
+                || (s.full_codemode(cx.session)
+                    && !s.flatten_code_mode()
+                    && execute::shows_flat_body(&as_flat_execute(c), after_changes))
         }
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
         "websearch" => {
@@ -471,7 +497,7 @@ fn cached_with<S: TimelineHost>(
         (c.summary().input.input_hash, c.summary().metadata_hash).hash(&mut h);
         if flat && c.name == "execute" {
             execute::shown_calls(s, c.id).hash(&mut h);
-        } else if flatten && let Some(sid) = c.summary().source_call_id() {
+        } else if (flatten || c.is_script_error()) && let Some(sid) = c.summary().source_call_id() {
             execute::can_view_code(s, cx.session, sid).hash(&mut h);
         }
         if let Some((id, _)) = console::follow(c, |_| false) {
@@ -612,7 +638,7 @@ fn title<S: TimelineHost>(s: &S, p: &Pal, t: &str, font: rune::TextStyle, d: Dis
 }
 
 /// Hover-only `</>` button that opens `ExecuteDetails` for the parent `execute` script of a
-/// flattened row when `flatten_code_mode` is enabled (`ExecuteCodeAction`,
+/// flattened row when `flatten_code_mode` is enabled, or a script error in either timeline (`ExecuteCodeAction`,
 /// `packages/session-ui/src/timeline-next/tools/script.tsx:52-97`, `opencode#67515`).
 pub(super) fn source_execute_code_action<S: TimelineHost>(
     s: &S,
@@ -620,10 +646,7 @@ pub(super) fn source_execute_code_action<S: TimelineHost>(
     session: &str,
     c: &Call,
 ) -> Option<El> {
-    if !s.flatten_code_mode() {
-        return None;
-    }
-    if c.name == "execute" && !c.is_script_error() {
+    if !c.is_script_error() && (!s.flatten_code_mode() || c.name == "execute") {
         return None;
     }
     let source_id = c.summary().source_call_id()?;

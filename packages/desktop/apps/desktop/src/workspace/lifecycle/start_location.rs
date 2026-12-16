@@ -35,17 +35,18 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     }
     let server = crate::servers::runtime::current();
     let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
-    // Only backfill drafts on this server that defaulted to `$HOME` before this server's first
-    // `DefaultDirectory` reply arrived; never rewrite another server's drafts or an intentional
-    // `$HOME` draft picked after initial connect.
-    if prev.is_none() && s.projects.is_empty() && crate::arg("--directory").is_none() {
+    // Web has no local home. Its first draft can open without a directory before the
+    // server replies, even when that server already lists projects.
+    if prev.is_none() && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
-        if *s.default_dir == home && !s.tabs.iter().any(|t| t.server != server) {
+        let fallback = s.projects.is_empty();
+        let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);
+        if pending(&s.default_dir) && !s.tabs.iter().any(|t| t.server != server) {
             (*s.default_dir).clone_from(&directory);
         }
         let mut updated = false;
         for tab in s.tabs.iter_mut() {
-            if tab.server == server && tab.is_draft() && tab.directory == home {
+            if tab.server == server && tab.is_draft() && pending(&tab.directory) {
                 tab.directory.clone_from(&directory);
                 updated = true;
             }
@@ -68,23 +69,48 @@ pub(crate) fn server_directory(s: &App) -> Option<&str> {
     s.kernel.slots.get(&SERVER_DIRECTORIES).dirs.get(&crate::servers::runtime::current()).map(String::as_str)
 }
 
+/// Input folder for [`resolve`]: an explicit checkout selected on Home stays intact under
+/// [`Worktree::Default`], whereas the current session or draft directory collapses to its
+/// project's main checkout.
+pub(crate) enum Here {
+    Page(String),
+    Selected(String),
+}
+
+impl Here {
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Page(dir) | Self::Selected(dir) => dir,
+        }
+    }
+
+    fn into_string(self) -> String {
+        match self {
+            Self::Page(dir) | Self::Selected(dir) => dir,
+        }
+    }
+}
+
 /// The folder a new draft opens in, given the one the page is on (`here`): the server's default
 /// directory, or the page's project in its main checkout unless the draft goes to a new or last
-/// used worktree (`App::apply_default_destination`). Before the server has said where it
-/// started, Default directory falls back to the page's folder and asks.
-pub(crate) fn resolve(s: &App, here: Option<String>) -> Option<String> {
+/// used worktree (`App::apply_default_destination`) or `here` is an explicitly selected checkout.
+/// Before the server has said where it started, Default directory falls back to `here` and asks.
+pub(crate) fn resolve(s: &App, here: Option<Here>) -> Option<String> {
     match s.settings.start_in {
         StartIn::Directory => match server_directory(s) {
             Some(dir) => Some(dir.to_owned()),
             None => {
                 ask(s);
-                here
+                here.map(Here::into_string)
             }
         },
         StartIn::Project => {
             let picked = match s.settings.worktree {
-                Worktree::Default => here.map(|dir| s.project_at(&dir).map_or(dir, |p| p.directory.clone())),
-                Worktree::New | Worktree::LastUsed => here,
+                Worktree::Default => here.map(|h| match h {
+                    Here::Selected(dir) => dir,
+                    Here::Page(dir) => s.project_at(&dir).map_or(dir, |p| p.directory.clone()),
+                }),
+                Worktree::New | Worktree::LastUsed => here.map(Here::into_string),
             };
             picked.or_else(|| match server_directory(s) {
                 Some(dir) => Some(dir.to_owned()),

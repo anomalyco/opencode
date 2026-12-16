@@ -15,23 +15,6 @@ use crate::{App, Route, Source, session_pages};
 
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Windows: a release build is a windowed program (see `build.rs`), which Windows starts without
-/// a console. Started from a terminal, it writes to that terminal's console (`--version`, logs);
-/// output redirected to a file or a pipe already has somewhere to go.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)]
-pub fn attach_console() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE};
-    // SAFETY: reads this process's standard error handle, and attaches to its parent's console
-    // when it has none; both fail harmlessly.
-    unsafe {
-        if GetStdHandle(STD_ERROR_HANDLE).is_null() { AttachConsole(ATTACH_PARENT_PROCESS); }
-    }
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
-pub fn attach_console() {}
-
 /// In a build that records the profile-guided optimisation profile (`apps/desktop/scripts/pgo.ps1`), the counts:
 /// LLVM's runtime writes them when the process ends normally, and the fast exit ends it with
 /// `TerminateProcess`, which runs no exit handler.
@@ -649,6 +632,9 @@ impl App {
         let home = (!self.home.is_empty()).then(|| (*self.home).clone());
         self.composer_ext.attach.store.markdown.set_fetch(
             std::sync::Arc::new(move |directory: &str, path: &str| {
+                if let Some(item) = browser_policy::preview::artifact_address(path) {
+                    return files.get_bytes(&browser_policy::preview::artifact_view_path(&item)).map_err(|e| e.kind.to_string());
+                }
                 // A machine's file is on no disk here, local server or not.
                 if opencode_kit::machine_path::is_machine_path(path) {
                     return files.machine_file(path).map_err(|e| e.kind.to_string());

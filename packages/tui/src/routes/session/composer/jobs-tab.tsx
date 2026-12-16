@@ -6,29 +6,30 @@ import { useClient } from "../../../context/client"
 import { useTheme } from "../../../context/theme"
 import { Keymap } from "../../../context/keymap"
 import { Locale } from "../../../util/locale"
-import { scriptLabel } from "../../../util/session"
+import { jobLabel, jobProgress, listedJobs } from "../../../util/session"
 import { useComposerTab } from "./context"
 
-export function ScriptsTab(props: { sessionID: string }) {
+export function JobsTab(props: { sessionID: string }) {
   const data = useData()
   const client = useClient()
   const theme = useTheme()
   const composer = useComposerTab()
   const shortcuts = Keymap.useShortcuts()
 
-  // Scripts show for the main session only, like desktop.
-  const runningScripts = createMemo(() =>
-    data.session.get(props.sessionID)?.parentID
-      ? []
-      : data.job.list(props.sessionID).filter((job) => job.kind === "codemode" && job.sessionID === props.sessionID),
+  // Jobs show for the main session only, like desktop.
+  const runningJobs = createMemo(() =>
+    data.session.get(props.sessionID)?.parentID ? [] : listedJobs(data.job.list(props.sessionID), props.sessionID),
   )
+  // A list of scripts alone keeps the Scripts name and rows; one with an image or a video names every row's kind.
+  const mixed = createMemo(() => runningJobs().some((job) => job.kind !== "codemode"))
   // Labels scan the transcript, so only while the tab shows.
   const entries = createMemo(() => {
-    if (!composer.active("scripts")) return []
+    if (!composer.active("jobs")) return []
     const messages = data.session.message.list(props.sessionID)
-    return runningScripts().map((job) => ({
+    return runningJobs().map((job) => ({
       id: job.id,
-      label: scriptLabel(messages, job),
+      ...jobLabel(messages, job),
+      progress: jobProgress(job.progress),
       started: job.time.started,
     }))
   })
@@ -38,12 +39,12 @@ export function ScriptsTab(props: { sessionID: string }) {
   let scroll: ScrollBoxRenderable | undefined
 
   createEffect(() => {
-    const count = runningScripts().length
+    const count = runningJobs().length
     if (store.selected >= count) setStore("selected", Math.max(0, count - 1))
   })
 
   createEffect(() => {
-    if (!composer.active("scripts")) return
+    if (!composer.active("jobs")) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1_000)
     onCleanup(() => clearInterval(timer))
@@ -62,15 +63,18 @@ export function ScriptsTab(props: { sessionID: string }) {
 
   createEffect(
     on(
-      () => runningScripts().length > 0,
+      () => runningJobs().length > 0,
       (running) => {
         if (!running) return
         onCleanup(
           composer.register({
-            id: "scripts",
-            label: "Scripts",
+            id: "jobs",
+            // A getter, so the tab renames in place when a media job joins or leaves the scripts.
+            get label() {
+              return mixed() ? "Jobs" : "Scripts"
+            },
             hints: () =>
-              runningScripts()[store.selected]
+              runningJobs()[store.selected]
                 ? [{ label: "cancel", shortcut: shortcuts.get("composer.script.cancel") ?? "" }]
                 : [],
           }),
@@ -81,7 +85,7 @@ export function ScriptsTab(props: { sessionID: string }) {
 
   Keymap.createLayer(() => ({
     mode: "composer",
-    enabled: () => composer.active("scripts"),
+    enabled: () => composer.active("jobs"),
     priority: 1,
     commands: [
       {
@@ -101,7 +105,7 @@ export function ScriptsTab(props: { sessionID: string }) {
         title: "Next script",
         group: "Composer",
         run() {
-          const count = runningScripts().length
+          const count = runningJobs().length
           if (count === 0) return
           setStore("selected", (prev) => (prev + 1) % count)
         },
@@ -111,7 +115,7 @@ export function ScriptsTab(props: { sessionID: string }) {
         title: "Cancel script",
         group: "Composer",
         run() {
-          const job = runningScripts()[store.selected]
+          const job = runningJobs()[store.selected]
           if (job) void client.api.experimental.job.cancel({ id: job.id })
         },
       },
@@ -119,11 +123,12 @@ export function ScriptsTab(props: { sessionID: string }) {
   }))
 
   return (
-    <Show when={composer.active("scripts")}>
+    <Show when={composer.active("jobs")}>
       <scrollbox scrollbarOptions={{ visible: false }} maxHeight={5} ref={(r: ScrollBoxRenderable) => (scroll = r)}>
         <For each={entries()}>
           {(entry, index) => {
             const active = createMemo(() => index() === store.selected)
+            const secondary = createMemo(() => (active() ? theme.text.action.primary.focused : theme.text.muted))
             const elapsed = createMemo(() => {
               const ms = Math.max(0, now() - entry.started)
               return ms < 60_000 ? `${Math.floor(ms / 1000)}s` : Locale.duration(ms)
@@ -139,6 +144,11 @@ export function ScriptsTab(props: { sessionID: string }) {
                 }
                 onMouseMove={() => setStore("selected", index())}
               >
+                <Show when={mixed()}>
+                  <text fg={secondary()} wrapMode="none" flexShrink={0}>
+                    {entry.kind.padEnd(6)}
+                  </text>
+                </Show>
                 <box flexGrow={1} minWidth={0} flexDirection="row">
                   <text
                     fg={active() ? theme.text.action.primary.focused : theme.text.action.primary.base}
@@ -146,14 +156,18 @@ export function ScriptsTab(props: { sessionID: string }) {
                     wrapMode="none"
                     truncate
                   >
-                    {entry.label}
+                    {entry.title}
+                    <Show when={entry.detail}>
+                      <span style={{ fg: secondary() }}> {entry.detail}</span>
+                    </Show>
                   </text>
                 </box>
-                <text
-                  fg={active() ? theme.text.action.primary.focused : theme.text.muted}
-                  wrapMode="none"
-                  flexShrink={0}
-                >
+                <Show when={entry.progress}>
+                  <text fg={secondary()} wrapMode="none" flexShrink={0}>
+                    {entry.progress}
+                  </text>
+                </Show>
+                <text fg={secondary()} wrapMode="none" flexShrink={0}>
                   {elapsed()}
                 </text>
               </box>

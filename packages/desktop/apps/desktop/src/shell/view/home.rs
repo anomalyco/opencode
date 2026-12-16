@@ -86,24 +86,7 @@ const PROJECTS_W: f32 = 256.0;
 const GRID_GAP: f32 = 32.0;
 const SESSIONS_MAX: f32 = 720.0;
 
-/// Quantizes `window` to the only values `home` observes: `Tier::of(w)` breakpoints (`MD`/`LG`)
-/// and `search::panel`'s `max_h` clamp (`min(320, 0.4 * h)`, saturated at `800 pt`).
-pub(super) fn quantize_window([w, h]: [f32; 2]) -> [f32; 2] {
-    let qw = if !w.is_finite() || w <= 0.0 {
-        0.0
-    } else if w >= LG {
-        LG
-    } else if w >= MD {
-        MD
-    } else {
-        1.0
-    };
-    let qh = if !h.is_finite() || h <= 0.0 { 0.0 } else { h.min(800.0) };
-    [qw, qh]
-}
-
-/// Untracked inputs shared between `home-region` and its nested `home-grid` region.
-pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
+fn shared_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -118,20 +101,30 @@ pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     h.finish()
 }
 
-/// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
-pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
-    let local_disabled = s.live() && crate::servers::local_server_disabled();
-    if local_disabled && crate::servers::registry::visible(s).is_empty() {
+/// Keep connection recovery available when an empty window cannot start a session.
+pub(crate) fn connection_required(s: &App) -> bool {
+    crate::launch::offline(s)
+        || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
+}
+
+pub(super) fn connection(s: &App, p: &Pal) -> El {
+    if !connection_required(s) {
+        return el();
+    }
+    if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
         return no_servers_connected_home(p);
     }
-    if s.project_navigation() { return browse::landing(s, p); }
-    // One server that didn't answer shows the setup card, unless it answered HTTP 401 (`Signed out`);
-    // with several servers, Home lists them. Skip for a disabled sidecar while switching to a remote.
-    let sidecar_auth = crate::servers::health::is_unauthorized(&opencode_kit::servers::ServerKey::sidecar());
-    let switching_from_disabled_local = local_disabled && crate::servers::runtime::active(s).is_sidecar();
-    if crate::launch::offline(s) && !servers::grouped(s) && !sidecar_auth && !switching_from_disabled_local {
-        return no_server_home(s, p);
+    if servers::grouped(s) {
+        return col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)));
     }
+    no_server_home(s, p)
+}
+
+/// Legacy Home layout used by the component stories.
+#[cfg_attr(not(feature = "stories"), allow(dead_code))]
+pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
+    if connection_required(s) { return connection(s, p); }
+    if s.project_navigation() { return browse::landing(s, p); }
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
     let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };

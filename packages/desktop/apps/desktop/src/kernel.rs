@@ -303,9 +303,11 @@ pub fn build() -> Kernel<App> {
     );
     // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
+    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()));
     b.register_overlay(
         pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
             .above("overlay.tab_preview")
+            .above("overlay.chip_preview")
             .with_key(crate::popup::key),
     );
     b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()));
@@ -355,7 +357,7 @@ pub fn build() -> Kernel<App> {
         crate::layout_state::PEEK, crate::layout_state::PEEK_INPUT,
         crate::app::VIEW_RUNS, crate::app::DISPLAY_HZ, crate::app::ACTIVE_RENDERER, crate::app::OUTPUT_ERRORS,
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
-        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER,
+        crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::app::CHIP_PREVIEW, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
         crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
         crate::shell::view::sidebar::SIDEBAR_LIVE, crate::shell::view::sidebar::recent::HOVERED_HEADER,
@@ -484,6 +486,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("panels.sync_composer");
 
     b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.register_slot(&crate::session::media::INDEX);
+    b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
@@ -567,6 +571,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::DERIVE_TIMELINE, "timeline.images", |s, now, tx| session_view::images::poll(s, now, tx));
     // An equation finished rendering: this window's rows that drew it build again.
     b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| session_view::poll_math(s));
+    b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
     b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
@@ -597,6 +602,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after_all(&["session_state.poll", "tips.poll"]);
 
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))

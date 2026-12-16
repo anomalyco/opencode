@@ -20,6 +20,7 @@ use crate::App;
 /// prompt-history static caches.
 pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
+    push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
         slots
@@ -344,11 +345,10 @@ pub(super) fn server_runtime_state_bytes(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
-    use super::string_map_bytes;
     let mut total = browser
         .host
         .estimated_bytes()
-        .saturating_add(string_map_bytes(&browser.session_tabs))
+        .saturating_add(table_bytes::<(opencode_kit::servers::ServerKey, String), Vec<u64>>(browser.session_tabs.capacity()).saturating_add(sat_sum(browser.session_tabs.keys().map(|(_, id)| id.capacity()))))
         .saturating_add(table_bytes::<u64, crate::browser::PendingDevtools>(browser.devtools.capacity()))
         .saturating_add(table_bytes::<u64, crate::browser::preview::PreviewTabBinding>(
             browser.preview_bindings.capacity(),

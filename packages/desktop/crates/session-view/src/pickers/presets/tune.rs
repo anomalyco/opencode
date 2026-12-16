@@ -29,24 +29,10 @@ const HINT_TEXT: TextStyle = TextStyle::new(11.0, 500.0).lh(14.0);
 const FOOTNOTE: TextStyle = TextStyle::new(11.0, 440.0).lh(14.0);
 
 #[inline(never)]
-fn effort_levels(variants: &[String], has_speeds: bool) -> (Vec<Option<String>>, bool) {
-    let mut levels: Vec<Option<String>> = vec![None];
-    levels.extend(
-        effort_scale(variants.iter().map(String::as_str))
-            .into_iter()
-            .map(Some),
-    );
-    let crowded = levels.len() + if has_speeds { 2 } else { 0 } > 8;
-    (levels, crowded)
-}
-
-#[inline(never)]
-fn level_button_face(p: &Pal, level: Option<&str>, on: bool, crowded: bool) -> El {
+fn level_button_face(p: &Pal, level: &str, on: bool, crowded: bool) -> El {
     let label = short_effort_label(level, crowded);
-    let tip = level
-        .map(effort_label)
-        .unwrap_or_else(|| opencode_i18n::t!("common.default").to_owned());
-    let key_name = format!("preset-level-{}", level.unwrap_or("default"));
+    let tip = effort_label(level);
+    let key_name = format!("preset-level-{level}");
     let btn = row()
         .key(key_name)
         .role("button")
@@ -80,6 +66,7 @@ fn level_button_face(p: &Pal, level: Option<&str>, on: bool, crowded: bool) -> E
 
 #[inline(never)]
 fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
+    let has_levels = !buttons.is_empty();
     let mut level_track = row()
         .key("model-presets-levels")
         .role("group")
@@ -106,21 +93,21 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
                 .padding(8.0)
                 .gap(6.0)
                 .center_y()
-                .child(level_track)
+                .child(if has_levels { level_track } else { spacer() })
                 .children(speed),
         )
 }
 
 pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed]) -> El {
-    let (levels, crowded) = effort_levels(&row_item.model.variants, !offered.is_empty());
+    let levels = effort_scale(row_item.model.effort_levels());
+    let crowded = levels.len() + if offered.is_empty() { 0 } else { 2 } > 8;
     let mut buttons = Vec::with_capacity(levels.len());
     for level in levels {
-        let on = row_item.preset.variant == level;
-        let face = level_button_face(p, level.as_deref(), on, crowded);
-        let target = level;
+        let on = row_item.preset.variant.as_deref() == Some(level.as_str());
+        let face = level_button_face(p, &level, on, crowded);
         buttons.push(face.on_press(move |s: &mut S, tx: &mut Tx| {
             tx.instant();
-            set_effort(s, target.clone(), true);
+            set_effort(s, level.clone(), true);
         }));
     }
     tune_bar_frame(
@@ -523,11 +510,9 @@ pub(super) fn hints_footer(
         .gap(14.0)
         .center_y()
         .fill(p.bg_base.alpha(0.4))
-        .child(hint_item(
-            p,
-            "← →",
-            opencode_i18n::t!("model.presets.hint.effort"),
-        ));
+        .children(active.filter(|r| r.model.effort_levels().next().is_some()).map(|_| {
+            hint_item(p, "← →", opencode_i18n::t!("model.presets.hint.effort"))
+        }));
 
     if has_speeds {
         strip = strip.child(hint_item(

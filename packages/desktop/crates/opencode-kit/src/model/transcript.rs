@@ -570,8 +570,12 @@ impl Transcript {
                     }
                 }
             }
-            "session.step.first-token" => self.with_assistant_mut(&mid, |a| a.first_token = OptTimestamp::some(now)),
-            "session.step.streamed" => self.with_assistant_mut(&mid, |a| a.streamed = OptTimestamp::some(now)),
+            "session.step.first-token" => self.with_assistant_mut(&mid, |a| {
+                a.first_token = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
+            }),
+            "session.step.streamed" => self.with_assistant_mut(&mid, |a| {
+                a.streamed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
+            }),
             "session.retry.scheduled" => self.with_assistant_mut(&mid, |a| a.set_retry(Retry::parse(d))),
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 // The run ends, as the idle message the server records says (a shutdown resumes it).
@@ -666,7 +670,7 @@ impl Transcript {
                 (applied || unpacked).then_some(0)
             }
             "session.revert.committed" => {
-                let Some(to) = d["to"].as_str() else { return None };
+                let to = d["to"].as_str()?;
                 let unpacked = self.has_cold() && self.unpack_to_id_for_revert(to) > 0;
                 // Message IDs do not sort in transcript order, so cut only at the boundary itself;
                 // an unloaded boundary is replaced on the next head read (`opencode#68219`).

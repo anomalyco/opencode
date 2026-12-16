@@ -95,6 +95,7 @@ fn preview_tab(s: &App, p: &Pal, t: &crate::tabs::Tab, nav_order: &[String], sho
     let active = !s.settings_open() && s.current_tab().as_deref() == Some(uid.as_str());
     let mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
+    let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
     let avatar = match (draft, shortcut) {
         (true, Some(n)) => crate::view::tab_strip::draft_avatar(p, active, n, show_hints),
@@ -110,8 +111,9 @@ fn preview_tab(s: &App, p: &Pal, t: &crate::tabs::Tab, nav_order: &[String], sho
     let highlighted = active || super::super::selection::is_selected(s, &["tab:", uid.as_str()].concat());
     let ink = if highlighted || (!muted && mark.is_some()) { p.text } else { p.muted };
     let label = text(face.title).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
+    let has_status = status_el.is_some();
     let title_row = row().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).center_y();
-    let title_el = if status_el.is_some() {
+    let title_el = if !has_draft && has_status {
         title_row.mr(24.0).clip_fade_x_linear(0.0, 16.0).child(label.truncate_fade_width(0.0).mr(-24.0))
     } else {
         title_row.child(label.truncate_fade_width(16.0 / UI.size))
@@ -130,6 +132,13 @@ fn preview_tab(s: &App, p: &Pal, t: &crate::tabs::Tab, nav_order: &[String], sho
         .motion(Spring::NONE)
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el)
+        .children(has_draft.then(|| {
+            el().key("draft-badge")
+                .size(16.0, 16.0)
+                .center()
+                .mr(if has_status { 18.0 } else { 0.0 })
+                .child(super::super::pins::draft_mark(p))
+        }))
         .children(tail);
     if lifted {
         pill = pill.elevate(p.floating);
@@ -143,6 +152,7 @@ fn preview_group(s: &App, p: &Pal, g: &Group, nav_order: &[String], show_hints: 
     let chip = super::look::chip(&look, label_el);
     let count = g.all.len();
     let collapsed = g.collapsed;
+    let hidden_draft = collapsed && super::super::pins::any_hidden_tab_draft(s, &g.all);
     let chevron = icon(&ic::CHEVRON_DOWN, 16.0)
         .key("chevron")
         .color(p.icon_muted)
@@ -158,6 +168,7 @@ fn preview_group(s: &App, p: &Pal, g: &Group, nav_order: &[String], show_hints: 
         .center_y()
         .child(chip)
         .children((collapsed && count > 0).then(|| text(count.to_string()).key("count").font(super::COUNT).color(p.faint)))
+        .children(hidden_draft.then(|| super::super::pins::draft_mark(p)))
         .child(spacer())
         .child(if collapsed { chevron } else { chevron.opacity(0.0) });
     let head = row()

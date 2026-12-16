@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "টার্মিনালে {{count}}টি লাইন পেস্ট করবেন?",
   "rune.terminal.paste.titleOne": "টার্মিনালে নিয়ন্ত্রণ অক্ষর পেস্ট করবেন?",
   "rune.textRendering.default.mac": "ডিফল্ট (অ্যান্টিঅ্যালিয়াসড)",
+  "rune.tips.mobile.description": "বিশ্বের যেকোনো প্রান্ত থেকে আপনার ফোনে OpenCode ব্যবহার করুন।",
+  "rune.tips.mobile.title": "ফোনে চালিয়ে যান",
   "rune.toast.renameFailed": "সেশনের নাম বদলানো যায়নি",
   "rune.toast.renameNoAnswer": "সার্ভার সময়মতো নতুন শিরোনাম নিশ্চিত করেনি, তাই এটি শেষবার যে শিরোনাম গ্রহণ করেছিল সেটি ফিরে এসেছে। একটু পরে আবার চেষ্টা করুন।",
   "rune.tool.failed": "{{tool}} ব্যর্থ হয়েছে",

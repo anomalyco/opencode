@@ -94,6 +94,7 @@ impl crate::FilesPane {
         }
         let mut any_work = false;
         let mut certifiable_clean = true;
+        let mut now: Option<rune::time::Instant> = None;
         for ws in self.sessions.values() {
             if !ws.videos.is_empty() {
                 certifiable_clean = false;
@@ -116,17 +117,39 @@ impl crate::FilesPane {
             if any_work {
                 break;
             }
-            if matches!(ws.tree_load, crate::TreeLoad::Loading { .. } | crate::TreeLoad::RetryWait { .. })
-                || matches!(
-                    ws.tree_refresh,
-                    crate::TreeRefresh::Scheduled { .. }
-                        | crate::TreeRefresh::Running { .. }
-                        | crate::TreeRefresh::RunningStale { .. }
-                )
-            {
-                any_work = true;
-                certifiable_clean = false;
-                break;
+            // Keep `certifiable_clean = false` for future timers so they are never cached clean
+            // without a version bump, while reporting `any_work = true` only once active or due.
+            match ws.tree_load {
+                crate::TreeLoad::Loading { .. } => {
+                    any_work = true;
+                    certifiable_clean = false;
+                    break;
+                }
+                crate::TreeLoad::RetryWait { retry_at, .. } => {
+                    certifiable_clean = false;
+                    if *now.get_or_insert_with(rune::time::Instant::now) >= retry_at {
+                        any_work = true;
+                        break;
+                    }
+                }
+                crate::TreeLoad::Idle | crate::TreeLoad::Failed | crate::TreeLoad::Ready => {}
+            }
+            match ws.tree_refresh {
+                crate::TreeRefresh::Running { .. } | crate::TreeRefresh::RunningStale { .. } => {
+                    any_work = true;
+                    certifiable_clean = false;
+                    break;
+                }
+                crate::TreeRefresh::Scheduled { due } => {
+                    certifiable_clean = false;
+                    if *now.get_or_insert_with(rune::time::Instant::now) >= due {
+                        any_work = true;
+                        break;
+                    }
+                }
+                crate::TreeRefresh::Idle
+                | crate::TreeRefresh::Cooldown { .. }
+                | crate::TreeRefresh::Stale => {}
             }
         }
         if !any_work && certifiable_clean {
@@ -171,6 +194,8 @@ pub enum FilePayload {
     Pdf(Vec<u8>),
     /// A PDF document exceeding `pdf::MAX_PDF_BYTES`; carries its byte length for fallback UI.
     PdfTooLarge(usize),
+    /// The path named a directory rather than a file (discovered after a 404 from `/api/fs/read/`).
+    Directory,
     Missing,
     /// The read failed for another reason (the server away, a sign-in page answering): the raw
     /// error, which the panel says in words and which a reopen reads again. Desktop's
@@ -296,18 +321,37 @@ pub fn fetch_live_file_payload(server: &Server, directory: &str, path: &str) -> 
     }
     // A file outside the session's folder is read with its own folder as the Location and its
     // name as the path, as Desktop reads it (`/api/fs/read/todo.md?location[directory]=<folder>`).
-    let (directory, path) = if opencode_kit::path::is_absolute(path) {
+    let (read_dir, read_path) = if opencode_kit::path::is_absolute(path) {
         let folder = opencode_kit::path::parent(path);
         (if folder.is_empty() { "/" } else { folder }, opencode_kit::path::basename(path))
     } else {
         (directory, path)
     };
-    let url = format!("/api/fs/read/{}?{}", encode_fs_path(path), location(directory));
+    let url = format!("/api/fs/read/{}?{}", encode_fs_path(read_path), location(read_dir));
     let res = match limit {
         Some(max) => server.get_bytes_with_limit(&url, max),
         None => server.get_bytes(&url),
     };
-    read_payload(path, res)
+    match read_payload(read_path, res) {
+        FilePayload::Missing if is_live_directory(server, directory, path) => FilePayload::Directory,
+        other => other,
+    }
+}
+
+/// Reports whether `path` is a directory after `/api/fs/read/` returned 404.
+fn is_live_directory(server: &Server, directory: &str, path: &str) -> bool {
+    if opencode_kit::path::is_absolute(path) {
+        return crate::code_paths::absolute_path_is_dir(server, directory, path);
+    }
+    let target = normalize_path(path);
+    if target.is_empty() || directory.is_empty() {
+        return false;
+    }
+    let parent = opencode_kit::path::parent(&target);
+    let fold = opencode_kit::path::windows(directory);
+    fetch_live_dir(server, directory, parent).is_some_and(|entries| {
+        entries.iter().any(|(p, is_dir)| *is_dir && (p == &target || (fold && p.eq_ignore_ascii_case(&target))))
+    })
 }
 
 /// What the viewer shows of file `path`'s `bytes`: a picture, a table, a page, text, or a

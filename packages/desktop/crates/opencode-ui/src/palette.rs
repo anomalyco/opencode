@@ -420,11 +420,13 @@ fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
         match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
             Err(err) => {
-                eprintln!("opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok();
             }
         }
     } else if theme > 0 {
-        eprintln!("opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default").ok();
     }
     default_theme(dark).map(|t| (t, true))
 }
@@ -450,7 +452,7 @@ fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name
     if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) {
         return c;
     }
-    eprintln!("opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral");
+    { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral").ok(); }
     if dark { Color::WHITE } else { Color::BLACK }
 }
 

@@ -288,7 +288,7 @@ impl session_view::TimelineHost for App {
         match counts {
             [0, 0, 0] => None,
             [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, shells).label),
+            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
         }
     }
     fn subagents_awaited(&self, session: &str) -> usize {
@@ -362,6 +362,12 @@ impl session_view::TimelineHost for App {
         self.settings.fold_user
     }
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            if tx.button() != rune::PointerButton::Middle {
+                crate::deep_links::open_message_session(self, id, tx);
+            }
+            return;
+        }
         let click = match self.settings.file_links {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
@@ -382,6 +388,10 @@ impl session_view::TimelineHost for App {
         true
     }
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            self.open_session_chip_menu(id, press, tx);
+            return true;
+        }
         crate::files::reply::menu(self, url, press, tx)
     }
     fn transcript_media(&self) -> bool {
@@ -392,6 +402,9 @@ impl session_view::TimelineHost for App {
     }
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
+    }
+    fn fullscreen_reply_video(&mut self, name: &str, clip: std::rc::Rc<dyn AsRef<rune::Player>>, tx: &mut Tx) {
+        crate::files::video::enter_reply_fullscreen(self, name, clip, tx);
     }
     fn load_reply_video(
         &mut self,
@@ -432,7 +445,18 @@ impl session_view::TimelineHost for App {
         state::code_links_version(self, session)
     }
     fn reply_media_version(&self, session: &str) -> u64 {
-        crate::files::reply::media_version(self, session)
+        crate::files::reply::media_version(self, session) ^ crate::session::media::version(self, session).rotate_left(32)
+    }
+    fn reply_media_width(&self) -> f32 {
+        let width = self.content_width();
+        if self.narrow() || !self.side_open() { return width; }
+        let window = self.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
+        if window <= 0.0 { return width; }
+        // The bento uses absolute frames, unlike prose which wraps to the available chat width.
+        width.min((self.chat_width(window) - 52.0).max(1.0))
+    }
+    fn reply_index(&self, session: &str) -> Option<&session_view::media::index::ReplyIndex> {
+        crate::session::media::index(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")
@@ -486,6 +510,9 @@ impl session_view::TimelineHost for App {
     fn tool_row_action(&self, p: &palette::Pal, session: &str, call: &session_view::tools::Call) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
         tool_open::action(self, p, session, call)
+    }
+    fn changed_file_actions(&self, p: &palette::Pal, session: &str, file: session_view::ChangedFile, row: &str) -> Option<rune::El> {
+        tool_open::file_actions(self, p, session, file, row)
     }
     fn tool_row_action_version(&self, id: &str) -> u64 {
         state::tool_row_action_version(self, id)
@@ -558,6 +585,13 @@ impl session_view::TimelineHost for App {
     fn session_chip_menu(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) {
         self.open_session_chip_menu(id, press, tx);
     }
+    const HAS_CHIP_PREVIEW: bool = true;
+    fn chip_preview(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get(&crate::app::CHIP_PREVIEW))
+    }
+    fn chip_preview_mut(&mut self) -> Option<&mut session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get_mut(&crate::app::CHIP_PREVIEW))
+    }
     fn loading_error(&self, session: &str) -> Option<&str> {
         state::loading_error(self, session)
     }
@@ -615,9 +649,13 @@ impl session_view::TimelineHost for App {
         let sid = state::active_displayed_session(self).map(str::to_owned);
         crate::quote::open_more(self, sid.as_deref(), id);
     }
-    fn user_menu(&self, p: &palette::Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<rune::El> {
+    fn user_actions(&self, p: &palette::Pal, session: &str, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
-        rewind::user_menu(self, p, session, id, pending)
+        rewind::user_actions(self, p, session, id)
+    }
+    fn user_actions_version(&self, session: &str, id: &str) -> u64 {
+        let _paused = rune::tracked::Paused::new();
+        rewind::user_actions_version(self, session, id)
     }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();

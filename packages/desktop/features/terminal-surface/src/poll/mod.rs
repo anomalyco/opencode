@@ -15,7 +15,7 @@ use terminal::{SessionStatus, TerminalConfig, TerminalSession, VtEvent};
 use self::state::{
     ProbeOutcome, TerminalPollEvent, active_workspace_key_untracked, compute_poll_stamp,
     focus_matches, min_opt_f64, sample_side_focus, step_poll_state, sync_terminal_wake,
-    try_skip_quiescent_poll, ws_active_id,
+    try_skip_quiescent_poll, wk_on_server, ws_active_id,
 };
 use crate::retained::{self, ImeSyncEvent, ImeSyncState};
 use crate::{
@@ -31,6 +31,7 @@ fn is_tab_shown(host: &dyn TerminalSurfaceHost, tab_id: &str) -> bool {
 
 fn tab_needs_mount_sync(
     host: &dyn TerminalSurfaceHost,
+    on_active_srv: bool,
     is_active_ws: bool,
     connection: u32,
     tab: &TerminalTab,
@@ -38,10 +39,11 @@ fn tab_needs_mount_sync(
     match tab.mount {
         mount::Mount::Live { .. } => matches!(tab.session.status(), SessionStatus::Failed(_)),
         mount::Mount::Failed { connection: was } => {
-            connection > was || !is_active_ws || !is_tab_shown(host, &tab.id)
+            (on_active_srv && connection > was) || !is_active_ws || !is_tab_shown(host, &tab.id)
         }
         mount::Mount::Unmounted => {
-            tab.session.wants_reattach() || (is_active_ws && is_tab_shown(host, &tab.id))
+            (on_active_srv && tab.session.wants_reattach())
+                || (is_active_ws && is_tab_shown(host, &tab.id))
         }
     }
 }
@@ -54,12 +56,14 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost) -> bool {
         return false;
     }
     let connection = host.terminal_untracked().connections;
+    let active_srv = ops::server_id_str(host);
     let active_wk = active_workspace_key_untracked(host);
     let needs_sync = host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
-        let is_active = active_wk == Some(wk.as_str());
+        let on_active_srv = wk_on_server(wk, active_srv);
+        let is_active = on_active_srv && active_wk == Some(wk.as_str());
         ws.tabs
             .iter()
-            .any(|t| tab_needs_mount_sync(host, is_active, connection, t))
+            .any(|t| tab_needs_mount_sync(host, on_active_srv, is_active, connection, t))
     });
     if !needs_sync {
         return false;
@@ -78,12 +82,15 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost) -> bool {
         .flat_map(|(wk, ws)| ws.tabs.iter().map(|t| (wk.clone(), t.id.clone())))
         .collect();
     for (wk, id) in ids {
-        let visible = routed.as_deref() == Some(wk.as_str()) && is_tab_shown(host, &id);
+        let on_srv = wk_on_server(&wk, srv.base.as_str());
+        let visible = on_srv && routed.as_deref() == Some(wk.as_str()) && is_tab_shown(host, &id);
         let Some(tab) = ops::terminal_tab_mut(host, &wk, &id) else {
             continue;
         };
         let shown = visible
-            || (matches!(tab.mount, mount::Mount::Unmounted) && tab.session.wants_reattach());
+            || (on_srv
+                && matches!(tab.mount, mount::Mount::Unmounted)
+                && tab.session.wants_reattach());
         let event = if matches!(tab.mount, mount::Mount::Live { .. })
             && matches!(tab.session.status(), SessionStatus::Failed(_))
         {

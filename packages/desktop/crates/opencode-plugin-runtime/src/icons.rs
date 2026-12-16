@@ -380,7 +380,10 @@ fn make_plugin_icon(plugin: &str, name: &str, view: f32, body: &str) -> OwnedIco
 fn log_rejected(plugin: &str, name: &str, why: &str) {
     let _ = (plugin, name, why);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    eprintln!("plugin {plugin}: icons/{name}.svg rejected: {why}");
+    {
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin {plugin}: icons/{name}.svg rejected: {why}").ok();
+    }
 }
 
 fn lookup_id(plugin: &str, name: &str) -> Option<DynamicIconId> {
@@ -459,9 +462,11 @@ pub fn replace_plugin(plugin: &str, entries: &[(&str, &str)]) -> Vec<(String, St
             Ok(clean) => {
                 #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
                 if clean.animated && clean.is_color {
-                    eprintln!(
+                    use std::io::Write as _;
+                    writeln!(
+                        std::io::stderr(),
                         "plugin {plugin}: icons/{name}.svg is multi-colour; SVG animation elements are ignored and the icon renders static"
-                    );
+                    ).ok();
                 }
                 if !clean.body.is_empty() {
                     if let Some(idx) = existing {

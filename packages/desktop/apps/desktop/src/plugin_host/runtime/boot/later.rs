@@ -16,9 +16,9 @@ use super::{adopt, doze_owed, ensure_records_known};
 /// Built-in plugins declaring a top-bar (`kind: "tab"`) mobile view.
 const MOBILE_TAB_BUILTINS: &[&str] = &["review"];
 /// Built-in plugins declaring a More-drawer (`kind: "menu" | "drawer"`) mobile view.
-const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "context", "details"];
+const MOBILE_MORE_BUILTINS: &[&str] = &["file", "terminal", "media", "context", "details"];
 /// All built-in plugins declaring any `PanelSpec.mobile` view (`tab`, `menu`, or `drawer`).
-const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "context", "details"];
+const MOBILE_PANEL_BUILTINS: &[&str] = &["review", "file", "terminal", "media", "context", "details"];
 
 /// Narrow view for destination `session` (checking both `Active` and unexpired `Pending` before
 /// `*app.route` commits, so `wake_for_route` never reads the previous session's view).
