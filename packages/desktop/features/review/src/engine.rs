@@ -60,12 +60,12 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         changed = true;
     }
     if let Some(fetched) = host.review().diff_fetch.take() {
+        let sid = fetched.session_id.clone();
+        let (did_change, focus) = apply_fetched_diffs(host, fetched);
         let r = host.review();
         if !r.diff_fetch.is_pending() && r.asked.is_some() {
             host.review_mut().asked = None;
         }
-        let sid = fetched.session_id.clone();
-        let (did_change, focus) = apply_fetched_diffs(host, fetched);
         if did_change || focus.is_some() {
             tx.instant();
             changed = true;
@@ -209,11 +209,24 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     if !visible {
         let needs_rev_bump = {
             let r = host.review();
-            let pending_or_asked = match &r.asked {
+            let asked_current = match &r.asked {
                 Some((_, _, rev, _)) => *rev >= r.revision,
-                None => r.diff_fetch.is_pending(),
+                None => {
+                    // Discard an orphaned fetch whose `asked` entry was cleared (e.g.
+                    // `remove_session`) so it neither bumps `revision` per event nor lands stale.
+                    if r.diff_fetch.is_busy() {
+                        if let Some(fetched) = r.diff_fetch.take() {
+                            if let Ok(prepared) = fetched.changes {
+                                opencode_code_view::prepared::drop_off_ui(prepared);
+                            }
+                        } else {
+                            r.diff_fetch.cancel();
+                        }
+                    }
+                    false
+                }
             };
-            pending_or_asked
+            asked_current
                 || r.sessions
                     .values()
                     .any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= r.revision))
