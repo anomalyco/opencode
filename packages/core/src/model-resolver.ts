@@ -23,6 +23,7 @@ import type { RuntimeInfo } from "./model.js"
 import { Npm } from "@opencode/util/npm"
 import { isRecord } from "@opencode/util/record"
 import { Provider } from "./provider.js"
+import { acceptsLiteLLMToken } from "./oauth/litellm.js"
 import { ProviderPackages } from "./provider-packages.js"
 
 export class VariantUnavailableError extends Schema.TaggedError<VariantUnavailableError>()(
@@ -606,6 +607,10 @@ export const layer = Layer.effect(
       const selectedVariant = yield* withVariant(selected, variant)
       const headers = yield* authorized(identities.headers(selectedVariant.headers))
       const settings = Provider.mergeOverlay(provider?.settings, Provider.modelSettings(selectedVariant.settings))
+      if (!acceptsLiteLLMToken(credential, settings?.baseURL))
+        return yield* new Integration.AuthorizationError({
+          cause: new Error(`Sign in to ${selected.providerID} for its configured LiteLLM proxy.`),
+        })
       const runtimeInfo: RuntimeInfo =
         named === undefined || token === undefined
           ? { ...selectedVariant, headers, settings }
