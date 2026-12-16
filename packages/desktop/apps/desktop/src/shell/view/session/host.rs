@@ -579,6 +579,13 @@ impl session_view::TimelineHost for App {
     fn session_chip_menu(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) {
         self.open_session_chip_menu(id, press, tx);
     }
+    const HAS_CHIP_PREVIEW: bool = true;
+    fn chip_preview(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get(&crate::app::CHIP_PREVIEW))
+    }
+    fn chip_preview_mut(&mut self) -> Option<&mut session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get_mut(&crate::app::CHIP_PREVIEW))
+    }
     fn loading_error(&self, session: &str) -> Option<&str> {
         state::loading_error(self, session)
     }

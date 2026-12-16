@@ -134,10 +134,13 @@ fn prepare_mentions<S: TimelineHost>(s: &S, id: &str, body: &str, rewrite_sessio
             .filter(|t| !t.trim().is_empty())
             .map(str::to_owned)
             .or_else(|| s.session_title(sid));
-        let shown = title.as_deref().unwrap_or_else(|| short_session_id(sid));
+        let shown = title
+            .as_deref()
+            .map(crate::session_chips::short_session_label)
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed(short_session_id(sid)));
         let url = session_link(sid);
         out.push_str("[@");
-        crate::session_chips::escape_into(&mut out, shown);
+        crate::session_chips::escape_into(&mut out, &shown);
         out.push_str("](");
         out.push_str(&url);
         out.push(')');

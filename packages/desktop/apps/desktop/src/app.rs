@@ -73,6 +73,8 @@ pub(crate) static FRAMED: Slot<bool> = Slot::new();
 pub(crate) static FIXTURE_SENDS: Slot<u32> = Slot::new();
 /// The subagent call whose row is under the pointer, scoped by session (`subagent_card`).
 pub(crate) static AGENT_HOVER: Slot<Option<(String, String)>> = Slot::new();
+/// Hover preview card state for inline session chips (`session_chips::preview`).
+pub(crate) static CHIP_PREVIEW: Slot<session_view::session_chips::preview::ChipPreview> = Slot::new();
 
 #[derive(Default)]
 pub struct App {

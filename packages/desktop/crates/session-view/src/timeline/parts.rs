@@ -236,6 +236,7 @@ pub fn user_bubble<S: TimelineHost>(
                     if let Some(sid) = crate::user_parts::session_of_link(link) {
                         // A chip, not an address: a middle click on it does nothing.
                         if tx.button() != rune::PointerButton::Middle {
+                            crate::session_chips::preview::dismiss(s, tx);
                             s.open_session(sid, tx);
                         }
                     } else {
@@ -245,6 +246,7 @@ pub fn user_bubble<S: TimelineHost>(
                 })
                 .on_link_secondary(move |s: &mut S, link: &str, press, tx: &mut Tx| {
                     if let Some(sid) = crate::user_parts::session_of_link(link) {
+                        crate::session_chips::preview::dismiss(s, tx);
                         s.session_chip_menu(sid, press, tx);
                     } else if !s.reply_link_menu(link, press, tx) {
                         let at = crate::images::menu::MenuAt {
@@ -257,6 +259,11 @@ pub fn user_bubble<S: TimelineHost>(
                         s.context_menu(at, press, tx);
                     }
                 });
+            if S::HAS_CHIP_PREVIEW {
+                words = words.on_link_hover(|s: &mut S, url, rect, tx| {
+                    crate::session_chips::preview::on_link_hover(s, url, rect, tx);
+                });
+            }
         }
         // Each line reads in the direction of its own words, inside the bubble's
         // (`message-part.css:176`, `:224`: `unicode-bidi: plaintext`).
