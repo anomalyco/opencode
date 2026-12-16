@@ -33,8 +33,8 @@ const REVEAL_TIMEOUT_MS: i64 = 5_000;
 pub enum Reveal {
     #[default]
     Idle,
-    Waiting { provider: String, deadline_ms: i64, expanded: bool },
-    Scroll { provider: String },
+    Waiting { provider: String, server: Option<String>, deadline_ms: i64, expanded: bool },
+    Scroll { provider: String, server: Option<String> },
 }
 
 /// A signed-in OpenCode connection's providers, found by integration id. Provider names are
@@ -63,8 +63,12 @@ pub(super) fn open_for_provider(s: &mut dyn SettingsHost, provider: &str, tx: &m
     s.settings_pages_mut().search = rune::TextEdit::new("");
     super::open_page(s, super::Page::Models, tx);
     let deadline_ms = s.now_ms() + REVEAL_TIMEOUT_MS;
-    s.settings_pages_mut().models_reveal = Reveal::Waiting { provider: provider.to_owned(), deadline_ms, expanded: false };
+    let origin = server(s);
+    s.settings_pages_mut().models_reveal = Reveal::Waiting { provider: provider.to_owned(), server: origin, deadline_ms, expanded: false };
     poll(s, tx);
+    if !matches!(s.settings_pages().models_reveal, Reveal::Idle) {
+        tx.wake_after(Duration::ZERO);
+    }
 }
 
 pub(crate) fn cancel_reveal(s: &mut dyn SettingsHost) {
@@ -73,10 +77,11 @@ pub(crate) fn cancel_reveal(s: &mut dyn SettingsHost) {
 
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     let pages = s.settings_pages();
-    if matches!(pages.models_reveal, Reveal::Idle) {
-        return false;
-    }
-    if !s.settings_open() || pages.page != super::Page::Models {
+    let reveal_server = match &pages.models_reveal {
+        Reveal::Idle => return false,
+        Reveal::Waiting { server: reveal_server, .. } | Reveal::Scroll { server: reveal_server, .. } => reveal_server,
+    };
+    if !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
         s.settings_pages_mut().models_reveal = Reveal::Idle;
         return false;
     }
@@ -96,7 +101,7 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     let state = std::mem::take(&mut s.settings_pages_mut().models_reveal);
     match state {
         Reveal::Idle => false,
-        Reveal::Waiting { provider, expanded, .. } => {
+        Reveal::Waiting { provider, server: reveal_server, expanded, .. } => {
             if !expanded {
                 let has_paid = s.models().iter().any(|m| m.provider() == provider && !m.free());
                 let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
@@ -106,12 +111,12 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
                     Folds::expand(s, &[provider.as_str()]);
                 }
             }
-            s.settings_pages_mut().models_reveal = Reveal::Scroll { provider };
+            s.settings_pages_mut().models_reveal = Reveal::Scroll { provider, server: reveal_server };
             tx.instant();
             tx.wake_after(Duration::ZERO);
             true
         }
-        Reveal::Scroll { provider } => {
+        Reveal::Scroll { provider, .. } => {
             tx.instant();
             tx.scroll_into_view(format!("settings-models-provider-{provider}"));
             tx.focus(format!("settings-models-trigger-{provider}"), true);
