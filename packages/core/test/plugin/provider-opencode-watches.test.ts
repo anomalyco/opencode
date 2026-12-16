@@ -615,8 +615,8 @@ describe("OpencodePlugin event watches", () => {
           expect(wakes.map((wake) => wake.resume)).toEqual([true, true, true, true, true, false])
           expect(wakes.slice(3).map((wake) => wake.description)).toEqual([
             "acme/app#1 on GitHub",
-            "acme/app#1 on GitHub (further updates wait for your next prompt)",
-            "acme/app#1 on GitHub (further updates wait for your next prompt)",
+            "acme/app#1 on GitHub (further updates held while over the wake limit)",
+            "acme/app#1 on GitHub (further updates held while over the wake limit)",
           ])
 
           yield* hooks.trigger("session", "prompt", {
@@ -638,7 +638,7 @@ describe("OpencodePlugin event watches", () => {
         const session = yield* host.session.create({})
         yield* waitUntil(Effect.sync(() => console.state.opens === 1))
         for (const index of [1, 2, 3, 4, 5, 6]) yield* deliver(console, watchEvent(session.id, `evt_${index}`))
-        const paused = "Further updates won't wake this session until the user's next prompt."
+        const paused = "Further updates are held while this watch is over its wake limit."
         expect(wakes.map((wake) => wake.text.includes(paused))).toEqual([false, false, false, false, true, true])
       }),
     ),
