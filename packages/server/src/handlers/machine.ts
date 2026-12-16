@@ -3,10 +3,12 @@ import { type WebSocket, WebSocketServer } from "@effect/platform-node-shared/No
 import { App } from "@opencode/core/app"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
+import { EnvironmentPath } from "@opencode/core/environment/path"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-services"
-import { describeRefusal } from "@opencode/core/machine/driver"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Iroh } from "@opencode/core/machine/iroh"
@@ -14,22 +16,35 @@ import { Join } from "@opencode/core/machine/join"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Workspace } from "@opencode/core/workspace"
+import { WorkspaceDriver } from "@opencode/core/workspace/driver"
 import {
   ConflictError,
+  FileNotFoundError,
   ForbiddenError,
   InvalidRequestError,
   MachineNotFoundError,
   ServiceUnavailableError,
+  UnauthorizedError,
 } from "@opencode/protocol/errors"
-import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import {
+  isWebSocketUpgrade,
+  MACHINE_FILE_READ_PATH,
+  MACHINE_FILE_TICKET_QUERY,
+} from "@opencode/protocol/groups/machine"
 import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { Clock, Context, Effect, Latch, Layer, Option, Schema, Scope, Semaphore } from "effect"
+import { Clock, Context, Effect, Latch, Layer, Option, Schedule, Schema, Scope, Semaphore, Stream } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
+import { ServerAuth } from "../auth"
+import { authorizedRequest } from "../middleware/authorization"
+import { ContentHeaders } from "../content-headers"
+import { serveFile } from "./fs"
 
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
 export const MAX_HANDSHAKES = 32
@@ -50,6 +65,13 @@ const PING = "30 seconds"
 const CLOSING = "5 seconds"
 /** How long a stopping server gives every link at once to answer the close, so no peer can keep it from stopping. */
 const STOPPING = "1 second"
+/** How long a file read lost with its machine's link is asked again, every half second, before its response ends. */
+const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 seconds")])
+/**
+ * The most bytes one file read has in flight on workerd, whose link drops once 8 MiB waits unread
+ * (`WorkerClient`'s `MAX_WEBSOCKET_WAITING`). workerd names itself in `navigator.userAgent`; Node and Bun have no cap.
+ */
+const READ_IN_FLIGHT = globalThis.navigator?.userAgent === "Cloudflare-Workers" ? 4 * 1024 * 1024 : undefined
 /**
  * Policy violation, the code RFC 6455 gives for hiding the reason. Every close the home makes carries it and no
  * reason: a refused handshake, a bad frame, a removed machine and a shutdown look the same.
@@ -73,6 +95,27 @@ const baseConfigMachinesEnabled = Effect.gen(function* () {
   )
 })
 
+const baseConfigMachineRelays = Effect.gen(function* () {
+  const global = yield* Global.Service
+  const locations = yield* LocationServiceMap.Service
+  return Config.Service.use((config) =>
+    Effect.map(
+      config.entries(),
+      (entries) =>
+        entries.findLast(
+          (entry): entry is Extract<typeof entry, { readonly type: "document" }> =>
+            entry.type === "document" && entry.info.experimental?.machine_relays !== undefined,
+        )?.info.experimental?.machine_relays,
+    ),
+  ).pipe(
+    Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+    Effect.tapError((error) =>
+      Effect.logWarning("Failed to read experimental.machine_relays config; using default relays", error),
+    ),
+    Effect.orElseSucceed(() => undefined),
+  )
+})
+
 /**
  * Server-level `machines` flag provider. Defaults to reading `Flag.enabled("machines")` from the server's base
  * configuration Location; workerd replaces it with `MachinesFlag.inline` so waking a Durable Object with hibernated
@@ -81,6 +124,7 @@ const baseConfigMachinesEnabled = Effect.gen(function* () {
 export namespace MachinesFlag {
   export interface Interface {
     readonly enabled: Effect.Effect<boolean>
+    readonly relays?: Effect.Effect<ReadonlyArray<string> | false | undefined>
   }
 
   export class Service extends Context.Service<Service, Interface>()("@opencode/MachineLink/MachinesFlag") {}
@@ -89,7 +133,9 @@ export namespace MachinesFlag {
     service: Service,
     layer: Layer.effect(
       Service,
-      Effect.map(baseConfigMachinesEnabled, (enabled) => Service.of({ enabled })),
+      Effect.all([baseConfigMachinesEnabled, baseConfigMachineRelays]).pipe(
+        Effect.map(([enabled, relays]) => Service.of({ enabled, relays })),
+      ),
     ),
     deps: [Global.node, LocationServiceMap.node],
   })
@@ -103,11 +149,13 @@ export namespace MachinesFlag {
           const app = yield* App.Service
           const document = content !== undefined ? Config.parseInline(content) : Option.none()
           const entries = Option.isSome(document) ? [document.value] : []
+          const relays = Option.isSome(document) ? document.value.info.experimental?.machine_relays : undefined
           return Service.of({
             enabled: Effect.map(
               Flag.Overrides,
               (overrides) => Flag.resolve({ entries, channel: app.channel, overrides }).machines.enabled,
             ),
+            relays: Effect.succeed(relays),
           })
         }),
       ),
@@ -120,6 +168,12 @@ export const machinesEnabled = Effect.gen(function* () {
   const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
   if (flag) return flag.enabled
   return yield* baseConfigMachinesEnabled
+})
+
+const machineRelays = Effect.gen(function* () {
+  const flag = Option.getOrUndefined(yield* Effect.serviceOption(MachinesFlag.Service))
+  if (flag?.relays) return flag.relays
+  return yield* baseConfigMachineRelays
 })
 
 /** Sends the close and drops the connection at once, without the time a machine has to answer it. */
@@ -342,13 +396,23 @@ export const makeMachineLink = Effect.gen(function* () {
  */
 export const makeMachine = Effect.gen(function* () {
   const enabled = yield* machinesEnabled
+  const relays = yield* machineRelays
   const machines = yield* Machines.Service
+  const environments = yield* Environments.Service
+  const auth = yield* ServerAuth.Config
   const requireEnabled = Effect.gen(function* () {
     if (yield* enabled) return
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Iroh.listen(enabled).pipe(
+    Effect.flatMap(relays, (configured) =>
+      Iroh.listen(enabled, { relays: configured }).pipe(
+        Effect.map((endpoint) => ({
+          endpoint,
+          relays: Array.isArray(configured) && configured.length > 0 ? configured : undefined,
+        })),
+      ),
+    ).pipe(
       Effect.tapError((error) =>
         Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
       ),
@@ -357,17 +421,238 @@ export const makeMachine = Effect.gen(function* () {
       Effect.provide(yield* Effect.context<Machines.Service | Identity.Service>()),
     ),
   )
-  yield* Effect.forkScoped(
-    Effect.gen(function* () {
-      // The list first: reading the flag starts the configuration's Location, which an idle server has not done.
-      const list = yield* machines.list()
-      if (list.length === 0) return
-      const on = yield* enabled
-      if (on) yield* iroh
-    }),
-  )
+  // Check known machines before forking so a freshly started empty server never races with later adds and boots Iroh.
+  if ((yield* machines.list()).length > 0) {
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        const on = yield* enabled
+        if (on) yield* iroh
+      }),
+    )
+  }
+
+  const offline = (machine: string, error?: NotSent) =>
+    new ServiceUnavailableError({
+      message:
+        error?.offline._tag === "Refused"
+          ? `machine ${machine} is offline: ${describeRefusal(error.offline.reason)}`
+          : `machine ${machine} is offline`,
+      service: machine,
+    })
+
+  // A workspace whose provider could not wake it, or is no longer registered.
+  const unavailable = (workspace: string, cause?: unknown) =>
+    new ServiceUnavailableError({
+      message: `workspace ${workspace} is unavailable${cause instanceof Error && cause.message ? `: ${cause.message}` : ""}`,
+      service: workspace,
+    })
+
+  // A machine or workspace path's environment and the path as written there, before anything is asked of it.
+  const parse = Effect.fnUntraced(function* (text: string) {
+    yield* requireEnabled
+    const parsed = EnvironmentPath.parse(text)
+    if (
+      !parsed ||
+      !(Workspace.isID(parsed.environment) || Schema.is(Machines.Name)(parsed.environment)) ||
+      text.includes("\u0000")
+    )
+      return yield* new InvalidRequestError({
+        message: `Not a machine path: ${JSON.stringify(text)}. Write <machine>:/… or <machine>:~/…`,
+        field: "path",
+      })
+    return { machine: parsed.environment, written: parsed.path }
+  })
+
+  // A paired machine, ready to take work.
+  const machineEnvironment = Effect.fnUntraced(function* (machine: Environment.ID) {
+    yield* machines.ready(machine).pipe(
+      Effect.catchTags({
+        "Machines.NotFound": (error) => Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
+        "Machine.NotSent": (error) => Effect.fail(offline(machine, error)),
+      }),
+    )
+    return yield* machines
+      .get(machine)
+      .pipe(
+        Effect.catchTag("Machines.NotFound", (error) =>
+          Effect.fail(new MachineNotFoundError({ machine, message: error.message })),
+        ),
+      )
+  })
+
+  // A workspace that exists, without waking it: its first file call does.
+  const workspaceEnvironment = (workspace: Environment.ID) =>
+    environments
+      .lookup(workspace)
+      .pipe(Effect.mapError((error) => new MachineNotFoundError({ machine: workspace, message: error.message })))
+
+  // A machine or workspace path's environment and its absolute path there, by that environment's own rules (see
+  // FileAccess.place).
+  const locate = Effect.fnUntraced(function* (text: string) {
+    const parsed = yield* parse(text)
+    const workspace = Workspace.isID(parsed.machine)
+    const environment = workspace
+      ? yield* workspaceEnvironment(parsed.machine)
+      : yield* machineEnvironment(parsed.machine)
+    const absolute = yield* EnvironmentPath.resolvePrefixed({
+      machine: parsed.machine,
+      written: parsed.written,
+      text,
+      rules: environment.path,
+      home: environment.home?.pipe(
+        Effect.mapError((cause) => (workspace ? unavailable(parsed.machine, cause) : offline(parsed.machine))),
+      ),
+      rejectWindowsShare: true,
+    }).pipe(
+      Effect.catchTags({
+        "Machine.WindowsShareNotAllowed": (error) =>
+          Effect.fail(new InvalidRequestError({ message: error.message, field: "path" })),
+        "Machine.NotAbsolute": (error) =>
+          Effect.fail(new InvalidRequestError({ message: error.message, field: "path" })),
+      }),
+    )
+    return { machine: parsed.machine, environment, absolute }
+  })
+
+  const fileErrors = <A>(
+    effect: Effect.Effect<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>,
+    machine: string,
+    text: string,
+    kind: string,
+  ) =>
+    effect.pipe(
+      Effect.catchTags({
+        "Environment.NotFound": () =>
+          Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
+        "Environment.WrongKind": () =>
+          Effect.fail(new FileNotFoundError({ path: text, message: `${kind} not found: ${text}` })),
+        "Environment.Failed": (error) => {
+          // A workspace is woken by its first file call, so its provider's failure to connect surfaces here.
+          if (error.cause instanceof WorkspaceDriver.Error || error.cause instanceof WorkspaceDriver.ProviderNotFound)
+            return Effect.fail(unavailable(machine, error.cause))
+          if (error.cause instanceof Workspace.NotFound)
+            return Effect.fail(new MachineNotFoundError({ machine, message: error.cause.message }))
+          if (error.transient || error.cause instanceof NotSent)
+            return Effect.fail(offline(machine, error.cause instanceof NotSent ? error.cause : undefined))
+          // The machine answered and refused, such as a file it may not open or a listing too large to send.
+          const reason = error.cause instanceof Error ? error.cause.message : String(error.cause)
+          const message = `${machine} could not serve ${text}: ${reason}`
+          return Effect.fail(
+            /EACCES|EPERM|permission denied|access is denied/i.test(reason)
+              ? new ForbiddenError({ message })
+              : new ConflictError({ message, resource: text }),
+          )
+        },
+      }),
+    )
 
   return {
+    fileTicket: Effect.fn("MachineHandler.fileTicket")(function* (text: string) {
+      yield* parse(text)
+      // Without a password the read takes no credentials, so the URL needs no ticket.
+      const issued = ServerAuth.required(auth) ? ServerAuth.issueFileTicket(auth, text) : undefined
+      if (!issued) return { data: { url: `${MACHINE_FILE_READ_PATH}?${new URLSearchParams({ path: text })}` } }
+      const query = new URLSearchParams({ path: text, [MACHINE_FILE_TICKET_QUERY]: issued.ticket })
+      return { data: { url: `${MACHINE_FILE_READ_PATH}?${query}`, expires: issued.expires } }
+    }),
+    fileRead: Effect.fn("MachineHandler.fileRead")(function* (
+      text: string,
+      request: HttpServerRequest.HttpServerRequest,
+      ticket: string | undefined,
+    ) {
+      if (ServerAuth.required(auth)) {
+        if (ticket && !ServerAuth.verifyFileTicket(ticket, text, auth))
+          return yield* new UnauthorizedError({ message: "File ticket is invalid, expired or for another path" })
+        if (!ticket && !(yield* authorizedRequest(request, auth)))
+          return yield* new UnauthorizedError({ message: "Authentication required" })
+      }
+      const file = yield* locate(text)
+      // A one-byte read follows symlinks, checks the kind, size and mtime, and opens the file, so a file the machine may
+      // not open is refused before any header is sent. A zero-byte read skips opening it.
+      const probe = yield* fileErrors(
+        file.environment.files.read(file.absolute, { offset: 0, length: 1 }),
+        file.machine,
+        text,
+        "File",
+      )
+      const name = file.environment.path.basename(file.absolute)
+      const mime = FSUtil.mimeType(name)
+      return serveFile(
+        request,
+        {
+          mime,
+          size: probe.info.size,
+          mtime: probe.info.mtimeMs > 0 ? Option.some(new Date(probe.info.mtimeMs)) : Option.none(),
+          // Headers are sent by then: a read lost with the link is asked again once the machine is back, for up to
+          // RESUME, and a file that changed since the probe or a machine still gone ends the response short.
+          stream: (options) =>
+            Environment.readAhead(
+              options,
+              (offset, length) =>
+                file.environment.files.read(file.absolute, { offset, length }).pipe(
+                  Effect.retry({
+                    while: (error) => error._tag === "Environment.Failed" && error.transient === true,
+                    schedule: RESUME,
+                  }),
+                  Effect.flatMap((result) =>
+                    result.info.size === probe.info.size && result.info.mtimeMs === probe.info.mtimeMs
+                      ? Effect.succeed(result.bytes)
+                      : Effect.die(new Error(`${text} changed while it was read`)),
+                  ),
+                ),
+              READ_IN_FLIGHT,
+            ).pipe(Stream.orDie),
+        },
+        ContentHeaders.download({ path: name, mime }),
+      )
+    }),
+    fileList: Effect.fn("MachineHandler.fileList")(function* (text: string) {
+      const file = yield* locate(text)
+      const rules = file.environment.path
+      const items = yield* fileErrors(
+        file.environment.files.list(file.absolute).pipe(
+          // file.read follows a symlink, so the list shows one as what it points to. A zero-byte read finds that in
+          // one round trip; a dangling link, or one whose target the machine refuses, is left out.
+          Effect.flatMap((items) =>
+            Effect.forEach(
+              items,
+              (item) =>
+                item.type !== "symlink"
+                  ? Effect.succeed(item)
+                  : file.environment.files.read(rules.join(file.absolute, item.name), { offset: 0, length: 0 }).pipe(
+                      Effect.map((result) => ({ name: item.name, type: result.info.type })),
+                      Effect.catchTag("Environment.WrongKind", (error) =>
+                        Effect.succeed({ name: item.name, type: error.actual }),
+                      ),
+                      Effect.catchIf(
+                        (error) =>
+                          error._tag === "Environment.NotFound" || !(error.transient || error.cause instanceof NotSent),
+                        () => Effect.succeed(undefined),
+                      ),
+                    ),
+              { concurrency: 8 },
+            ),
+          ),
+        ),
+        file.machine,
+        text,
+        "Directory",
+      )
+      return {
+        data: items
+          .flatMap((item) =>
+            item?.type === "file" || item?.type === "directory"
+              ? [
+                  {
+                    path: EnvironmentPath.resource(file.machine, rules.join(file.absolute, item.name), rules),
+                    type: item.type,
+                  },
+                ]
+              : [],
+          )
+          .sort((a, b) => (a.type === b.type ? a.path.localeCompare(b.path) : a.type === "directory" ? -1 : 1)),
+      }
+    }),
     list: Effect.fn("MachineHandler.list")(function* () {
       yield* requireEnabled
       return { data: yield* machines.list() }
@@ -394,8 +679,12 @@ export const makeMachine = Effect.gen(function* () {
         )
       }
       yield* ensureJoinFits(payload.reach)
-      // Prefer Iroh first so laptops moving off a home LAN don't wait for a stale LAN URL timeout; URLs remain as fallback.
-      const reach = Option.isSome(yield* iroh) ? [{ type: "iroh" as const }, ...payload.reach] : payload.reach
+      // Explicit URLs come first (direct LAN/tunnel/wss) with Iroh appended; roaming laptops don't hang on stale LAN
+      // URLs because opencode-worker's dial() opens all candidates concurrently in FuturesUnordered.
+      const bound = yield* iroh
+      const reach = Option.isSome(bound)
+        ? [...payload.reach, { type: "iroh" as const, ...(bound.value.relays ? { relays: bound.value.relays } : {}) }]
+        : payload.reach
       if (reach !== payload.reach) yield* ensureJoinFits(reach)
       const id = yield* machines.add(payload.name).pipe(
         Effect.catchTag("Machines.AlreadyExists", (error) => Effect.succeed(error.machine)),

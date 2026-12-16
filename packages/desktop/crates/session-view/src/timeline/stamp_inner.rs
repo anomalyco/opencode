@@ -1,0 +1,501 @@
+//! Non-generic context builders, dynamic hashers, and settled-row cache mechanics
+//! outlined from [`super`].
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use opencode_kit::model::{self, Message, Transcript};
+
+use super::super::group_hash::plan::Dependencies;
+use super::super::group_hash::{BaseStamp, LookStamp};
+use super::super::lru::{OwnedSessionKey, SessionKey, sync_opt_str};
+use super::{
+    CACHE, CacheHit, CacheWrite, CachedRow, RowDiscCheck, SessionRowCache, TAG_TURN_TAIL,
+    TableKnobs, TimelineRowCtx, hash_content_ver,
+};
+use crate::palette::Pal;
+
+pub(super) struct RowCtxInputs<'a> {
+    pub(super) render_tier: Option<rune::RenderTier>,
+    pub(super) settled_software: bool,
+    pub(super) reduced_motion: bool,
+    pub(super) smooth_timeline: bool,
+    pub(super) tiles: bool,
+    pub(super) source_id: u64,
+    pub(super) detail: crate::detail::Detail,
+    pub(super) script_diffs: bool,
+    pub(super) flatten_cm: bool,
+    pub(super) wrap_code: bool,
+    pub(super) fold_user: bool,
+    pub(super) assistive: bool,
+    pub(super) springing: bool,
+    pub(super) transcript_media: bool,
+    pub(super) sources_enabled: bool,
+    pub(super) has_more_above: bool,
+    pub(super) dynamic_hash: u64,
+    pub(super) sticky: f32,
+    pub(super) layout: u64,
+    pub(super) fade: f32,
+    pub(super) latest_copy: Option<usize>,
+    pub(super) highlighted_row: Option<&'a str>,
+}
+
+#[inline(never)]
+pub(super) fn build_row_ctx(
+    inp: RowCtxInputs<'_>,
+    p: &Pal,
+    k: &rune_knobs::Knobs,
+    t: Option<&Transcript>,
+) -> TimelineRowCtx {
+    let software_decorative_reduced = inp.settled_software && !inp.smooth_timeline;
+    let look: LookStamp = (
+        p.theme,
+        p.generation,
+        p.dark,
+        p.forced,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        opencode_i18n::locale().id(),
+        [
+            crate::style::hover_none(),
+            inp.settled_software,
+            software_decorative_reduced,
+            inp.smooth_timeline,
+            inp.reduced_motion,
+        ],
+        inp.source_id,
+        [
+            rune_kit::syntax::web_ready_generation(),
+            rune_kit::mermaid::web_ready_generation(),
+        ],
+    );
+    let geom = [
+        crate::style::content_w().to_bits(),
+        crate::scroller::device_scale().to_bits(),
+    ];
+    let fold_sp = crate::disclosure::fold(k);
+    let fold = [
+        inp.sticky.to_bits(),
+        fold_sp.duration.to_bits(),
+        k.get(&crate::disclosure::FOLD_FEATHER).to_bits(),
+        k.get(&crate::knobs::ROW_GROWTH).to_bits(),
+    ];
+    let fold_bounce_bits = fold_sp.bounce.to_bits();
+    let tile_knobs = if inp.tiles {
+        crate::activity::tiles::knobs_stamp(k)
+    } else {
+        0
+    };
+    let working_shimmer_knobs = crate::knobs::working_shimmer_knobs(k);
+    let turn_flags = [
+        inp.script_diffs,
+        inp.flatten_cm,
+        inp.wrap_code,
+        inp.reduced_motion,
+        inp.smooth_timeline,
+        inp.tiles,
+        inp.springing,
+    ];
+    let experiments_ver = crate::experiments::version_key(k);
+    let table_knobs = TableKnobs::read(k, inp.reduced_motion, inp.render_tier);
+    let (sources_enabled, sources_icons) = (
+        inp.sources_enabled,
+        k.get(&crate::knobs::SOURCES_ICONS) > 0.5,
+    );
+    let media_cfg = crate::media::Config::read(inp.transcript_media, k).stamp();
+    let narrow = crate::style::narrow();
+    // Omit `latest_copy`, `last_text_part`, and global `springing` from `ctx_hash`: they are
+    // validated per-row inside `spec_sig` (`TurnFooter`, `TurnText`, and open/shutting disclosure
+    // rows) so streaming transitions or fold-motion toggles never evict settled historical rows.
+    let mut h = DefaultHasher::new();
+    (
+        look,
+        geom,
+        inp.layout,
+        inp.detail,
+        fold,
+        fold_bounce_bits,
+        [
+            inp.script_diffs,
+            inp.flatten_cm,
+            inp.wrap_code,
+            inp.reduced_motion,
+            inp.smooth_timeline,
+            inp.tiles,
+        ],
+        (tile_knobs, working_shimmer_knobs),
+        experiments_ver,
+        [
+            inp.fold_user,
+            inp.assistive,
+            sources_enabled,
+            sources_icons,
+            narrow,
+            inp.has_more_above,
+            inp.settled_software,
+            software_decorative_reduced,
+        ],
+        inp.fade.to_bits(),
+        media_cfg,
+    )
+        .hash(&mut h);
+    TimelineRowCtx {
+        look,
+        geom,
+        detail: inp.detail,
+        script_diffs: inp.script_diffs,
+        flatten_cm: inp.flatten_cm,
+        fold,
+        fold_bounce_bits,
+        turn_flags,
+        tile_knobs,
+        working_shimmer_knobs,
+        experiments_ver,
+        table_knobs,
+        fold_user: inp.fold_user,
+        smooth_timeline: inp.smooth_timeline,
+        reduced_motion: inp.reduced_motion,
+        software_decorative_reduced,
+        assistive: inp.assistive,
+        wrap_code: inp.wrap_code,
+        springing: inp.springing,
+        sources_enabled,
+        sources_icons,
+        media_cfg,
+        narrow,
+        fade: inp.fade,
+        latest_copy: inp.latest_copy,
+        last_text_part: t.and_then(super::super::parts::last_text_part),
+        highlighted_row: inp.highlighted_row.map(Box::from),
+        has_more_above: inp.has_more_above,
+        dynamic_hash: inp.dynamic_hash,
+        ctx_hash: h.finish(),
+    }
+}
+
+pub(super) struct DynamicHashInputs<'a> {
+    pub(super) code_wrap_overrides: Option<&'a HashMap<String, bool>>,
+    pub(super) copied_stamp: u64,
+    pub(super) diagram_open_id: Option<u64>,
+    pub(super) media_store: &'a crate::images::MediaStore,
+    pub(super) session_dir: Option<&'a str>,
+    pub(super) code_links_ver: u64,
+    pub(super) reply_media_ver: u64,
+    pub(super) message_footer_ver: u64,
+}
+
+#[inline(never)]
+pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
+    let mut h = DefaultHasher::new();
+    if let Some(map) = inp.code_wrap_overrides.filter(|m| !m.is_empty()) {
+        let mut sum = 0u64;
+        for pair in map {
+            let mut one = DefaultHasher::new();
+            pair.hash(&mut one);
+            sum = sum.wrapping_add(one.finish());
+        }
+        (map.len(), sum).hash(&mut h);
+    } else {
+        0usize.hash(&mut h);
+    }
+    inp.copied_stamp.hash(&mut h);
+    (
+        crate::diagram::shown_id(),
+        inp.diagram_open_id,
+        rune_kit::mermaid::web_ready_generation(),
+    )
+        .hash(&mut h);
+    let m = inp.media_store;
+    (
+        m.markdown.version(),
+        m.videos.version(),
+        m.audio.version(),
+        m.media_ui.version(),
+        m.media.version(),
+        m.viewing.as_ref().map(|v| v.id.as_str()),
+    )
+        .hash(&mut h);
+    super::super::row_height::math_version_tracked().hash(&mut h);
+    inp.session_dir.hash(&mut h);
+    (
+        inp.code_links_ver,
+        inp.reply_media_ver,
+        inp.message_footer_ver,
+        model::prompt_extras_generation(),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+#[inline(never)]
+pub(super) fn sync_session_cache(
+    entry: &mut SessionRowCache,
+    t: &Transcript,
+    version: u64,
+    ctx_hash: u64,
+    changed_from: &dyn Fn(u64) -> Option<usize>,
+) {
+    if entry.ctx_hash != ctx_hash {
+        entry.reset(version, ctx_hash, t);
+        return;
+    }
+    if entry.version == version && entry.same_shape(t) {
+        return;
+    }
+    match changed_from(entry.version) {
+        Some(usize::MAX) => {
+            if entry.same_shape(t) {
+                entry.version = version;
+            } else {
+                entry.reset(version, ctx_hash, t);
+            }
+        }
+        Some(at) if at == 0 || entry.first_id.as_deref() == t.messages.first().map(Message::id) => {
+            entry.rows.retain_and_shrink(|_, r| r.dep_end <= at);
+            entry.version = version;
+            entry.len = t.messages.len();
+            sync_opt_str(&mut entry.first_id, t.messages.first().map(Message::id));
+            sync_opt_str(&mut entry.last_id, t.messages.last().map(Message::id));
+        }
+        _ => entry.reset(version, ctx_hash, t),
+    }
+}
+
+pub(super) struct LookupHost<'a> {
+    pub(super) source_id: u64,
+    pub(super) version: u64,
+    pub(super) ctx_hash: u64,
+    pub(super) sig: u64,
+    pub(super) find_ver: u64,
+    pub(super) expanded: &'a crate::disclosure::Disclosures,
+    pub(super) changed_from: &'a dyn Fn(u64) -> Option<usize>,
+    pub(super) shell_ver: &'a dyn Fn() -> u64,
+    pub(super) script_file_ver: &'a dyn Fn() -> u64,
+    pub(super) group_stamp: &'a dyn Fn(&Dependencies) -> u64,
+    pub(super) action_stamp: &'a dyn Fn(&[Box<str>]) -> u64,
+}
+
+#[inline(never)]
+pub(super) fn lookup_cached(
+    t: &Transcript,
+    row_key: &str,
+    host: &LookupHost<'_>,
+) -> Option<CacheHit> {
+    let lookup_key = (host.source_id, t.session.as_str());
+    CACHE.with_borrow_mut(|cache| {
+        let entry = cache.get_mut(&lookup_key as &dyn SessionKey)?;
+        sync_session_cache(entry, t, host.version, host.ctx_hash, host.changed_from);
+        let row = entry.rows.get_mut(row_key)?;
+        if row.spec_sig != host.sig || row.find_ver != host.find_ver {
+            return None;
+        }
+        if let Some(sv) = row.shell_ver
+            && (host.shell_ver)() != sv
+        {
+            return None;
+        }
+        if let Some(fv) = row.script_file_ver
+            && (host.script_file_ver)() != fv
+        {
+            return None;
+        }
+        match &row.disc_check {
+            RowDiscCheck::None => {}
+            RowDiscCheck::Calls(ds) => {
+                if super::super::group_hash::ids_disclosure_stamp(
+                    host.expanded,
+                    &t.session,
+                    None,
+                    &row.action_ids,
+                    &[],
+                ) != *ds
+                {
+                    return None;
+                }
+            }
+            RowDiscCheck::Group(deps, stamp) => {
+                if (host.group_stamp)(deps) != *stamp {
+                    return None;
+                }
+            }
+        }
+        if !row.action_ids.is_empty() && (host.action_stamp)(&row.action_ids) != row.action_stamp {
+            return None;
+        }
+        Some(CacheHit {
+            ver_hash: row.ver_hash,
+            shape: row.shape,
+            hold_math: row.hold_math,
+            collect_math: row.collect_math,
+        })
+    })
+}
+
+pub(super) struct InsertParams {
+    pub(super) source_id: u64,
+    pub(super) version: u64,
+    pub(super) ctx_hash: u64,
+    pub(super) row_key: String,
+    pub(super) write: CacheWrite,
+    pub(super) ver_hash: u64,
+    pub(super) dep_end: usize,
+    pub(super) sig: u64,
+    pub(super) action_stamp: u64,
+    pub(super) hold_math: bool,
+    pub(super) collect_math: bool,
+    pub(super) shell_ver: Option<u64>,
+    pub(super) script_file_ver: Option<u64>,
+    pub(super) action_ids: Box<[Box<str>]>,
+    pub(super) disc_check: RowDiscCheck,
+}
+
+#[inline(never)]
+pub(super) fn insert_cached(
+    t: &Transcript,
+    params: InsertParams,
+    changed_from: &dyn Fn(u64) -> Option<usize>,
+) {
+    let lookup_key = (params.source_id, t.session.as_str());
+    let cached = CachedRow {
+        ver_hash: params.ver_hash,
+        shape: params.write.shape,
+        dep_end: params.dep_end,
+        spec_sig: params.sig,
+        find_ver: params.write.find_ver,
+        action_stamp: params.action_stamp,
+        disc_check: params.disc_check,
+        shell_ver: params.shell_ver,
+        script_file_ver: params.script_file_ver,
+        hold_math: params.hold_math,
+        collect_math: params.collect_math,
+        action_ids: params.action_ids,
+    };
+    super::super::lru::ensure_rest_hook();
+    CACHE.with_borrow_mut(|cache| {
+        if let Some(entry) = cache.get_mut(&lookup_key as &dyn SessionKey) {
+            sync_session_cache(entry, t, params.version, params.ctx_hash, changed_from);
+            entry.rows.insert_or_evict(params.row_key, cached);
+            return;
+        }
+        let mut entry = SessionRowCache::new(params.version, params.ctx_hash, t);
+        entry.rows.insert_or_evict(params.row_key, cached);
+        cache.insert_or_evict(OwnedSessionKey(params.source_id, t.session.clone()), entry);
+    });
+}
+
+#[inline(never)]
+pub(super) fn footer_reply_model(
+    t: &Transcript,
+    ri: usize,
+    narrow: bool,
+) -> (Option<i64>, Option<&model::ModelRef>) {
+    let started = t.messages[..ri]
+        .iter()
+        .rposition(|m| matches!(m, Message::User { .. } | Message::Note { .. }))
+        .and_then(|i| match &t.messages[i] {
+            Message::User { id, .. } => model::user_created(id),
+            _ => None,
+        });
+    let model = if !narrow {
+        t.messages[..=ri]
+            .iter()
+            .rev()
+            .find_map(|m| match m {
+                Message::Assistant(a) => a.model.as_deref(),
+                _ => None,
+            })
+            .filter(|m| !m.id.is_empty() || !m.provider.is_empty())
+    } else {
+        None
+    };
+    (started, model)
+}
+
+pub(super) struct TurnTailHashInputs<'a> {
+    pub(super) ctx: &'a TimelineRowCtx,
+    pub(super) base: BaseStamp<'a>,
+    pub(super) run: &'a str,
+    pub(super) copy_id: &'a str,
+    pub(super) tail_detail: &'a super::super::TurnTailDetail,
+    pub(super) reply: Option<usize>,
+    pub(super) anchor: usize,
+    pub(super) is_active: bool,
+    pub(super) copied: bool,
+    pub(super) lane: super::super::tail::Lane,
+    pub(super) fade_ver: Option<(
+        bool,
+        bool,
+        bool,
+        std::num::NonZeroU64,
+        std::num::NonZeroU64,
+        std::num::NonZeroU64,
+    )>,
+    pub(super) sources: Option<crate::sources_chip::Chip>,
+    pub(super) favicons: Option<u64>,
+    pub(super) meta: Option<u64>,
+    pub(super) hint: u64,
+    pub(super) footer_ver: u64,
+    pub(super) turn_media_ver: Option<u64>,
+    pub(super) working: &'a crate::working::Working,
+    pub(super) knobs: &'a rune_knobs::Knobs,
+}
+
+#[inline(never)]
+pub(super) fn hash_turn_tail_ver(t: &Transcript, inp: TurnTailHashInputs<'_>) -> u64 {
+    let session = t.session.as_str();
+    let interrupted = inp.lane.state == crate::run_state::TurnTailState::Interrupted;
+    let (copy_y, footer) = super::super::tail::geometry(
+        t,
+        inp.reply,
+        inp.sources.is_some(),
+        interrupted,
+        inp.tail_detail.tail,
+    );
+    let footer_info = (inp.footer_ver != 0)
+        .then(|| {
+            super::super::tail::turn_footer_info(
+                t,
+                inp.reply.unwrap_or(inp.anchor),
+                inp.lane.state.status().is_none(),
+            )
+        })
+        .flatten();
+    let k = inp.knobs;
+    let tail_geom = (
+        [
+            inp.tail_detail.tail.to_bits(),
+            copy_y.to_bits(),
+            footer.to_bits(),
+            crate::knobs::actions_tail(k).duration.to_bits(),
+        ],
+        crate::knobs::working_knobs_stamp(k),
+    );
+    // An exiting hint keeps the previous label's footprint past its fade.
+    let frozen = (!inp.lane.working && inp.lane.mask.is_some_and(|m| m[0] || inp.hint != 0))
+        .then(|| inp.working.fades.activity.borrow());
+    let working_ver = (
+        inp.working.since(session).map(f64::to_bits),
+        inp.working.label(),
+        inp.is_active
+            .then(|| inp.working.transition_gen_for(session)),
+    );
+    let ver = (
+        inp.ctx.turn(inp.base),
+        inp.run,
+        inp.copy_id,
+        (
+            inp.tail_detail.prompt_lead,
+            [
+                inp.tail_detail.busy,
+                inp.reply.is_some(),
+                inp.is_active,
+                inp.copied,
+            ],
+        ),
+        (inp.lane, working_ver, inp.fade_ver, frozen.as_deref()),
+        tail_geom,
+        (inp.sources, inp.favicons, inp.meta),
+        (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver),
+    );
+    hash_content_ver(TAG_TURN_TAIL, ver)
+}

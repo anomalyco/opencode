@@ -17,6 +17,8 @@ const httpErrors = new Map([
   [429, "Web search rate limited (HTTP 429)"],
   [401, "Web search authentication failed (HTTP 401)"],
 ])
+const hostedPaymentRequired =
+  "OpenCode Web Search requires payment (HTTP 402). Check workspace credits in Console → Settings → Billing or choose another websearch.provider."
 
 export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
 
@@ -181,7 +183,9 @@ export const Plugin = {
                     ? `Web search failed: ${error.cause.message}`
                     : status === undefined
                       ? fallback
-                      : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
+                      : status === 402 && error.providerID === "opencode"
+                        ? hostedPaymentRequired
+                        : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
                   error,
                   metadata: { provider: error.providerID },
                 })

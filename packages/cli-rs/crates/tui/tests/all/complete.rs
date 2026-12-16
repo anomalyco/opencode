@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use opencode_tui::Deps;
-use opencode_ui::path::Flavor;
-use opencode_ui::prompt_input::parse::file_url;
+use opencode_tui_ui::path::Flavor;
+use opencode_tui_ui::prompt_input::parse::file_url;
 use serde_json::{Value, json};
 
 fn fake() -> Fake {
@@ -139,18 +139,19 @@ fn slash_lists_commands_and_enter_runs_one_without_arguments() {
     for _ in 0..2 {
         setup.app.press("backspace");
     }
-    setup.app.type_text("sessions");
-    setup.wait_gone("/agents");
+    // One row per command, under the alias the search names.
+    setup.app.type_text("resu");
+    let screen = setup.wait_for("/resume");
+    assert_eq!((screen.matches("Switch session").count(), screen.contains("/sessions")), (1, false), "{screen}");
     setup.app.press("return");
     setup.wait_for("Fix the parser");
     assert_eq!(setup.text(), "");
     assert!(setup.requests("POST", "/prompt").is_empty());
 }
 
-/// Commands absent from this fixture's session route. `/speed` needs a model with other speeds
-/// (`models::a_speed_switches_the_model_and_shows_beside_its_name`); `/find` needs the `session-find`
+/// Commands absent from this fixture's session route. `/find` needs the `session-find`
 /// experiment (`find::session_find_is_gated_by_experiment_and_opens_via_keybinds_and_slash`).
-const SLASH_ELSEWHERE: &[&str] = &["restart", "update", "highlights", "redo", "terminal", "speed", "find"];
+const SLASH_ELSEWHERE: &[&str] = &["restart", "update", "highlights", "redo", "terminal", "find"];
 
 // Compare registered slash names and aliases with their declarations in the reference client.
 #[test]
@@ -178,7 +179,9 @@ fn slash_names_and_aliases_match_the_typescript_sources() {
         .filter(|entry| !actual.contains(entry))
         .filter(|entry| !SLASH_ELSEWHERE.iter().any(|name| entry.contains(&format!(" /{name} "))))
         .collect();
-    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry)).collect();
+    // Rust's own (X03-automations-dialog).
+    let own = "automations.list /automations []";
+    let extra: Vec<_> = actual.iter().filter(|entry| !expected.contains(entry) && *entry != own).collect();
     assert!(missing.is_empty() && extra.is_empty(), "TypeScript only: {missing:#?}\nRust only: {extra:#?}");
 }
 
@@ -324,7 +327,7 @@ fn a_mention_keeps_its_part_through_a_theme_switch() {
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].range(), before.range());
     assert!(after[0].options.atomic);
-    let style = opencode_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
+    let style = opencode_tui_ui::code::syntax_theme(&setup.tui.page()).get("extmark.agent");
     assert_eq!(after[0].options.style, style);
     assert_ne!(after[0].options.style, before.options.style);
     setup.app.type_text("now");

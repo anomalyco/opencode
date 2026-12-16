@@ -48,14 +48,16 @@ type Schema = Record<string, unknown> & {
 // with its first key (`messages.ses_a`).
 const allow: { case: string; field: string; deviation: string }[] = [
   { case: "server.connected@loaded", field: "requests", deviation: "D01a-store-core.md" },
-  {
-    case: "session.model.selected#no-previous@loaded",
-    field: "messages.ses_a",
-    deviation: "O89-model-switch-previous.md",
-  },
   // The loaded message already holds text and reasoning part 0, so the minimal start (ordinal 0) is a replay.
   { case: "session.text.started@loaded", field: "messages.ses_a", deviation: "O5-text-started-replay.md" },
   { case: "session.reasoning.started@loaded", field: "messages.ses_a", deviation: "O5-text-started-replay.md" },
+  ...["permission.asked@empty", "form.created@empty"].flatMap((name) =>
+    ["family.ses_a", "requests", "sessions.ses_a"].map((field) => ({
+      case: name,
+      field,
+      deviation: "O93-asks-by-location.md",
+    })),
+  ),
 ]
 
 const SESSIONS = ["ses_a", "ses_b"]
@@ -226,7 +228,9 @@ const routes: Record<string, { status: number; body: unknown }> = {
   "/api/reference": listed([]),
   "/api/skill": listed([]),
   "/api/shell": listed([shell]),
-  "/api/form": listed([]),
+  // The Rust store reads what waits by location, TS by session (O93-asks-by-location); both answers agree.
+  "/api/form": listed([{ id: "frm_1", sessionID: "ses_a", title: "Ask", fields: [sample({ $ref: "#/components/schemas/Form.Field" })] }]),
+  "/api/permission/request": listed([{ id: "per_1", sessionID: "ses_a", action: "bash", resources: [] }]),
   "/api/websearch/provider": listed([]),
   "/api/experimental/usage/limits": listed(null),
 }

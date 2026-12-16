@@ -3,12 +3,11 @@ import { Effect } from "effect"
 import { Database } from "@opencode/core/database/database"
 import { KV } from "@opencode/core/kv"
 import { LeaderLease } from "@opencode/core/kv/lease"
+import { Identity } from "@opencode/core/machine/identity"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(LayerNode.compile(KV.node))
-// The lease writes the kv table directly, so its test needs the database itself.
-const leaseIt = testEffect(LayerNode.compile(LayerNode.group([KV.node, Database.node])))
+const it = testEffect(LayerNode.compile(LayerNode.group([KV.node, Database.node])))
 
 describe("KV", () => {
   it.effect("stores, replaces, and removes JSON values", () =>
@@ -25,6 +24,34 @@ describe("KV", () => {
       yield* kv.remove("wellknown:sources")
       yield* kv.remove("wellknown:sources")
       expect(yield* kv.get("wellknown:sources")).toBeUndefined()
+    }),
+  )
+
+  it.effect("treats invalid JSON as a miss without replacing a damaged machine key", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const database = yield* Database.Service
+      yield* database.db.run(`INSERT INTO kv VALUES ('machine.home-key', '{', 0, 0)`)
+
+      expect(yield* kv.get("machine.home-key")).toBeUndefined()
+      const identity = yield* Identity.Service
+      expect(yield* identity.seed().pipe(Effect.flip)).toBeInstanceOf(Identity.InvalidKey)
+      expect(yield* database.db.all(`SELECT value FROM kv WHERE key = 'machine.home-key'`)).toEqual([{ value: "{" }])
+    }).pipe(Effect.provide(Identity.kvLayer)),
+  )
+
+  it.effect("advances past a page of invalid JSON", () =>
+    Effect.gen(function* () {
+      const kv = yield* KV.Service
+      const database = yield* Database.Service
+      yield* database.db.run(`INSERT INTO kv VALUES ('bad:a', '{', 0, 0)`)
+      yield* kv.set("bad:b", false)
+
+      const page = yield* kv.scan({ prefix: "bad:", limit: 1 })
+      expect(page).toEqual({ entries: [], next: "bad:a" })
+      expect(yield* kv.scan({ prefix: "bad:", after: page.next })).toEqual({
+        entries: [{ key: "bad:b", value: false }],
+      })
     }),
   )
 
@@ -88,7 +115,7 @@ describe("KV", () => {
     }),
   )
 
-  leaseIt.effect("gives a lease up only while it is ours", () =>
+  it.effect("gives a lease up only while it is ours", () =>
     Effect.gen(function* () {
       const lease = (owner: string) => LeaderLease.make({ key: "test:lease", owner, ttl: 60_000 })
       const a = yield* lease("a")

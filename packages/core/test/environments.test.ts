@@ -637,7 +637,9 @@ describe("Environments", () => {
           yield* shell.wait(customStarted.id)
           expect(customStarted.shell).toBe("/bin/dash")
           expect(customSpawns).toHaveLength(1)
-          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].command).toBe("/bin/dash")
+          // The file-writing wrapper is always sh; the provider shell runs the command inside it.
+          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].command).toBe("sh")
+          expect(ChildProcess.isStandardCommand(customSpawns[0]) && customSpawns[0].args).toContain("/bin/dash")
           expect(customCalls).toEqual(["create", "connect"])
         }).pipe(Effect.provide(layer))
       }),

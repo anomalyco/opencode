@@ -53,12 +53,13 @@ export const ModelsInput = Schema.Struct({
   provider: Schema.optionalKey(Schema.String).annotate({
     description: "Provider ID or name to filter by. Try your own provider first.",
   }),
-  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video"])).annotate({
+  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video", "decision"])).annotate({
     description: [
       'Which kind of model to list. Defaults to "chat".',
       '"chat": a language model (LLM). Powers sessions, agents and subagents, and can call tools.',
       '"image": generates or edits images from a prompt. It can\'t chat or call tools.',
       '"video": generates videos from a prompt. It can\'t chat or call tools.',
+      '"decision": a classifier that answers questions with probabilities, for the classify tool. It can\'t chat or call tools.',
     ].join("\n"),
   }),
   all: Schema.optionalKey(Schema.Boolean).annotate({
@@ -204,11 +205,14 @@ export const Plugin = {
             input: Schema.Struct({}),
             output: Schema.Struct({ worktrees: Worktree.List }),
             options: { namespace: "opencode", codemode: { pinned: true, idempotent: true } },
-            execute: () =>
-              ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
+            execute: () => {
+              const projectID = ctx.location.project.id
+              return ctx.worktree.refresh({ projectID }).pipe(
+                Effect.flatMap(() => ctx.worktree.list({ projectID })),
                 Effect.map((worktrees) => ({ output: { worktrees } })),
                 Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-              ),
+              )
+            },
           })
           draft.add({
             name: "worktree_remove",

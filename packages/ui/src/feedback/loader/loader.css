@@ -24,9 +24,3 @@
     transform: rotate(360deg);
   }
 }
-
-:root[data-motion="reduce"] {
-  [data-component="loader-v2"] {
-    animation: none;
-  }
-}

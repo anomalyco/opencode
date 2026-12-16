@@ -71,7 +71,7 @@ fn open(carrier: Carrier) -> Harness {
         Carrier::Script => {
             let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.focus\""),
-                ("init.ts", SCRIPT),
+                ("init.js", SCRIPT),
             ]);
             opencode_plugin::script::define(&sources, None).unwrap().0
         }
@@ -127,7 +127,7 @@ fn page(wide: bool, show: bool) -> v2::Node {
 #[cfg(script)]
 const SCRIPT: &str = r#"import { define } from "opencode:plugin"
 let show = false
-const text = (text: string) => ({ type: "text", spans: [{ text }] })
+const text = (text) => ({ type: "text", spans: [{ text }] })
 export default define((setup) => {
   setup.command({ name: "pf.later", scope: { route: "pf" } }, (host) => host.focus("later"))
   setup.command({ name: "pf.show", scope: { route: "pf" } }, (host) => {
@@ -137,7 +137,7 @@ export default define((setup) => {
   setup.surface({ name: "pf", place: { type: "route", name: "pf" }, mounts: true }, (view) => {
     const wide = (view.input.width ?? 0) >= 100
     return view.memo("page", wide + " " + show, () => {
-      const children: unknown[] = [text(wide ? "focus page, wide page" : "focus page")]
+      const children = [text(wide ? "focus page, wide page" : "focus page")]
       if (wide) children.push({ type: "input", id: "later" })
       if (show) {
         children.push(text("field shown"))

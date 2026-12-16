@@ -1,9 +1,10 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent, Media, Message, ToolDefinition } from "../../src/effect.js"
-import { Moonshot } from "../../src/providers.js"
+import { ai, StreamEvent, Media, Message } from "../../src/effect.js"
+import { Moonshot } from "../../src/providers/moonshot.js"
 import { recordedTests } from "../recorded-test.js"
 import { generateResponse } from "../lib/response.js"
+import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const apiKey = process.env.MOONSHOT_API_KEY ?? process.env.MOONSHOTAI_API_KEY ?? "fixture"
 const requires = [process.env.MOONSHOT_API_KEY ? "MOONSHOT_API_KEY" : "MOONSHOTAI_API_KEY"]
@@ -13,17 +14,12 @@ const schema = {
   required: ["city"],
   additionalProperties: false,
 }
-const weather = ToolDefinition.make({
-  name: "get_weather",
-  description: "Get the current weather in a city",
-  inputSchema: schema,
-})
 
 for (const api of ["chat", "messages", "responses"] as const) {
-  const model = Moonshot.configure({
+  const model = Moonshot.moonshot({
     apiKey,
-    providerOptions: api === "messages" ? { effort: "low" } : { reasoningEffort: "low" },
-  })[api]("kimi-k3")
+    ...(api === "messages" ? { effort: "low" } : { reasoningEffort: "low" }),
+  }).model("kimi-k3", { api: api === "chat" ? "chat-completions" : api })
   const recorded = recordedTests({
     prefix: `moonshot-${api}`,
     provider: "moonshot",
@@ -38,11 +34,11 @@ for (const api of ["chat", "messages", "responses"] as const) {
       { tags: ["tool", "tool-choice", api === "responses" ? "error" : "usage"] },
       () =>
         Effect.gen(function* () {
-          const generate = AI.generate(
+          const generate = ai.generate(
             ai.request({
               model,
               prompt: "Use get_weather to look up the current weather in Paris.",
-              tools: [weather],
+              tools: [parisWeatherTool],
               toolChoice,
               maxTokens: 4096,
             }),

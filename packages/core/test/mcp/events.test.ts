@@ -470,7 +470,6 @@ describe("MCP event subscriptions", () => {
       )
       const place = yield* (yield* world).open({
         servers: { fixture: stdio({ era: "modern", events: true }, { pids }) },
-        flags: "mcp_resilience",
       })
       yield* place.settled("fixture")
       for (const pid of yield* started) process.kill(pid, "SIGKILL")

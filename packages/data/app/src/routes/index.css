@@ -8118,8 +8118,8 @@ body {
   }
 
   /* Links that don't fit in one row wrap onto a second one, which is clipped, rather than run under the lockup and
-     the actions; longer languages lose the last few. The padding keeps the focus outline inside the clip, and the
-     row gap keeps the second row out of it. */
+     the actions; longer languages keep the menu for the last few (data-nav-crowded). The padding keeps the focus
+     outline inside the clip, and the row gap keeps the second row out of it. */
   [data-page="stats"] [data-component="section-nav"] ul {
     flex-wrap: wrap;
     justify-content: center;
@@ -8130,11 +8130,11 @@ body {
     overflow: hidden;
   }
 
-  [data-page="stats"] [data-slot="menu-button"] {
+  [data-page="stats"] [data-component="top"]:not([data-nav-crowded]) [data-slot="menu-button"] {
     display: none;
   }
 
-  [data-page="stats"] [data-slot="mobile-menu"] {
+  [data-page="stats"] [data-component="top"]:not([data-nav-crowded]) [data-slot="mobile-menu"] {
     display: none !important;
   }
 }

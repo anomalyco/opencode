@@ -2,9 +2,10 @@
 
 Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each group's file lists its parameters, bodies and responses.
 
-- `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.
+- Use the `sessionID` global for the calling session's ID in paths and request bodies.
 - Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.
 - Failed requests return a non-2xx status with `{ _tag, message }`.
+- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.
 
 ## api/agent.md
 
@@ -16,9 +17,11 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 - GET /api/experimental/automation (experimental): List automations
 - POST /api/experimental/automation (experimental): Create automation
 - GET /api/experimental/automation/{automationID} (experimental): Get automation
+- PATCH /api/experimental/automation/{automationID} (experimental): Update automation
 - DELETE /api/experimental/automation/{automationID} (experimental): Delete automation
 - POST /api/experimental/automation/{automationID}/pause (experimental): Pause automation
 - POST /api/experimental/automation/{automationID}/resume (experimental): Resume automation
+- POST /api/experimental/automation/{automationID}/run (experimental): Run automation now
 
 ## api/blob.md
 
@@ -41,6 +44,8 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 - POST /api/experimental/generate/text (experimental): Generate text
 - POST /api/experimental/generate/image (experimental): Generate images
+- POST /api/experimental/generate/speech (experimental): Generate speech
+- POST /api/experimental/generate/transcription (experimental): Transcribe audio
 - POST /api/experimental/generate/video (experimental): Create a video generation
 - GET /api/experimental/generate/video/{id} (experimental): Read a video generation
 - POST /api/experimental/generate/decisions (experimental): Generate decisions

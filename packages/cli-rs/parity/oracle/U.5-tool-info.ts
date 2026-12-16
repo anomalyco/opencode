@@ -6,6 +6,7 @@ import { formatPath } from "../../../tui/src/util/path-format.ts"
 import {
   executeCallSummary,
   executeCalls,
+  fitExecuteCallSummary,
   primitiveInputSummary,
   webSearchProviderLabel,
 } from "../../../tui/src/util/tool-display.ts"
@@ -15,6 +16,7 @@ import { records } from "../lib/records"
 type State = Parameters<typeof canonicalToolPart>[1]
 
 const output = new URL("../fixtures/U.5/tool-info.json", import.meta.url).pathname
+const raw = "https://raw.githubusercontent.com/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts"
 const directory = "/work/project"
 const text = (value: string) => [{ type: "text" as const, text: value }]
 const completed = (input: Record<string, unknown>, metadata: Record<string, unknown> = {}, content = text("")) => ({
@@ -209,9 +211,48 @@ const helpers = {
       { tool: "x", status: "weird" },
       "bad",
       { tool: "glob", status: "running" },
+      { tool: "shell", status: "interrupted", input: { command: "rg foo" } },
     ],
     "not an array",
   ].map((input) => ({ input, expected: executeCalls(input).map(executeCallSummary) })),
+  // A host that isn't ASCII is no URL in Rust (A10-ascii-hosts.md), so these keep to ASCII hosts.
+  fitExecuteCallSummary: (
+    [
+      [{ method: "GET", url: raw }, 120],
+      [{ method: "GET", url: raw }, 71],
+      [{ method: "GET", url: raw }, 59],
+      [{ method: "GET", url: raw }, 20],
+      [{ method: "GET", url: raw }, 0],
+      [{ url: "ftp://files.example.com/a/b/c.tgz" }, 30],
+      [{ url: "https://very-long-username:very-long-password@example.com/v1/items/report.json" }, 48],
+      [{ url: "https://@example.com/v1/items/report.json" }, 34],
+      [{ method: "POST", body: "x".repeat(80), url: raw }, 71],
+      [{ method: "POST", n: 12345678, ok: true, url: raw }, 60],
+      [{ url: "HTTPS://Example.COM:8443/a/b/c/d.json?q=1#frag" }, 44],
+      [{ url: "http://[::1]:8080/api/v1/items/" }, 34],
+      [{ url: "https://example.com/only" }, 25],
+      [{ url: "https://example.com?query=a-very-long-query-string" }, 30],
+      [{ url: "  https://example.com/a/b/\n  c/file.txt " }, 34],
+      [{ url: "https://example.com/ディレクトリ/サブ/ファイル.txt" }, 34],
+      [{ url: "https://exa mple.com/a/b/c" }, 20],
+      [{ url: "https://example.com\\evil/a/b/c" }, 30],
+      [{ "long key": "https://example.com/a/b/c/d/e/f/g/h", other: "short" }, 40],
+      [{ a: "https://one.example.com/x/y/z/long.json", b: "https://two.example.com/x/y/z/long.json" }, 60],
+      [{ path: "/no/url/here/at/all/whatsoever/really" }, 20],
+      // Cut between graphemes, and JavaScript's white space, which takes the BOM.
+      [{ url: "https://example.com", x: "❤️abcdefghij" }, 38],
+      [{ url: "https://example.com/a/b/file.json", note: "👨‍👩‍👧‍👦abcdef" }, 45],
+      [{ url: "\uFEFFhttps://example.com/a/b/c/d.json" }, 25],
+      [{ url: "https://example.com/a/b/c/d", note: "a\uFEFF\uFEFFb" }, 43],
+      // Lam-alef takes two cells, as Bun measures it, though `unicode-width` gives the pair one.
+      [{ url: "https://example.com/a/b/c/d.json", note: "لالالالالالا" }, 40],
+      [{ url: "https://example.com/a/b/c/d.json", note: "لالالالالالا" }, 47],
+    ] as const
+  ).map(([input, width]) => ({
+    input,
+    width,
+    expected: fitExecuteCallSummary({ tool: "fetch", status: "completed", input }, width),
+  })),
   webSearchProviderLabel: ["exa", "opencode", "", null, 3, "ñandu"].map((provider) => ({
     provider,
     expected: webSearchProviderLabel(provider),

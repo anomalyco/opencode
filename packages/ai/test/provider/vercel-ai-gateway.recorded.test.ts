@@ -1,12 +1,11 @@
 import { expect } from "bun:test"
 import { Effect } from "effect"
-import { AI, ai, StreamEvent } from "../../src/effect.js"
-import { isRetryable } from "../../src/provider-error.js"
+import { ai, StreamEvent } from "../../src/effect.js"
 import { VercelAIGateway } from "../../src/providers/vercel-ai-gateway.js"
 import { recordedTests } from "../recorded-test.js"
 import { expectWeatherToolLoop, goldenWeatherToolLoopRequest, runWeatherToolLoop } from "../recorded-scenarios.js"
 
-const gateway = VercelAIGateway.configure({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" })
+const gateway = VercelAIGateway.vercelAIGateway({ apiKey: process.env.AI_GATEWAY_API_KEY ?? "fixture" })
 const recorded = recordedTests({
   prefix: "vercel-native",
   provider: "vercel-ai-gateway",
@@ -16,43 +15,43 @@ const recorded = recordedTests({
 for (const item of [
   {
     name: "messages Claude",
-    model: gateway.messages("anthropic/claude-sonnet-5.5"),
+    model: gateway.model("anthropic/claude-sonnet-5.5", { api: "messages" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "messages Gemini",
-    model: gateway.messages("google/gemini-3.8-flash"),
+    model: gateway.model("google/gemini-3.8-flash", { api: "messages" }),
     options: { reasoningEffort: "low" },
     reasoning: true,
   },
   {
     name: "responses GPT",
-    model: gateway.model("openai/gpt-6-luna"),
+    model: gateway.model("openai/gpt-6-luna", { api: "responses" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "chat Muse",
-    model: gateway.model("meta/muse-spark-1.3"),
+    model: gateway.model("meta/muse-spark-1.3", { api: "chat-completions" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
   {
     name: "messages DeepSeek",
-    model: gateway.model("deepseek/deepseek-v4.1-flash"),
+    model: gateway.model("deepseek/deepseek-v4.1-flash", { api: "messages" }),
     options: { reasoningEffort: "high" },
     reasoning: true,
   },
   {
     name: "responses Grok",
-    model: gateway.model("spacexai/grok-4.7"),
+    model: gateway.model("spacexai/grok-4.7", { api: "responses" }),
     options: { reasoningEffort: "low" },
     reasoning: true,
   },
   {
     name: "chat Claude",
-    model: gateway.chat("anthropic/claude-sonnet-5.5"),
+    model: gateway.model("anthropic/claude-sonnet-5.5", { api: "chat-completions" }),
     options: { reasoningEffort: "low" },
     reasoning: false,
   },
@@ -67,13 +66,11 @@ for (const item of [
             maxTokens: 2048,
             temperature: false,
           }),
-          providerOptions: item.options,
+          native: item.options,
         })
         expectWeatherToolLoop(events)
         expect(
-          events
-            .filter((event) => event.type === "finish")
-            .every((event) => event.providerMetadata?.gateway !== undefined),
+          events.filter((event) => event.type === "finish").every((event) => event.native?.gateway !== undefined),
         ).toBe(true)
         if (item.reasoning) expect(events.some((event) => event.type === "reasoning-end")).toBe(true)
       }),
@@ -85,15 +82,22 @@ recorded.effect(
   "rejects invalid credentials without retryable classification",
   () =>
     Effect.gen(function* () {
-      const error = yield* AI.generate(
-        ai.request({
-          model: VercelAIGateway.configure({ apiKey: "invalid-gateway-key" }).messages("anthropic/claude-sonnet-5.5"),
-          prompt: "Hello",
-          maxTokens: 32,
-        }),
-      ).pipe(Effect.flip)
+      const error = yield* ai
+        .generate(
+          ai.request({
+            model: VercelAIGateway.vercelAIGateway({ apiKey: "invalid-gateway-key" }).model(
+              "anthropic/claude-sonnet-5.5",
+              {
+                api: "messages",
+              },
+            ),
+            prompt: "Hello",
+            maxTokens: 32,
+          }),
+        )
+        .pipe(Effect.flip)
       expect(error.reason.http?.status).toBe(401)
-      expect(isRetryable(error)).toBe(false)
+      expect(error.isRetryable).toBe(false)
     }),
   30_000,
 )
@@ -103,7 +107,7 @@ recorded.effect(
   () =>
     Effect.gen(function* () {
       const request = ai.request({
-        model: gateway.messages("anthropic/claude-sonnet-5.5"),
+        model: gateway.model("anthropic/claude-sonnet-5.5", { api: "messages" }),
         system: [
           {
             type: "text",
@@ -116,10 +120,10 @@ recorded.effect(
         ],
         prompt: "Confirm.",
         maxTokens: 32,
-        providerOptions: { gateway: { only: ["anthropic"] } },
+        native: { gateway: { only: ["anthropic"] } },
       })
-      yield* AI.generate(request)
-      const second = yield* AI.generate(request)
+      yield* ai.generate(request)
+      const second = yield* ai.generate(request)
       expect(second.usage?.cacheReadInputTokens).toBeGreaterThan(0)
     }),
   60_000,
