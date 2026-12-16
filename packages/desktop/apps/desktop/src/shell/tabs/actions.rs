@@ -537,22 +537,21 @@ impl App {
                 });
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide),
-                    // while `ancestors` resolves subagents against the checked-out server. Run
-                    // family resolution and hibernation while `server` is checked out when a half
-                    // exists; otherwise hibernate only the exact bare `id` so we never consult
-                    // another server's `ancestors`.
+                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide), while
+                    // `ancestors` and session busyness resolve against the checked-out server. Resolve
+                    // eligible tab IDs while `server` is checked out (or exact bare `id` with tab-only
+                    // checks when no half exists), then hibernate strictly outside `with_server`.
                     let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
                         || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
-                    let ran_with_server = crate::servers::runtime::with_server(self, &server, |s| {
+                    let to_hibernate = crate::servers::runtime::with_server(self, &server, |s| {
                         s.leave_session_queue_edit_local(&id);
-                        if !any_server_still_open {
-                            s.hibernate_browser_tabs_for_session(&id);
-                        }
-                    })
-                    .is_some();
-                    if !ran_with_server && !any_server_still_open {
-                        self.hibernate_browser_tabs_for_exact_session(&id);
+                        if any_server_still_open { Vec::new() } else { s.eligible_browser_tabs_to_hibernate(&id) }
+                    });
+                    let to_hibernate = to_hibernate.unwrap_or_else(|| {
+                        if any_server_still_open { Vec::new() } else { self.eligible_browser_tabs_to_hibernate_exact(&id) }
+                    });
+                    if !to_hibernate.is_empty() {
+                        self.hibernate_browser_tab_ids(&to_hibernate);
                     }
                 }
             }

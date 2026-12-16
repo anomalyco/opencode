@@ -55,6 +55,7 @@ pub(crate) fn has_same_tick_browser_events(app: &App) -> bool {
         || host.renderer_epoch() != st.last_renderer_epoch
 }
 pub use self::exec::wake::{is_tab_or_session_busy, on_tab_closed, on_tab_hibernated};
+pub(crate) use self::exec::wake::is_tab_rpc_busy;
 use self::reconcile::{reconcile_sessions, resolve_server, same_handle, session_running_on};
 pub(crate) use self::reconcile::has_active_rpc_work;
 pub use self::reconcile::{dispose_all, on_server_replaced};
