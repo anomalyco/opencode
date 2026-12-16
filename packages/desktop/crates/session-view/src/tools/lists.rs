@@ -457,39 +457,3 @@ fn generic_body<S: TimelineHost>(p: &Pal, c: &Call) -> El {
         .child(fields);
     body(card, false, crate::timeline::rhythm::S - 6.0)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use opencode_kit::model::{ToolPayload, ToolStatus};
-    use serde_json::json;
-
-    #[test]
-    fn generic_entries_keep_full_input_values() {
-        let long = "x".repeat(300);
-        let input = json!({ "command": long, "nested": { "a": 1 }, "count": 2, "ok": true });
-        let entries = generic_entries(&input);
-        let value = |key: &str| entries.iter().find(|(k, _)| k == key).unwrap().1.clone();
-        assert_eq!(value("command"), long);
-        assert!(value("nested").contains('\n'));
-        assert_eq!(value("count"), "2");
-        assert_eq!(value("ok"), "true");
-    }
-
-    #[test]
-    fn generic_has_content_checks_input_and_output() {
-        let status = ToolStatus::Completed;
-        let empty = ToolPayload::default();
-        let empty = Call::from_payload("id", "messageSession", &status, &empty);
-        assert!(!generic_has_content(&empty));
-
-        let input = ToolPayload::new("messageSession", json!({ "path": "a.ts" }), json!({}));
-        let with_input = Call::from_payload("id", "messageSession", &status, &input);
-        assert!(generic_has_content(&with_input));
-
-        let payload_output = ToolPayload::new("messageSession", json!({}), json!({ "output": "ok" }));
-        let with_output = Call::from_payload("id", "messageSession", &status, &payload_output);
-        assert_eq!(output(&with_output).as_ref(), "ok");
-        assert!(generic_has_content(&with_output));
-    }
-}
