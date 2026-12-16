@@ -204,8 +204,50 @@ fn decide_now(rooted: bool, harness_writes: bool) -> Decision {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostGate {
+    Policy(Decision),
+    PackageManaged,
+    EnvDisabled,
+}
+
+impl HostGate {
+    fn allowed(self) -> bool {
+        matches!(self, Self::Policy(d) if d.allowed())
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Policy(decision) => decision_str(decision),
+            Self::PackageManaged => "package_managed",
+            Self::EnvDisabled => "env_disabled",
+        }
+    }
+}
+
+fn eval_host_gate(decision: Decision) -> HostGate {
+    if !decision.allowed() || decision == Decision::OptedIn {
+        return HostGate::Policy(decision);
+    }
+    if config::env_autoupdate_disabled() {
+        return HostGate::EnvDisabled;
+    }
+    if config::is_nix_install() {
+        return HostGate::PackageManaged;
+    }
+    HostGate::Policy(decision)
+}
+
+fn host_gate() -> HostGate {
+    static GATE: OnceLock<HostGate> = OnceLock::new();
+    if crate::registered_config().is_none() {
+        return eval_host_gate(start_decision());
+    }
+    *GATE.get_or_init(|| eval_host_gate(start_decision()))
+}
+
 pub fn is_suppressed() -> bool {
-    !start_decision().allowed()
+    !host_gate().allowed()
 }
 
 const fn decision_str(decision: Decision) -> &'static str {
@@ -218,12 +260,13 @@ const fn decision_str(decision: Decision) -> &'static str {
     }
 }
 
-/// Captures a read-only, privacy-safe snapshot of the updater's UI-thread state (zero disk I/O).
+/// Captures a read-only, privacy-safe snapshot of the updater's UI-thread state (zero disk I/O
+/// once the host gate is initialized).
 ///
 /// Explicitly omits feed URLs, `rolloutBucket`, raw error text, and filesystem paths.
 pub fn diagnostic_snapshot(s: &dyn UpdaterHost) -> DiagnosticSnapshot {
-    let decision = start_decision();
-    let suppressed = !decision.allowed();
+    let gate = host_gate();
+    let suppressed = !gate.allowed();
     let mut snap = DiagnosticSnapshot {
         phase: if suppressed {
             "disabled"
@@ -241,7 +284,7 @@ pub fn diagnostic_snapshot(s: &dyn UpdaterHost) -> DiagnosticSnapshot {
         bytes_downloaded: None,
         total_bytes: None,
         has_error: false,
-        start_decision: decision_str(decision),
+        start_decision: gate.as_str(),
         suppressed,
         auto_check: crate::auto_check_enabled(),
         install_on_quit: crate::install_on_quit_enabled(),
@@ -270,23 +313,27 @@ pub fn diagnostic_snapshot(s: &dyn UpdaterHost) -> DiagnosticSnapshot {
 
 pub(crate) fn disabled_view() -> StateView {
     let isolated = matches!(
-        start_decision(),
-        Decision::HarnessWindowSuppressed | Decision::ScratchRootSuppressed
+        host_gate(),
+        HostGate::Policy(Decision::HarnessWindowSuppressed | Decision::ScratchRootSuppressed)
     );
     StateView::plain("disabled", isolated.then(|| ISOLATED.to_owned()))
 }
 
-fn log_suppressed_once(decision: Decision) {
+fn log_suppressed_once(gate: HostGate) {
     static LOGGED: AtomicBool = AtomicBool::new(false);
-    let reason = match decision {
-        Decision::HarnessWindowSuppressed => "harness window (--harness-writes + RUNE_DIRS_ROOT)",
-        Decision::ScratchRootSuppressed => "scratch root (RUNE_DIRS_ROOT)",
-        _ => return,
+    let reason = match gate {
+        HostGate::Policy(Decision::HarnessWindowSuppressed) => {
+            "harness window (--harness-writes + RUNE_DIRS_ROOT); set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in"
+        }
+        HostGate::Policy(Decision::ScratchRootSuppressed) => {
+            "scratch root (RUNE_DIRS_ROOT); set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in"
+        }
+        HostGate::PackageManaged => "package-managed install (Nix)",
+        HostGate::EnvDisabled => "disabled via OPENCODE_DISABLE_AUTOUPDATE",
+        HostGate::Policy(_) => return,
     };
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        opencode_kernel::diag_eprintln!(
-            "updater: off ({reason}; set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in)"
-        );
+        opencode_kernel::diag_eprintln!("updater: off ({reason})");
     }
 }
 
@@ -297,7 +344,7 @@ pub fn poll_owed(s: &mut dyn UpdaterHost) {
     let Some(holds_profile) = opencode_storage::holds_profile() else {
         return;
     };
-    let allowed = start_decision().allowed();
+    let allowed = host_gate().allowed();
     if matches!(
         step(
             &mut s.updater_mut().state,
@@ -313,10 +360,10 @@ pub fn poll_owed(s: &mut dyn UpdaterHost) {
 }
 
 pub fn start_if_packaged(s: &mut dyn UpdaterHost) {
-    let decision = start_decision();
-    let allowed = decision.allowed();
+    let gate = host_gate();
+    let allowed = gate.allowed();
     if !allowed {
-        log_suppressed_once(decision);
+        log_suppressed_once(gate);
         return;
     }
     if matches!(s.updater().state, Lifecycle::Running { .. }) {
