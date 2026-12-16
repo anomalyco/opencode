@@ -221,10 +221,12 @@ fn tool_title(tool_name: &str, input: &Input, metadata: Option<&Input>, fallback
         .unwrap_or_else(|| fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned())
 }
 
-/// The title of a webfetch or execute call, with the URL or the script's current call (C11-acp-tool-titles).
+/// The title of a webfetch, read or execute call, with the URL, the file read or the script's current call
+/// (C11-acp-tool-titles).
 pub fn detailed_title(tool_name: &str, input: &Input, metadata: Option<&Input>) -> Option<String> {
     let detail = match tool_kind(tool_name) {
         ToolKind::WebFetch => WebFetchInput(ToolInput::map(input)).url().non_empty().map(str::to_owned),
+        ToolKind::Read => ToolInput::map(input).file_path().filter(|path| !path.is_empty()).map(str::to_owned),
         ToolKind::Execute => metadata.and_then(execute_title),
         _ => None,
     }?;
@@ -376,6 +378,13 @@ mod tests {
         );
         assert_eq!(title("execute", json!({}), calls(json!([{ "status": "error" }]))), "execute");
         assert_eq!(title("execute", json!({}), None), "execute");
+    }
+
+    #[test]
+    fn titles_read_with_its_path() {
+        assert_eq!(title("read", json!({ "path": "src/a.ts" }), None), "read src/a.ts");
+        assert_eq!(title("read", json!({ "filePath": "src/a.ts" }), None), "read src/a.ts");
+        assert_eq!(title("read", json!({}), None), "read");
     }
 
     #[test]
