@@ -91,6 +91,15 @@ describe("WebFetchTool helpers", () => {
     expect(WebFetchTool.convertHTMLToMarkdown(html)).toBe("# Hello\n\nworld **wide** today")
   })
 
+  test.each([
+    "<template>Hidden</template>",
+    "<template><div>Hidden<template>Nested</template><span>Also hidden</span></div></template>",
+    '<template><img src="hidden.png">Hidden<br>Also hidden</template>',
+    "<TEMPLATE>Hidden</TEMPLATE><template>Also hidden</template>",
+  ])("omits template content from text: %s", (template) => {
+    expect(WebFetchTool.extractTextFromHTML(`<p>Before</p>${template}<p>After</p>`)).toBe("BeforeAfter")
+  })
+
   test("renders headings, inline semantics, links, images, breaks, and thematic breaks", () => {
     const html = `<h2>Read <em>this</em></h2><p><a href="https://example.com/a (b)" title="Example">docs</a><br><img src="diagram.png" alt="a ] b"></p><hr><p><del>old</del></p>`
     expect(WebFetchTool.convertHTMLToMarkdown(html)).toBe(
@@ -610,9 +619,11 @@ describe("WebFetchTool registration", () => {
   it.effect("converts HTML to requested markdown and text", () =>
     Effect.gen(function* () {
       reset()
+      const html =
+        "<h1>Hello</h1><p>world</p><script>bad()</script><template><div>Hidden<template>Nested</template><span>Also hidden</span></div></template><p>After</p>"
       respond = () =>
         Effect.succeed(
-          new Response("<h1>Hello</h1><p>world</p><script>bad()</script>", {
+          new Response(html, {
             headers: { "content-type": "text/html; charset=utf-8" },
           }),
         )
@@ -620,11 +631,15 @@ describe("WebFetchTool registration", () => {
 
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "markdown" }))).toMatchObject({
         status: "completed",
-        content: [{ type: "text", text: "# Hello\n\nworld" }],
+        content: [{ type: "text", text: "# Hello\n\nworld\n\nAfter" }],
       })
       expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
         status: "completed",
-        content: [{ type: "text", text: "Helloworld" }],
+        content: [{ type: "text", text: "HelloworldAfter" }],
+      })
+      expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "html" }))).toMatchObject({
+        status: "completed",
+        content: [{ type: "text", text: html }],
       })
     }),
   )
