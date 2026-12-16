@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use opencode_code_view::data::review::{
     PreparedDiffPayloads, PreparedFullPayloads, PreparedReview, ReviewFetchScope, ReviewFileMeta,
-    build_change_tree, collapsed_folders,
+    build_change_tree, collapsed_folders, inline_prepared_sharing_text,
 };
 use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 use rune::Tx;
-use rune_kit::diff::{DiffMode, FileDiff, FileStatus, Side};
+use rune_kit::diff::{DiffMode, FileDiff, FileStatus};
 use rune_kit::{FileNode, TreeModel};
 
 use crate::{
@@ -190,111 +190,86 @@ fn drop_review_parts_off_ui(
     }
 }
 
-type PendingNarrow = (String, usize, Option<Arc<str>>);
-
-/// Probes `Side::New` texts for `targets` (and retains `restore_only` when given) before trimming.
-/// Since `opencode-code-view` keeps `deferred` crate-private and strips `FileDiff` sources on the
-/// worker, this reads already-attached entries first, then probes via `show_only` in ascending
-/// `(last_line, idx)` order so smaller entries are captured before larger ones can evict deferred.
-fn probe_deferred_texts(diffs: &mut DiffDocState, targets: &mut [PendingNarrow], restore_only: Option<Option<usize>>) {
-    let want_only = restore_only.flatten();
-    let mut active_text = want_only.and_then(|i| diffs.state.attached_text(i).cloned());
-    let mut order = Vec::new();
-    for (_, idx, slot) in targets.iter_mut() {
-        if slot.is_none() {
-            *slot = diffs.state.attached_text(*idx).cloned();
-            if slot.is_none() { order.push(*idx); }
-        }
-    }
-    if let Some(wi) = want_only && active_text.is_none() { order.push(wi); }
-    order.sort_unstable_by_key(|&i| (diffs.files().get(i).map_or(u32::MAX, FileDiff::last_line), i));
-    order.dedup();
-    for idx in order {
-        if diffs.state.attached_text(idx).is_none() && diffs.only() != Some(idx) { diffs.show_only(Some(idx)); }
-        let found = diffs.state.attached_text(idx).cloned();
-        if want_only == Some(idx) && active_text.is_none() { active_text.clone_from(&found); }
-        if let Some(text) = found {
-            for (_, t_idx, slot) in targets.iter_mut() {
-                if *t_idx == idx && slot.is_none() { *slot = Some(Arc::clone(&text)); }
-            }
-        }
-    }
-    if let Some(restore) = restore_only {
-        if diffs.only() != restore { diffs.show_only(restore); }
-        if let (Some(i), Some(text)) = (restore, active_text)
-            && diffs.state.attached_text(i).is_none()
-            && let Some(path) = diffs.files().get(i).map(|f| f.path().to_owned())
-        { diffs.attach_file_text(&path, &text); }
-    }
-}
-
-fn attach_narrow_texts(narrow: &mut mobile::NarrowReview, texts: Vec<PendingNarrow>) -> bool {
+fn hydrate_unchanged_narrow(
+    live_narrow: &mut mobile::NarrowReview,
+    live_diffs: &DiffDocState,
+    diffs: &PreparedDiffDoc,
+    prepared_narrow: &[(String, PreparedDiffDoc)],
+) -> bool {
+    let missing: Vec<(String, Arc<str>)> = live_narrow
+        .open_diffs()
+        .iter()
+        .filter(|(_, doc)| {
+            !doc.can_expand(0)
+                && doc
+                    .files()
+                    .first()
+                    .is_some_and(|f| f.status != FileStatus::Deleted && !f.binary && !f.hunks.is_empty())
+        })
+        .filter_map(|(path, _)| {
+            let idx = live_diffs.files().iter().position(|f| f.path() == path.as_str())?;
+            let text = live_diffs
+                .state
+                .attached_text(idx)
+                .or_else(|| {
+                    prepared_narrow
+                        .iter()
+                        .find(|(p, _)| p.as_str() == path.as_str())
+                        .and_then(|(_, d)| d.source_text(0))
+                })
+                .or_else(|| diffs.source_text(idx))?;
+            Some((path.clone(), Arc::clone(text)))
+        })
+        .collect();
     let mut updated = false;
-    for (path, _, text) in texts {
-        if let Some(text) = text && let Some(doc) = narrow.diff_mut(&path) && doc.state.attached_text(0).is_none() {
+    for (path, text) in missing {
+        if let Some(doc) = live_narrow.diff_mut(&path)
+            && doc.state.attached_text(0).is_none()
+        {
             updated |= doc.attach_file_text(&path, &text);
         }
     }
     updated
 }
 
-fn hydrate_unchanged_narrow(
-    live_narrow: &mut mobile::NarrowReview, live_diffs: &DiffDocState,
-    diffs: PreparedDiffDoc, mut prepared_narrow: Vec<(String, PreparedDiffDoc)>, prepared: PreparedReview,
-) -> bool {
-    let mut missing: Vec<PendingNarrow> = live_narrow.open_diffs().iter()
-        .filter(|(_, d)| !d.can_expand(0) && d.files().first().is_some_and(|f| f.status != FileStatus::Deleted && !f.binary && !f.hunks.is_empty()))
-        .filter_map(|(p, _)| {
-            let idx = live_diffs.files().iter().position(|f| f.path() == p.as_str())?;
-            Some((p.clone(), idx, live_diffs.state.attached_text(idx).cloned()))
-        })
-        .collect();
-    if missing.is_empty() { drop_off_ui((prepared, diffs, prepared_narrow)); return false; }
-    for (path, _, slot) in &mut missing {
-        if slot.is_none() && let Some(pos) = prepared_narrow.iter().position(|(p, _)| p.as_str() == path.as_str()) {
-            let state = prepared_narrow.swap_remove(pos).1.into_state();
-            *slot = state.state.attached_text(0).cloned();
-            drop_off_ui(state.into_send_drop());
-        }
-    }
-    if missing.iter().any(|(_, _, t)| t.is_none()) {
-        let mut incoming = diffs.into_state_reusing(Some(&live_diffs.shared_files()));
-        probe_deferred_texts(&mut incoming, &mut missing, None);
-        drop_off_ui((prepared, incoming.into_send_drop(), prepared_narrow));
-    } else {
-        drop_off_ui((prepared, diffs, prepared_narrow));
-    }
-    attach_narrow_texts(live_narrow, missing)
-}
-
 fn reconcile_narrow(
-    live_narrow: &mobile::NarrowReview, had_meta: bool, narrow: Vec<(String, PreparedDiffDoc)>,
-    diffs: &mut DiffDocState, want_only: Option<usize>,
+    live_narrow: &mobile::NarrowReview,
+    had_meta: bool,
+    narrow: Vec<(String, PreparedDiffDoc)>,
+    incoming: &PreparedDiffDoc,
 ) -> mobile::NarrowReview {
     let live_open = live_narrow.open_paths();
-    if !had_meta && live_open.is_empty() { return mobile::NarrowReview::from_prepared(narrow); }
-    let desired: Vec<String> = live_open.into_iter().filter(|p| diffs.files().iter().any(|f| f.path() == p.as_str())).collect();
+    if !had_meta && live_open.is_empty() {
+        return mobile::NarrowReview::from_prepared(narrow);
+    }
+    let files = incoming.files();
+    let desired: Vec<String> = live_open
+        .into_iter()
+        .filter(|path| files.iter().any(|f| f.path() == path.as_str()))
+        .collect();
     if desired.len() == narrow.len() && desired.iter().zip(&narrow).all(|(a, (b, _))| a == b) {
         return mobile::NarrowReview::from_prepared(narrow);
     }
-    let (mut available, mut unused) = (HashMap::with_capacity(narrow.len()), Vec::new());
-    for (path, doc) in narrow { if let Some(prev) = available.insert(path, doc) { unused.push(prev); } }
-    let (mut merged, mut missing) = (Vec::with_capacity(desired.len()), Vec::new());
+    let mut available = HashMap::with_capacity(narrow.len());
+    let mut unused = Vec::new();
+    for (path, doc) in narrow {
+        if let Some(prev) = available.insert(path, doc) {
+            unused.push(prev);
+        }
+    }
+    let mut merged = Vec::with_capacity(desired.len());
     for path in desired {
         if let Some(doc) = available.remove(&path) {
             merged.push((path, doc));
-        } else if let Some((idx, file)) = diffs.files().iter().enumerate().find(|(_, f)| f.path() == path.as_str()) {
-            let text = diffs.state.attached_text(idx).cloned();
-            merged.push((path.clone(), DiffDocState::inline_prepared(file.clone())));
-            if text.is_some() || file.text(Side::New).is_none() { missing.push((path, idx, text)); }
+        } else if let Some((idx, file)) = files.iter().enumerate().find(|(_, f)| f.path() == path.as_str()) {
+            merged.push((path, inline_prepared_sharing_text(file.clone(), incoming.source_text(idx).cloned())));
         }
     }
-    if missing.iter().any(|(_, _, t)| t.is_none()) { probe_deferred_texts(diffs, &mut missing, Some(want_only)); }
     unused.extend(available.into_values());
-    if !unused.is_empty() { drop_off_ui(unused); }
-    let mut out = mobile::NarrowReview::from_prepared(merged);
-    attach_narrow_texts(&mut out, missing);
-    out
+    if !unused.is_empty() {
+        drop_off_ui(unused);
+    }
+    mobile::NarrowReview::from_prepared(merged)
 }
 
 impl SessionReview {
@@ -521,21 +496,24 @@ impl SessionReview {
                 folders: std::mem::take(&mut prepared.folders),
                 count: prepared.count, bytes, no_git, branch_current, branch_default, seq: 0,
             });
-            let changed = hydrate_unchanged_narrow(&mut self.narrow, &self.diffs, diffs, narrow, prepared);
-            if changed { self.stamp += 1; }
+            let changed = hydrate_unchanged_narrow(&mut self.narrow, &self.diffs, &diffs, &narrow);
+            if changed {
+                self.stamp += 1;
+            }
+            drop_off_ui((prepared, diffs, narrow));
             return AppliedPrepared { changed, within_budget, reopen: Vec::new(), cache, focus };
         }
         self.branch_current.clone_from(&branch_current);
         self.branch_default.clone_from(&branch_default);
         let reopen: Vec<String> = prepared.folders.iter().filter(|p| self.tree.is_expanded(p)).cloned().collect();
         self.generation += 1;
+        let mut next_narrow = reconcile_narrow(&self.narrow, !self.meta.is_empty(), narrow, &diffs);
+        next_narrow.set_wrap(wrap);
         let mut next_diffs = diffs.into_state_reusing(existing_cache.map(|c| &c.files));
         next_diffs.carry_find_from(&self.diffs);
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
         let want_only = resolved_active.as_deref().and_then(|p| next_diffs.file_index(p));
-        let mut next_narrow = reconcile_narrow(&self.narrow, !self.meta.is_empty(), narrow, &mut next_diffs, want_only);
-        next_narrow.set_wrap(wrap);
         if next_diffs.only() != want_only {
             next_diffs.show_only(want_only);
         }
