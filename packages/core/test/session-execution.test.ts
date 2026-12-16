@@ -260,6 +260,69 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("keeps an admitted user prompt wake across a failed turn and drains it after restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_failed_pre_promote")
+      yield* seedSessions(database, [sessionID])
+      const id = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id,
+        sessionID,
+        item: {
+          type: "user",
+          payload: SessionInbox.UserPayload.make({ text: "hello" }),
+          delivery: "steer",
+        },
+      })
+      const wake = () =>
+        database.db
+          .select({ wake: SessionInboxTable.wake_on_restart })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.id, id))
+          .get()
+          .pipe(Effect.orDie)
+      expect((yield* wake())?.wake).toBe(true)
+
+      // A failure before inbox.promote settles the turn without delivering the prompt.
+      const failed = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(failed, Exit.void))
+      const first = yield* buildExecution(failed, () =>
+        Effect.fail(
+          new AIError({
+            reason: new AIError.Authentication({
+              message: "Account authentication is unavailable",
+              http: { url: "https://api.openai.com/v1/chat/completions", status: 503, headers: {} },
+            }),
+          }),
+        ),
+      )
+      const execution = Context.get(first, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.exit)
+      yield* execution.awaitIdle(sessionID)
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+      expect((yield* wake())?.wake).toBe(true)
+
+      // The next boot wakes the Session from the durable prompt wake and delivers it.
+      const restartedScope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(restartedScope, Exit.void))
+      const drained: Session.ID[] = []
+      const restarted = yield* buildExecution(restartedScope, (input) =>
+        SessionInbox.promote(database.db, bus, input.sessionID, "input").pipe(
+          Effect.tap(() => Effect.sync(() => void drained.push(input.sessionID))),
+          Effect.asVoid,
+        ),
+      )
+      yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(restarted, SessionExecution.Service).awaitIdle(sessionID)
+      expect(drained).toEqual([sessionID])
+      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      expect(yield* wake()).toBeUndefined()
+    }),
+  )
+
   it.effect("tells the drain once the user stopped it", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -2253,7 +2316,9 @@ describe("SessionRestart background recovery", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       yield* Deferred.await(healthyDrained)
       yield* execution.awaitIdle(healthy)
-      expect(drained).toEqual([healthy])
+      yield* execution.awaitIdle(parent)
+      // The parent's admitted user prompt also has a durable wake and drains on restart.
+      expect(drained.toSorted()).toEqual([parent, healthy].toSorted())
       expect((yield* claims(database))[healthy]).toBe(false)
       expect(warnings.join("\n")).toContain("Failed to admit recovered subagent notification due to ID conflict")
       expect(yield* jobs.pendingBackground).toEqual([marker])

@@ -405,6 +405,8 @@ export const make = (deps: Deps) => {
   const prepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, outcome: SettleOutcome) {
     const period = periods.get(sessionID)
     periods.delete(sessionID)
+    // A failed turn may settle before delivering its admitted prompt; keep its wake for restart.
+    const wakeThroughSeq = outcome.type === "failed" ? undefined : period?.startedSeq
     const priorHeld = held.get(sessionID)
     const observedJoin = priorHeld === undefined ? period?.subagentJoin : undefined
     // With subagent_join observed off during the drain, mark the Job settling before reading the
@@ -485,7 +487,7 @@ export const make = (deps: Deps) => {
       if (heldNow) {
         return {
           mode: liveJob ? ("background" as const) : ("none" as const),
-          commit: () => deps.store.release(sessionID, period?.startedSeq),
+          commit: () => deps.store.release(sessionID, wakeThroughSeq),
           deliver: Effect.void,
         }
       }
@@ -503,7 +505,7 @@ export const make = (deps: Deps) => {
     ) {
       return {
         mode: jobState.mode,
-        commit: () => deps.store.release(sessionID, period?.startedSeq),
+        commit: () => deps.store.release(sessionID, wakeThroughSeq),
         deliver: Effect.void,
       }
     }
@@ -520,7 +522,7 @@ export const make = (deps: Deps) => {
     const commit = () =>
       Effect.gen(function* () {
         box.postCommit = { type: "none" }
-        yield* deps.store.release(sessionID, period?.startedSeq)
+        yield* deps.store.release(sessionID, wakeThroughSeq)
         const child = yield* deps.store.get(sessionID)
         const parent = child?.parentID ? yield* deps.store.get(child.parentID) : undefined
         if (

@@ -354,6 +354,8 @@ export const projectAdmitted = Effect.fn("SessionInbox.projectAdmitted")(functio
       type: request.item.type,
       payload,
       delivery: request.item.delivery,
+      // User prompts are durable work: a pre-promote failure or restart must wake the Session to deliver them.
+      wake_on_restart: request.item.type === "user",
       enqueued_seq: request.enqueuedSeq,
       time_created: request.timeCreated,
     })
