@@ -1,13 +1,14 @@
 //! NSApplication subclass implementing CEF's `CrAppProtocol` / `CefAppProtocol` on macOS.
 
-use std::cell::Cell;
-use std::ffi::c_void;
+use std::cell::{Cell, RefCell};
+use std::ffi::{c_short, c_void};
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
-use objc2::rc::Retained;
-use objc2::runtime::{Bool, NSObjectProtocol};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send};
-use objc2_app_kit::{NSApp, NSApplication, NSEvent};
+use objc2_app_kit::{NSApp, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_foundation::{NSInteger, NSPoint, NSProcessInfo};
 
 #[derive(Default)]
 pub struct AppIvars {
@@ -27,6 +28,17 @@ define_class!(
             self.ivars().handling_send_event.set(Bool::YES);
             let _: () = unsafe { msg_send![super(self), sendEvent: event] };
             self.ivars().handling_send_event.set(prev);
+        }
+
+        #[unsafe(method(currentEvent))]
+        unsafe fn current_event(&self) -> *mut NSEvent {
+            if self.ivars().handling_send_event.get() == Bool::YES {
+                // SAFETY: Delegates directly to `NSApplication::currentEvent` while a real AppKit
+                // `sendEvent:` is in flight; the returned pointer is non-owning and may be null.
+                unsafe { msg_send![super(self), currentEvent] }
+            } else {
+                synthetic_current_event()
+            }
         }
     }
 
@@ -52,6 +64,73 @@ impl OpenCodeCefApplication {
         #[unsafe(method(sharedApplication))]
         pub fn shared_application() -> Retained<Self>;
     }
+}
+
+/// Upper bound on retained synthetic `NSEvent`s if a nested modal loop delays `drain_run_loop`;
+/// during normal execution the buffer is emptied at the end of every main-loop iteration.
+const MAX_SYNTHETIC_EVENTS: usize = 256;
+
+thread_local! {
+    // Keeps non-owning `*mut NSEvent` pointers returned by `-[OpenCodeCefApplication currentEvent]`
+    // alive until `drain_run_loop` finishes the current main-loop turn. The engine's main loop in
+    // `lib.rs` dispatches host IPC outside an AppKit autorelease pool, so returning raw
+    // autoreleased `NSEvent`s would accumulate across sustained mouse movement.
+    static SYNTHETIC_EVENTS: RefCell<Vec<Retained<NSEvent>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn clear_synthetic_events() {
+    let dropped = SYNTHETIC_EVENTS.with(|events| std::mem::take(&mut *events.borrow_mut()));
+    drop(dropped);
+}
+
+/// Awake-only system uptime in seconds (`mach_absolute_time` domain), matching `NSEvent.timestamp`
+/// and Chromium's `base::TimeTicks::Now()` on macOS (unlike `mach_continuous_time`, which keeps
+/// advancing across system sleep).
+fn mach_uptime_seconds() -> f64 {
+    NSProcessInfo::processInfo().systemUptime()
+}
+
+/// Synthesizes a fresh `NSEventTypeApplicationDefined` event stamped with `mach_absolute_time`
+/// uptime for CEF OSR input translation outside AppKit's `sendEvent:`, preventing `nil` or stale
+/// `[NSApp currentEvent]` timestamps without leaking into a missing outer autorelease pool.
+fn synthetic_current_event() -> *mut NSEvent {
+    let event: Option<Retained<NSEvent>> = autoreleasepool(|_| {
+        let timestamp = mach_uptime_seconds();
+        // SAFETY: `+[NSEvent otherEventWithType:...]` runs on the main thread after
+        // `ensure_ns_application()`; `context` is unused and accepts `nil` per AppKit headers, all
+        // nine argument types match AppKit's Objective-C signature, and `objc2` retains the
+        // autoreleased return value before the inner pool drains.
+        unsafe {
+            msg_send![
+                NSEvent::class(),
+                otherEventWithType: NSEventType::ApplicationDefined,
+                location: NSPoint::ZERO,
+                modifierFlags: NSEventModifierFlags::empty(),
+                timestamp: timestamp,
+                windowNumber: 0 as NSInteger,
+                context: std::ptr::null_mut::<AnyObject>(),
+                subtype: 0 as c_short,
+                data1: 0 as NSInteger,
+                data2: 0 as NSInteger,
+            ]
+        }
+    });
+    let Some(event) = event else {
+        return std::ptr::null_mut();
+    };
+    let ptr = Retained::as_ptr(&event).cast_mut();
+    let evicted = SYNTHETIC_EVENTS.with(|events| {
+        let mut events = events.borrow_mut();
+        let evicted = if events.len() >= MAX_SYNTHETIC_EVENTS {
+            events.drain(..MAX_SYNTHETIC_EVENTS / 2).collect()
+        } else {
+            Vec::new()
+        };
+        events.push(event);
+        evicted
+    });
+    drop(evicted);
+    ptr
 }
 
 pub fn ensure_ns_application() {
@@ -230,6 +309,7 @@ const K_CF_RUN_LOOP_RUN_HANDLED_SOURCE: i32 = 4;
 /// Returns `true` if draining hit `max_drain` before the run loop went quiet.
 pub(crate) fn drain_run_loop(max_drain: usize) -> bool {
     let mut checked_timer_chain = false;
+    let mut hit_cap = true;
     for _ in 0..max_drain {
         // SAFETY: `kCFRunLoopDefaultMode` is a valid CoreFoundation mode constant and this runs
         // on the main thread after `ensure_ns_application()`.
@@ -239,8 +319,10 @@ pub(crate) fn drain_run_loop(max_drain: usize) -> bool {
         } else if result == K_CF_RUN_LOOP_RUN_TIMED_OUT && !checked_timer_chain {
             checked_timer_chain = true;
         } else {
-            return false;
+            hit_cap = false;
+            break;
         }
     }
-    true
+    clear_synthetic_events();
+    hit_cap
 }

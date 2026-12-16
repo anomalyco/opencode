@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 65
+revision 66
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -93,7 +93,7 @@ aaeec3a2055407c8b4472144b0d18e4ea1b1c04d apps/browser-engine/src/keys.rs
 a38d554b205ee773133d10743188a1450218a9f2 apps/browser-engine/src/lib.rs
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs
-9e878c917baeaa0709aa705107c3935077adb783 apps/browser-engine/src/mac_app.rs
+b4f7397ad9b3387429671177f725a7360324ff22 apps/browser-engine/src/mac_app.rs
 86080b512eaa717b63abc2b20da58ab07d992db9 apps/browser-engine/src/mach_tx.rs
 fe6d276a9baad3d6e67bcf0f6676df8ee265f100 apps/browser-engine/src/main.rs
 13e7fb639b3b7142f184f0a3744631de7261ec71 apps/browser-engine/src/media_gate.rs
