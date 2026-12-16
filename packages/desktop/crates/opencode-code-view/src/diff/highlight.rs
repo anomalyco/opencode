@@ -112,6 +112,7 @@ impl DiffSyntaxData {
             return false;
         }
         self.last_web_gen = ready_gen;
+        self.recent = [None, None];
         let mut stale_sessions: Vec<(u32, Side)> = Vec::new();
         let before = self.chunks.len();
         self.chunks.retain(|&(file, side, _), ch| {
@@ -127,7 +128,6 @@ impl DiffSyntaxData {
         if self.chunks.len() == before {
             return false;
         }
-        self.recent = [None, None];
         let doc = self.doc.id();
         for (file, side) in stale_sessions {
             remove_session(SessionKey::Diff { doc, file, side });
@@ -234,7 +234,7 @@ impl DiffSyntaxData {
 pub(crate) struct DiffSyntax(RefCell<(SharedFileDiffs, DiffSyntaxData)>);
 
 impl DiffSyntax {
-    pub(crate) fn from_data(files: SharedFileDiffs, data: DiffSyntaxData) -> Rc<Self> { Rc::new(Self(RefCell::new((files, data)))) }
+    pub(crate) fn from_data(files: SharedFileDiffs, mut data: DiffSyntaxData) -> Rc<Self> { data.recent = [None, None]; Rc::new(Self(RefCell::new((files, data)))) }
     pub(crate) fn clear_files(&self) { let mut g = self.0.borrow_mut(); g.0 = empty_shared_files(); g.1.recent = [None, None]; }
     pub(crate) fn set_files(&self, files: SharedFileDiffs) { let mut g = self.0.borrow_mut(); g.0 = files; g.1.recent = [None, None]; }
     pub(crate) fn attached_bytes(&self) -> usize { self.0.borrow().1.attached_bytes() }
@@ -460,7 +460,7 @@ impl DiffSyntax {
         let (slot, fc) = (side_slot(side), (f as u32, c));
         if let Some((cached_fc, ch)) = &d.recent[slot]
             && *cached_fc == fc
-            && (!ch.is_pending() || d.last_hl_epoch == epoch)
+            && !ch.is_pending()
         {
             return Some(Arc::clone(ch));
         }
@@ -468,7 +468,7 @@ impl DiffSyntax {
         let prev = match d.chunks.get(&key) {
             Some(ch) if !ch.is_pending() || d.last_hl_epoch == epoch => {
                 let hit = Arc::clone(ch);
-                d.recent[slot] = Some((fc, Arc::clone(&hit)));
+                d.recent[slot] = (!hit.is_pending()).then(|| (fc, Arc::clone(&hit)));
                 return Some(hit);
             }
             other => other.cloned(),
@@ -478,7 +478,7 @@ impl DiffSyntax {
         let trimmed = d.chunks.len() >= crate::MAX_HIGHLIGHT_CHUNKS;
         crate::insert_chunk(&mut d.chunks, key, Arc::clone(&built), |&(kf, _, kc)| kf == f as u32 && kc.abs_diff(c) <= crate::KEEP_CHUNK_RADIUS);
         if trimmed { d.recent = [None, None]; }
-        d.recent[slot] = Some((fc, Arc::clone(&built)));
+        d.recent[slot] = (!built.is_pending()).then(|| (fc, Arc::clone(&built)));
         if !built.is_pending() && d.has_pending.get() { d.has_pending.set(d.chunks.values().any(|ch| ch.is_pending())); }
         Some(built)
     }

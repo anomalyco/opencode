@@ -95,12 +95,7 @@ pub(crate) fn build_rail<S: 'static>(
             let Some(idx) = borrow.as_ref() else {
                 return el();
             };
-            let marker_h = if rail_h_bucket < 0 {
-                0.0
-            } else {
-                ((rail_h_bucket as f32) * RAIL_H_BUCKET).max(rail_h.min(RAIL_H_BUCKET))
-            };
-            build_markers(p, idx, marker_h, scrubbing)
+            build_markers(p, idx, marker_layout_height(rail_h), scrubbing)
         },
     );
 
@@ -166,7 +161,12 @@ pub(crate) fn build_rail<S: 'static>(
         .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
             let doc = (gm_move)(s);
             let frac = norm_frac(ev.y, ev.h);
-            let row = doc.overview.resolve_click_row(doc, frac);
+            let marker_h = marker_layout_height(ev.h);
+            let row = if marker_h > 0.0 {
+                doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
+            } else {
+                resolve_scrub_row(doc.row_count(), frac)
+            };
             apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
@@ -204,6 +204,18 @@ pub(crate) fn build_rail<S: 'static>(
 fn norm_frac(y: f32, h: f32) -> f32 {
     if y.is_finite() && h.is_finite() && h > 0.0 {
         (y / h).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Bucketed layout height shared by marker painting and pointer hit-testing so resizing within a
+/// [`RAIL_H_BUCKET`] keeps painted bands/ticks and click targets aligned (while the viewport thumb
+/// and scrubbing still use exact `rail_h`).
+#[inline]
+fn marker_layout_height(rail_h: f32) -> f32 {
+    if rail_h.is_finite() && rail_h > 1.0 {
+        ((rail_h / RAIL_H_BUCKET).floor() * RAIL_H_BUCKET).max(RAIL_H_BUCKET)
     } else {
         0.0
     }
@@ -279,14 +291,16 @@ fn build_tooltip(
     rail_h: f32,
     top_offset: f32,
 ) -> Option<El> {
-    let (frac, row_idx) = match mode {
-        RailMode::Hovering { frac, row } => (frac, row),
-        RailMode::Scrubbing { frac, last_row } => (frac, last_row),
-        RailMode::Idle => return None,
-    };
     if rail_h <= 1.0 {
         return None;
     }
+    let (frac, marker_frac, row_idx) = match mode {
+        RailMode::Hovering { frac, row } => {
+            (frac, norm_frac(frac * rail_h, marker_layout_height(rail_h)), row)
+        }
+        RailMode::Scrubbing { frac, last_row } => (frac, frac, last_row),
+        RailMode::Idle => return None,
+    };
     let meta = doc.row_meta(row_idx)?;
     let files = doc.files();
     let file = files.get(meta.file)?;
@@ -297,8 +311,8 @@ fn build_tooltip(
     let (adds, dels, has_comment, has_find) = {
         let borrow = doc.overview.cache.borrow();
         if let Some(idx) = borrow.as_ref() {
-            let b = frac_to_bucket(frac);
-            let tb = frac_to_tick_bucket(frac);
+            let b = frac_to_bucket(marker_frac);
+            let tb = frac_to_tick_bucket(marker_frac);
             let band = nearest_band(&idx.bands, b);
             (
                 band.map_or(0, |x| x.adds),
@@ -482,7 +496,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
             }
 
             let grab = thumb_h * 0.5;
-            let marker_frac = norm_frac(y, rail_h);
+            let marker_frac = norm_frac(y, marker_layout_height(rail_h));
             if let Some(anchor_row) = doc.overview.resolve_marker_row(doc, marker_frac) {
                 let total = doc.row_count();
                 let row_frac = if total > 1 {

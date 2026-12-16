@@ -499,12 +499,17 @@ impl DiffOverview {
         None
     }
 
-    /// Resolves a click position `frac` (`0.0..=1.0`) to a logical row, snapping to nearby narrow
-    /// hunk bands, comment ticks, or Find ticks and using exact proportional mapping inside wide
-    /// hunks or context regions.
-    pub(super) fn resolve_click_row(&self, doc: &DiffDocState, frac: f32) -> usize {
-        self.resolve_marker_row(doc, frac)
-            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), frac))
+    /// Resolves a pointer position to a logical row, snapping `marker_frac` (`0.0..=1.0`) in the
+    /// bucketed marker layout to nearby narrow hunk bands, comment ticks, or Find ticks and using
+    /// exact proportional mapping on `scrub_frac` inside wide hunks or context regions.
+    pub(super) fn resolve_click_row(
+        &self,
+        doc: &DiffDocState,
+        marker_frac: f32,
+        scrub_frac: f32,
+    ) -> usize {
+        self.resolve_marker_row(doc, marker_frac)
+            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), scrub_frac))
     }
 }
 
