@@ -11,6 +11,7 @@ use browser_pane::policy::preview::{
 };
 use browser_pane::{PreviewFetchRequest, PreviewKindTag, PreviewResponder, PreviewSpec};
 use opencode_kit::client::PreviewAbort;
+use opencode_servers::ServerKey;
 
 use super::PreviewTabBinding;
 use crate::App;
@@ -41,20 +42,37 @@ impl App {
     pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
         self.revoke_preview_binding(tab_id);
         if let Some((server_key, server)) = self.preview_server_for(sid) {
-            self.workspace_panes.browser.next_preview_gen =
-                self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
-            let generation = self.workspace_panes.browser.next_preview_gen;
-            self.workspace_panes.browser.preview_bindings.insert(
-                tab_id,
-                PreviewTabBinding {
-                    server_key,
-                    server,
-                    generation,
-                    alive: Arc::new(AtomicBool::new(true)),
-                    abort: PreviewAbort::new(),
-                },
-            );
+            self.insert_preview_binding(tab_id, server_key, server);
         }
+    }
+
+    /// Binds `tab_id` to explicit `owner` when supplied (never re-inferring from bare `sid`),
+    /// revoking any existing binding when `owner` has no live server handle.
+    pub(crate) fn bind_preview_tab_for(&mut self, tab_id: u64, owner: Option<&ServerKey>, sid: Option<&str>) {
+        let Some(key) = owner else {
+            self.bind_preview_tab(tab_id, sid);
+            return;
+        };
+        self.revoke_preview_binding(tab_id);
+        if let Some((server_key, server)) = self.preview_server_for_owner(Some(key), sid) {
+            self.insert_preview_binding(tab_id, server_key, server);
+        }
+    }
+
+    fn insert_preview_binding(&mut self, tab_id: u64, server_key: ServerKey, server: opencode_kit::client::Server) {
+        self.workspace_panes.browser.next_preview_gen =
+            self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
+        let generation = self.workspace_panes.browser.next_preview_gen;
+        self.workspace_panes.browser.preview_bindings.insert(
+            tab_id,
+            PreviewTabBinding {
+                server_key,
+                server,
+                generation,
+                alive: Arc::new(AtomicBool::new(true)),
+                abort: PreviewAbort::new(),
+            },
+        );
     }
 
     pub(crate) fn revoke_preview_binding(&mut self, tab_id: u64) {

@@ -70,20 +70,39 @@ impl App {
     /// Resolves `(ServerKey, Server)` strictly for `sid` (never substituting `active` for a parked
     /// session). Only falls back to `active` when `sid` is `None`.
     pub(crate) fn preview_server_for(&self, sid: Option<&str>) -> Option<(ServerKey, opencode_kit::client::Server)> {
-        if let Some(id) = sid {
-            let key = crate::servers::runtime::session_server_key(self, id)
-                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, id))?;
-            let srv = crate::servers::runtime::live_server_for_key(self, &key)?;
-            return Some((key, srv));
-        }
-        let key = crate::servers::runtime::active(self).clone();
+        self.preview_server_for_owner(None, sid)
+    }
+
+    /// Resolves `(ServerKey, Server)` using explicit `owner` when provided (never consulting
+    /// `session_server_key(sid)` or `BROWSER_RPC`), otherwise falling back to `sid` or `active`.
+    pub(crate) fn preview_server_for_owner(
+        &self,
+        owner: Option<&ServerKey>,
+        sid: Option<&str>,
+    ) -> Option<(ServerKey, opencode_kit::client::Server)> {
+        let key = if let Some(key) = owner {
+            key.clone()
+        } else if let Some(id) = sid {
+            crate::servers::runtime::session_server_key(self, id)
+                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, id))?
+        } else {
+            crate::servers::runtime::active(self).clone()
+        };
         crate::servers::runtime::live_server_for_key(self, &key).map(|srv| (key, srv))
     }
 
     /// Whether session `sid` lives on the local sidecar disk (`is_sidecar && server.is_local()`).
     pub(crate) fn session_server_is_local(&self, sid: Option<&str>) -> bool {
-        if let Some((key, srv)) = self.preview_server_for(sid) {
+        self.session_server_is_local_for(None, sid)
+    }
+
+    /// Whether the session's owning server (explicit `owner` when given) lives on the local sidecar.
+    pub(crate) fn session_server_is_local_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> bool {
+        if let Some((key, srv)) = self.preview_server_for_owner(owner, sid) {
             return key.is_sidecar() && srv.is_local();
+        }
+        if let Some(key) = owner {
+            return crate::servers::runtime::is_local_sidecar(key);
         }
         if let Some(id) = sid
             && let Some(key) = crate::servers::runtime::session_server_key(self, id)
@@ -94,18 +113,107 @@ impl App {
         crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(self))
     }
 
+    /// Resolves `sid`'s workspace directory strictly on its owning server (never falling back to
+    /// `self.draft_dir()` for a parked server or an inactive live session).
+    #[allow(dead_code)]
+    pub(crate) fn browser_session_directory(&self, sid: &str) -> String {
+        self.browser_session_directory_for(None, sid, None)
+    }
+
+    /// Resolves `sid`'s workspace directory strictly on `owner` when provided (never calling
+    /// `session_server_key(sid)` on an explicit `ServerKey` or falling back to `self.draft_dir()`),
+    /// consulting `fallback_dir` (e.g. an in-flight RPC attachment's `location.directory`) while
+    /// `BROWSER_RPC.sessions` is temporarily taken during poll dispatch.
+    pub(crate) fn browser_session_directory_for(
+        &self,
+        owner: Option<&ServerKey>,
+        sid: &str,
+        fallback_dir: Option<&str>,
+    ) -> String {
+        let inferred = if owner.is_none() {
+            crate::servers::runtime::session_server_key(self, sid)
+                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, sid))
+        } else {
+            None
+        };
+        let resolved_owner = owner.or(inferred.as_ref());
+        let active = crate::servers::runtime::active(self);
+        let fallback = fallback_dir.filter(|d| !d.is_empty());
+        let tab_dir = |key: &ServerKey| {
+            self.tabs
+                .iter()
+                .find(|t| !t.is_draft() && t.server == *key && t.id == sid && !t.directory.is_empty())
+                .map(|t| t.directory.clone())
+        };
+        if let Some(key) = resolved_owner
+            && key != active
+        {
+            return crate::servers::runtime::with_parked_session_data(self, key, |sessions, _| {
+                sessions
+                    .iter()
+                    .find(|info| info.id == sid && !info.directory.is_empty())
+                    .map(|info| info.directory.clone())
+            })
+            .flatten()
+            .or_else(|| self.browser_rpc_session_directory(key, sid))
+            .or_else(|| fallback.map(str::to_owned))
+            .or_else(|| tab_dir(key))
+            .unwrap_or_default();
+        }
+        self.session_untracked(sid)
+            .map(|info| info.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.browser_rpc_session_directory(active, sid))
+            .or_else(|| fallback.map(str::to_owned))
+            .or_else(|| tab_dir(active))
+            .unwrap_or_else(|| {
+                if owner.is_none() && (!self.live() || self.active_session_id() == Some(sid)) {
+                    self.draft_dir().to_owned()
+                } else {
+                    String::new()
+                }
+            })
+    }
+
     /// Whether session `sid` can open its workspace files in the pane (`policy.ts:398`).
     pub(crate) fn browser_offers_workspace(&self, sid: Option<&str>) -> bool {
-        !self.browser_file_roots(sid).is_empty()
-            || sid.is_some_and(|id| !self.session_server_is_local(Some(id)) && browser_pane::policy::is_safe_workspace_root(&self.link_directory(id), None))
+        self.browser_offers_workspace_for(None, sid, None)
+    }
+
+    pub(crate) fn browser_offers_workspace_for(
+        &self,
+        owner: Option<&ServerKey>,
+        sid: Option<&str>,
+        fallback_dir: Option<&str>,
+    ) -> bool {
+        !self.browser_file_roots_for(owner, sid, fallback_dir).is_empty()
+            || sid.is_some_and(|id| {
+                !self.session_server_is_local_for(owner, Some(id))
+                    && browser_pane::policy::is_safe_workspace_root(
+                        &self.browser_session_directory_for(owner, id, fallback_dir),
+                        None,
+                    )
+            })
     }
 
     /// Classifies `url` for session `sid` into either a normal web navigation, a refusal code,
     /// or an isolated preview grant specification (`Local`, `Remote`, or `Artifact`).
     /// When `agent` is `true`, hidden/dotfile entry HTML documents are strictly refused.
     pub fn resolve_preview_target(&self, sid: Option<&str>, url: &str, agent: bool) -> PreviewTarget {
+        self.resolve_preview_target_for(None, sid, None, url, agent)
+    }
+
+    pub(crate) fn resolve_preview_target_for(
+        &self,
+        owner: Option<&ServerKey>,
+        sid: Option<&str>,
+        fallback_dir: Option<&str>,
+        url: &str,
+        agent: bool,
+    ) -> PreviewTarget {
         let trimmed = url.trim();
-        let workspace_refusal = if self.browser_offers_workspace(sid) {
+        let workspace_refusal = if self.browser_offers_workspace_for(owner, sid, fallback_dir) {
             "browser.address.workspace"
         } else {
             "browser.address.web"
@@ -118,7 +226,7 @@ impl App {
         if is_artifact_scheme(trimmed) {
             return self.resolve_artifact_target(trimmed);
         }
-        if let Some((_, srv)) = self.preview_server_for(sid)
+        if let Some((_, srv)) = self.preview_server_for_owner(owner, sid)
             && let Some(addr) = artifact_link(trimmed, &srv.base)
         {
             return self.resolve_artifact_target(&addr);
@@ -128,18 +236,18 @@ impl App {
                 return PreviewTarget::Refused("browser.address.web");
             };
             let prefix = workspace_prefix(sid);
-            let dir = self.link_directory(sid);
+            let dir = self.browser_session_directory_for(owner, sid, fallback_dir);
             let Some(rel) = parse_prefixed_path(trimmed, &prefix, root_is_windows(&dir)) else {
                 return PreviewTarget::Refused("browser.address.workspace");
             };
             let suffix = trimmed.find(['?', '#']).map(|i| &trimmed[i..]).unwrap_or("");
-            return self.resolve_remote_workspace_target(sid, &rel, suffix, allow_hidden_entry);
+            return self.resolve_remote_workspace_target(owner, sid, fallback_dir, &rel, suffix, allow_hidden_entry);
         }
         if browser_pane::policy::is_file_scheme(trimmed) {
-            let roots = self.browser_file_roots(sid);
+            let roots = self.browser_file_roots_for(owner, sid, fallback_dir);
             if !browser_pane::policy::file_url_within(trimmed, &roots) {
                 if let Some(target) = browser_pane::policy::local_file_path(trimmed)
-                    && let Some(broad) = self.broad_workspace_refusal_for_path(sid, &target)
+                    && let Some(broad) = self.broad_workspace_refusal_for_path(owner, sid, fallback_dir, &target)
                 {
                     return PreviewTarget::Refused(broad.code());
                 }
@@ -189,12 +297,14 @@ impl App {
         rel_path: &str,
         agent: bool,
     ) -> PreviewTarget {
-        self.resolve_workspace_file_target_with_suffix(sid, rel_path, "", agent)
+        self.resolve_workspace_file_target_with_suffix(None, sid, None, rel_path, "", agent)
     }
 
     pub(crate) fn resolve_workspace_file_target_with_suffix(
         &self,
+        owner: Option<&ServerKey>,
         sid: &str,
+        fallback_dir: Option<&str>,
         rel_path: &str,
         suffix: &str,
         agent: bool,
@@ -202,10 +312,10 @@ impl App {
         let norm = rel_path.replace('\\', "/");
         let rel = norm.trim_start_matches('/');
         let allow_hidden_entry = !agent;
-        if self.session_server_is_local(Some(sid)) {
-            let roots = self.browser_file_roots(Some(sid));
+        if self.session_server_is_local_for(owner, Some(sid)) {
+            let roots = self.browser_file_roots_for(owner, Some(sid), fallback_dir);
             let Some(root) = roots.first().cloned() else {
-                let code = self.broad_workspace_refusal(Some(sid)).map_or("browser.address.web", browser_pane::policy::Refusal::code);
+                let code = self.broad_workspace_refusal_for(owner, Some(sid), fallback_dir).map_or("browser.address.web", browser_pane::policy::Refusal::code);
                 return PreviewTarget::Refused(code);
             };
             if !preview_path_valid(rel, cfg!(windows))
@@ -219,20 +329,22 @@ impl App {
                 spec: PreviewSpec::Local { root, document: rel.to_owned() },
             };
         }
-        self.resolve_remote_workspace_target(sid, rel, suffix, allow_hidden_entry)
+        self.resolve_remote_workspace_target(owner, sid, fallback_dir, rel, suffix, allow_hidden_entry)
     }
 
     fn resolve_remote_workspace_target(
         &self,
+        owner: Option<&ServerKey>,
         sid: &str,
+        fallback_dir: Option<&str>,
         rel: &str,
         suffix: &str,
         allow_hidden_entry: bool,
     ) -> PreviewTarget {
-        if let Some(broad) = self.broad_workspace_refusal(Some(sid)) {
+        if let Some(broad) = self.broad_workspace_refusal_for(owner, Some(sid), fallback_dir) {
             return PreviewTarget::Refused(broad.code());
         }
-        let dir = self.link_directory(sid);
+        let dir = self.browser_session_directory_for(owner, sid, fallback_dir);
         let is_win = root_is_windows(&dir);
         if dir.is_empty()
             || !preview_path_valid(rel, is_win)
@@ -362,6 +474,13 @@ impl App {
         &mut self, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
         target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
+        self.open_resolved_preview_tab_for(None, sid, display_url, spec, target_pane, steal_focus, driver)
+    }
+
+    pub(crate) fn open_resolved_preview_tab_for(
+        &mut self, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
+        target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
+    ) -> u64 {
         if !self.browser_preview_supported() {
             return self.open_refused_with_driver(sid, "browser.preview.unsupported", target_pane, steal_focus, driver);
         }
@@ -374,17 +493,23 @@ impl App {
         } else {
             self.workspace_panes.browser.host.open_preview_tab(display_url, spec, driver.is_some())
         };
-        self.bind_preview_tab(id, sid);
+        self.bind_preview_tab_for(id, owner, sid);
         self.finish_opened_browser_tab(sid, id, target_pane, steal_focus, driver)
     }
 
     pub(crate) fn reopen_resolved_preview_tab(&mut self, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
+        self.reopen_resolved_preview_tab_for(id, None, sid, display_url, spec);
+    }
+
+    pub(crate) fn reopen_resolved_preview_tab_for(
+        &mut self, id: u64, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
+    ) {
         if !self.browser_preview_supported() {
             self.revoke_preview_binding(id);
             self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.unsupported");
             return;
         }
-        self.bind_preview_tab(id, sid);
+        self.bind_preview_tab_for(id, owner, sid);
         if self.use_mock_browser() {
             let tag = spec.tag();
             let title = preview_title(display_url);
@@ -444,10 +569,21 @@ impl App {
         raw: &str,
         agent: bool,
     ) -> Result<String, String> {
+        self.normalize_browser_url_for_session_for(None, sid, None, raw, agent)
+    }
+
+    pub(crate) fn normalize_browser_url_for_session_for(
+        &self,
+        owner: Option<&ServerKey>,
+        sid: Option<&str>,
+        fallback_dir: Option<&str>,
+        raw: &str,
+        agent: bool,
+    ) -> Result<String, String> {
         let candidate = browser_pane::with_scheme(raw);
         let live_no_preview = self.workspace_panes.browser.host.engine_caps_known()
             && !self.workspace_panes.browser.host.engine_preview();
-        match self.resolve_preview_target(sid, &candidate, agent) {
+        match self.resolve_preview_target_for(owner, sid, fallback_dir, &candidate, agent) {
             PreviewTarget::Preview { display_url, .. } => {
                 if live_no_preview {
                     Err("Previews require an updated browser engine.".to_owned())
@@ -456,7 +592,7 @@ impl App {
                 }
             }
             PreviewTarget::Refused(code) => {
-                let has_roots = !self.browser_file_roots(sid).is_empty();
+                let has_roots = !self.browser_file_roots_for(owner, sid, fallback_dir).is_empty();
                 let why = match code {
                     "browser.address.credentials" => browser_pane::policy::Refusal::Credentials,
                     "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace,

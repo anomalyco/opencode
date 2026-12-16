@@ -55,7 +55,7 @@ pub(super) fn try_reuse_open_tab(
             app.mark_browser_tab_unseen(host_id);
         }
         let (prev_rejected, _) = nav::tab_rejected_and_loading(app, host_id);
-        app.reopen_resolved_preview_tab(host_id, Some(sid), display_url, spec.clone());
+        app.reopen_resolved_preview_tab_for(host_id, Some(&att.server_key), Some(sid), display_url, spec.clone());
         (nav::commit_baseline(att, app, host_id, true), prev_rejected)
     } else {
         let (mut commit_base, prev_rejected) = nav::prepare_agent_nav(att, app, host_id, !focus);
