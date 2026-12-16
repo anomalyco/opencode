@@ -4,7 +4,7 @@ use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 
 use std::sync::Arc;
 
-use opencode_api::generated::{SessionMessageInfo, V2Event};
+use opencode_api::generated::{SessionID, SessionMessageInfo, V2Event};
 use opencode_local::cli_config::{Info, Session, Verbosity};
 use opencode_tui::{Deps, Route};
 use serde_json::{Value, json};
@@ -673,6 +673,42 @@ fn a_long_running_shell_call_shows_the_background_hint() {
         );
     }
     assert!(h.app.wait_until(WAIT, || { !h.app.text().contains("background") }));
+}
+
+#[test]
+fn a_click_on_the_background_hint_moves_the_running_work() {
+    let tool = json!({
+        "type": "tool", "id": "call_1", "name": "bash", "time": { "created": 2000, "ran": 2000 },
+        "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+    });
+    let fake = fake(
+        session(json!({})),
+        vec![user("msg_1", 1000, "Build it"), assistant("msg_2", 2000, json!([tool]))],
+        Vec::new(),
+    );
+    let log = fake.log();
+    let deps = Deps {
+        config: support::config(Info { animations: Some(false), ..Info::default() }),
+        route: Route::Session { id: SessionID(ID.into()) },
+        ..support::deps(Arc::new(fake))
+    };
+    // The app's own options: a click moves no focus, so the prompt keeps it for `session.background`.
+    let options = opentui::AppOptions { capture_stderr: false, ..opencode_tui::app::options() };
+    let h = support::mount_on(
+        opentui::testing::TestApp::with_options(80, 30, options),
+        deps,
+        opencode_tui::Args::default(),
+    );
+    // `session.background` runs while the session does.
+    h.tui.data.set_status(&SessionID(ID.into()), opencode_store::SessionStatus::Running);
+    h.wait_for("esc interrupt");
+    let (x, y) = h.find("Press ctrl+b");
+    h.app.hover(x + 10, y);
+    assert_eq!(h.app.mouse_pointer(), opentui::prelude::MousePointer::POINTER);
+    let path = format!("/api/session/{ID}/background");
+    let posts = || log.lock().unwrap().iter().filter(|seen| seen.path == path).count();
+    h.app.click(x + 10, y);
+    h.wait("the click moved nothing", || posts() == 1);
 }
 
 #[test]

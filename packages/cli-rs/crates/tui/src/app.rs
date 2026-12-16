@@ -389,6 +389,7 @@ impl Tui {
         crate::features::events::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
+        crate::features::quick_switch::sync(self, changes);
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
