@@ -500,13 +500,17 @@ mod native {
         /// Safe local workspace root for classifying local `file:///` paths into isolated
         /// `PreviewSpec::Local` grants (`#63002`); never forwarded as engine `file_roots`.
         pub fn browser_file_roots(&self, sid: Option<&str>) -> Vec<String> {
-            if !self.session_server_is_local(sid) {
+            self.browser_file_roots_for(None, sid, None)
+        }
+
+        pub(crate) fn browser_file_roots_for(
+            &self, owner: Option<&opencode_kit::servers::ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>,
+        ) -> Vec<String> {
+            if !self.session_server_is_local_for(owner, sid) {
                 return Vec::new();
             }
-            let Some(id) = sid else {
-                return Vec::new();
-            };
-            let dir = self.browser_session_directory(id);
+            let Some(id) = sid else { return Vec::new() };
+            let dir = self.browser_session_directory_for(owner, id, fallback_dir);
             self.pinned_sidecar_root(&dir).into_iter().collect()
         }
 

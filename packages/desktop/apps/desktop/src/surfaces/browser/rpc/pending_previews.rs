@@ -107,6 +107,8 @@ impl PendingPreviews {
 impl App {
     /// Crate-visible bridge for `surfaces::browser::preview` to read `BROWSER_RPC`'s recorded
     /// directory for `(key, sid)` without widening `BrowserRpcState::sessions` visibility.
+    /// Callers running during `rpc` poll dispatch (while `sessions` is temporarily taken via
+    /// `std::mem::take`) also forward `att.location.directory` via `fallback_dir`.
     pub(crate) fn browser_rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String> {
         self.kernel
             .slots
@@ -250,7 +252,11 @@ fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate
         {
             return Some((pinned, rel));
         }
-        for root in app.browser_file_roots(Some(&att.session_id)) {
+        for root in app.browser_file_roots_for(
+            Some(&att.server_key),
+            Some(&att.session_id),
+            Some(att.location.directory.as_str()),
+        ) {
             if let Some(rel) = relative_to_root(candidate, &root) {
                 return Some((root, rel));
             }

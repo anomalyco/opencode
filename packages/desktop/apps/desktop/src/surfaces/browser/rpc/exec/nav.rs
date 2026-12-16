@@ -269,7 +269,7 @@ fn require_remote_proxy_if_remote(att: &SessionAttachment, app: &App) -> Result<
 
 fn normalize_nav_url(att: &SessionAttachment, app: &App, raw_url: &str) -> Result<String, Outcome> {
     let parsed = parse_agent_url(raw_url).map_err(|msg| Outcome::fail(failure_code::NAVIGATION_FAILED, msg))?;
-    app.normalize_browser_url_for_session(Some(&att.session_id), &parsed, true)
+    app.normalize_browser_url_for_session_for(Some(&att.server_key), Some(&att.session_id), Some(att.location.directory.as_str()), &parsed, true)
         .map_err(|err| Outcome::fail(failure_code::NAVIGATION_FAILED, err))
 }
 
@@ -291,7 +291,7 @@ fn start_tabs_open(
     };
 
     let sid = att.session_id.clone();
-    let preview = match app.resolve_preview_target(Some(&sid), &target_url, true) {
+    let preview = match app.resolve_preview_target_for(Some(&att.server_key), Some(&sid), Some(att.location.directory.as_str()), &target_url, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => Some((display_url, spec)),
         crate::browser::preview::PreviewTarget::Refused(code) => {
             return Err(Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message(code)));
@@ -418,7 +418,7 @@ fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now
     let candidate = normalize_nav_url(att, app, raw_url)?;
     let (mut commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, true);
     commit_base.target_blank = candidate.eq_ignore_ascii_case("about:blank");
-    match app.resolve_preview_target(Some(&att.session_id), &candidate, true) {
+    match app.resolve_preview_target_for(Some(&att.server_key), Some(&att.session_id), Some(att.location.directory.as_str()), &candidate, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
         }
@@ -760,11 +760,11 @@ fn resolve_workspace_preview(
     if !app.browser_preview_supported() {
         return Err("Previews require an updated browser engine.".into());
     }
-    let sid = att.session_id.as_str();
+    let (owner, sid, dir) = (Some(&att.server_key), att.session_id.as_str(), Some(att.location.directory.as_str()));
     let rel_in_roots = |p: &str| {
-        let roots = app.browser_file_roots(Some(sid));
+        let roots = app.browser_file_roots_for(owner, Some(sid), dir);
         roots.iter().find_map(|r| relative_to_root(p, r)).ok_or_else(|| {
-            app.broad_workspace_refusal_for_path(Some(sid), p)
+            app.broad_workspace_refusal_for_path(owner, Some(sid), dir, p)
                 .map_or_else(|| preview_refusal_message("browser.address.workspace"), |r| r.agent_message(false).to_owned())
         })
     };
@@ -782,7 +782,7 @@ fn resolve_workspace_preview(
         }
     };
     // Agent previews strictly refuse hidden/dotfile and secret entry documents (`agent = true`).
-    match app.resolve_workspace_file_target_with_suffix(sid, &rel, suffix, true) {
+    match app.resolve_workspace_file_target_with_suffix(owner, sid, dir, &rel, suffix, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             if let PreviewSpec::Local { ref root, ref document } = spec
                 && !Path::new(root).join(document).is_file()
