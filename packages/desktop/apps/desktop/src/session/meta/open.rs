@@ -714,6 +714,14 @@ impl App {
         for sid in to_reload {
             self.reload_session(&sid);
         }
+        if let Source::Live { requests: Some(r), .. } = &*self.source {
+            let (recent, starts) = (rune::Tracked::untracked(&self.recent_page), rune::Tracked::untracked(&self.queue.starts));
+            for t in rune::Tracked::untracked(&self.tabs).iter() {
+                if !t.is_draft() && t.server == active_srv && !recent.contains(&t.id) && !starts.has(&t.id) {
+                    r.send(Request::Lookup(t.id.clone())).ok();
+                }
+            }
+        }
         crate::reconnect::catch_up(self);
     }
 

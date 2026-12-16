@@ -351,6 +351,41 @@ pub(crate) fn visit_pending_deleted_tabs<'a>(
     }
 }
 
+/// Drops detached tabs matching `gone` from pending (uncommitted) delete undo offers so an
+/// external deletion during the undo window is never re-persisted by `save_tabs`.
+pub(crate) fn prune_pending_deleted_tabs(
+    s: &mut App,
+    gone: impl Fn(&crate::session_menu::DeletedTab) -> bool,
+) -> bool {
+    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| match &offer.what {
+        Undoable::Deleted { tabs, .. } => tabs.iter().any(&gone),
+        Undoable::DeletedMany(all) => all.iter().any(|entry| entry.tabs.iter().any(&gone)),
+        _ => false,
+    });
+    if !any {
+        return false;
+    }
+    let mut removed = false;
+    for offer in &mut s.composer_ext.undos.offers {
+        match &mut offer.what {
+            Undoable::Deleted { tabs, .. } => {
+                let before = tabs.len();
+                tabs.retain(|item| !gone(item));
+                removed |= tabs.len() != before;
+            }
+            Undoable::DeletedMany(all) => {
+                for entry in all {
+                    let before = entry.tabs.len();
+                    entry.tabs.retain(|item| !gone(item));
+                    removed |= entry.tabs.len() != before;
+                }
+            }
+            _ => {}
+        }
+    }
+    removed
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub(crate) fn commit_all(s: &mut App) {
     let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();
