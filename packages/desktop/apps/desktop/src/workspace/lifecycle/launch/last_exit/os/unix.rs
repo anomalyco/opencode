@@ -6,7 +6,8 @@
 //! before `sigaction` arms `on_fatal_signal`. The signal handler performs zero heap allocations,
 //! zero mutex locks, zero Rust formatting, zero `pthread_*` or `flock` calls, and only strictly
 //! POSIX async-signal-safe syscalls (`open` with `O_NOFOLLOW | O_CLOEXEC`, `lseek`, `read`,
-//! `write`, `ftruncate`, `close`, `kill`, `sigaction`, `sigprocmask`, `raise`, `_exit`).
+//! `write`, `ftruncate`, `close`, `clock_gettime`, `kill`, `sigaction`, `sigprocmask`, `raise`,
+//! `_exit`).
 #![allow(unsafe_code)]
 
 use std::cell::UnsafeCell;
@@ -193,6 +194,23 @@ pub(in super::super) fn raw_pid() -> u32 {
     raw_pid_syscall()
 }
 
+/// Current UTC wall-clock time in Unix milliseconds, or `0` on error or pre-epoch clocks.
+/// Uses POSIX async-signal-safe `clock_gettime(CLOCK_REALTIME)` with zero heap allocation.
+pub(in super::super) fn now_unix_ms() -> u64 {
+    // SAFETY: `ts` is a zero-initialisable `libc::timespec` POD struct on this stack;
+    // `clock_gettime` is POSIX async-signal-safe and writes only `ts`.
+    unsafe {
+        let mut ts: libc::timespec = core::mem::zeroed();
+        if libc::clock_gettime(libc::CLOCK_REALTIME, &raw mut ts) == 0 && ts.tv_sec >= 0 {
+            let sec = ts.tv_sec as u64;
+            let nsec = if ts.tv_nsec >= 0 { ts.tv_nsec as u64 } else { 0 };
+            sec.saturating_mul(1_000).saturating_add(nsec / 1_000_000)
+        } else {
+            0
+        }
+    }
+}
+
 pub(in super::super) fn pid_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     if pid <= 0 {
@@ -346,7 +364,17 @@ pub(in super::super) fn prepare_fault_log_dir() {
     }
 }
 
-pub(in super::super) fn write_fault_log_file(text: &[u8]) {
+pub(in super::super) fn fault_log_written_this_process() -> bool {
+    FAULT_LOG_WROTE.load(Ordering::Acquire)
+}
+
+/// Writes the panic header without calling `backtrace`/`dladdr`, keeping `last-fault.txt` writes
+/// free of dynamic-loader locks on Unix.
+pub(in super::super) fn write_panic_stack(header: &[u8]) {
+    write_fault_log_file(header);
+}
+
+fn write_fault_log_file(text: &[u8]) {
     let fd = open_fault_log_raw(true);
     if fd >= 0 {
         write_all_raw(fd, text);
@@ -374,10 +402,11 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
     if fd < 0 {
         return;
     }
-    let mut buf = [0u8; 160];
+    let mut buf = [0u8; 192];
     let mut len = 0usize;
     let mut push = |bytes: &[u8]| {
-        let take = bytes.len().min(buf.len() - len);
+        let cap = buf.len() - 1;
+        let take = bytes.len().min(cap - len);
         buf[len..len + take].copy_from_slice(&bytes[..take]);
         len += take;
     };
@@ -399,6 +428,12 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
     }
     push(&dec[at..]);
     push(b")");
+    let mut iso = [0u8; 20];
+    let iso_len = super::super::fault_log::format_utc_iso(now_unix_ms(), &mut iso);
+    if iso_len > 0 {
+        push(b" at=");
+        push(&iso[..iso_len]);
+    }
     if addr != 0 {
         push(b" at 0x");
         let mut hex = [0u8; 16];
@@ -409,7 +444,8 @@ fn write_signal_fault_log(sig: libc::c_int, addr: usize) {
         }
         push(&hex);
     }
-    push(b"\n");
+    buf[len] = b'\n';
+    len += 1;
     write_all_raw(fd, &buf[..len]);
     // SAFETY: `fd` was just opened by `open_fault_log_raw` and is closed once here.
     unsafe {
