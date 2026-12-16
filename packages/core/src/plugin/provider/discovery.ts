@@ -27,8 +27,12 @@ const chatModes = new Set(["chat", "responses"])
 const maxPages = 50
 
 /** A model a gateway lists, with what it reports about it. Anything unset is unknown, not false. */
-interface Listed {
+export interface Listed {
   readonly id: string
+  /** The model the gateway sends it to, when the gateway says. */
+  readonly upstream?: string
+  /** From a plain list that reports no capabilities, such as LiteLLM's `/v1/models` fallback. */
+  readonly plain?: boolean
   readonly chat?: boolean
   readonly context?: number
   readonly input?: number
@@ -54,8 +58,9 @@ type Target = {
 type State = { readonly key: string; readonly models: readonly Listed[] }
 
 /** The gateway refused the credential or token (HTTP 401 or 403). */
-class Rejected extends Schema.TaggedError<Rejected>()("GatewayDiscovery.Rejected", {
+export class Rejected extends Schema.TaggedError<Rejected>()("GatewayDiscovery.Rejected", {
   status: Schema.Number,
+  reason: Schema.optional(Schema.String),
 }) {
   override get message() {
     return `The gateway refused to list models (HTTP ${this.status})`
@@ -65,6 +70,9 @@ class Rejected extends Schema.TaggedError<Rejected>()("GatewayDiscovery.Rejected
 const Count = Schema.optional(Schema.NullOr(Schema.Number))
 const Supports = Schema.optional(Schema.NullOr(Schema.Boolean))
 const Price = Schema.optional(Schema.NullOr(Schema.String))
+const decodeRejection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+)
 const decodeID = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.NonEmptyString }))
 const OpenAIPage = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
@@ -100,6 +108,9 @@ const decodeOpenRouter = Schema.decodeUnknownOption(OpenRouterModel)
 const LiteLLMList = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
 const Deployment = Schema.Struct({
   model_name: Schema.NonEmptyString,
+  litellm_params: Schema.optional(
+    Schema.NullOr(Schema.Struct({ model: Schema.optional(Schema.NullOr(Schema.String)) })),
+  ),
   model_info: Schema.optional(
     Schema.NullOr(
       Schema.Struct({
@@ -373,13 +384,13 @@ function listURL(source: ConfigProvider.Discovery, baseURL: URL) {
   return url?.origin === baseURL.origin ? url.href : undefined
 }
 
-function fetchModels(
+export function fetchModels(
   http: HttpClient.HttpClient,
-  target: Target,
+  target: Pick<Target, "source" | "url" | "baseURL">,
   headers: Readonly<Record<string, string>>,
   app: App.Info,
 ): Effect.Effect<readonly Listed[], unknown> {
-  const get = (url: string, params: Record<string, string> = {}) =>
+  const get = <S extends Schema.Top>(url: string, schema: S, params: Record<string, string> = {}) =>
     http
       .execute(
         HttpClientRequest.get(url).pipe(
@@ -392,18 +403,22 @@ function fetchModels(
       .pipe(
         Effect.flatMap(
           Effect.fnUntraced(function* (response) {
-            if (response.status === 401 || response.status === 403)
-              return yield* new Rejected({ status: response.status })
-            return yield* HttpClientResponse.filterStatusOk(response)
+            if (response.status !== 401 && response.status !== 403)
+              return yield* HttpClientResponse.filterStatusOk(response)
+            const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+            return yield* new Rejected({
+              status: response.status,
+              reason: Option.getOrUndefined(decodeRejection(text))?.error.message,
+            })
           }),
         ),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
         Effect.timeout("15 seconds"),
       )
   const url = target.url
   if (target.source.format === "openai")
     return pages((cursor) =>
-      get(url, cursor ? { after: cursor } : {}).pipe(
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(OpenAIPage)),
+      get(url, OpenAIPage, cursor ? { after: cursor } : {}).pipe(
         Effect.map((page) => {
           const items = page.data
             .flatMap((raw) => Option.toArray(decodeID(raw)))
@@ -414,8 +429,7 @@ function fetchModels(
     )
   if (target.source.format === "openrouter")
     return pages((cursor) =>
-      get(url, cursor ? { page_token: cursor } : {}).pipe(
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(OpenRouterPage)),
+      get(url, OpenRouterPage, cursor ? { page_token: cursor } : {}).pipe(
         Effect.map((page) => ({
           items: page.data.flatMap((raw) => Option.toArray(decodeOpenRouter(raw))).map(openrouter),
           next: page.next_page_token || undefined,
@@ -423,14 +437,14 @@ function fetchModels(
       ),
     )
   // A key limited to inference routes can't read model info, but its plain list still names what it can call.
-  const listed = get(`${target.baseURL.origin}${target.baseURL.pathname.replace(/\/+$/, "")}/models`).pipe(
-    Effect.flatMap(HttpClientResponse.schemaBodyJson(LiteLLMList)),
+  const listed = get(`${target.baseURL.origin}${target.baseURL.pathname.replace(/\/+$/, "")}/models`, LiteLLMList).pipe(
     Effect.map((response) =>
       response.data
         .flatMap((raw) => Option.toArray(decodeLiteLLMListed(raw)))
         .map(
           (item): Listed => ({
             id: item.id,
+            plain: true,
             ...(item.mode ? { chat: chatModes.has(item.mode) } : {}),
             ...positive("context", item.max_input_tokens),
             ...positive("output", item.max_output_tokens),
@@ -438,8 +452,7 @@ function fetchModels(
         ),
     ),
   )
-  return get(url).pipe(
-    Effect.flatMap(HttpClientResponse.schemaBodyJson(LiteLLMList)),
+  return get(url, LiteLLMList).pipe(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain list.
@@ -520,8 +533,10 @@ function litellm(deployments: readonly (typeof Deployment.Type)[]) {
     const reasoning = all((info) => info.supports_reasoning)
     const input = typeof first?.input_cost_per_token === "number" ? perToken(first.input_cost_per_token) : undefined
     const output = typeof first?.output_cost_per_token === "number" ? perToken(first.output_cost_per_token) : undefined
+    const upstream = items[0]?.litellm_params?.model
     return {
       id,
+      ...(typeof upstream === "string" ? { upstream } : {}),
       chat: infos.every((info) => !info.mode || chatModes.has(info.mode)),
       ...positive("context", least(infos.map((info) => info.max_input_tokens))),
       ...positive("output", least(infos.map((info) => info.max_output_tokens))),

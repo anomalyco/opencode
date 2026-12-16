@@ -335,7 +335,10 @@ ProviderDiscovery.start(ctx, {
    running provider `http.request` hooks on discovery requests.
 2. Move the rest of chat's and the four gateway plugins' auth (the active connection, `env`, `settings.apiKey`) onto
    `chatAuth`, so each has one `requestAuth` instead of its own. No behavior change.
-3. Migrate Bifrost and Kong's discovery onto the generic plugin, then Portkey, then LiteLLM's.
+3. Migrate Bifrost and Kong's discovery onto the generic plugin, then Portkey, then LiteLLM's. Done for LiteLLM's
+   model list: the LiteLLM plugin fetches and decodes it with the generic plugin's `litellm` format (`fetchModels` in
+   `discovery.ts`), whatever the flag. Its sign-in, auth, refresh and the way it maps the list onto models (capabilities
+   off unless reported, Claude `cacheFormat`) stay in the plugin. Not yet: Bifrost, Kong and Portkey.
 4. Ship: delete the flag. Document in `providers.mdx` ("Gateway model discovery") and `enterprise.mdx` next to identities,
    and drop "Model discovery" from the Identities spec's non-goals.
 
