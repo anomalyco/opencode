@@ -728,7 +728,7 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    const affinity = SessionAffinity.get(session)
+    const affinity = SessionAffinity.cacheKey(session, Agent.defaultID)
     expect(requests[0]?.affinity).toBe(affinity)
     expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
@@ -738,7 +738,7 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
       "x-parent-session-id": parentID,
       "User-Agent": App.useragent(App.make()),
       "x-opencode-project": Project.ID.global,
-      "x-opencode-session": affinity,
+      "x-opencode-session": parentID,
       "x-opencode-client": "opencode",
     })
     expect(requests[0]?.maxTokens).toBe(30_000)

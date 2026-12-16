@@ -834,7 +834,7 @@ describe("ChatGPTPlugin", () => {
       const parent = yield* sessions.create({ location: { directory: location.directory } })
       const child = yield* sessions.create({ parentID: parent.id })
       expect((yield* request(Provider.ID.openai, "https://api.openai.com/v1", child.id)).headers).toEqual({
-        "session-id": SessionAffinity.get(child),
+        "session-id": SessionAffinity.cacheKey(child, "build"),
         "thread-id": child.id,
         "x-client-request-id": child.id,
       })

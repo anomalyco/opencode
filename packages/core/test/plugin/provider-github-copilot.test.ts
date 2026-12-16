@@ -25,7 +25,6 @@ import { advance, drain } from "../lib/clock"
 import { withEnv } from "../fixture/env"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { testEffect } from "../lib/effect"
-import { SessionAffinity } from "@opencode/core/session/affinity"
 import { PluginTestLayer } from "./fixture"
 
 const it = testEffect(PluginTestLayer)
@@ -369,7 +368,7 @@ describe("GithubCopilotPlugin", () => {
       const event = yield* modelRequest(ids.child, "primary")
       expect(event.headers).toEqual({
         "X-Interaction-Type": "conversation-subagent",
-        "X-Interaction-Id": SessionAffinity.get({ id: ids.child, parentID: ids.parent }),
+        "X-Interaction-Id": ids.parent,
         "x-initiator": "agent",
       })
     }),
@@ -394,7 +393,7 @@ describe("GithubCopilotPlugin", () => {
       const event = yield* modelRequest(ids.child, "compaction", "build")
       expect(event.headers).toEqual({
         "X-Interaction-Type": "conversation-compaction",
-        "X-Interaction-Id": SessionAffinity.get({ id: ids.child, parentID: ids.parent }),
+        "X-Interaction-Id": ids.parent,
         "x-initiator": "agent",
       })
     }),

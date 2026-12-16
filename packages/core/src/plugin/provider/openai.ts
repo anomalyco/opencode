@@ -477,8 +477,8 @@ export const OpenAIPlugin = define({
             .get({ sessionID: evt.sessionID })
             .pipe(Effect.orElseSucceed(() => undefined))
           evt.headers.originator = "opencode"
-          // ChatGPT routes its prompt cache on this header, so children share the parent's.
-          evt.headers["session-id"] = session ? SessionAffinity.get(session) : evt.sessionID
+          // ChatGPT routes its prompt cache on this header.
+          evt.headers["session-id"] = session ? SessionAffinity.cacheKey(session, evt.agent) : evt.sessionID
         }),
       { providerID: Provider.ID.openai },
     )
