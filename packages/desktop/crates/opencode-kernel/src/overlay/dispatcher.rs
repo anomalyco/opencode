@@ -397,7 +397,7 @@ impl<S> OverlayDispatcher<S> {
             .iter_mut()
             .find(|entry| entry.id == reg.id && entry.dismiss_only)
         {
-            reg.on_dismiss = reg.on_dismiss.or(existing.on_dismiss);
+            reg.on_dismiss = existing.on_dismiss.or(reg.on_dismiss);
             *existing = reg;
             table.resolved = false;
             return;
