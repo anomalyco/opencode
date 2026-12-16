@@ -132,6 +132,7 @@ pub fn seed_fixture(s: &mut App, rows: Vec<AutomationInfo>, offered_dirs: &[&str
             phase: FetchPhase::Loaded { last_at: *s.clock },
             rows,
             commands,
+            cmd_gen: 0,
         },
     );
     let st = s.kernel.slots.get_mut(&AUTOMATIONS);

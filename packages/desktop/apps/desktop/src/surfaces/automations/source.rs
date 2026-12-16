@@ -108,6 +108,7 @@ pub struct ServerState {
     pub phase: FetchPhase,
     pub rows: Vec<AutomationInfo>,
     pub commands: HashMap<String, CmdOffer>,
+    pub cmd_gen: u64,
 }
 
 pub enum BgResult {
@@ -118,6 +119,7 @@ pub enum BgResult {
     Command {
         server: ServerKey,
         directory: String,
+        cmd_gen: u64,
         offered: Option<bool>,
     },
     Mutated {
@@ -202,7 +204,7 @@ pub fn invalidate_commands(
         };
         let drop_cmd = match directory {
             Some(dir) => srv.commands.contains_key(dir),
-            None => srv.commands.values().any(|c| *c != CmdOffer::Pending),
+            None => !srv.commands.is_empty(),
         };
         drop_cmd || next_phase(&srv.phase).is_some()
     };
@@ -212,11 +214,17 @@ pub fn invalidate_commands(
     let Some(srv) = s.kernel.slots.get_mut(&AUTOMATIONS).servers.get_mut(server) else {
         return;
     };
-    match directory {
-        Some(dir) => {
-            srv.commands.remove(dir);
+    let dropped = match directory {
+        Some(dir) => srv.commands.remove(dir).is_some(),
+        None => {
+            let had = !srv.commands.is_empty();
+            srv.commands.clear();
+            had
         }
-        None => srv.commands.retain(|_, c| *c == CmdOffer::Pending),
+    };
+    if dropped {
+        srv.cmd_gen = srv.cmd_gen.wrapping_add(1);
+        srv.commands.retain(|_, c| *c != CmdOffer::Pending);
     }
     if let Some(phase) = next_phase(&srv.phase) {
         srv.phase = phase;
@@ -282,28 +290,30 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     .servers
                     .get_mut(&server)
                 {
-                    match res {
-                        Ok(AutomationEndpoint::Supported(rows)) => {
-                            let revalidate =
-                                matches!(srv.phase, FetchPhase::Pending { revalidate: true });
-                            changed |=
-                                srv.rows != rows || !matches!(srv.phase, FetchPhase::Loaded { .. });
+                    if matches!(srv.phase, FetchPhase::Pending { revalidate: true }) {
+                        if let Ok(AutomationEndpoint::Supported(rows)) = res {
                             srv.rows = rows;
-                            srv.phase = if revalidate {
-                                FetchPhase::Idle
-                            } else {
-                                FetchPhase::Loaded { last_at: now }
-                            };
                         }
-                        Ok(AutomationEndpoint::Unsupported) => {
-                            changed |= !srv.rows.is_empty()
-                                || !matches!(srv.phase, FetchPhase::Unsupported);
-                            srv.rows.clear();
-                            srv.phase = FetchPhase::Unsupported;
-                        }
-                        Err(_) => {
-                            changed |= !matches!(srv.phase, FetchPhase::Failed { .. });
-                            srv.phase = FetchPhase::Failed { last_at: now };
+                        srv.phase = FetchPhase::Idle;
+                        changed = true;
+                    } else {
+                        match res {
+                            Ok(AutomationEndpoint::Supported(rows)) => {
+                                changed |= srv.rows != rows
+                                    || !matches!(srv.phase, FetchPhase::Loaded { .. });
+                                srv.rows = rows;
+                                srv.phase = FetchPhase::Loaded { last_at: now };
+                            }
+                            Ok(AutomationEndpoint::Unsupported) => {
+                                changed |= !srv.rows.is_empty()
+                                    || !matches!(srv.phase, FetchPhase::Unsupported);
+                                srv.rows.clear();
+                                srv.phase = FetchPhase::Unsupported;
+                            }
+                            Err(_) => {
+                                changed |= !matches!(srv.phase, FetchPhase::Failed { .. });
+                                srv.phase = FetchPhase::Failed { last_at: now };
+                            }
                         }
                     }
                 }
@@ -311,6 +321,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             BgResult::Command {
                 server,
                 directory,
+                cmd_gen,
                 offered,
             } => {
                 let next = match offered {
@@ -318,14 +329,17 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     Some(false) => CmdOffer::Absent,
                     None => CmdOffer::Failed { last_at: now },
                 };
-                let prev = s
+                let accept = s
                     .kernel
                     .slots
                     .untracked(&AUTOMATIONS)
                     .servers
                     .get(&server)
-                    .and_then(|srv| srv.commands.get(&directory).copied());
-                if prev != Some(next)
+                    .is_some_and(|srv| {
+                        srv.cmd_gen == cmd_gen
+                            && matches!(srv.commands.get(&directory), Some(CmdOffer::Pending))
+                    });
+                if accept
                     && let Some(srv) = s
                         .kernel
                         .slots
@@ -442,10 +456,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 FetchPhase::Loaded { .. }
                     | FetchPhase::Failed { .. }
                     | FetchPhase::Pending { revalidate: false }
-            ) || srv
-                .commands
-                .values()
-                .any(|c| matches!(c, CmdOffer::Failed { .. } | CmdOffer::Absent))
+            ) || srv.commands.values().any(|c| *c != CmdOffer::Offered)
         })
     {
         for srv in s.kernel.slots.get_mut(&AUTOMATIONS).servers.values_mut() {
@@ -460,8 +471,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 | FetchPhase::Pending { revalidate: true }
                 | FetchPhase::Unsupported => {}
             }
-            srv.commands
-                .retain(|_, c| !matches!(c, CmdOffer::Failed { .. } | CmdOffer::Absent));
+            let before = srv.commands.len();
+            srv.commands.retain(|_, c| *c == CmdOffer::Offered);
+            if srv.commands.len() != before {
+                srv.cmd_gen = srv.cmd_gen.wrapping_add(1);
+            }
         }
         changed = true;
     }
@@ -625,7 +639,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             }
             if let Some(d) = probe_action(&item.key, srv).0 {
                 srv.commands.insert(d.clone(), CmdOffer::Pending);
-                to_check_cmd.push((item.key.clone(), item.server.clone(), d));
+                to_check_cmd.push((item.key.clone(), item.server.clone(), d, srv.cmd_gen));
             }
         }
     }
@@ -659,7 +673,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 spawn_failed = true;
             }
         }
-        for (key, server, directory) in to_check_cmd {
+        for (key, server, directory, cmd_gen) in to_check_cmd {
             let (key_back, dir_back) = (key.clone(), directory.clone());
             if !spawn_bg(
                 "automations-cmd",
@@ -671,6 +685,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                     BgResult::Command {
                         server: key,
                         directory,
+                        cmd_gen,
                         offered,
                     }
                 },
