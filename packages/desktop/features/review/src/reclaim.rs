@@ -450,6 +450,7 @@ impl ReviewPane {
             .collect();
         for id in closed {
             self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) {
                 evicted.drop_heavy_off_ui();
             }
@@ -467,6 +468,7 @@ impl ReviewPane {
                 .map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
             self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
             if !kept_ids.contains(id.as_str()) && ctx.active_session != Some(id.as_str()) {
                 if let Some(evicted) = self.sessions.remove(&id) {
                     evicted.drop_heavy_off_ui();
@@ -541,11 +543,19 @@ impl ReviewPane {
     pub(crate) fn evict_inactive_sessions(&mut self, keep: &str, active: Option<&str>) {
         loop {
             let asked_id = self.asked.as_ref().map(|(sid, ..)| sid.as_str());
-            let can_evict = |id: &str| id != keep && active != Some(id) && asked_id != Some(id) && !self.waiting.contains(id);
+            let can_evict = |id: &str| {
+                id != keep
+                    && active != Some(id)
+                    && asked_id != Some(id)
+                    && !self.waiting.contains(id)
+                    && !self.is_session_in_flight(id)
+            };
             let inactive: usize = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).map(|(_, sr)| sr.retained_bytes()).fold(0, usize::saturating_add);
             if self.sessions.len() <= REVIEW_SESSIONS_CAP && inactive <= REVIEW_SESSIONS_MAX_INACTIVE_BYTES { break; }
             let oldest = self.sessions.iter().filter(|(k, _)| can_evict(k.as_str())).min_by_key(|(_, sr)| sr.last_used).map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
+            self.clear_asked_for(&id);
+            self.clear_file_fetch_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) { evicted.drop_heavy_off_ui(); }
         }
         if self.sessions.capacity() > REVIEW_SESSIONS_CAP * 2 { self.sessions.shrink_to(REVIEW_SESSIONS_CAP); }

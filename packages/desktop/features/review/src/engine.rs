@@ -74,6 +74,8 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
         if let Some((path, anchor)) = focus {
             focus_change(host, &sid, &path, anchor.as_ref(), tx);
+        } else if did_change {
+            request_missing_file_texts(host, &sid);
         }
     }
     if let Some(fetched) = host.review().file_fetch.take() {
@@ -97,6 +99,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             if clear_session {
                 review.file_fetch_session = None;
             }
+            let mut attached = false;
             let updated = review.sessions.get_mut(&fetched.session_id).is_some_and(|sr| {
                 if sr.server_base != fetched.server_base {
                     return false;
@@ -105,7 +108,12 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                 // The ranges waiting on this file's text open as asked, or fold again without it.
                 match &content {
                     Some(text) => {
-                        sr.diffs.attach_file_text(&fetched.path, text);
+                        let before = (sr.diffs.only().is_none()
+                            && sr.diffs.expand_mode() == ExpandMode::Expand)
+                            .then(|| count_missing_file_texts(sr));
+                        if sr.diffs.attach_file_text(&fetched.path, text) {
+                            attached = before.is_none_or(|n| count_missing_file_texts(sr) < n);
+                        }
                         if let Some(nd) = sr.narrow.diff_mut(&fetched.path) {
                             nd.attach_file_text(&fetched.path, text);
                         }
@@ -123,6 +131,9 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             if updated {
                 host.on_review_changed(&fetched.session_id);
                 changed = true;
+            }
+            if attached {
+                request_missing_file_texts(host, &fetched.session_id);
             }
         }
     }
@@ -403,19 +414,24 @@ pub fn set_expand_mode(host: &mut dyn ReviewHost, mode: ExpandMode) {
         return;
     }
     host.review_mut().expand_mode = mode;
+    stamp_all_sessions(host, |sr| {
+        sr.diffs.set_expand_mode(mode);
+        sr.narrow.set_expand_mode(mode);
+    });
     if mode == ExpandMode::Expand
         && let Some(sid) = host.active_session_id().map(str::to_owned)
     {
         request_missing_file_texts(host, &sid);
     }
-    stamp_all_sessions(host, |sr| {
-        sr.diffs.set_expand_mode(mode);
-        sr.narrow.set_expand_mode(mode);
-    });
 }
 
-fn spawn_file_text_fetch(host: &mut dyn ReviewHost, srv: Server, sid: String, path: String) {
-    let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
+fn spawn_file_text_fetch(
+    host: &mut dyn ReviewHost,
+    srv: Server,
+    sid: String,
+    directory: String,
+    path: String,
+) {
     let server_base = srv.base.clone();
     let dir_key = crate::dir_key(&directory);
     let review = host.review_mut();
@@ -454,50 +470,79 @@ pub fn rehydrate_if_reclaimed(host: &mut dyn ReviewHost, sid: &str, tx: &mut Tx)
     true
 }
 
-/// When `ExpandMode::Expand` is active and the currently shown file lacks whole-file text
+fn missing_file_range(sr: &SessionReview) -> std::ops::Range<usize> {
+    let len = sr.diffs.files().len();
+    sr.diffs.only().map_or(0..len, |f| f..f.saturating_add(1).min(len))
+}
+
+fn needs_file_text(sr: &SessionReview, f: usize) -> bool {
+    let fd = &sr.diffs.files()[f];
+    !sr.diffs.can_expand(f)
+        && fd.status != FileStatus::Deleted
+        && !fd.binary
+        && !fd.hunks.is_empty()
+        && (0..=fd.hunks.len()).any(|g| {
+            let hidden = sr.diffs.hidden(f, g);
+            hidden.is_some_and(|n| n > 0) || (hidden.is_none() && fd.status != FileStatus::Added)
+        })
+}
+
+fn count_missing_file_texts(sr: &SessionReview) -> usize {
+    missing_file_range(sr).filter(|&f| needs_file_text(sr, f)).count()
+}
+
+/// When `ExpandMode::Expand` is active on `session_id` and a shown file lacks whole-file text
 /// (and has expandable non-deleted, non-binary hunks with hidden/unknown context gaps), fetches it
-/// on demand.
+/// on demand from the session's matching live server.
 pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
-    if host.review().expand_mode != ExpandMode::Expand {
-        return;
-    }
-    let Some(srv) = host.live_server().cloned() else { return };
+    let Some(srv) = host.live_server() else { return };
+    let Some(dir) = host.session_directory(session_id).filter(|d| !d.is_empty()) else { return };
     let missing = host.review().sessions.get(session_id).and_then(|sr| {
+        if sr.diffs.expand_mode() != ExpandMode::Expand
+            || (!sr.server_base.is_empty() && sr.server_base != srv.base)
+        {
+            return None;
+        }
         let files = sr.diffs.files();
-        sr.diffs
-            .only()
-            .map_or(0..files.len(), |f| f..f + 1)
-            .find(|&f| {
-                let fd = &files[f];
-                !sr.diffs.can_expand(f)
-                    && fd.status != FileStatus::Deleted
-                    && !fd.binary
-                    && !fd.hunks.is_empty()
-                    && (0..=fd.hunks.len()).any(|g| {
-                        let hidden = sr.diffs.hidden(f, g);
-                        hidden.is_some_and(|n| n > 0)
-                            || (hidden.is_none() && fd.status != FileStatus::Added)
-                    })
-            })
+        missing_file_range(sr)
+            .find(|&f| needs_file_text(sr, f))
             .map(|f| files[f].path().to_owned())
     });
     if let Some(path) = missing {
-        spawn_file_text_fetch(host, srv, session_id.to_owned(), path);
+        let (srv, dir) = (srv.clone(), dir.to_owned());
+        spawn_file_text_fetch(host, srv, session_id.to_owned(), dir, path);
     }
 }
 
 /// Loads the whole text of file `f` of the active session's review, which a fold waits on
-/// (`FoldEffect::FetchText`); without a server to ask, the fold gives up at once.
+/// (`FoldEffect::FetchText`); without a matching server and session directory to ask, the fold
+/// gives up at once.
 pub fn request_file_text(host: &mut dyn ReviewHost, f: usize) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
-    let Some(path) = host.review().sessions.get(&sid).and_then(|sr| sr.diffs.files().get(f)).map(|fd| fd.path().to_owned()) else { return };
-    let Some(srv) = host.live_server().cloned() else {
+    let Some((path, target)) = host.review().sessions.get(&sid).and_then(|sr| {
+        let path = sr.diffs.files().get(f)?.path().to_owned();
+        let target = host
+            .live_server()
+            .filter(|srv| sr.server_base.is_empty() || sr.server_base == srv.base)
+            .and_then(|srv| {
+                host.session_directory(&sid)
+                    .filter(|d| !d.is_empty())
+                    .map(|dir| (srv.clone(), dir.to_owned()))
+            });
+        Some((path, target))
+    }) else {
+        return;
+    };
+    let Some((srv, dir)) = target else {
         if let Some(sr) = host.review_mut().sessions.get_mut(&sid) {
             sr.diffs.text_failed(&path);
+            if let Some(nd) = sr.narrow.diff_mut(&path) {
+                nd.text_failed(&path);
+            }
         }
         return;
     };
-    spawn_file_text_fetch(host, srv, sid, path);
+    spawn_file_text_fetch(host, srv, sid, dir, path);
 }
 
 /// Opens the review of `sid` (the MCP `open_diff` tool, a tool step's change), in `mode` and

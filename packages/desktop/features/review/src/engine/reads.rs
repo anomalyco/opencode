@@ -138,17 +138,17 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
             let (preferred_mode, expand_mode, rev) = (*diff_mode, *expand_mode, *revision);
             let sr = touch_session(sessions, session_seq, session_id);
             let rebound = sr.bind_server(server_base);
-            let diff_mode = sr.effective_diff_mode(preferred_mode);
+            let (diff_mode, expand_mode) = if !rebound && sr.payloads.is_full() {
+                (sr.diffs.mode(), sr.diffs.expand_mode())
+            } else {
+                (sr.effective_diff_mode(preferred_mode), expand_mode)
+            };
             let mode = sr.mode;
             let already_loaded = sr.satisfies_read(mode, rev, scope);
             let mut hydrated = false;
-            if already_loaded {
-                if scope == ReviewFetchScope::Full {
-                    sr.diffs.set_mode(diff_mode);
-                    sr.diffs.set_expand_mode(expand_mode);
-                    sr.narrow.set_expand_mode(expand_mode);
-                }
-            } else if (scope == ReviewFetchScope::Full && !sr.payloads.is_full()) || !sr.load.ready() {
+            if !already_loaded
+                && ((scope == ReviewFetchScope::Full && !sr.payloads.is_full()) || !sr.load.ready())
+            {
                 let vcs_cached = cached_vcs(vcs_cache, server_base, &directory);
                 if let Some(cached) = cached_review(cache, server_base, &directory, session_id, mode) {
                     match scope {
@@ -302,7 +302,18 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
         }
         return (false, None);
     }
-    let (diff_mode, expand_mode) = (host.review().effective_diff_mode(&fetched.session_id), host.review().expand_mode);
+    let review = host.review();
+    let (diff_mode, expand_mode) = review
+        .sessions
+        .get(&fetched.session_id)
+        .filter(|sr| {
+            sr.payloads.is_full()
+                && (sr.server_base.is_empty() || sr.server_base == fetched.server_base)
+        })
+        .map_or_else(
+            || (review.effective_diff_mode(&fetched.session_id), review.expand_mode),
+            |sr| (sr.diffs.mode(), sr.diffs.expand_mode()),
+        );
     let wrap = host.wrap_lines();
     let prepared = match fetched.changes {
         Ok(prepared) => prepared,
