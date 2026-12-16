@@ -307,6 +307,7 @@ mod native {
                         life::LifeEffect::Keep
                     } else {
                         store::save_ids(&saved_ids());
+                        store::forget(&id);
                         life::LifeEffect::None
                     }
                 } else {
