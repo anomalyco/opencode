@@ -44,44 +44,6 @@ fn path_data(p: impl AsRef<std::path::Path>) -> Data {
     Data::String(p.as_ref().to_string_lossy().into_owned())
 }
 
-fn close_background_side_tab(app: &mut App, root: &str, key: &str, tx: &mut Tx) {
-    if !app.side_tab_on_active_server(key) {
-        return;
-    }
-    let was_pane = {
-        let st = crate::panels::session_side_mut(app, root);
-        let pane = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, key);
-        st.tab_state = crate::panels::tabs::close_session_tab(&st.tab_state, key);
-        pane
-    };
-    crate::panels::width::clear_panel_compact(app, root, key);
-    let side = crate::panels::PanelsHost::side(app);
-    let (any_bottom, strip_empty) = side.sessions.get(root).map_or((false, true), |st| {
-        let tabs = &st.tab_state.tabs;
-        let any_bottom = tabs.all.iter().any(|k| {
-            app.side_tab_on_active_server(k)
-                && crate::panels::tabs::session_tab_pane(tabs, k) == crate::panels::SessionPane::Bottom
-        });
-        let strip_empty = !tabs.all.iter().any(|k| app.side_tab_on_active_server(k));
-        (any_bottom, strip_empty)
-    });
-    let side_new = side
-        .adding
-        .iter()
-        .any(|n| n.session_id == root && n.pane != crate::panels::SessionPane::Bottom);
-    if was_pane == crate::panels::SessionPane::Bottom && !any_bottom {
-        crate::panels::session_side_mut(app, root).bottom_open = false;
-    }
-    if strip_empty && !side_new && !crate::panels::PanelsHost::shared_side_panel(app) {
-        crate::panels::session_side_mut(app, root).visibility.step(false);
-    }
-    if let Some((owner, tab_id)) = crate::panels::split_panel_key(key)
-        && let Some(prov) = crate::panels::find_panel(app, owner)
-    {
-        prov.close(app, root, tab_id, tx);
-    }
-}
-
 pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, tx: &mut Tx) {
     match request {
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
@@ -135,14 +97,11 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                     crate::panels::state::shown_new_tab(app, &root, p, Some(&key)).is_some()
                 });
             if app.tab_state(&root, &key) == 3 && !covered_by_new_tab {
+                crate::panels::close_side_tab_for_session(app, &root, &key, is_foreground, tx);
                 if is_foreground {
-                    app.close_side_tab(&key, tx);
                     finish_instant(app, tx, instant);
-                } else {
-                    close_background_side_tab(app, &root, &key, tx);
-                    if instant {
-                        tx.instant();
-                    }
+                } else if instant {
+                    tx.instant();
                 }
             } else {
                 let target_pane = pane.map(resolved_session_pane);

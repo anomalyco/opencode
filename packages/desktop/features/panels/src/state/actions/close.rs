@@ -1,13 +1,16 @@
 //! Closing a side tab (and the New-tab / closing-animation follow-ups) and reopening the last one.
 
+use std::rc::Rc;
+
 use rune::Tx;
 
 use crate::closing::Event as ClosingEvent;
 use crate::host::PanelsHost;
 use crate::keys::run_closing;
+use crate::state::resolve::resolve_side_region_for;
 use crate::state::{
-    CloseTabGuardEvent, SideMenu, find_panel, flight, panes_shown, release_strip_width_holds,
-    resolve_side_region, session_side_mut, side_open, side_stored_open,
+    CloseTabGuardEvent, ResolvedRegion, SideMenu, find_panel, flight, panes_shown,
+    release_strip_width_holds, resolve_side_region, session_side_mut, side_open, side_stored_open,
 };
 use crate::tabs::{ClosedSideTab, close_session_tab, push_closed_tab, session_tab_pane, split_panel_key, take_closed_tab};
 use crate::{ClosedTabInfo, SessionPane};
@@ -18,13 +21,37 @@ use super::{
 };
 
 pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
-    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
-    let was = panes_shown(host);
+    close_side_tab_for_session(host, &sid, key, true, tx);
+}
+
+/// Closes `key` in `sid`'s strip (resolved through `PanelsHost::panel_root`). When
+/// `is_foreground` is false (or `sid` is not the active strip), keeps foreground menus,
+/// `shared_open`, closing animation, visibility callbacks, and focus untouched.
+pub fn close_side_tab_for_session(
+    host: &mut dyn PanelsHost,
+    sid: &str,
+    key: &str,
+    is_foreground: bool,
+    tx: &mut Tx,
+) {
+    if !host.side_tab_on_active_server(key) { return; }
+    let sid = host.panel_root(sid).to_owned();
+    let is_foreground = is_foreground && host.panel_session_id() == Some(sid.as_str());
+    let was = if is_foreground { panes_shown(host) } else { (false, false) };
     // The tab's panel hears of the session it drew for.
-    let view = view_session(host, &sid);
-    host.side_mut().menu.close_tab_menu();
-    let reg = resolve_side_region(host);
+    let view = if is_foreground { view_session(host, &sid) } else { sid.clone() };
+    let resolve = |host: &dyn PanelsHost| -> Option<Rc<ResolvedRegion>> {
+        if is_foreground {
+            resolve_side_region(host)
+        } else {
+            Some(Rc::new(resolve_side_region_for(host, sid.clone(), view.clone(), false)))
+        }
+    };
+    if is_foreground {
+        host.side_mut().menu.close_tab_menu();
+    }
+    let reg = resolve(host);
     let entry = reg.as_ref().and_then(|r| r.entry(key)).cloned();
     if entry.as_ref().is_some_and(|e| !e.tab.can_close()) {
         return;
@@ -78,7 +105,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     // As Desktop's region `close`: the bottom pane shuts with its last tab, and the side region
     // only once the whole strip is empty with no New tab left in its side pane. A side pane
     // whose last tab closed while the bottom pane holds one stays open on the empty pane.
-    let next_reg = resolve_side_region(host);
+    let next_reg = resolve(host);
     let strip_empty = next_reg.as_ref().is_none_or(|r| r.strip.is_empty());
     let side_new = host.side().adding.iter().any(|n| n.session_id == sid && n.pane != SessionPane::Bottom);
     let any_bottom = next_reg.as_ref().is_some_and(|r| r.strip.iter().any(|e| e.pane == SessionPane::Bottom));
@@ -87,12 +114,21 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         side.sessions.entry(sid.clone()).or_default().bottom_open = false;
         side.adding.retain(|n| !(n.session_id == sid && n.pane == SessionPane::Bottom));
         prune_chosen_new_tab(side);
-        side.menu = SideMenu::Closed;
+        if is_foreground {
+            side.menu = SideMenu::Closed;
+        }
     }
-    if was_pane == SessionPane::Split
+    if is_foreground
+        && was_pane == SessionPane::Split
         && next_reg.as_ref().is_none_or(|r| !r.strip.iter().any(|e| e.pane == SessionPane::Split))
     {
         host.side_mut().menu = SideMenu::Closed;
+    }
+    if !is_foreground {
+        if strip_empty && !side_new && !host.shared_side_panel() {
+            session_side_mut(host, &sid).visibility.step(false);
+        }
+        return;
     }
     if strip_empty && !side_new && side_stored_open(host) {
         // The side region slides shut on its spring; restore animation in case the closing tab's
