@@ -233,6 +233,7 @@ class Parser {
       if (index) result.index = index
       return result
     }
+    if (command === "boxed") return { type: "boxed", body: this.parseArgument() }
     if (command === "left") return this.parseLeftRight()
     if (command === "middle") return { type: "symbol", value: this.readDelimiter() }
     if (command === "right") {

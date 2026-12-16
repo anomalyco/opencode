@@ -295,4 +295,20 @@ describe("parseLatex", () => {
     expect(() => parseLatex(source, { maxDepth: 64 })).toThrow(/64-level limit/)
     expect(() => parseLatex(String.raw`\frac`.repeat(80) + "x", { maxDepth: 64 })).toThrow(/64-level limit/)
   })
+
+  test("parses \\boxed around its argument, including nested boxes", () => {
+    expect(parseLatex(String.raw`\boxed{x}`, { strict: true })).toMatchObject({
+      type: "boxed",
+      body: { type: "symbol", value: "x" },
+    })
+    expect(parseLatex(String.raw`\boxed{\boxed{x}}`, { strict: true })).toMatchObject({
+      type: "boxed",
+      body: { type: "boxed", body: { type: "symbol", value: "x" } },
+    })
+    expect(parseLatex(String.raw`\boxed{x}^2`, { strict: true })).toMatchObject({
+      type: "scripts",
+      base: { type: "boxed" },
+      superscript: { type: "symbol", value: "2" },
+    })
+  })
 })

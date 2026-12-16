@@ -34,6 +34,13 @@ describe("renderLatexToString", () => {
     expect(renderLatexToString(String.raw`\sqrt{x^2+y^2}`)).toBe([" ╭───────", "╰╯x² + y²"].join("\n"))
   })
 
+  test("draws a box around \\boxed content", () => {
+    expect(renderLatexToString(String.raw`\boxed{x}`)).toBe(["┌───┐", "│ x │", "└───┘"].join("\n"))
+    expect(renderLatexToString(String.raw`\boxed{\frac{a}{b}}`)).toBe(
+      ["┌─────┐", "│  a  │", "│ ─── │", "│  b  │", "└─────┘"].join("\n"),
+    )
+  })
+
   test("renders matrices with stretching delimiters", () => {
     expect(renderLatexToString(String.raw`\begin{pmatrix}a & b \\ c & d\end{pmatrix}`)).toBe(
       ["⎛a b⎞", "⎜   ⎟", "⎝c d⎠"].join("\n"),
