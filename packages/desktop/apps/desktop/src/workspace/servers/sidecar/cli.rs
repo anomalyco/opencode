@@ -36,7 +36,6 @@ const STAGE_SAMPLE_THRESHOLD: u64 = 256 * 1024;
 const STAGE_FINGERPRINT_BYTES: usize = 6;
 const STAGE_CACHE_FILE: &str = "stage-cache.json";
 const STAGE_TMP_PREFIX: &str = ".stage-tmp-";
-const STAGE_TMP_MAX_AGE: Duration = Duration::from_secs(300);
 
 /// Resolved (packages/desktop/src/main/service/desktop-cli.ts:19-23).
 #[derive(Clone, Debug)]
@@ -302,9 +301,17 @@ pub(super) fn spawn_clean_stages(
         .spawn(move || clean_stages(&staged, running_version.as_deref(), pid, adopted_existing));
 }
 
+fn lock_stale_stage_tmp(path: &Path, name: &str) -> Option<File> {
+    let (pid, seq) = name.strip_prefix(STAGE_TMP_PREFIX)?.split_once('-')?;
+    seq.parse::<u64>().ok()?;
+    pid.parse::<u32>().ok().filter(|&p| p != std::process::id() && !super::process::is_alive(p))?;
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file()).then_some(())?;
+    File::options().write(true).open(path).ok().filter(|f| f.try_lock().is_ok())
+}
+
 /// cleanStages (packages/desktop/src/main/service/cli-stages.ts:6-31): removes old staged
 /// directories beside `staged_binary` except the current stage (and, when adopting an existing
-/// server, its backing stage), plus stale `.stage-tmp-*` files older than `STAGE_TMP_MAX_AGE`.
+/// server, its backing stage), plus unlocked `.stage-tmp-*` files from exited processes.
 pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, pid: u32, adopted_existing: bool) {
     let Some(current) = staged_binary.parent() else { return };
     let Some(root) = current.parent() else { return };
@@ -325,11 +332,7 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
         let target = entry.path();
         if target.is_dir() {
             let _ = fs::remove_dir_all(&target);
-        } else if name_str.starts_with(STAGE_TMP_PREFIX)
-            && fs::symlink_metadata(&target).is_ok_and(|m| {
-                m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= STAGE_TMP_MAX_AGE))
-            })
-        {
+        } else if let Some(_lock) = lock_stale_stage_tmp(&target, name_str) {
             fs::remove_file(&target).ok();
         }
     }
@@ -604,42 +607,39 @@ fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
         file.seek(SeekFrom::Start(0)).map_err(|e| format!("Failed seeking bundled CLI: {e}"))?;
     }
     fs::create_dir_all(&cli_root).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
-    let seq = STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = cli_root.join(format!("{STAGE_TMP_PREFIX}{}-{seq}", std::process::id()));
+    let (temp, mut out) = loop {
+        let path = cli_root.join(format!("{STAGE_TMP_PREFIX}{}-{}", std::process::id(), STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed)));
+        match File::create_new(&path) {
+            Ok(out) => break (path, out),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed creating CLI stage temp file: {e}")),
+        }
+    };
     let staged = (|| -> Result<(String, PathBuf), String> {
-        let fingerprint = {
-            let mut out = File::create(&temp).map_err(|e| format!("Failed creating CLI stage temp file: {e}"))?;
-            copy_and_hash(&mut file, &mut out, &mut buf).map_err(|e| format!("Failed copying CLI to stage: {e}"))?
-        };
+        out.try_lock().map_err(|e| format!("Failed locking CLI stage temp file: {e}"))?;
+        let fingerprint = copy_and_hash(&mut file, &mut out, &mut buf).map_err(|e| format!("Failed copying CLI to stage: {e}"))?;
         let directory = cli_root.join(stage_dir_name(version, &fingerprint));
         let destination = directory.join(executable_name());
         if destination.is_file() {
-            let _ = fs::remove_file(&temp);
+            drop(out);
+            fs::remove_file(&temp).ok();
             return Ok((fingerprint, destination));
         }
         fs::create_dir_all(&directory).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&temp, fs::Permissions::from_mode(0o755)).map_err(|e| format!("Failed setting CLI permissions: {e}"))?;
-        }
+        out.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| format!("Failed setting CLI permissions: {e}"))?;
+        drop(out);
         if let Err(e) = fs::rename(&temp, &destination) {
             // Another instance/window may have won the rename race.
             if destination.is_file() {
-                let _ = fs::remove_file(&temp);
+                fs::remove_file(&temp).ok();
                 return Ok((fingerprint, destination));
             }
             return Err(format!("Failed staging CLI executable: {e}"));
         }
         Ok((fingerprint, destination))
     })();
-    let (fingerprint, destination) = match staged {
-        Ok(pair) => pair,
-        Err(err) => {
-            let _ = fs::remove_file(&temp);
-            return Err(err);
-        }
-    };
+    let (fingerprint, destination) = staged.inspect_err(|_| { fs::remove_file(&temp).ok(); })?;
     if let Some(key) = cache_key
         && file.metadata().is_ok_and(|after| same_file_meta(&meta, &after))
     {
