@@ -10,6 +10,7 @@
 //! only hears that it changed ([`Event::ModeSynced`]). Its `drag` half is the dropzone
 //! ([`crate::dropzone`]), and its `focus` half is the composer's real focus, which Rune keeps.
 
+use super::emoji::{self, Picker};
 use rune::machine::Effects;
 use session_view::composer::history::Entry;
 
@@ -61,6 +62,8 @@ pub enum Popover {
     /// ↑ and ↓ recall sent prompts into the draft, `index` from the newest, with no list open.
     Browsing { index: usize, saved: Saved },
     Context(List),
+    /// Inline emoji search. The composer owns the query and keeps keyboard focus.
+    Emoji(Box<Picker>),
     /// The draft is `/` and a word.
     CommandInline(List),
     /// The + menu's Commands over a written draft: the list has a search field of its own.
@@ -78,6 +81,7 @@ impl Popover {
     pub fn list(&self) -> Option<&List> {
         match self {
             Popover::Context(l) | Popover::CommandInline(l) | Popover::CommandMenu(l) => Some(l),
+            Popover::Emoji(picker) => Some(&picker.list),
             Popover::Directory { list, .. } => Some(list),
             Popover::History { list, .. } => Some(list),
             Popover::Closed | Popover::Browsing { .. } => None,
@@ -87,10 +91,15 @@ impl Popover {
     fn list_mut(&mut self) -> Option<&mut List> {
         match self {
             Popover::Context(l) | Popover::CommandInline(l) | Popover::CommandMenu(l) => Some(l),
+            Popover::Emoji(picker) => Some(&mut picker.list),
             Popover::Directory { list, .. } => Some(list),
             Popover::History { list, .. } => Some(list),
             Popover::Closed | Popover::Browsing { .. } => None,
         }
+    }
+
+    pub fn emoji(&self) -> Option<&Picker> {
+        if let Popover::Emoji(picker) = self { Some(picker) } else { None }
     }
 
     pub fn is_open(&self) -> bool {
@@ -160,6 +169,7 @@ pub enum Pick {
     Command(String),
     /// A context row: a skill, agent, session or file.
     Mention(String),
+    Emoji(String),
     /// A directory row (`/cd`): its path, and whether Tab completes it in place of closing.
     Directory { path: String, complete: bool },
 }
@@ -178,6 +188,7 @@ pub enum Event<'a> {
     /// The + menu's Context (`context.open`). `needs_space`: non-whitespace precedes the caret,
     /// so inserting `" @"` keeps the mention trigger valid on the next typed letter.
     ContextOpen { needs_space: bool },
+    EmojiInput(&'a str),
     /// Shift+↑ on an empty draft (`history.open`), the newest entry first.
     HistoryOpen { first: String, saved: Saved, height: Option<f32> },
     /// Plain ↑ or ↓ (`history.step`): the draft's length and caret, how many entries there are,
@@ -211,6 +222,7 @@ pub enum Effect {
     SetText(String),
     /// The row's pill replaces the `@query` before the caret (`mention.add`).
     Mention(String),
+    InsertEmoji { glyph: &'static str, token: String },
     /// A command row was picked, from the menu or inline (`draft.setText`, or the app's own
     /// command running).
     Command { id: String, menu: bool },
@@ -277,6 +289,7 @@ pub fn is_noop(state: &Popover, event: &Event<'_>) -> bool {
                 browsing.is_none_or(|index| index > *entries)
             }
         }
+        Event::EmojiInput(_) => false,
         Event::CommandsOpen { .. } | Event::ContextOpen { .. } | Event::HistoryOpen { .. } | Event::Picked(_) => false,
     }
 }
@@ -287,6 +300,21 @@ pub fn step(state: &mut Popover, event: Event<'_>) -> Step {
         Event::DraftEdited => {
             if matches!(state, Popover::Browsing { .. }) {
                 *state = Popover::Closed;
+            }
+            Step::default()
+        }
+        Event::EmojiInput(token) => {
+            if let Some(code) = token.strip_suffix(':') {
+                let completing = state.emoji().is_some_and(|p| p.list.query == code);
+                *state = Popover::Closed;
+                if completing && let Some(glyph) = emoji::exact(code) {
+                    return did(Effects::one(Effect::InsertEmoji { glyph, token: token.to_owned() }));
+                }
+            } else {
+                *state = Picker::new(token).map_or(Popover::Closed, Popover::Emoji);
+                if let Some(id) = state.active() {
+                    return did(Effects::one(Effect::Reveal(id.to_owned())));
+                }
             }
             Step::default()
         }
@@ -471,6 +499,13 @@ fn picked(state: &mut Popover, pick: Pick) -> Step {
             *state = Popover::Closed;
             did(Effects::two(Effect::Command { id, menu }, Effect::FocusEditor))
         }
+        Pick::Emoji(id) => {
+            let Some(picker) = state.emoji() else { return Step::default() };
+            let Some(glyph) = picker.glyph(&id) else { return Step::default() };
+            let token = picker.list.query.clone();
+            *state = Popover::Closed;
+            did(Effects::two(Effect::InsertEmoji { glyph, token }, Effect::FocusEditor))
+        }
         Pick::Mention(key) => {
             *state = Popover::Closed;
             did(Effects::two(Effect::Mention(key), Effect::FocusEditor))
@@ -515,6 +550,10 @@ fn key_down(state: &mut Popover, key: Key, ids: &[String], composing: bool) -> S
         return took(Effects::one(Effect::Select { id, complete: directory && key == Key::Tab }));
     }
     let Key::Step(direction) = key else { return Step::default() };
+    if let Popover::Emoji(picker) = state {
+        let Some(id) = picker.navigate(direction) else { return Step::default() };
+        return took(Effects::one(Effect::Reveal(id)));
+    }
     if ids.is_empty() {
         return Step::default();
     }
@@ -548,7 +587,7 @@ fn mode_synced(state: &mut Popover, shell: bool) -> Step {
             did(Effects::one(Effect::Restore { saved, focus: false }))
         }
         // Leaving it keeps a list a typed `@` or `/` opened.
-        Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. } if !shell => Step::default(),
+        Popover::Emoji(_) | Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. } if !shell => Step::default(),
         _ => {
             *state = Popover::Closed;
             Step::default()

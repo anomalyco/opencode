@@ -186,6 +186,7 @@
   "rune.command.window.reopenClosed": "Reopen closed window",
   "rune.composer.commandsNeedServer": "Commands need a server",
   "rune.composer.directories": "Directories",
+  "rune.composer.emoji": "Insert emoji",
   "rune.composer.mentions": "Mentions",
   "rune.composer.needServer.description": "Connect to an OpenCode server to run them.",
   "rune.composer.openSession": "Open a session to send to",

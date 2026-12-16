@@ -369,12 +369,20 @@ impl Feature<App> for ComposerInputFeature {
                 .above("overlay.directory"),
         );
         builder.register_overlay(
+            OverlayRegistration::<App>::new("overlay.emoji")
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    crate::suggestions::emoji::view(s, p, cx).into_iter().collect()
+                })
+                .above("overlay.history_suggestions"),
+        );
+        builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.add_menu")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     crate::add_menu::menu(s, p).into_iter().flatten().collect()
                 })
-                .above("overlay.history_suggestions"),
+                .above("overlay.emoji"),
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.attachments.viewer")

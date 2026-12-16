@@ -160,6 +160,9 @@ impl ComposerHost for App {
         if self.kernel.slots.get(&crate::suggestions::SUGGEST).search.focused {
             return None;
         }
+        if let Some(picker) = self.kernel.slots.get(&crate::suggestions::SUGGEST).state.emoji() {
+            return picker.active().map(|id| format!("emoji-{id}"));
+        }
         self.mention_active()
             .map(|k| format!("mention-{k}"))
             .or_else(|| self.directory_active().map(|id| format!("directory-{id}")))

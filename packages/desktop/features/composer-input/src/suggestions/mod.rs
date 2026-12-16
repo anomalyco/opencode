@@ -6,6 +6,7 @@
 //! [`history`].
 
 pub mod directory;
+pub mod emoji;
 pub mod history;
 pub mod machine;
 pub mod popover;
@@ -204,6 +205,10 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
             }
         }
         Effect::SetText(text) => put_end(&Entry { text, pills: Vec::new() }, host.composer_mut()),
+        Effect::InsertEmoji { glyph, token } => {
+            emoji::insert(host.composer_mut(), &token, glyph);
+            tx.follow_edge();
+        }
         Effect::Mention(key) => host.pick_mention(&key),
         Effect::Command { id, menu } => host.pick_command(&id, menu, tx),
         Effect::FocusEditor => {
@@ -252,6 +257,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         Effect::Select { id, complete } => {
             let pick = match &host.suggest().state {
                 Popover::History { .. } => history_index(&id).map(Pick::History),
+                Popover::Emoji(_) => Some(Pick::Emoji(id)),
                 Popover::Context(_) => Some(Pick::Mention(id)),
                 Popover::CommandInline(_) | Popover::CommandMenu(_) => Some(Pick::Command(id)),
                 Popover::Directory { .. } => Some(Pick::Directory { path: id, complete }),
@@ -263,6 +269,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::Reveal(id) => {
             let (scroll, row) = match &host.suggest().state {
+                Popover::Emoji(_) => ("emoji-scroll", format!("emoji-{id}")),
                 Popover::Context(_) => ("mentions-scroll", format!("mention-{id}")),
                 Popover::History { .. } => ("history-scroll", format!("history-row-{id}")),
                 Popover::Directory { .. } => ("directory-scroll", format!("directory-{id}")),
@@ -276,6 +283,7 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
 /// The rows the keys can highlight, in order: a stale file search's aren't.
 pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
     match &host.suggest().state {
+        Popover::Emoji(picker) => picker.items.iter().map(|e| e.as_str().to_owned()).collect(),
         Popover::Context(list) => host.mention_suggestion_ids(&list.query),
         Popover::CommandInline(_) | Popover::CommandMenu(_) => host.slash_suggestion_ids(),
         Popover::Directory { list, .. } if !host.directory_stale(&list.query) => host.directory_suggestion_ids(&list.query),
@@ -290,7 +298,8 @@ pub fn suggestion_ids(host: &dyn SuggestionsHost) -> Vec<String> {
 pub fn refresh_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
     host.sync_mention_search(tx);
     host.sync_directory_search(tx);
-    if !host.suggest().state.is_open() {
+    // Emoji results are synchronous and the picker already owns its highlight.
+    if !host.suggest().state.is_open() || host.suggest().state.emoji().is_some() {
         return;
     }
     let ids = suggestion_ids(host);
@@ -337,6 +346,11 @@ impl SmallStr {
 
 /// The composer's text changed by typing (`input.changed`).
 pub fn suggest_input(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
+    if !host.shell_mode() && let Some(token) = emoji::trigger(host.composer()) {
+        let token = SmallStr::new(token);
+        suggest(host, Event::EmojiInput(token.as_str()), tx);
+        return;
+    }
     let is_context_open = matches!(host.suggest().state, Popover::Context(_));
     let (context_match, command, directory) = {
         let composer = host.composer();
@@ -409,9 +423,15 @@ pub fn suggest_key(host: &mut dyn SuggestionsHost, ev: &KeyEvent, tx: &mut Tx) -
     if !host.suggest().state.is_open() {
         return false;
     }
-    let key = keys(ev, tx);
-    let ids = suggestion_ids(host);
+    let mut key = keys(ev, tx);
     let composing = host.composer().is_composing();
+    let ids = if host.suggest().state.emoji().is_some() {
+        if composing { return false; }
+        key = emoji::grid_key(key, ev);
+        Vec::new()
+    } else {
+        suggestion_ids(host)
+    };
     if suggest(host, Event::Key { key, ids: &ids, composing }, tx) {
         return true;
     }
@@ -505,7 +525,7 @@ pub fn suggest_mode(host: &mut dyn SuggestionsHost) {
         || (!shell
             && matches!(
                 state,
-                Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. }
+                Popover::Emoji(_) | Popover::Context(_) | Popover::CommandInline(_) | Popover::CommandMenu(_) | Popover::Directory { .. }
             ))
     {
         return;
@@ -542,7 +562,12 @@ pub fn suggest_query(host: &mut dyn SuggestionsHost, tx: &mut Tx) {
 
 /// The pointer moved over a row (`popover.active`); a stale row isn't offered.
 pub fn suggest_pointed(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
-    if host.suggest().state.active() == Some(id) || !suggestion_ids(host).iter().any(|x| x == id) {
+    let state = &host.suggest().state;
+    let available = || match state.emoji() {
+        Some(picker) => picker.glyph(id).is_some(),
+        None => suggestion_ids(host).iter().any(|x| x == id),
+    };
+    if state.active() == Some(id) || !available() {
         tx.live_only();
         return;
     }
@@ -560,7 +585,11 @@ pub fn suggest_pick(host: &mut dyn SuggestionsHost, id: &str, tx: &mut Tx) {
 /// Desktop's list hears `pointerdown` and `focusin` outside it.
 pub fn poll_suggestions(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
     let s = host.suggest();
-    if !s.state.is_history() || s.search.focused {
+    if let Some(picker) = s.state.emoji() {
+        if host.composer().focused && emoji::trigger(host.composer()) == Some(picker.list.query.as_str()) {
+            return false;
+        }
+    } else if !s.state.is_history() || s.search.focused {
         return false;
     }
     let in_draft = host.composer().focused;
