@@ -275,6 +275,14 @@ pub(crate) fn meta_lines(meta: &[Arc<ReviewFileMeta>]) -> usize {
 
 pub(crate) fn diff_bytes(files: &[FileDiff]) -> usize { opencode_code_view::diff::state::files_bytes(files) }
 
+pub(crate) struct FetchedFileText {
+    pub session_id: String,
+    pub server_base: String,
+    pub dir_key: String,
+    pub path: String,
+    pub content: Option<String>,
+}
+
 pub struct ReviewPane {
     pub sessions: HashMap<String, SessionReview>,
     pub empty_diffs: DiffDocState,
@@ -284,7 +292,7 @@ pub struct ReviewPane {
     pub revision: u64,
     pub(crate) diff_fetch: Latest<FetchedDiffs>,
     pub(crate) vcs_fetch: Latest<(String, String, Option<FetchedVcs>)>,
-    pub(crate) file_fetch: Latest<(String, String, Option<String>)>,
+    pub(crate) file_fetch: Latest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
     pub(crate) asked: Option<(String, ChangeMode, u64, ReviewFetchScope)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
@@ -397,10 +405,22 @@ impl ReviewPane {
         }
     }
 
+    /// Clears `self.file_fetch_session` and drains or cancels `self.file_fetch` when it targets `id`.
+    pub(crate) fn clear_file_fetch_for(&mut self, id: &str) {
+        if self.file_fetch_session.as_deref() != Some(id) {
+            return;
+        }
+        self.file_fetch_session = None;
+        if self.file_fetch.is_busy() && self.file_fetch.take().is_none() {
+            self.file_fetch.cancel();
+        }
+    }
+
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
         self.waiting.remove(id);
         self.clear_asked_for(id);
+        self.clear_file_fetch_for(id);
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 }
@@ -409,20 +429,21 @@ impl ReviewPane {
 #[derive(Clone, Debug)]
 pub enum ReviewJob {
     /// Lists an untracked folder's entries from `/api/vcs/diff?...&untracked=folders`.
-    ReadFolder { session_id: String, path: String, mode: ChangeMode, generation: u64, url: String },
+    ReadFolder { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, url: String },
 }
 
 /// Result of a [`ReviewJob`], applied back on the UI thread via [`apply_reply`].
 pub enum ReviewReply {
-    FolderLoaded { session_id: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
+    FolderLoaded { session_id: String, server_base: String, path: String, mode: ChangeMode, generation: u64, result: Result<ChangeList, String> },
 }
 
 impl std::fmt::Debug for ReviewReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FolderLoaded { session_id, path, mode, generation, result } => f
+            Self::FolderLoaded { session_id, server_base, path, mode, generation, result } => f
                 .debug_struct("FolderLoaded")
                 .field("session_id", session_id)
+                .field("server_base", server_base)
                 .field("path", path)
                 .field("mode", mode)
                 .field("generation", generation)
@@ -439,7 +460,10 @@ impl std::fmt::Debug for ReviewReply {
 /// and narrow Changes view.
 pub trait ReviewHost: opencode_kernel::AppEnv {
     fn review(&self) -> &ReviewPane;
+    fn review_untracked(&self) -> &ReviewPane { self.review() }
     fn review_mut(&mut self) -> &mut ReviewPane;
+    /// Whether the currently routed session targets the currently checked-out server.
+    fn route_matches_server(&self) -> bool { true }
 
     fn session_directory(&self, sid: &str) -> Option<&str>;
     fn session_project_root(&self, sid: &str) -> Option<String> { self.session_directory(sid).map(str::to_owned) }

@@ -128,8 +128,10 @@ pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: boo
         opencode_search::query::percent_encode(&dir),
         FULL_DIFF_CONTEXT,
     );
+    let server_base = host.live_server().map(|s| s.base.clone()).unwrap_or_default();
     host.spawn_job(ReviewJob::ReadFolder {
         session_id: sid.to_owned(),
+        server_base,
         path: path.to_owned(),
         mode,
         generation,
@@ -145,17 +147,32 @@ fn discard_loaded(result: Result<ChangeList, String>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_loaded(
     host: &mut dyn ReviewHost,
     sid: &str,
+    server_base: &str,
     path: &str,
     mode: ChangeMode,
     generation: u64,
     result: Result<ChangeList, String>,
     tx: &mut Tx,
 ) {
+    if server_base.is_empty() || host.live_server().is_none_or(|s| s.base != server_base) {
+        discard_loaded(result);
+        return;
+    }
+    let matches_session = host.review_untracked().sessions.get(sid).is_some_and(|sr| {
+        sr.server_base == server_base
+            && sr.mode == mode
+            && sr.generation == generation
+            && matches!(sr.folders.get(path), Some(Listing::Loading))
+    });
+    if !matches_session {
+        discard_loaded(result);
+        return;
+    }
     let wrap = host.wrap_lines();
-    let live = host.live_server().is_some();
     {
         let review = host.review_mut();
         let (preferred_mode, expand_mode) = (review.diff_mode, review.expand_mode);
@@ -164,13 +181,6 @@ pub(crate) fn apply_loaded(
             return;
         };
         let diff_mode = sr.effective_diff_mode(preferred_mode);
-        if sr.mode != mode
-            || sr.generation != generation
-            || !matches!(sr.folders.get(path), Some(Listing::Loading))
-        {
-            discard_loaded(result);
-            return;
-        }
         match result {
             Err(_) => {
                 if let Some(state) = sr.folders.get_mut(path) {
@@ -243,7 +253,7 @@ pub(crate) fn apply_loaded(
                         if !discarded.is_empty() {
                             opencode_code_view::prepared::drop_off_ui(discarded);
                         }
-                        sr.land(files, meta, paths, diff_mode, expand_mode, wrap, live);
+                        sr.land(files, meta, paths, diff_mode, expand_mode, wrap, true);
                     } else {
                         sr.land_summary(meta, crate::SharedSlice::from(paths));
                         if !rows.files.is_empty() {
