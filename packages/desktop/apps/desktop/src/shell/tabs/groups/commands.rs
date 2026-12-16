@@ -249,15 +249,17 @@ pub fn tab_press(s: &mut App, uid: &str, tx: &mut Tx) {
 
 pub fn rename_step(s: &mut App, event: RenameEvent<'_>, tx: &mut Tx) {
     if let RenameEvent::Start { group, .. } = &event {
-        layout(s).rename_arm_polls.set(0);
+        layout(s).rename_arm_deadline.set(None);
         if !matches!(state(s).rename, Rename::Idle) { history::drop_noop_undo(s); }
         record_group_edit(s, group);
     }
     let was_editing = !matches!(state(s).rename, Rename::Idle);
     match state_mut(s).rename.step(event) {
         RenameEffect::None => {
+            if was_editing && !matches!(state(s).rename, Rename::Arming { .. }) {
+                layout(s).rename_arm_deadline.set(None);
+            }
             if was_editing && matches!(state(s).rename, Rename::Idle) {
-                layout(s).rename_arm_polls.set(0);
                 history::drop_noop_undo(s);
             }
         }

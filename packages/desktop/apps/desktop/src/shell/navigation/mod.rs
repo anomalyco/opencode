@@ -142,7 +142,7 @@ pub struct NavState {
     pub layout_editor: Option<RowLayout>,
     pub(crate) last_auto_archive: std::cell::Cell<Option<f64>>,
     pub(crate) reply_prune_stamp: std::cell::Cell<Option<ReplyPruneStamp>>,
-    pub(crate) rename_arm_polls: std::cell::Cell<u8>,
+    pub(crate) rename_arm_deadline: std::cell::Cell<Option<rune::time::Instant>>,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,
     pub(crate) deferred_focus: std::cell::RefCell<DeferredFocus>,
     view_cache: std::cell::RefCell<Option<NavCached>>,

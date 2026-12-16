@@ -3,6 +3,7 @@
 //! `opencode.global.dat` key `"navigation.groups"`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::time::Duration;
 
 use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent};
 use opencode_i18n::t;
@@ -21,6 +22,8 @@ const KEY: &str = "navigation.groups";
 
 /// Element key for the inline manual group rename input.
 pub const RENAME_FIELD: &str = "nav-group-name";
+const RENAME_ARM_TIMEOUT: Duration = Duration::from_millis(500);
+const RENAME_ARM_STEP: Duration = Duration::from_millis(16);
 
 /// Canonical session key used across New navigation: `"<server>\0<session_id>"`.
 pub fn nav_key(server: &ServerKey, session_id: &str) -> String {
@@ -214,13 +217,14 @@ pub fn restore(s: &mut App) {
         .map(|v| GroupsDoc::from_json(&v))
         .unwrap_or_default();
     let nav = super::state_mut(s);
-    nav.rename_arm_polls.set(0);
+    nav.rename_arm_deadline.set(None);
     nav.groups.doc = doc;
     nav.groups.rename = Rename::Idle;
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {
-    let store = &mut super::state_mut(s).groups;
+    let nav = super::state_mut(s);
+    let store = &mut nav.groups;
     if !f(&mut store.doc) {
         return;
     }
@@ -232,6 +236,7 @@ pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {
     };
     if gone {
         store.rename.step(RenameEvent::Done);
+        nav.rename_arm_deadline.set(None);
     }
     if s.persists() {
         let val = super::state(s).groups.doc.to_json();
@@ -253,7 +258,7 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
         Rename::Idle => None,
     };
     if current.as_deref() == Some(group_id) {
-        s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
+        s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
         tx.focus_when_shown(RENAME_FIELD, false);
         return;
     }
@@ -270,7 +275,7 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
     else {
         return;
     };
-    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     tx.instant();
     if super::state_mut(s)
         .groups
@@ -283,7 +288,7 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
 }
 
 pub fn commit_rename(s: &mut App) {
-    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     let pending = match &super::state(s).groups.rename {
         Rename::Arming { group, field } | Rename::Editing { group, field } => {
             Some((group.clone(), field.text.clone()))
@@ -296,7 +301,7 @@ pub fn commit_rename(s: &mut App) {
 }
 
 pub fn cancel_rename(s: &mut App) {
-    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_deadline.set(None);
     if !matches!(super::state(s).groups.rename, Rename::Idle) {
         super::state_mut(s).groups.rename.step(RenameEvent::Done);
     }
@@ -304,7 +309,7 @@ pub fn cancel_rename(s: &mut App) {
 
 enum RenamePoll {
     Focus,
-    Retry(u8),
+    Retry { first: bool, wait: Duration },
     Commit,
     Cancel,
 }
@@ -342,34 +347,48 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
         let store = &nav.groups;
         match &store.rename {
             Rename::Idle => {
-                if nav.rename_arm_polls.get() != 0 {
-                    nav.rename_arm_polls.set(0);
+                if nav.rename_arm_deadline.get().is_some() {
+                    nav.rename_arm_deadline.set(None);
                 }
                 return false;
             }
             Rename::Arming { group, field } => {
-                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
+                let exists = store.doc.groups.iter().any(|g| g.id == *group);
+                if !surface_active(s) || !exists {
+                    nav.rename_arm_deadline.set(None);
                     Some(RenamePoll::Cancel)
                 } else if field.focused {
-                    nav.rename_arm_polls.set(0);
+                    nav.rename_arm_deadline.set(None);
                     Some(RenamePoll::Focus)
                 } else {
-                    let tries = nav.rename_arm_polls.get().saturating_add(1);
-                    nav.rename_arm_polls.set(tries);
-                    if tries > 2 {
-                        Some(RenamePoll::Cancel)
-                    } else {
-                        Some(RenamePoll::Retry(tries))
+                    let now_inst = rune::time::Instant::now();
+                    match nav.rename_arm_deadline.get() {
+                        None => {
+                            nav.rename_arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
+                            Some(RenamePoll::Retry { first: true, wait: Duration::ZERO })
+                        }
+                        Some(deadline)
+                            if !group_rendered(s, &store.doc, group) || now_inst >= deadline =>
+                        {
+                            nav.rename_arm_deadline.set(None);
+                            Some(RenamePoll::Cancel)
+                        }
+                        Some(deadline) => Some(RenamePoll::Retry {
+                            first: false,
+                            wait: deadline
+                                .saturating_duration_since(now_inst)
+                                .min(RENAME_ARM_STEP),
+                        }),
                     }
                 }
             }
             Rename::Editing { group, field } => {
-                if nav.rename_arm_polls.get() != 0 {
-                    nav.rename_arm_polls.set(0);
+                if nav.rename_arm_deadline.get().is_some() {
+                    nav.rename_arm_deadline.set(None);
                 }
-                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
+                if !group_rendered(s, &store.doc, group) {
                     Some(RenamePoll::Cancel)
-                } else if !field.focused {
+                } else if !field.focused || !surface_active(s) {
                     Some(RenamePoll::Commit)
                 } else {
                     None
@@ -395,11 +414,11 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
             }
             true
         }
-        Some(RenamePoll::Retry(tries)) => {
-            if tries == 1 {
+        Some(RenamePoll::Retry { first, wait }) => {
+            if first {
                 tx.focus_when_shown(RENAME_FIELD, false);
             }
-            tx.wake_after(std::time::Duration::ZERO);
+            tx.wake_after(wait);
             false
         }
     }
