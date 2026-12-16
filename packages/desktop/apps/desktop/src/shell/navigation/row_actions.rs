@@ -12,6 +12,7 @@ use rune_theme_opencode::icons as ic;
 use super::groups::{self, nav_key};
 use super::view_model::{SessionRow, Status};
 use crate::App;
+use crate::session_menu::archive_confirm::Request as ArchiveRequest;
 use crate::session_menu::{Spot, Target};
 use crate::tabs::pins::{self, PinRef};
 
@@ -134,8 +135,8 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
                             crate::session_menu::preferences::show_again(s, &srv, &id);
                         }
                         ArchiveAction::Archive => {
-                            super::archive::select_next_if_current(s, &uid, tx);
-                            crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&id, tx));
+                            let request = ArchiveRequest::Session { server: srv.clone(), id: id.to_string(), row: Some(uid.clone()) };
+                            crate::session_menu::archive_confirm::ask(s, request, tx);
                         }
                         ArchiveAction::None => {}
                     }
@@ -259,8 +260,8 @@ pub(super) fn open_session_menu(
             }
             "archive" => {
                 if archive_action == ArchiveAction::Archive {
-                    super::archive::select_next_if_current(s, &row_uid, tx);
-                    crate::servers::runtime::with_server(s, &srv, |s| s.archive_session(&sid, tx));
+                    let request = ArchiveRequest::Session { server: srv.clone(), id: sid.clone(), row: Some(row_uid.clone()) };
+                    crate::session_menu::archive_confirm::ask(s, request, tx);
                 }
             }
             "unarchive" => match archive_action {

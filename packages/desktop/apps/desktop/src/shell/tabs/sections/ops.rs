@@ -544,11 +544,17 @@ pub fn session_count(s: &App, uids: &[String]) -> usize {
     sessions_of(s, uids).len()
 }
 
-/// Archive each session (each tab closes; the last archive's toast offers its session back).
+/// Archive each session (each tab closes; the last archive's toast offers its session back),
+/// asking first when Settings › Confirm before archiving is on.
 pub fn archive(s: &mut App, uids: &[String], tx: &mut Tx) {
+    crate::session_menu::archive_confirm::ask(s, crate::session_menu::archive_confirm::Request::Tabs(uids.to_vec()), tx);
+}
+
+/// [`archive`], now.
+pub fn archive_now(s: &mut App, uids: &[String], tx: &mut Tx) {
     clear_selection(s);
     for (server, id) in sessions_of(s, uids) {
-        crate::session_menu::SessionMenuHost::archive_session(s, &server, &id, tx);
+        crate::servers::runtime::with_server(s, &server, |s| App::archive_session(s, &id, tx));
     }
 }
 

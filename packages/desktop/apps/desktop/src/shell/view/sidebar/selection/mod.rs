@@ -20,6 +20,7 @@ use session_view::palette::Pal;
 use crate::App;
 use crate::tabs::actions::NavSurface;
 
+pub(crate) use actions::archive_selected_now;
 use machine::{SidebarSelectionEvent, SidebarSelectionState};
 use model::SelectionSummary;
 
