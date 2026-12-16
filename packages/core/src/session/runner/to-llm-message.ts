@@ -26,7 +26,16 @@ import type { FileAttachment, Prompt } from "@opencode/schema/prompt"
 
 /** Escapes closing checkpoint tags, in any case or spacing, so stored text cannot end the checkpoint's wrappers early. */
 const escapeCheckpoint = (text: string) =>
-  text.replace(/<\/(conversation-checkpoint|summary|recent-context)(?=[\s/>])([^>]*)>/gi, "&lt;/$1$2&gt;")
+  text.replace(
+    /<\/(conversation-checkpoint|summary|recent-context|subagents|background-work)(?=[\s/>])([^>]*)>/gi,
+    "&lt;/$1$2&gt;",
+  )
+
+/** Escapes a list block's entries, keeping its own opening and closing tag lines. */
+const escapeList = (block: string) => {
+  const lines = block.split("\n")
+  return [lines[0], escapeCheckpoint(lines.slice(1, -1).join("\n")), lines.at(-1)].join("\n")
+}
 
 const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
 
@@ -407,7 +416,9 @@ function toLLMMessage(
       const lists = [
         { block: SessionCompactionSubagents.format(message), note: SessionCompactionSubagents.NOTE },
         { block: SessionCompactionBackground.format(message), note: SessionCompactionBackground.NOTE },
-      ].filter((list) => list.block)
+      ]
+        .filter((list) => list.block)
+        .map((list) => ({ ...list, block: escapeList(list.block) }))
       // Tags hold only their lists; what they mean is said once, outside them.
       const notes = lists.map((list) => list.note).join(" ")
       const listed = lists.map((list) => list.block).join("\n\n")
