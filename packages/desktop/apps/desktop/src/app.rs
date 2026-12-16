@@ -748,6 +748,9 @@ impl App {
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }
+        if home && crate::projects::home::is_verifying(self) {
+            return;
+        }
         let scratch = start_location::scratch_default(self);
         let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
             Some(start_location::Here::Selected(dir))

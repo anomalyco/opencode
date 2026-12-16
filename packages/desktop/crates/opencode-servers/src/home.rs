@@ -115,13 +115,14 @@ pub struct Base {
 /// - `Hydrating`: the layout or a server source hasn't loaded. Home shows the stored server when
 ///   listed, else the first, and writes nothing; a selection made meanwhile is `user`, which wins.
 /// - `Verifying`: the server is listed; the directory waits for its projects and any pending
-///   worktree inventory to be kept or cleared (`any_failed` is `true` while any candidate's
-///   inventory request failed, preserving the provisional directory until all candidates succeed).
+///   worktree inventory to be kept or cleared. Once all candidates settle without a match, Home
+///   drops to `Ready` with no project (leaving storage untouched if any candidate failed so a
+///   later sync or restart can still recover it).
 /// - `Ready`: the server and its optional used project are checked against the loaded state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Hydrating { base: Base, user: Option<Selection> },
-    Verifying { base: Base, server: ServerKey, directory: String, any_failed: bool },
+    Verifying { base: Base, server: ServerKey, directory: String },
     Ready { base: Base, server: ServerKey, project: Option<Project> },
     Disposed,
 }
@@ -171,9 +172,7 @@ impl State {
     fn with_base(&self, base: Base) -> State {
         match self {
             State::Hydrating { user, .. } => State::Hydrating { base, user: user.clone() },
-            State::Verifying { server, directory, any_failed, .. } => {
-                State::Verifying { base, server: server.clone(), directory: directory.clone(), any_failed: *any_failed }
-            }
+            State::Verifying { server, directory, .. } => State::Verifying { base, server: server.clone(), directory: directory.clone() },
             State::Ready { server, project, .. } => State::Ready { base, server: server.clone(), project: project.clone() },
             State::Disposed => State::Disposed,
         }
@@ -187,8 +186,7 @@ impl State {
         }
     }
 
-    /// Whether the current selection is still awaiting hydration or project/worktree verification
-    /// (including when a candidate's inventory request failed and the directory is preserved).
+    /// Whether the current selection is still awaiting hydration or project/worktree verification.
     pub fn is_pending_verification(&self) -> bool {
         matches!(self, State::Hydrating { .. } | State::Verifying { .. })
     }
@@ -289,7 +287,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
                     }
                 }
             }
-            if let State::Verifying { base, server: vs, directory, .. } = &*state
+            if let State::Verifying { base, server: vs, directory } = &*state
                 && *vs == server
             {
                 let (base, target) = (base.clone(), Selection { server: Some(vs.clone()), directory: Some(directory.clone()) });
@@ -323,7 +321,18 @@ fn synced(state: &mut State, env: Env) -> Effects<Effect> {
         adding: if external { None } else { base.adding.clone() },
         ..base.clone()
     };
-    let target = if external { next.stored.clone() } else { state.selection() };
+    let target = if external {
+        next.stored.clone()
+    } else if let State::Ready { server, project: None, .. } = &*state
+        && next.stored.server.as_ref() == Some(server)
+        && next.stored.directory.is_some()
+    {
+        // Re-check a directory kept in storage after a failed worktree listing so a later sync
+        // recovers it once the missing inventory loads (or clears it once all candidates succeed).
+        next.stored.clone()
+    } else {
+        state.selection()
+    };
     place(state, next, target)
 }
 
@@ -347,33 +356,28 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         return finish(state, next, Effects::none());
     };
     let entry = base.servers.iter().find(|s| Some(&s.key) == target.server.as_ref());
-    let (server, verify, project) = match (entry, &target.directory) {
+    let (server, verify, project, keep_stored) = match (entry, &target.directory) {
         // The selected server is gone: its directory was its own, so only the first is kept.
-        (None, _) => (first.key.clone(), None, None),
-        (Some(e), None) => (e.key.clone(), None, None),
-        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some((dir.clone(), false)), None),
+        (None, _) => (first.key.clone(), None, None, false),
+        (Some(e), None) => (e.key.clone(), None, None, false),
+        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None, false),
         (Some(e), Some(dir)) => match find_project(e, dir) {
-            Some(found) => (e.key.clone(), None, Some(found)),
+            Some(found) => (e.key.clone(), None, Some(found), false),
             // Keep an unresolved directory provisional while any candidate project still has
-            // pending or failed worktree inventory; only clear it once every candidate's inventory
-            // succeeded without containing the directory.
-            None => {
-                let any_failed = has_failed_worktree(e);
-                if next_pending_worktree(e).is_some() || any_failed {
-                    (e.key.clone(), Some((dir.clone(), any_failed)), None)
-                } else {
-                    (e.key.clone(), None, None)
-                }
-            }
+            // pending worktree inventory. Once every candidate has settled without matching, drop
+            // to Ready with no project selected so one failing project cannot wedge Home in
+            // Verifying; if any candidate failed, leave storage intact for a later sync or restart.
+            None if next_pending_worktree(e).is_some() => (e.key.clone(), Some(dir.clone()), None, false),
+            None => (e.key.clone(), None, None, has_failed_worktree(e)),
         },
     };
     let mut next = match verify {
-        Some((directory, any_failed)) => State::Verifying { base, server, directory, any_failed },
+        Some(directory) => State::Verifying { base, server, directory },
         None => State::Ready { base, server, project },
     };
     let persisted = next.selection();
     let Some(b) = next.base_mut() else { return Effects::none() };
-    if persisted == b.stored {
+    if persisted == b.stored || (keep_stored && b.stored == target) {
         return finish(state, next, Effects::none());
     }
     b.stored = persisted.clone();

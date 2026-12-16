@@ -15,7 +15,7 @@ mod navigation;
 mod polling;
 
 pub(crate) use navigation::note_project_opened;
-pub use navigation::{add, focus, note_project_open_failed, note_worktrees_listed, selected, selected_directory, selected_id, selection, server, show, toggle};
+pub use navigation::{add, focus, is_verifying, note_project_open_failed, note_worktrees_listed, selected, selected_directory, selected_id, selection, server, show, toggle};
 pub use polling::{list_view, poll, retry};
 
 use std::cell::RefCell;

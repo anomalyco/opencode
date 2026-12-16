@@ -56,14 +56,32 @@ pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
         .or_else(|| unique.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
 }
 
+/// Whether Home's active server has a persisted/provisional directory still awaiting verification
+/// before matching a known project or clearing.
+pub fn is_verifying(host: &dyn ProjectsHost) -> bool {
+    let st = host.home_state();
+    if !st.machine.is_pending_verification() {
+        return false;
+    }
+    let active = host.active_server();
+    if host.is_live() && st.servers.iter().any(|v| v.key == active && (v.failed() || v.sign_in_required())) {
+        return false;
+    }
+    let sel = st.machine.selection();
+    if sel.server.as_ref() != Some(&active) || sel.directory.as_deref().is_none_or(str::is_empty) {
+        return false;
+    }
+    matches!(st.machine, machine::State::Verifying { .. }) || selected(host).is_none()
+}
+
 /// Home's selected checkout directory on the active server, when it resolves to a known project
-/// or is a persisted/provisional selection still awaiting verification on the active server.
+/// and is not awaiting verification.
 pub fn selected_directory(host: &dyn ProjectsHost) -> Option<String> {
     let sel = selection(host);
-    if sel.server.as_ref() != Some(&host.active_server()) {
-        return None;
-    }
-    if selected(host).is_none() && !host.home_state().machine.is_pending_verification() {
+    if sel.server.as_ref() != Some(&host.active_server())
+        || matches!(host.home_state().machine, machine::State::Verifying { .. })
+        || selected(host).is_none()
+    {
         return None;
     }
     sel.directory.filter(|d| !d.is_empty())

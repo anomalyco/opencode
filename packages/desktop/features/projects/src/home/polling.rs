@@ -73,7 +73,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
             for p in &v.projects { (&p.id, &p.name, &p.directory, &p.icon.url, &p.icon.override_url, &p.icon.color).hash(&mut ph); }
             (v.key.clone(), v.health.clone(), v.projects.len(), v.loaded, ph.finish())
         }).collect::<Vec<_>>();
-        (selection(h), servers, list_view(h))
+        (selection(h), h.home_state().machine.is_pending_verification(), servers, list_view(h))
     };
     let before = snapshot(host);
     if needs_sync { sync(host); }
