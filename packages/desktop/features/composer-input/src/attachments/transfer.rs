@@ -492,6 +492,8 @@ fn upload_effects(
             }
             uploads::Effect::Resolve(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft =
+                    run.as_ref().is_none_or(|r| host.active_server() == r.server && host.draft_key() == r.draft);
                 if let (Some(run), Some(Ok(r))) = (run, done.take()) {
                     if let UploadSource::Inline(bytes) = &*run.source {
                         // A switch back, removal or tab change wins over the outstanding copy.
@@ -506,11 +508,15 @@ fn upload_effects(
                 }
                 // The upload card gives way to the landed chip: only this commit, not the
                 // 20 Hz progress ticks above, needs the composer's grow and the lane's lift.
-                tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.animated();
+                    tx.follow_edge();
+                }
             }
             uploads::Effect::Reject(attempt, why) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
+                let same_draft =
+                    run.as_ref().is_none_or(|r| host.active_server() == r.server && host.draft_key() == r.draft);
                 let failed = match done.take() {
                     Some(Err(Some(f))) => Some(f),
                     _ => None,
@@ -529,7 +535,9 @@ fn upload_effects(
                 // Desktop's `onUploadError` toast: no action, gone after the region's 5 s.
                 host.toast_say(opencode_i18n::t!("prompt.toast.uploadFailed.title").into(), line);
                 tx.animated();
-                tx.follow_edge();
+                if same_draft {
+                    tx.follow_edge();
+                }
             }
         }
     }

@@ -351,7 +351,16 @@ impl ComposerHost for App {
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        self.composer_ext.attach.upload_cards().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
+        let server = self.checkout.active_untracked();
+        let draft = match rune::Tracked::untracked(&self.route) {
+            Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+            Route::Home | Route::Automations => None,
+        };
+        self.composer_ext
+            .attach
+            .upload_cards_for(server, draft)
+            .map(|u| (u.id.clone(), u.name.clone(), u.percent()))
+            .collect()
     }
     fn composer_cancel_upload(&mut self, id: &str) {
         self.cancel_upload(id);

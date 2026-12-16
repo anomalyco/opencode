@@ -240,36 +240,40 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
 fn composer_attachments_stamp(s: &App, session_id: Option<&str>) -> u64 {
     let queue_cell = s.composer_ext.attach.queue_tracked();
     let attach = rune::Tracked::untracked(queue_cell);
-    let uploads = attach.uploads.list();
+    let server = s.checkout.active_untracked();
+    let draft = match rune::Tracked::untracked(&s.route) {
+        Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+        Route::Home | Route::Automations => None,
+    };
+    let mut scoped_uploads = attach.upload_cards_for(server, draft).peekable();
+    let has_own_attach = !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty();
     let quote_any = s.kernel.slots.untracked(&crate::quote::QUOTE).any();
     let secrets_ver = s.kernel.slots.version(&crate::session::composer::secrets::COMPOSER_SECRETS);
-    if attach.files.is_empty()
-        && attach.paths.is_empty()
-        && attach.context.is_empty()
-        && uploads.is_empty()
-        && !quote_any
-        && secrets_ver == 0
-    {
+    if !has_own_attach && scoped_uploads.peek().is_none() && !quote_any && secrets_ver == 0 {
         return 0;
     }
     let mut h = DefaultHasher::new();
-    (
-        1u8,
-        rune::Tracked::id(queue_cell),
-        rune::Tracked::version(queue_cell),
-        rune::Tracked::id(&s.composer_ext.attach.store),
-        rune::Tracked::version(&s.composer_ext.attach.store),
-    )
-        .hash(&mut h);
+    (1u8, has_own_attach).hash(&mut h);
+    if has_own_attach {
+        (
+            rune::Tracked::id(queue_cell),
+            rune::Tracked::version(queue_cell),
+            rune::Tracked::id(&s.composer_ext.attach.store),
+            rune::Tracked::version(&s.composer_ext.attach.store),
+        )
+            .hash(&mut h);
+    }
     // A file-only send in another tab advances the window's next card match.
     // A warm composer must rebuild its source even when the draft itself is unchanged.
     if !attach.files.is_empty() || !attach.paths.is_empty() {
         s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).card.generation().hash(&mut h);
     }
-    uploads.len().hash(&mut h);
-    for u in uploads {
+    let mut upload_count = 0usize;
+    for u in scoped_uploads {
+        upload_count += 1;
         (u.id.as_str(), u.percent()).hash(&mut h);
     }
+    upload_count.hash(&mut h);
     if quote_any {
         (true, s.kernel.slots.version(&crate::quote::QUOTE)).hash(&mut h);
     }

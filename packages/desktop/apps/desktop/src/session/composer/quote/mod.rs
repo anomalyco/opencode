@@ -142,8 +142,10 @@ impl QuoteHost for App {
     }
 
     fn can_send_quote(&self) -> bool {
-        matches!(*self.route, Route::Session { .. })
-            && self.composer_ext.attach.uploads.is_empty()
+        let Route::Session { id, .. } = &*self.route else { return false };
+        let active_server = crate::servers::runtime::active(self);
+        !self.composer_ext.attach.has_pending_uploads_for(active_server, Some(id.as_str()))
+            && !self.composer_ext.attach.has_pending_reads_for(active_server, Some(id.as_str()))
             && self.opening.is_none()
     }
 
