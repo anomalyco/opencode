@@ -267,20 +267,22 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: Layo
             || super::group_hash::steps_has_shutting_disclosure(expanded, &t.session, &steps)
         { return None; }
         let mut h = DefaultHasher::new();
-        let mut script_disc = 0u64;
+        let mut script_step = None;
         if let Some(sl) = eff_script {
             let st = sl.step(slice, script_diffs)?;
             let tp = st.tool_ref()?;
             if *tp.status != opencode_kit::model::ToolStatus::Completed || expanded.any_shutting_parts("tool:", tp.id, "") { return None; }
-            script_disc = expanded.stamp_parts("tool:", tp.id, "");
-            (tp.id, tp.summary().metadata_hash, tp.summary().input.input_hash, script_disc).hash(&mut h);
+            (tp.id, tp.summary().metadata_hash, tp.summary().input.input_hash, expanded.stamp_parts("tool:", tp.id, "")).hash(&mut h);
+            script_step = Some(st);
         }
         let disc = super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps);
-        let wraps = disc != 0 || script_disc != 0 || s.timeline_detail().expanded(crate::detail::Category::Edit)
-            || steps.iter().any(|st| st.tool_ref().is_some_and(|tp| !tp.summary().diagnostics().is_empty()));
+        let session_dir = s.session_directory(&t.session);
+        let wraps = super::stamp_cache::files_steps_wrap(
+            &steps, script_step.as_ref(), expanded, s.timeline_detail().expanded(crate::detail::Category::Edit), session_dir,
+        );
         let (layout_h, col_w) = if wraps { (layout.hash, files_col_bucket(s)) } else { (layout.widthless, None) };
         ((layout_h, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
-            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session), disc)).hash(&mut h);
+            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, session_dir, disc)).hash(&mut h);
         for st in &steps {
             if let Some(tp) = st.tool_ref() { (tp.summary().metadata_hash, tp.summary().input.input_hash).hash(&mut h); }
             else if let crate::turns::Step::Change { file, payload, .. } = st {
