@@ -8171,6 +8171,12 @@ pub struct ExperimentalMcpClientTokenOutput {
     pub data: PtyTicketConnectToken,
 }
 
+/// Input of `Client::credential_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CredentialListInput {
+    pub reveal: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct CredentialOAuth {
     pub r#type: tag::Oauth,
