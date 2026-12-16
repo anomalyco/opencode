@@ -110,11 +110,16 @@ impl App {
         self.nav_select_now(id, false, tx);
     }
 
+    /// Returns the open tab whose `Tab::uid` matches `uid` exactly, without bare-ID fallback.
+    fn tab_by_uid(&self, uid: &str) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.uid_eq(uid))
+    }
+
     /// Resolves a navigation UID (`Tab::uid` / `session_uid`) back to its `(server, session_id)`
     /// across open tabs, visible pins, New navigation's collected sessions, active-server sessions,
     /// and parked-server sessions/archives (including non-sidecar `~hash` UIDs).
     fn resolve_session_uid(&self, uid: &str) -> Option<(opencode_kit::servers::ServerKey, String)> {
-        if let Some(t) = self.tab(uid)
+        if let Some(t) = self.tab_by_uid(uid)
             && !t.is_draft()
         {
             return Some((t.server.clone(), t.id.clone()));
@@ -193,14 +198,23 @@ impl App {
             crate::session::meta::open::OpenMode::Immediate
         };
         if self.nav_surface() == NavSurface::Inbox {
-            if self.tab(id).is_some_and(Tab::is_draft) {
+            if self.tab_by_uid(id).is_some_and(Tab::is_draft) {
                 self.select_tab_mode(id, mode, tx);
-            } else {
+            } else if !has_uid_server_hash(id) {
                 self.open_inbox_session_mode(id, mode, tx);
+            } else if let Some((server, sid)) = self.resolve_session_uid(id) {
+                crate::servers::runtime::switch(self, &server);
+                self.open_mode(&sid, mode, tx);
+                self.record_inbox_shown();
+            } else {
+                let (server, sid) = self.inbox_target(id);
+                if sid != id || server != *crate::servers::runtime::active(self) {
+                    self.open_inbox_session_mode(id, mode, tx);
+                }
             }
             return;
         }
-        if self.tab(id).is_some() {
+        if self.tab_by_uid(id).is_some() {
             self.select_tab_mode(id, mode, tx);
             return;
         }
@@ -264,7 +278,7 @@ impl App {
             if let Some(unread) = &nav_unread {
                 return unread.contains(k);
             }
-            let status = match self.tab(k) {
+            let status = match self.tab_by_uid(k) {
                 Some(t) if !t.is_draft() => self.tab_status_of(t),
                 Some(_) => None,
                 None => self.resolve_session_uid(k).and_then(|(server, sid)| {
