@@ -100,8 +100,49 @@ pub(crate) fn request_paste_menu(s: &App, tx: &mut Tx) {
     request_paste(s, false, tx);
 }
 
+fn paste_target(s: &App) -> Option<String> {
+    let (server, id) = match &*s.route {
+        crate::Route::Session { server, id } => (server.as_str(), id.as_str()),
+        crate::Route::Draft(id) => {
+            let server = s.tab(id).map_or_else(|| crate::servers::runtime::active(s), |t| &t.server);
+            (server.as_str(), id.as_str())
+        }
+        crate::Route::Home | crate::Route::Automations => return None,
+    };
+    Some(format!("{}:{server}:{id}", server.len()))
+}
+
+/// Whether a modal, full-page screen, overlay, browser prompt, or narrow non-conversation view
+/// hides or blocks the composer. Intentionally allows the composer's own `SUGGEST` popover so
+/// async pastes while typing a mention or slash command still land.
+fn modal_or_narrow_blocks_composer(s: &App) -> bool {
+    if s.window.is_settings()
+        || s.settings_open()
+        || crate::servers::connect_screen::should_show(s)
+        || !s.kernel.overlays.is_empty()
+        || s.plugins.overlay.is_open()
+        || crate::plugin_host::services::ui::any_dialog_open(s)
+        || crate::background_notice::is_open(s)
+        || (s.narrow()
+            && (s.layout.narrow.tabs.is_open()
+                || s.layout.narrow.more.is_open()
+                || s.narrow_view() != crate::narrow::CONVERSATION))
+    {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if s.kernel
+        .slots
+        .try_untracked(&crate::surfaces::browser::prompts::BROWSER_PROMPTS)
+        .is_some_and(|p| p.dialog_target.is_some() || p.auth_target.is_some())
+    {
+        return true;
+    }
+    false
+}
+
 fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
-    let draft = crate::restore::draft_key(&s.route);
+    let draft = paste_target(s);
     tx.read_clipboard(move |s: &mut App, content, tx| {
         paste(s, content, draft, require_focused, tx);
     });
@@ -109,12 +150,11 @@ fn request_paste(s: &App, require_focused: bool, tx: &mut Tx) {
 
 /// Whether the composer targeted by `draft` is still mounted and eligible to receive an async paste.
 pub(crate) fn can_paste_in(s: &App, draft: &Option<String>, require_focused: bool) -> bool {
-    s.has_composer()
-        && !s.settings_open()
-        && !crate::location_missing::replaces_composer(s)
-        && !crate::plugin_host::services::ui::any_dialog_open(s)
-        && crate::restore::draft_key(&s.route) == *draft
+    s.composer_mounted()
+        && !modal_or_narrow_blocks_composer(s)
         && (!require_focused || s.composer.focused)
+        && !s.other_editor_active()
+        && paste_target(s) == *draft
 }
 
 /// The composer's own paste: files and media attach, text lands at the caret.
@@ -278,15 +318,35 @@ impl App {
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+            || self.kernel.slots.get(&crate::tabs::sections::SECTIONS).naming.editing().is_some()
+            || {
+                let tg = self.kernel.slots.get(&crate::tabs::groups::TAB_GROUPS);
+                !matches!(tg.rename, crate::tabs::groups::Rename::Idle) || tg.filter.focused
+            }
+            || crate::shell::navigation::groups::is_renaming(self)
+            || self.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
+            || {
+                let files = self.kernel.slots.get(&crate::files::FILES);
+                files.filter.focused
+                    || (files.empty_doc.find_open() && files.empty_doc.find_input.focused)
+                    || files
+                        .sessions
+                        .values()
+                        .any(|sf| sf.docs.values().any(|d| d.find_open() && d.find_input.focused))
+            }
+            || {
+                let review = self.kernel.slots.get(&crate::review::REVIEW);
+                (review.empty_diffs.find_open() && review.empty_diffs.find.input.focused)
+                    || review.sessions.values().any(|sr| sr.diffs.find_open() && sr.diffs.find.input.focused)
+            }
     }
 
     /// An explicit mic click and the original editor's pending words only need
     /// the composer to be visible. Focus flags may still describe the previous frame.
     pub(crate) fn composer_uncovered(&self) -> bool {
         let menus = self.kernel.slots.get(&crate::session_menu::MENUS);
-        self.has_composer()
-            && !crate::location_missing::replaces_composer(self)
-            && !self.settings_open()
+        self.composer_mounted()
+            && !modal_or_narrow_blocks_composer(self)
             && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open()
             && !self.kernel.slots.get(&crate::fork::FORK).is_open()
