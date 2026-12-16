@@ -110,6 +110,7 @@ import { agentHost, modelHost, host, noProviders } from "./plugin/host"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeCatalog } from "@opencode/core/codemode/catalog"
 import { CodeModeInstructions } from "@opencode/core/codemode/instructions"
+import { SessionAffinity } from "@opencode/core/session/affinity"
 import { languageModel } from "../../ai/test/lib/model"
 
 const emptyCodeMode = `${CodeModeInstructions.render(CodeModeCatalog.build({ tools: [] }))}\n\n`
@@ -6083,8 +6084,9 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[0]?.affinity).toBe(sessionID)
   })
 
-  scenario("routes child model requests by the parent but caches them apart from it", function* (s) {
+  scenario("keys child model requests apart from their parent", function* (s) {
     const parentID = Session.ID.make("ses_runner_parent")
+    const affinity = SessionAffinity.get({ id: sessionID, parentID })
 
     yield* s.db
       .update(SessionTable)
@@ -6097,12 +6099,12 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[0]?.http?.headers).toMatchObject({
       "x-opencode-session-id": sessionID,
       "x-opencode-parent-session-id": parentID,
-      "x-session-affinity": parentID,
-      "X-Session-Id": parentID,
+      "x-session-affinity": affinity,
+      "X-Session-Id": affinity,
       "x-parent-session-id": parentID,
-      "x-opencode-session": parentID,
+      "x-opencode-session": affinity,
     })
-    expect(s.requests[0]?.affinity).toMatch(/^sub_[0-9a-f]{32}$/)
+    expect(s.requests[0]?.affinity).toBe(affinity)
   })
 
   scenario("runs different sessions concurrently", function* (s) {

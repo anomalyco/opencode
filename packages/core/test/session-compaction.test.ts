@@ -728,16 +728,17 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
     ])
 
     expect(requests).toHaveLength(1)
-    expect(requests[0]?.affinity).toBe(SessionAffinity.cacheKey(session, Agent.defaultID))
+    const affinity = SessionAffinity.get(session)
+    expect(requests[0]?.affinity).toBe(affinity)
     expect(requests[0]?.http?.headers).toEqual({
       "x-opencode-session-id": session.id,
       "x-opencode-parent-session-id": parentID,
-      "x-session-affinity": parentID,
-      "X-Session-Id": parentID,
+      "x-session-affinity": affinity,
+      "X-Session-Id": affinity,
       "x-parent-session-id": parentID,
       "User-Agent": App.useragent(App.make()),
       "x-opencode-project": Project.ID.global,
-      "x-opencode-session": parentID,
+      "x-opencode-session": affinity,
       "x-opencode-client": "opencode",
     })
     expect(requests[0]?.maxTokens).toBe(30_000)
