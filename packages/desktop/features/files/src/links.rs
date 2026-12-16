@@ -26,7 +26,7 @@ mod parse;
 mod reveal;
 
 use file::open_file_link;
-pub(crate) use file::finish_file_link;
+pub(crate) use file::{finish_file_link, open_workspace_directory};
 use parse::{collapse, decode, machine, parse_l_fragment, scheme, split_line_suffix};
 pub use parse::slug;
 use reveal::reveal_reply_file;
@@ -150,6 +150,14 @@ pub(crate) fn is_bare_word(path: &str) -> bool {
         && !path.contains(char::is_whitespace)
 }
 
+/// Whether `path` equals the session's workspace root `dir` or its pinned physical root `phys`.
+pub(crate) fn is_workspace_root(path: &str, dir: &str, phys: Option<&str>) -> bool {
+    let target = opencode_kit::path::trim(path);
+    let matches_root =
+        |root: &str| !root.is_empty() && opencode_kit::path::same(target, opencode_kit::path::trim(root));
+    matches_root(dir) || phys.is_some_and(matches_root)
+}
+
 /// The folder links in session `sid` resolve against.
 pub fn link_directory(host: &dyn FilesHost, sid: &str) -> String {
     host.session_directory(sid)
@@ -271,13 +279,16 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
     let dir = link_directory(host, sid);
     let home = host.home_directory().into_owned();
     let mut classified = classify(href, base, &dir, &home);
-    if matches!(classified, Link::Outside { .. })
-        && let Some(phys) = host.session_physical_directory(sid)
-        && phys != dir
-    {
-        let phys_link = classify(href, base, &phys, &home);
-        if matches!(phys_link, Link::Inside { .. }) {
-            classified = phys_link;
+    let mut phys = None;
+    if matches!(classified, Link::Outside { .. }) {
+        phys = host.session_physical_directory(sid);
+        if let Some(ref p) = phys
+            && p != &dir
+        {
+            let phys_link = classify(href, base, p, &home);
+            if matches!(phys_link, Link::Inside { .. }) {
+                classified = phys_link;
+            }
         }
     }
     match classified {
@@ -301,6 +312,9 @@ pub fn open_link(host: &mut dyn FilesHost, sid: &str, from: Option<&str>, href: 
             if !is_absolute(&path) || browser_policy::is_unc_or_device_path_for(&path, drive) {
                 host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), path);
                 return;
+            }
+            if is_workspace_root(&path, &dir, phys.as_deref()) {
+                return open_workspace_directory(host, sid, "", tx);
             }
             // packages/gui-plugins/src/file/renderer.tsx rejects even readable temp reports.
             // Preview just the clicked document; a line reference always goes to source.
