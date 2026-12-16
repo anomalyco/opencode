@@ -234,7 +234,7 @@ fn tab_row<H: NarrowHost + 'static>(s: &H, p: &Pal, t: &NarrowTab, current: Opti
         )
         .children(show_draft.then(|| {
             row()
-                .key("draft")
+                .key("draft-badge")
                 .size(16.0, 16.0)
                 .center()
                 .pin(None, Some(14.0), Some(draft_end), None)
