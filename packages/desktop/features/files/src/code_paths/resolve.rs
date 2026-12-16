@@ -27,7 +27,8 @@ fn absolute_path_exists(srv: &Server, dir: &str, path: &str) -> bool {
 /// What a relative path names in the workspace (`findFileLink`): when `path` explicitly traverses
 /// above `dir` (`../...`) and that outside file exists, prefer the actual outside file instead of
 /// substituting a same-named file inside `dir`. Otherwise, the path itself when the search finds
-/// it, else the one file ending with it, else the picker on it for several.
+/// it (or as an exact workspace file when search skips gitignored paths), else the one file ending
+/// with it, else the picker on it for several.
 pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> Option<ResolvedCodeLink> {
     if (path.starts_with("../") || path == "..")
         && !dir.is_empty()
@@ -49,11 +50,34 @@ pub(crate) fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> 
     if matches.iter().any(|f| f == query) {
         return Some(ResolvedCodeLink::File(query.to_owned()));
     }
+    if !dir.is_empty()
+        && !path.starts_with("../")
+        && path != ".."
+        && let Some(file) = exact_workspace_file(srv, dir, query)
+    {
+        return Some(ResolvedCodeLink::File(file));
+    }
     match matches.len() {
         0 => None,
         1 => matches.into_iter().next().map(ResolvedCodeLink::File),
         _ => Some(ResolvedCodeLink::Picker(query.to_owned())),
     }
+}
+
+/// Returns the matching workspace-relative file path for `target` inside `dir` by listing its
+/// parent folder via `/api/fs/list`, so gitignored files skipped by `/api/fs/find` still resolve.
+fn exact_workspace_file(srv: &Server, dir: &str, target: &str) -> Option<String> {
+    if dir.is_empty() || target.is_empty() {
+        return None;
+    }
+    if crate::data::is_machine_file(target) {
+        return machine_file_exists(srv, target).then(|| target.to_owned());
+    }
+    let parent = opencode_kit::path::parent(target);
+    let fold = opencode_kit::path::windows(dir);
+    crate::data::fetch_live_dir(srv, dir, parent)?.into_iter().find_map(|(p, is_dir)| {
+        (!is_dir && (p == target || (fold && p.eq_ignore_ascii_case(target)))).then_some(p)
+    })
 }
 
 /// Checks whether workspace path `target` exists inside `dir` by listing its parent folder.
@@ -109,7 +133,11 @@ pub(super) fn resolve_reply_path(srv: &Server, dir: &str, home: &str, code: &str
         }
         return match execute_resolve_code_link(srv, dir, &path)? {
             ResolvedCodeLink::File(file) if is_absolute_link(&file) => Some(ReplyMatch::Exact { outside: true }),
-            ResolvedCodeLink::File(file) if file == path => Some(ReplyMatch::Exact { outside: false }),
+            ResolvedCodeLink::File(file)
+                if file == path || (opencode_kit::path::windows(dir) && file.eq_ignore_ascii_case(&path)) =>
+            {
+                Some(ReplyMatch::Exact { outside: false })
+            }
             ResolvedCodeLink::File(file) => Some(ReplyMatch::Substituted(file)),
             ResolvedCodeLink::Picker(_) => Some(ReplyMatch::Picker),
         };
