@@ -476,10 +476,13 @@ impl<'a> Worker<'a> {
                                     }
                                 }
                             }
-                            self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
-                            let size = self.grid.size;
-                            self.grid.resize(&mut self.screen.core, size);
-                            dirty.mark_immediate();
+                            let next_cell_px = (cell_w_px.max(1), cell_h_px.max(1));
+                            if next_cell_px != self.grid.cell_px {
+                                self.grid.cell_px = next_cell_px;
+                                let size = self.grid.size;
+                                self.grid.resize(&mut self.screen.core, size);
+                                dirty.mark_immediate();
+                            }
                             if drained {
                                 break;
                             }
