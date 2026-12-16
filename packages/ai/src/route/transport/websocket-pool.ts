@@ -3,7 +3,14 @@ export * as WebSocketPool from "./websocket-pool.js"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Option, Queue, Scope, Semaphore, Stream, Tracer } from "effect"
 import { Headers } from "effect/http"
 import { Socket } from "effect/socket"
-import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } from "../../schema/index.js"
+import {
+  AIError,
+  withContext,
+  decodeTimeout,
+  DEFAULT_CHUNK_TIMEOUT_MS,
+  parseTimeouts,
+  timeoutConfig,
+} from "../../schema/index.js"
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
@@ -74,7 +81,7 @@ export type Served<Request = LLMRequest> = { readonly session: string; readonly 
 /** A call's socket session. Times are like `Settings`'. */
 export interface Options<Time = Duration.Input> {
   readonly session: string
-  /** `false` for none; defaults to the request's chunk timeout, else 30 minutes. */
+  /** `false` for none; defaults to the request's chunk timeout, else 15 minutes. */
   readonly idleTimeout?: Time | false
 }
 
@@ -94,7 +101,7 @@ export class Service extends Context.Service<Service, Source>()("@opencode/ai/We
 
 const CONNECT_TIMEOUT = Duration.seconds(15)
 const ROTATE_AFTER = Duration.minutes(55)
-const IDLE_TIMEOUT = Duration.minutes(30)
+const IDLE_TIMEOUT = Duration.millis(DEFAULT_CHUNK_TIMEOUT_MS)
 
 /** Consecutive exchanges lost to the socket before a sticky session stays on HTTP. */
 const MAX_STREAM_FAILURES = 5

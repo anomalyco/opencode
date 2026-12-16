@@ -1,6 +1,6 @@
 import { incompleteStreamError } from "./executor-service.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Clock, Duration, Effect, Option, Schema, Stream } from "effect"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -17,6 +17,7 @@ import { normalizeToolHistory } from "../tool-history.js"
 import { sanitizeSurrogates } from "../utils/sanitize.js"
 import * as ProviderShared from "../protocols/shared.js"
 import { ToolSchemaProjection } from "../protocols/utils/tool-schema.js"
+import { parseTimeouts } from "../schema/options.js"
 import type { NativeOptions } from "../schema/index.js"
 import type { LLMRequestInput } from "../text.js"
 import {
@@ -29,6 +30,7 @@ import {
   Message,
   StreamEvent,
   type Cost,
+  type HttpContext,
   Usage,
   ToolEntry,
   type LLMRequest,
@@ -208,6 +210,70 @@ const requireTerminalEvent = (route: string) => (events: Stream.Stream<StreamEve
     )
   })
 
+// Only semantic events prove the model is making progress; keepalives, pings and lifecycle frames leave the timer running.
+const semanticChunkTimeout =
+  (route: string, request: LLMRequest, http?: HttpContext) => (events: Stream.Stream<StreamEvent, AIError>) =>
+    Stream.suspend(() => {
+      const limit = Option.getOrUndefined(parseTimeouts(request.http?.timeout))?.chunk
+      if (limit === undefined || !Duration.isFinite(limit)) return events
+      const timeoutMs = Duration.toMillis(limit)
+      return Stream.transformPull(events, (pull) =>
+        Effect.gen(function* () {
+          let lastProgress = yield* Clock.currentTimeMillis
+          let seenProgress = false
+          let lastEvent = "none"
+          const fail = () =>
+            Effect.logWarning("model stream idle timeout", {
+              route,
+              model: `${request.model.provider}/${request.model.id}`,
+              timeoutMs,
+              phase: seenProgress ? "idle" : "ttft",
+              lastEvent,
+              ...(http ? { url: http.url, status: http.status } : {}),
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new AIError({
+                    reason: new AIError.Timeout({
+                      message: seenProgress
+                        ? "Timed out waiting for model output"
+                        : "Timed out waiting for first model output",
+                      operation: "read",
+                      scope: "chunk",
+                      timeoutMs,
+                      url: http?.url,
+                      http,
+                    }),
+                  }),
+                ),
+              ),
+            )
+          return Effect.gen(function* () {
+            const remaining = timeoutMs - ((yield* Clock.currentTimeMillis) - lastProgress)
+            if (remaining <= 0) return yield* fail()
+            return yield* pull.pipe(
+              Effect.timeoutOption(Duration.millis(remaining)),
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => fail(),
+                  onSome: (chunk) =>
+                    Effect.gen(function* () {
+                      for (const event of chunk) {
+                        lastEvent = event.type
+                        if (event.type === "raw") continue
+                        seenProgress = true
+                        lastProgress = yield* Clock.currentTimeMillis
+                      }
+                      return chunk
+                    }),
+                }),
+              ),
+            )
+          })
+        }),
+      )
+    })
+
 const decodeJsonOption = Schema.decodeUnknownOption(ProviderShared.Json)
 
 // JSON text frames are parsed; non-JSON sentinels such as `[DONE]` stay strings.
@@ -327,6 +393,7 @@ export const streamPrepared = (
             : parsed
         }).pipe(
           requireTerminalEvent(route),
+          semanticChunkTimeout(route, request, execution.http),
           Stream.mapError((error) =>
             error.reason.http !== undefined || execution.http === undefined
               ? error
@@ -428,7 +495,9 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
       const compiled = yield* compile(request, resolved)
       const route = label(compiled.request.model)
       const stream = isCustom(compiled.api)
-        ? compiled.api.run(compiled.request, runtime, resolved).pipe(requireTerminalEvent(route))
+        ? compiled.api
+            .run(compiled.request, runtime, resolved)
+            .pipe(requireTerminalEvent(route), semanticChunkTimeout(route, compiled.request))
         : streamPrepared(compiled.api, compiled.prepared, compiled.request, runtime, resolved)
       const cost = compiled.request.model.cost
       const cacheTTL = requestTTL(compiled.request)
