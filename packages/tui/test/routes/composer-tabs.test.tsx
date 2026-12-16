@@ -74,7 +74,7 @@ test("composer tabs switch to the requested tab once it registers, until the use
 })
 
 test("the picker opens on the first busy tab, else Subagents", () => {
-  const counts = (jobs: unknown[], shells: unknown[], media = true) =>
+  const counts = (jobs: unknown[], shells: unknown[]) =>
     busyCounts({
       data: {
         job: { list: () => jobs },
@@ -83,7 +83,6 @@ test("the picker opens on the first busy tab, else Subagents", () => {
       } as unknown as Plugin.Context["data"],
       sessionID: "ses_root",
       location: { directory: "/project" },
-      media,
     })
 
   const script = counts([{ id: "job_1", kind: "codemode", sessionID: "ses_root" }], [])
@@ -97,29 +96,25 @@ test("the picker opens on the first busy tab, else Subagents", () => {
   expect(busyTab(counts([], []))).toBe("subagents")
 })
 
-test("the session's own image and video jobs count and open the jobs tab, behind media_jobs", () => {
+test("the session's own image and video jobs count and open the jobs tab", () => {
   const jobs = [
     { id: "image_1", kind: "image", sessionID: "ses_root" },
     { id: "video_1", kind: "video", sessionID: "ses_root" },
     { id: "video_2", kind: "video", sessionID: "ses_root" },
     { id: "video_child", kind: "video", sessionID: "ses_child" },
   ]
-  const counts = (media: boolean) =>
-    busyCounts({
-      data: {
-        job: { list: () => jobs },
-        session: { family: () => ["ses_root"], status: () => "idle", get: () => undefined },
-        shell: { list: () => [{ metadata: { sessionID: "ses_root" } }] },
-      } as unknown as Plugin.Context["data"],
-      sessionID: "ses_root",
-      location: { directory: "/project" },
-      media,
-    })
+  const counts = busyCounts({
+    data: {
+      job: { list: () => jobs },
+      session: { family: () => ["ses_root"], status: () => "idle", get: () => undefined },
+      shell: { list: () => [{ metadata: { sessionID: "ses_root" } }] },
+    } as unknown as Plugin.Context["data"],
+    sessionID: "ses_root",
+    location: { directory: "/project" },
+  })
 
-  expect(counts(true)).toEqual({ scripts: 0, images: 1, videos: 2, subagents: 0, shells: 1 })
-  expect(busyTab(counts(true))).toBe("jobs")
-  expect(counts(false)).toEqual({ scripts: 0, images: 0, videos: 0, subagents: 0, shells: 1 })
-  expect(busyTab(counts(false))).toBe("shell")
+  expect(counts).toEqual({ scripts: 0, images: 1, videos: 2, subagents: 0, shells: 1 })
+  expect(busyTab(counts)).toBe("jobs")
 })
 
 test("the picker opens on running subagents whatever else runs", () => {

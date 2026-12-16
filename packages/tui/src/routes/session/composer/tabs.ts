@@ -16,11 +16,9 @@ export function busyCounts(input: {
   data: Plugin.Context["data"]
   sessionID: string
   location: Parameters<Plugin.Context["data"]["shell"]["list"]>[0]
-  // The `media_jobs` flag: count the session's image and video generations too.
-  media: boolean
 }) {
   const jobs = input.data.job.list(input.sessionID)
-  const own = listedJobs(jobs, input.sessionID, input.media)
+  const own = listedJobs(jobs, input.sessionID)
   return {
     scripts: own.filter((job) => job.kind === "codemode").length,
     images: own.filter((job) => job.kind === "image").length,

@@ -69,7 +69,7 @@ test("scriptLabel names a script by its first line of code, then its title", () 
   expect(scriptLabel([], job)).toBe("Script")
 })
 
-test("listedJobs keeps the session's own scripts, and its image and video jobs only with media on", () => {
+test("listedJobs keeps the session's own scripts, images and videos", () => {
   const jobs: JobInfo[] = [
     { kind: "codemode", id: "cm_own", sessionID: "session", status: "running", time: { started: 1 } },
     { kind: "codemode", id: "cm_child", sessionID: "child", status: "running", time: { started: 1 } },
@@ -94,8 +94,7 @@ test("listedJobs keeps the session's own scripts, and its image and video jobs o
       command: "bun dev",
     },
   ]
-  expect(listedJobs(jobs, "session", true).map((job) => job.id)).toEqual(["cm_own", "image_own", "video_own"])
-  expect(listedJobs(jobs, "session", false).map((job) => job.id)).toEqual(["cm_own"])
+  expect(listedJobs(jobs, "session").map((job) => job.id)).toEqual(["cm_own", "image_own", "video_own"])
 })
 
 test("jobLabel names a job's kind, its output file and the model it has", () => {

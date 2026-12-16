@@ -21960,9 +21960,6 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
-              "media_jobs": {
-                "type": "boolean"
-              },
               "env_secrets": {
                 "type": "boolean"
               },

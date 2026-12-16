@@ -101,7 +101,7 @@ import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
 import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
-import { useMediaJobs, useRichMedia } from "../../config/flag"
+import { useRichMedia } from "../../config/flag"
 import { useMedia } from "../../context/media"
 import { serverFileExists } from "../../component/media/file"
 import { viewerMedia } from "../../component/media/model"
@@ -260,9 +260,7 @@ export function Session(props: {
       item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
     ),
   )
-  const mediaJobs = useMediaJobs()
-  const openingTab = () =>
-    busyTab(busyCounts({ data, sessionID: route.sessionID, location: location(), media: mediaJobs() }))
+  const openingTab = () => busyTab(busyCounts({ data, sessionID: route.sessionID, location: location() }))
   const mediaSources = useMediaSources()
   const client = useClient()
   const visible = createMemo(() =>

@@ -36,7 +36,7 @@ const video: JobInfo = {
 }
 const image: JobInfo = { ...base, kind: "image", id: "image_1", path: "/work/out/hero", model: "opencode/painter" }
 
-async function renderComposer(jobs: JobInfo[], mediaJobs: boolean) {
+async function renderComposer(jobs: JobInfo[]) {
   const events = createEventStream()
   const cancelled: string[] = []
   const ready = Promise.withResolvers<void>()
@@ -77,7 +77,7 @@ async function renderComposer(jobs: JobInfo[], mediaJobs: boolean) {
     () => (
       <TestTuiContexts directory={directory} paths={{ state: state.path }}>
         <StorageProvider>
-          <ConfigProvider config={createTuiResolvedConfig({ experimental: { media_jobs: mediaJobs } })}>
+          <ConfigProvider config={createTuiResolvedConfig()}>
             <Keymap.Provider>
               <ClientProvider api={createApi(calls.fetch)}>
                 <DataProvider directory={process.cwd()}>
@@ -120,7 +120,7 @@ async function renderComposer(jobs: JobInfo[], mediaJobs: boolean) {
 }
 
 test("the jobs tab lists running image and video jobs with their file, model, progress and run time", async () => {
-  const composer = await renderComposer([script, video, image], true)
+  const composer = await renderComposer([script, video, image])
   try {
     const frame = composer.app.captureCharFrame()
     expect(frame).toContain("Jobs")
@@ -135,7 +135,7 @@ test("the jobs tab lists running image and video jobs with their file, model, pr
 })
 
 test("a media job is cancelled like a script and leaves the list when it settles", async () => {
-  const composer = await renderComposer([script, video, image], true)
+  const composer = await renderComposer([script, video, image])
   try {
     composer.app.mockInput.pressArrow("down")
     composer.app.mockInput.pressKey("d", { ctrl: true })
@@ -159,15 +159,13 @@ test("a media job is cancelled like a script and leaves the list when it settles
   }
 })
 
-test("without media_jobs the tab lists scripts alone", async () => {
-  const composer = await renderComposer([script, video, image], false)
+test("the jobs tab closes when the only media job fails", async () => {
+  const composer = await renderComposer([video])
   try {
-    const frame = composer.app.captureCharFrame()
-    expect(frame).toContain("Scripts")
-    expect(frame).toContain("Reindex")
-    expect(frame).not.toContain("Jobs")
-    expect(frame).not.toContain("clip.mp4")
-    expect(frame).not.toContain("hero")
+    expect(composer.app.captureCharFrame()).toContain("clip.mp4")
+    composer.settle(video, "error")
+    await composer.gone("clip.mp4")
+    expect(composer.app.captureCharFrame()).not.toContain("Jobs")
   } finally {
     composer.app.renderer.destroy()
   }

@@ -5,7 +5,6 @@ import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
 import { useTheme } from "../../../context/theme"
 import { Keymap } from "../../../context/keymap"
-import { useMediaJobs } from "../../../config/flag"
 import { Locale } from "../../../util/locale"
 import { jobLabel, jobProgress, listedJobs } from "../../../util/session"
 import { useComposerTab } from "./context"
@@ -16,13 +15,10 @@ export function JobsTab(props: { sessionID: string }) {
   const theme = useTheme()
   const composer = useComposerTab()
   const shortcuts = Keymap.useShortcuts()
-  const mediaJobs = useMediaJobs()
 
   // Jobs show for the main session only, like desktop.
   const runningJobs = createMemo(() =>
-    data.session.get(props.sessionID)?.parentID
-      ? []
-      : listedJobs(data.job.list(props.sessionID), props.sessionID, mediaJobs()),
+    data.session.get(props.sessionID)?.parentID ? [] : listedJobs(data.job.list(props.sessionID), props.sessionID),
   )
   // A list of scripts alone keeps the Scripts name and rows; one with an image or a video names every row's kind.
   const mixed = createMemo(() => runningJobs().some((job) => job.kind !== "codemode"))

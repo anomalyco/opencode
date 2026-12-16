@@ -104,13 +104,11 @@ export function scriptLabel(messages: readonly SessionMessageInfo[], job: JobInf
 
 type ListedJob = Extract<JobInfo, { kind: "codemode" | "image" | "video" }>
 
-// The jobs a session lists as its own background work: its Code Mode scripts and, with `media`, its image and video
-// generations. Subagents and shells have their own tabs.
-export function listedJobs(jobs: readonly JobInfo[], sessionID: string, media: boolean) {
+// Subagents and shells have their own tabs.
+export function listedJobs(jobs: readonly JobInfo[], sessionID: string) {
   return jobs.filter(
     (job): job is ListedJob =>
-      job.sessionID === sessionID &&
-      (job.kind === "codemode" || (media && (job.kind === "image" || job.kind === "video"))),
+      job.sessionID === sessionID && (job.kind === "codemode" || job.kind === "image" || job.kind === "video"),
   )
 }
 

@@ -4,7 +4,7 @@
 with no `gap`, no `truncate` on the title `<text>`, and no `flexShrink={0}` on the `"Running"` `<text>`, so long
 subagent titles run straight into the status column and shrink `"Running"` (e.g. `...fiRunnin`). `ShellTab`
 (`packages/tui/src/routes/session/composer/shell-tab.tsx:121-141`) also omits `truncate`, hard-clipping long commands
-at the right edge. Only `JobsTab` (`packages/tui/src/routes/session/composer/jobs-tab.tsx:141-177`) and
+at the right edge. Only `JobsTab` (`packages/tui/src/routes/session/composer/jobs-tab.tsx:137-173`) and
 `TerminalsTab` (`packages/tui/src/routes/session/composer/terminals-tab.tsx:102-103`) truncate cleanly (`gap={1}`,
 `truncate`, `flexShrink={0}`).
 

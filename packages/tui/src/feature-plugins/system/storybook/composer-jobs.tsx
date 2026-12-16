@@ -1,7 +1,6 @@
 import type { JobInfo, SessionMessageInfo } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin/tui"
 import { createSignal } from "solid-js"
-import { useMediaJobs } from "../../../config/flag"
 import { ClientContext, useClient } from "../../../context/client"
 import { DataContext, useData } from "../../../context/data"
 import { Composer } from "../../../routes/session/composer"
@@ -71,7 +70,6 @@ function JobsStory(props: { context: Plugin.Context }) {
   const theme = props.context.theme
   const data = useData()
   const client = useClient()
-  const mediaJobs = useMediaJobs()
   const [jobs, setJobs] = createSignal(initial(Date.now()))
   const remove = (id: string) => setJobs((list) => list.filter((job) => job.id !== id))
   const add = (job: (now: number, id: string) => JobInfo) =>
@@ -152,7 +150,6 @@ function JobsStory(props: { context: Plugin.Context }) {
               sessionID={sessionID}
               mode="normal"
               showDetails={false}
-              mediaJobs={mediaJobs()}
             />
           </box>
           <Composer sessionID={sessionID} open={true} defaultTab="jobs" onClose={back} />
@@ -161,8 +158,8 @@ function JobsStory(props: { context: Plugin.Context }) {
       <StoryFooter
         context={props.context}
         title="storybook / composer jobs"
-        details={[`${jobs().length} running`, `media_jobs ${mediaJobs() ? "on" : "off"}`]}
-        message="Image and video jobs list with the scripts while media_jobs is on; ↑↓ select, ctrl+d cancels a row"
+        details={[`${jobs().length} running`]}
+        message="↑↓ select a job, ctrl+d cancels it"
         controls={[
           ...commands.map((entry) => ({ shortcut: entry.bind, label: entry.title })),
           { shortcut: "esc", label: "back" },
