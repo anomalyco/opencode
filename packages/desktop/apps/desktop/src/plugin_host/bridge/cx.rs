@@ -191,7 +191,7 @@ pub fn take_asked(app: &mut App) -> Vec<(Rc<str>, Request)> {
 }
 
 /// Drops queued requests for `plugin` when its VM stops or reloads, resolving any pending
-/// `PromptDialog` completers so coroutines do not hang or open modals after stop/reload.
+/// request completers so coroutines do not hang or open modals after stop/reload.
 pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
     let emptied = {
         let mut queue = app.plugins.pending_requests.borrow_mut();
@@ -206,6 +206,10 @@ pub fn cancel_plugin_requests(app: &mut App, plugin: &str, only_prompts: bool) {
                 match req {
                     Request::PromptDialog(dialog_req) => dialog_req.cancel(),
                     Request::SaveFileAs { done, .. } => done.complete(rune_psychoscript::Data::Bool(false)),
+                    Request::ReadClipboardImage { done }
+                    | Request::Menu { done, .. }
+                    | Request::PickFile { done, .. }
+                    | Request::PickDirectory { done, .. } => done.complete(rune_psychoscript::Data::Nil),
                     _ => {}
                 }
             } else {
