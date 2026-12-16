@@ -210,15 +210,9 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
         return false;
     }
     if !host.route_matches_server() {
-        let needs_rev_bump = {
-            let cur_base = host.live_server().map(|s| s.base.as_str());
-            let r = host.review_untracked();
-            let rev = r.revision;
-            r.sessions.values().any(|sr| {
-                !sr.server_base.is_empty()
-                    && Some(sr.server_base.as_str()) == cur_base
-                    && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
-            })
+        let needs_rev_bump = match host.live_server().map(|s| s.base.as_str()) {
+            Some(base) if !base.is_empty() => needs_revision_bump(host.review_untracked(), Some(base)),
+            _ => false,
         };
         if needs_rev_bump {
             host.review_mut().revision += 1;
@@ -231,14 +225,7 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     let fs_live = ty == "filesystem.changed" && host.is_live();
     let visible = if fs_live { host.review_surface_visible() } else { host.review_shown() };
     if !visible {
-        let needs_rev_bump = {
-            let r = host.review_untracked();
-            r.asked.as_ref().is_some_and(|(_, _, rev, _)| *rev >= r.revision)
-                || r.sessions
-                    .values()
-                    .any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= r.revision))
-        };
-        if needs_rev_bump {
+        if needs_revision_bump(host.review_untracked(), None) {
             host.review_mut().revision += 1;
         }
         return false;
@@ -251,6 +238,17 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     } else {
         review.refresh.step(RefreshEvent::Immediate) == RefreshEffect::WakeNow
     }
+}
+
+fn needs_revision_bump(r: &ReviewPane, server_base: Option<&str>) -> bool {
+    let rev = r.revision;
+    let on_server = |sr: &SessionReview| server_base.is_none_or(|base| sr.server_base == base);
+    r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
+        *asked_rev >= rev
+            && (server_base.is_none() || r.sessions.get(sid.as_str()).is_some_and(on_server))
+    }) || r.sessions.values().any(|sr| {
+        on_server(sr) && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
+    })
 }
 
 fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {

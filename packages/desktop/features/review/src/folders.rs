@@ -158,7 +158,7 @@ pub(crate) fn apply_loaded(
     result: Result<ChangeList, String>,
     tx: &mut Tx,
 ) {
-    if server_base.is_empty() || host.live_server().is_none_or(|s| s.base != server_base) {
+    if server_base.is_empty() {
         discard_loaded(result);
         return;
     }
@@ -170,6 +170,23 @@ pub(crate) fn apply_loaded(
     });
     if !matches_session {
         discard_loaded(result);
+        return;
+    }
+    if host.live_server().is_none_or(|s| s.base != server_base) {
+        discard_loaded(result);
+        // Reset the matching parked listing so switching back can expand again and eviction
+        // is no longer pinned by a stale `Listing::Loading` entry.
+        let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
+        if let Some(state) = sr.folders.get_mut(path) {
+            *state = Listing::Unopened;
+        }
+        if sr.tree.is_expanded(path) {
+            sr.tree.set_expanded(path, false);
+            sr.bump_tree_rev();
+        }
+        sr.stamp += 1;
+        host.on_review_changed(sid);
+        tx.instant();
         return;
     }
     let wrap = host.wrap_lines();
