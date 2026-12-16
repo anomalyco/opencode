@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
-import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
@@ -541,29 +540,24 @@ describe("Identity", () => {
       yield* configure(oidc(idp.issuer, { token: "id" }))
       const identities = yield* Identity.Service
 
-      const bus = yield* Bus.Service
-      const updates = new Array<unknown>()
-      yield* bus.listen((event) =>
-        Effect.sync(() => (event.type === Credential.Event.Updated.type ? updates.push(event.data) : undefined)),
-      )
-
       idp.state.idExpiresIn = -10
       idp.state.idOnRefresh = false
       yield* signIn()
       const selected = yield* saved()
-      updates.length = 0
       expect(yield* failure(identities.token("acme"))).toContain(
         "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
       expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
-      // Open clients learn that the connection now needs a new sign-in, and the refresh token is not tried again.
-      expect(updates).toEqual([{ integrationID: acme, credentialID: selected.id }])
-      expect(yield* connections(acmeAI)).toMatchObject([
-        { id: selected.id, status: { status: "needs_auth", message: "The sign-in expired" } },
-      ])
-      const tokens = idp.state.tokens.length
-      expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
-      expect(idp.state.tokens).toHaveLength(tokens)
+      // The refused refresh leaves the saved sign-in in place so it can be retried once the provider recovers.
+      const after = yield* saved()
+      expect(after.id).toBe(selected.id)
+      expect(after.value).toMatchObject({ access: selected.value.access, refresh: selected.value.refresh })
+      expect(after.value.metadata?.rejected).toBeUndefined()
+
+      idp.state.idExpiresIn = 3600
+      idp.state.idOnRefresh = true
+      expect(yield* identities.token("acme")).toBeTruthy()
+      expect(idp.state.tokens.at(-1)?.get("grant_type")).toBe("refresh_token")
     }),
   )
 
@@ -607,7 +601,7 @@ describe("Identity", () => {
     }),
   )
 
-  it.live("keeps one sign-in per identity, and a refused one stays until a new sign-in replaces it", () =>
+  it.live("keeps one sign-in per identity and retries a refused refresh after the provider recovers", () =>
     Effect.gen(function* () {
       const idp = identityProvider()
       yield* Effect.addFinalizer(() => Effect.promise(() => idp.server.stop(true)))
@@ -626,21 +620,20 @@ describe("Identity", () => {
       expect(yield* failure(identities.token("acme"))).toContain(
         "The sign-in expired. Sign in to Acme SSO in /connect.",
       )
-      // Only the refused version is invalidated, in place; providers show it as needing a new sign-in.
+      // The refused refresh leaves the saved sign-in in place so it is retried once the provider recovers.
       const after = yield* saved()
       expect(after.id).toBe(selected.id)
-      expect(after.value).toMatchObject({ access: "", refresh: "", metadata: { rejected: true } })
-      expect(yield* connections(acmeAI)).toMatchObject([
-        { id: selected.id, status: { status: "needs_auth", message: "The sign-in expired" } },
-      ])
+      expect(after.value).toMatchObject({ access: selected.value.access, refresh: selected.value.refresh })
+      expect(after.value.metadata?.rejected).toBeUndefined()
       const refreshes = idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")
       expect(yield* failure(identities.token("acme"))).toContain("The sign-in expired")
-      expect(idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")).toEqual(refreshes)
+      expect(idp.state.tokens.filter((body) => body.get("grant_type") === "refresh_token")).toHaveLength(
+        refreshes.length + 1,
+      )
 
       idp.state.refresh = "issue"
-      yield* signIn()
-      expect(yield* credentials.list(acme)).toHaveLength(1)
       expect(yield* identities.token("acme")).toBe("access-3")
+      expect(yield* credentials.list(acme)).toHaveLength(1)
       expect((yield* connections(acmeAI))[0]).not.toHaveProperty("status")
     }),
   )

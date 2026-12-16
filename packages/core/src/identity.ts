@@ -248,14 +248,14 @@ const layer = Layer.effect(
               .refresh(saved.id, {
                 stale: (current, now) =>
                   owns(identity, current) && current.metadata?.rejected !== true && due(current, now),
-                // Runs under the credential's refresh lock, so only the version the identity provider refused is
-                // invalidated, never one another process renewed meanwhile.
+                // Runs under the credential's refresh lock, so a rejected refresh leaves a credential another
+                // process renewed meanwhile untouched.
                 refresh: (current) =>
                   IdentityOidc.refresh(identity, current).pipe(
                     Effect.catch((error) =>
                       Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
                         ? Effect.logWarning("identity sign-in expired", { identity: id }).pipe(
-                            Effect.as(invalidated(current)),
+                            Effect.andThen(Effect.fail(signIn("The sign-in expired"))),
                           )
                         : Effect.fail(error),
                     ),
@@ -263,13 +263,14 @@ const layer = Layer.effect(
                   ),
               })
               .pipe(
-                Effect.mapError(
-                  (error) =>
-                    new TokenError({
-                      identity: id,
-                      name: identity.name,
-                      detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
-                    }),
+                Effect.mapError((error) =>
+                  error instanceof SignInRequiredError
+                    ? error
+                    : new TokenError({
+                        identity: id,
+                        name: identity.name,
+                        detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
+                      }),
                 ),
               )
           })
