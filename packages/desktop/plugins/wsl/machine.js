@@ -210,11 +210,16 @@ machine.step = function step(s, e) {
         }
         if (d.status === "starting") {
             s.distros[e.distro] = { status: "updating", attempt: e.attempt };
-            return [resolve(d.attempt), { type: "stop", distro: e.distro, attempt: e.attempt, server: d.attempt }];
+            return [
+                resolve(d.attempt),
+                { type: "stop", distro: e.distro, attempt: e.attempt, server: d.attempt, reason: "update" },
+            ];
         }
         if (d.status === "idle" && d.server.kind === "ready") {
             s.distros[e.distro] = { status: "updating", attempt: e.attempt };
-            return [{ type: "stop", distro: e.distro, attempt: e.attempt, server: d.server.attempt }];
+            return [
+                { type: "stop", distro: e.distro, attempt: e.attempt, server: d.server.attempt, reason: "update" },
+            ];
         }
         if (d.status === "idle") {
             s.distros[e.distro] = { status: "updating", attempt: e.attempt };
@@ -286,7 +291,7 @@ machine.step = function step(s, e) {
         if (d.status === "idle" && d.server.kind === "ready") {
             s.distros[distro] = { status: "starting", attempt: e.attempt };
             return [
-                { type: "stop", distro, attempt: e.attempt, server: d.server.attempt },
+                { type: "stop", distro, attempt: e.attempt, server: d.server.attempt, reason: "reconnect" },
                 { type: "check-cli", distro },
             ];
         }
@@ -310,11 +315,14 @@ machine.step = function step(s, e) {
         }
         if (d.status === "starting") {
             s.distros[distro] = { status: "removing", attempt: e.attempt };
-            return [resolve(d.attempt), { type: "stop", distro, attempt: e.attempt, server: d.attempt }];
+            return [
+                resolve(d.attempt),
+                { type: "stop", distro, attempt: e.attempt, server: d.attempt, reason: "remove" },
+            ];
         }
         if (d.status === "idle" && d.server.kind === "ready") {
             s.distros[distro] = { status: "removing", attempt: e.attempt };
-            return [{ type: "stop", distro, attempt: e.attempt, server: d.server.attempt }];
+            return [{ type: "stop", distro, attempt: e.attempt, server: d.server.attempt, reason: "remove" }];
         }
         if (d.status === "idle") {
             without(s, distro);
