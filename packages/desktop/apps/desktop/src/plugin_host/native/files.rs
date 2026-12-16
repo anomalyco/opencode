@@ -72,7 +72,6 @@ fn resolve_confined_session_path(
     sid: &str,
     raw_path: &str,
     scope: &ToolScopeSnapshot,
-    is_builtin: bool,
 ) -> JsResult<(String, String, String)> {
     let effective_sid = match &scope.target {
         Some(Some(target)) => {
@@ -85,14 +84,13 @@ fn resolve_confined_session_path(
         Some(None) => {
             return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
         }
-        None if !is_builtin => match in_flight_caller_target(&scope.in_flight, sid) {
+        None => match in_flight_caller_target(&scope.in_flight, sid) {
             CallerTarget::Unique(target) => target,
             CallerTarget::NoMatch => sid,
             CallerTarget::Conflict => {
                 return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
             }
         },
-        None => sid,
     };
     let dir = app.session(effective_sid).map(|i| i.directory.clone()).unwrap_or_default();
     let Some(path) = crate::tool_open::relative(raw_path, &dir) else {
@@ -126,7 +124,7 @@ pub(crate) fn open_file_spec(
     with_app("Workspace.OpenFile", |app| {
         let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope, is_builtin)?;
+        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
@@ -354,8 +352,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
-            let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
-            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope, is_builtin)?;
+            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
             let tool_sid = scope.target;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));

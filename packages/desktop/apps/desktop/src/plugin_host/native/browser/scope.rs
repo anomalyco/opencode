@@ -165,9 +165,13 @@ impl TabScope {
                 } else {
                     app.panel_shows(owner)
                         && (self.is_builtin_browser
-                            || self.in_flight.iter().all(|entry| {
-                                entry.target.as_deref() == Some(owner)
-                                    || entry.caller.as_deref() == Some(owner)
+                            || self.resolve_in_flight(owner).is_some_and(|target| {
+                                (target == owner || app.panel_shows(target))
+                                    && self.in_flight.iter().all(|entry| {
+                                        entry.target.as_deref() == Some(target)
+                                            && (target == owner
+                                                || entry.caller.as_deref() == Some(owner))
+                                    })
                             }))
                 }
             }
@@ -178,9 +182,19 @@ impl TabScope {
         Ok(())
     }
 
+    /// Maps `sid` to its unique live in-flight routed target when it matches an in-flight caller;
+    /// returns `Some(sid)` when unmatched and `None` when matching entries lack a target or disagree.
+    pub(super) fn resolve_in_flight<'a>(&'a self, sid: &'a str) -> Option<&'a str> {
+        match in_flight_caller_target(&self.in_flight, sid) {
+            CallerTarget::Unique(target) => Some(target),
+            CallerTarget::NoMatch => Some(sid),
+            CallerTarget::Conflict => None,
+        }
+    }
+
     /// Resolves which session ID a caller may target for `Browser:Tabs`, `Active`, `Selected`,
-    /// `NormalizeUrl`, `OpenAsync`, or `BrowserTab:Show`. Returns `None` when a scoped caller
-    /// tries to cross into another session.
+    /// `NormalizeUrl`, `OpenAsync`, `SessionLinks`, or `BrowserTab:Show`. Returns `None` when a
+    /// scoped caller tries to cross into another session or an in-flight caller is ambiguous.
     pub(super) fn target_session(&self, app: &App, requested: Option<&str>) -> Option<String> {
         if self.check_local_mcp_allowed(app).is_err() {
             return None;
@@ -195,17 +209,14 @@ impl TabScope {
                 }
             }
             Some(None) => None,
-            None if self.is_builtin_browser => requested
-                .map(str::to_owned)
-                .or_else(|| app.active_session_id().map(str::to_owned)),
+            None if self.is_builtin_browser => match requested {
+                Some(req) => self.resolve_in_flight(req).map(str::to_owned),
+                None => app.active_session_id().map(str::to_owned),
+            },
             None => {
                 let active = app.active_session_id()?;
                 let effective = match requested {
-                    Some(req) => match in_flight_caller_target(&self.in_flight, req) {
-                        CallerTarget::Unique(target) => Some(target),
-                        CallerTarget::NoMatch => Some(req),
-                        CallerTarget::Conflict => return None,
-                    },
+                    Some(req) => Some(self.resolve_in_flight(req)?),
                     None => None,
                 };
                 if effective.is_some_and(|req| req != active) {
