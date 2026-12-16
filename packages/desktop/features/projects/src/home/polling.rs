@@ -46,6 +46,7 @@ fn needs_retarget(state: &home_load::State, target: Option<&Target>) -> bool {
 /// (and full input changes while Home or its browser modal shows); keeps `home_load` in step.
 pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let landed = landing(host, tx);
+    let import_settled = crate::import::poll(host, tx);
     let closed = remote_picker::poll(host, tx);
     let shown = host.is_home_route() && !host.settings_open();
     let st = host.home_state();
@@ -64,7 +65,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
     let any_due = host.home_state().timers.iter().any(|t| matches!(t, Armed::At { due, .. } if *due <= now));
     if !needs_sync && !retarget && !any_due {
         wake_timers(&host.home_state().timers, tx);
-        return landed;
+        return landed || import_settled;
     }
     let snapshot = |h: &dyn ProjectsHost| {
         let servers = h.home_state().servers.iter().map(|v| {
@@ -103,7 +104,7 @@ pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
         run_load(host, fx, tx);
     }
     wake_timers(&host.home_state().timers, tx);
-    landed || closed || before != snapshot(host)
+    landed || closed || import_settled || before != snapshot(host)
 }
 
 fn wake_timers(timers: &[Armed; 3], tx: &mut Tx) {

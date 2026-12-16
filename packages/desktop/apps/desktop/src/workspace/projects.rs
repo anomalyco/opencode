@@ -319,11 +319,15 @@ impl ProjectsHost for App {
         }
     }
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
-            ProjectsJob::ImportSession { attempt, payload } => {
+            ProjectsJob::ImportSession { attempt, payload, token } => {
                 self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload);
+                    let reply = execute_import(srv, attempt, payload, token);
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }
