@@ -62,6 +62,9 @@ impl Dependencies {
                 Step::Thought { msg, index, body, .. } => {
                     exact.push(format!("r-{msg}-{index}").into_boxed_str());
                     deps.math |= body.may_have_math();
+                    if !deps.math && body.may_have_fence() {
+                        deps.math = super::may_display_math(&body.as_cow(), true);
+                    }
                     deps.diagram |= body.may_have_mermaid();
                 }
                 Step::Notice(n) => exact.push(format!("ev-{}", n.id).into_boxed_str()),
@@ -77,17 +80,19 @@ impl Dependencies {
                     deps.markdown |= body.may_have_image() || url;
                     deps.videos |= url;
                     let need_exact = !deps.exact_width && (math || fence);
+                    let need_math_fence = !deps.math && fence;
                     let need_table = !deps.exact_width && !deps.table_width;
-                    if (fence && !deps.ui) || ses || need_exact || need_table || !deps.videos {
+                    if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table || !deps.videos {
                         body.with_str(|b| {
                             if fence && !deps.ui {
                                 deps.ui = crate::genui::may_have_ui(b, false);
                             }
-                            if !deps.exact_width
-                                && (((math || fence) && super::may_display_math(b, fence))
-                                    || (fence && super::has_indented_fence(b)))
-                            {
-                                deps.exact_width = true;
+                            if need_exact || need_math_fence {
+                                let display_math = super::may_display_math(b, fence);
+                                deps.math |= display_math;
+                                if !deps.exact_width && (display_math || (fence && super::has_indented_fence(b))) {
+                                    deps.exact_width = true;
+                                }
                             }
                             if !deps.exact_width && !deps.table_width {
                                 deps.table_width = super::may_have_table(b);
