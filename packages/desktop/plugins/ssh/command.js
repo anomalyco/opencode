@@ -385,8 +385,9 @@ function stripRegistrations(text) {
 // What a failed command said, without the service's private registration.
 command.failureDetail = function failureDetail(code, stdout, stderr) {
     const out = stripRegistrations(stdout);
+    const err = stripRegistrations(stderr);
     const parts = [];
-    for (const p of [trim(stderr), trim(out)]) {
+    for (const p of [trim(err), trim(out)]) {
         if (p.length > 0) {
             parts.push(p);
         }
@@ -407,6 +408,10 @@ command.diagnosticDetail = function diagnosticDetail(detail) {
         return null;
     }
     return text;
+};
+
+command.isPortInUse = function isPortInUse(detail) {
+    return typeof detail === "string" && /\bEADDRINUSE\b|already in use/i.test(detail);
 };
 
 const DUMP_REGISTRATIONS =
