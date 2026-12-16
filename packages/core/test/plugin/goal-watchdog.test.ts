@@ -5,7 +5,6 @@ import type { Plugin } from "@opencode/plugin/effect"
 import type { CommandDefinition } from "@opencode/plugin/effect/command"
 import { Event } from "@opencode/schema/event"
 import { Goal } from "@opencode/schema/goal"
-import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { Session } from "@opencode/core/session"
@@ -13,7 +12,7 @@ import type { SessionEvent } from "@opencode/core/session/event"
 import { testEffect } from "../lib/effect"
 import { host } from "./host"
 
-const it = testEffect(AppNodeBuilder.build(Database.node))
+const it = testEffect(AppNodeBuilder.build(Session.node))
 const sessionID = Session.ID.make("ses_goal_watchdog")
 // A subagent working for the goal Session, and the subagent's own subagent.
 const child = Session.ID.make("ses_goal_watchdog_child")

@@ -489,6 +489,12 @@ describe("goal plugin", () => {
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Count six files" })
       yield* gate.started
       yield* sessions.prompt({ sessionID: session.id, text: "stop" })
+      // Separate the stop and reversal by more than one page of stored messages.
+      yield* Effect.forEach(
+        Array.from({ length: 21 }),
+        (_, i) => sessions.synthetic({ sessionID: session.id, text: `Job ${i} finished` }),
+        { discard: true },
+      )
       yield* sessions.prompt({ sessionID: session.id, text: "Actually, keep going" })
       yield* gate.release
       yield* sessions.wait(session.id)
