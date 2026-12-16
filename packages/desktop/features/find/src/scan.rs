@@ -441,8 +441,13 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
             None => Answer::Waiting { query: q.clone() },
         };
         let is_complete = matches!(answer, Answer::Complete { .. });
-        if let Some(open) = s.find_mut().open_mut() {
+        let f = s.find_mut();
+        if let State::Open(open) = &mut f.state {
             retire_answer(std::mem::replace(&mut open.answer, answer));
+            if is_complete && let Matching::Running { query, .. } = std::mem::take(&mut open.matching) {
+                f.matcher.cancel();
+                retire_query(query);
+            }
         }
         if is_complete {
             resolve_complete(s, !copying, lit, prev_lit, tx.as_deref_mut());
@@ -479,29 +484,28 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> 
     // Every match of the query, when a key couldn't match it all (or matched it on the last
     // shape), once the index for this shape is in.
     if !q.is_empty() && indexed {
-        let job = Matching::Running { shape, query: q.clone() };
-        let should_match = {
-            let Some(open) = s.find().open() else { return false };
+        let should_match = s.find().open().is_some_and(|open| {
             let stale = matches!(&open.answer, Answer::Complete { shape: ans_shape, .. } if *ans_shape != shape);
-            let wanted = matches!(open.answer, Answer::Partial { .. }) || stale;
-            wanted && open.matching != job && open.index.is_some()
-        };
+            let running = matches!(&open.matching, Matching::Running { shape: ms, query: mq } if *ms == shape && mq == &q);
+            (matches!(open.answer, Answer::Partial { .. }) || stale) && !running && open.index.is_some()
+        });
         if should_match {
-            let fold = search_fold(s);
-            let f = s.find_mut();
-            if let State::Open(open) = &mut f.state
-                && let Some(index) = open.index.clone()
-            {
-                open.matching = job;
-                f.matcher.request((index, q), move |(index, q): (Arc<Index>, String)| {
-                    let rows = index.candidates(&q);
-                    let results = Arc::new(index.search(&rows, &q, fold));
-                    (index.source.shape, q, results)
-                });
-            }
+            request_match(s, q);
         }
     }
     copy_advanced
+}
+
+fn request_match(s: &mut dyn FindHost, query: String) {
+    let fold = search_fold(s);
+    let f = s.find_mut();
+    let State::Open(open) = &mut f.state else { retire_query(query); return };
+    let Some(index) = open.index.clone() else { retire_query(query); return };
+    open.matching = Matching::Running { shape: index.source.shape, query: query.clone() };
+    f.matcher.request((index, query), move |(index, q): (Arc<Index>, String)| {
+        let results = Arc::new(index.search(&index.candidates(&q), &q, fold));
+        (index.source.shape, q, results)
+    });
 }
 
 /// The open transcript's shape, once its rows are copied into [`crate::OpenFind::source`]. A change is
@@ -753,12 +757,33 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             retire_results(results);
             return false;
         };
-        let source_id = open.source_id;
-        let session = open.session.clone();
-        retire_answer(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
-        (source_id, session, shape)
+        // Reject matcher results built against an older or absent index; re-kick matching against
+        // the installed index when it is not already answered completely for this query.
+        let installed = open.index.as_ref().map(|idx| idx.source.shape);
+        if installed != Some(shape) {
+            retire_results(results);
+            let done = query.is_empty()
+                || installed.is_none_or(|cur| {
+                    matches!(&open.answer, Answer::Complete { query: aq, shape: ans, .. } if aq == &query && *ans == cur)
+                });
+            if done {
+                retire_query(query);
+                return true;
+            }
+            Err(query)
+        } else {
+            let out = (open.source_id, open.session.clone(), shape);
+            retire_answer(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
+            Ok(out)
+        }
     };
-    let (source_id, session, shape) = landed;
+    let (source_id, session, shape) = match landed {
+        Ok(out) => out,
+        Err(query) => {
+            request_match(s, query);
+            return true;
+        }
+    };
     if s.transcript_source_id() != source_id || s.active_session_id() != Some(session.as_str()) {
         return true;
     }
