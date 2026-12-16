@@ -74,34 +74,43 @@ fn menu(s: &App, query: &str) -> Menu {
         Cow::Owned(trimmed.to_lowercase())
     };
     let matches = |title: &str| query.is_empty() || contains_fold(&tab_title(title), &query);
+    let active = crate::servers::runtime::active(s);
+    let sidecar_off = crate::servers::local_server_disabled();
+    let server_hidden = |key: &opencode_kit::servers::ServerKey| {
+        (key.is_sidecar() && sidecar_off) || crate::servers::registry::is_hidden(s, key)
+    };
+    let session_on_active = |e: &crate::tabs::ClosedTab| (e.tab.server == *active).then(|| s.session(&e.tab.id)).flatten();
     let row = |key: &str, id: &str, title: &str, dir: &str| Item::new(format!("{key}:{id}"), tab_title(title)).project(dir);
     let entries: Vec<_> = s
         .gestures
         .closed
         .list(&s.tabs)
-        .filter(|e| !crate::servers::registry::is_hidden(s, &e.tab.server))
+        .filter(|e| !server_hidden(&e.tab.server))
         .filter(|e| e.prompted)
-        .filter(|e| matches(s.session(&e.tab.id).map_or(e.tab.title.as_str(), |i| &*i.title)))
+        .filter(|e| matches(session_on_active(e).map_or(e.tab.title.as_str(), |i| &*i.title)))
         .take(LIMIT)
         .collect();
     let closed: Vec<Item> = entries
         .iter()
         .map(|e| {
-            let info = s.session(&e.tab.id);
+            let info = session_on_active(e);
             let title = info.map_or(e.tab.title.as_str(), |i| &*i.title);
             let dir = if e.tab.directory.is_empty() { info.map_or("", |i| i.directory.as_str()) } else { e.tab.directory.as_str() };
-            row("closed", &e.tab.id, title, dir)
+            row("closed", e.tab.uid_str(), title, dir)
         })
         .collect();
     let need = LIMIT.saturating_sub(closed.len());
-    let active = crate::servers::runtime::active(s);
-    let active_hidden = crate::servers::registry::is_hidden(s, active);
+    let active_hidden = server_hidden(active);
     let mut recent: Vec<&SessionInfo> = if active_hidden || need == 0 {
         Vec::new()
     } else {
-        // The ids already listed (open tabs and closed rows), probed once per session instead of
-        // scanning both lists for each one.
-        let listed: FxHashSet<&str> = s.tabs.iter().map(|t| t.id.as_str()).chain(entries.iter().map(|e| e.tab.id.as_str())).collect();
+        // The ids already listed (open tabs and closed rows) on the active server, probed once per
+        // session instead of scanning both lists for each one.
+        let listed: FxHashSet<&str> = s.tabs.iter()
+            .filter(|t| t.server == *active)
+            .map(|t| t.id.as_str())
+            .chain(entries.iter().filter(|e| e.tab.server == *active).map(|e| e.tab.id.as_str()))
+            .collect();
         s.sessions
             .iter()
             .filter(|i| i.parent.is_none() && !listed.contains(i.id.as_str()) && matches(&i.title))

@@ -383,7 +383,7 @@ pub fn snooze(s: &mut App, uid: &str, until_ms: i64, tx: &mut Tx) {
     let closed_ms = *s.gestures.tab_closed_ms;
     s.close_tab(uid, tx);
     // Snoozed, not closed: ⇧⌘T and Recently closed leave it alone.
-    let _ = s.gestures.closed.take(&s.tabs, Some(&tab.id));
+    let _ = s.gestures.closed.take(&s.tabs, Some(tab.uid_str()));
     *s.gestures.tab_closed_ms = closed_ms;
     let effects = s.kernel.slots.get_mut(&SNOOZE).step(Event::Snoozed(Away { tab, index, until_ms }));
     run(s, effects, tx);

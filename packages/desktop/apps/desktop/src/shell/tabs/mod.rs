@@ -369,11 +369,11 @@ impl Closed {
         self.0.iter()
     }
 
-    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, folder, place, when.
+    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, server, folder, place, when.
     pub fn drafts_json(&self) -> serde_json::Value {
         self.1.iter().filter_map(|(id, at)| {
             let e = self.0.iter().find(|e| e.tab.is_draft() && e.tab.id == *id)?;
-            Some(serde_json::json!({ "draftID": id, "directory": e.tab.directory, "index": e.index, "closedAt": at }))
+            Some(serde_json::json!({ "draftID": id, "server": e.tab.server.as_str(), "directory": e.tab.directory, "index": e.index, "closedAt": at }))
         }).collect()
     }
 
@@ -387,7 +387,10 @@ impl Closed {
                 expired.push(id.to_owned());
                 continue;
             }
-            let tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
+            let mut tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
+            if let Some(srv) = d["server"].as_str().filter(|s| !s.is_empty()) {
+                tab.set_server(ServerKey::new(srv));
+            }
             let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false, group: None };
             self.push_draft(entry, at);
         }
@@ -418,9 +421,14 @@ impl Closed {
 
     fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
-        if let Some(id) = target {
-            let at = self.0.iter().rposition(|e| e.tab.id == id)?;
-            return (!is_open(&self.0[at])).then(|| self.0.remove(at));
+        if let Some(key) = target {
+            if let Some(at) = self.0.iter().rposition(|e| e.tab.uid_eq(key)) {
+                return (!skip(&self.0[at]) && !is_open(&self.0[at])).then(|| self.0.remove(at));
+            }
+            let mut matched = self.0.iter().enumerate().filter(|(_, e)| e.tab.id == key);
+            let (at, entry) = matched.next()?;
+            let blocked = matched.next().is_some() || skip(entry) || is_open(entry);
+            return (!blocked).then(|| self.0.remove(at));
         }
         let mut i = self.0.len();
         while i > 0 {
