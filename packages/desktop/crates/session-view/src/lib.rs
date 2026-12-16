@@ -91,53 +91,11 @@ use std::ops::Range;
 
 use opencode_kit::client::Request;
 use opencode_kit::model::{Inbox, InboxItem, ModelRef, ToolStatus, Transcript};
-use rune::{Cx, El, SelectionChange, TextHighlight, Tx, Waker, col};
+use rune::{Cx, El, SelectionChange, TextHighlight, Tx, col};
 use rune_knobs::Knobs;
 
-/// Bundled per-window state for a host that embeds a session timeline.
-#[derive(Default)]
-pub struct ViewState {
-    pub expanded: disclosure::Disclosures,
-    pub copied: copied::Copied,
-    pub working: working::Working,
-    pub diagram: diagram::Diagrams,
-    pub media: images::MediaStore,
-    pub line_hold: line_reveal::Hold,
-    pub ends: jump::Ends,
-    pub composer: composer::ComposerState,
-    /// This window's part in display math: its wake and what it has seen finish.
-    pub math: rune_kit::math::Client,
-}
-
-impl ViewState {
-    /// Connects the background waker for media decoding and display math.
-    pub fn setup(&mut self, waker: Waker, _headless: bool) {
-        self.math.set_waker(waker.clone());
-        self.media.set_waker(waker);
-    }
-}
-
-/// Implements [`TimelineHost`]'s state-accessor pairs by delegating to a [`ViewState`] field.
-#[macro_export]
-macro_rules! delegate_view_state {
-    ($field:ident) => {
-        fn expanded(&self) -> &$crate::disclosure::Disclosures { &self.$field.expanded }
-        fn expanded_mut(&mut self) -> &mut $crate::disclosure::Disclosures { &mut self.$field.expanded }
-        fn copied_state(&self) -> &$crate::copied::Copied { &self.$field.copied }
-        fn copied_state_mut(&mut self) -> &mut $crate::copied::Copied { &mut self.$field.copied }
-        fn working_state(&self) -> &$crate::working::Working { &self.$field.working }
-        fn working_state_mut(&mut self) -> &mut $crate::working::Working { &mut self.$field.working }
-        fn diagrams(&self) -> &$crate::diagram::Diagrams { &self.$field.diagram }
-        fn diagrams_mut(&mut self) -> &mut $crate::diagram::Diagrams { &mut self.$field.diagram }
-        fn media_store(&self) -> &$crate::images::MediaStore { &self.$field.media }
-        fn media_store_mut(&mut self) -> &mut $crate::images::MediaStore { &mut self.$field.media }
-        fn line_hold(&self) -> &$crate::line_reveal::Hold { &self.$field.line_hold }
-        fn line_hold_mut(&mut self) -> &mut $crate::line_reveal::Hold { &mut self.$field.line_hold }
-        fn ends(&self) -> &$crate::jump::Ends { &self.$field.ends }
-        fn ends_mut(&mut self) -> &mut $crate::jump::Ends { &mut self.$field.ends }
-        fn math_client(&self) -> Option<&rune_kit::math::Client> { Some(&self.$field.math) }
-    };
-}
+mod view_state;
+pub use view_state::ViewState;
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
@@ -521,6 +479,14 @@ pub trait TimelineHost: Sized + 'static {
     }
     /// A right-click on the chip of session `id` (`session_chips`): its menu at `press`.
     fn session_chip_menu(&mut self, _id: &str, _press: rune::PointerPress, _tx: &mut Tx) {}
+    /// Whether this host mounts [`session_chips::preview::view`] for rich session-chip hover cards.
+    const HAS_CHIP_PREVIEW: bool = false;
+    fn chip_preview(&self) -> Option<&session_chips::preview::ChipPreview> {
+        None
+    }
+    fn chip_preview_mut(&mut self) -> Option<&mut session_chips::preview::ChipPreview> {
+        None
+    }
 
     fn loading_error(&self, _session: &str) -> Option<&str> {
         None
@@ -751,6 +717,7 @@ pub fn overlays<S: TimelineHost>(s: &S, p: &palette::Pal, cx: &mut Cx<S>) -> Vec
     out.extend(images::viewer(s, p, cx));
     out.extend(diagram::view(s, p, cx));
     out.extend(tools::details_overlay(s, p, cx));
+    out.extend(session_chips::preview::view(s, p, cx));
     out
 }
 
@@ -773,6 +740,7 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     changed |= working::sync(s, tx);
     changed |= copied::poll(s, now, tx);
     changed |= diagram::poll(s, now, tx);
+    changed |= session_chips::preview::poll(s, now, tx);
     changed |= images::poll(s, now, tx);
     changed |= poll_math(s);
     changed
