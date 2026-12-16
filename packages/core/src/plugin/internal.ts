@@ -17,7 +17,7 @@ import { Config } from "../config.js"
 import { Credential } from "../credential.js"
 import { Database } from "../database/database.js"
 import { EnvSecret } from "../env-secret.js"
-import { aiClient } from "../effect/app-node-platform.js"
+import { aiClient, aiHttpClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
@@ -178,6 +178,7 @@ const nodes = [
   Job.node,
   KV.node,
   aiClient,
+  aiHttpClient,
   Location.node,
   Machines.node,
   ModelsDev.node,

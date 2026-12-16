@@ -1,3 +1,4 @@
+import { AI } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { ConfigProvider } from "@opencode/schema/config/provider"
 import { Money } from "@opencode/schema/money"
@@ -8,6 +9,7 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
+import { AIHttpClient } from "../../effect/app-node-platform.js"
 import { Identity } from "../../identity.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
@@ -52,6 +54,7 @@ type Target = {
   readonly identity: string | undefined
   readonly headers: Readonly<Record<string, string>>
   readonly apiKey: string | undefined
+  readonly tls: Provider.Settings["tls"]
 }
 
 type State = { readonly key: string; readonly models: readonly Listed[] }
@@ -147,6 +150,7 @@ export const GatewayDiscoveryPlugin = define({
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
+    const ai = yield* AIHttpClient
     const states = { current: new Map<string, State>() }
 
     const targets = Effect.fnUntraced(function* () {
@@ -179,6 +183,7 @@ export const GatewayDiscoveryPlugin = define({
             baseURL,
             identity: provider?.experimental?.identity ?? folded.identity,
             headers: provider?.headers ?? folded.headers ?? {},
+            tls: Provider.tls(folded.settings ?? provider?.settings ?? {}),
             apiKey:
               folded.env.map((name) => process.env[name]).find(Boolean) ??
               configuredAPIKey(provider?.settings) ??
@@ -221,6 +226,7 @@ export const GatewayDiscoveryPlugin = define({
             IntegrationConnection.key(signIn ?? auth.success.connection) ?? "settings",
             auth.success.secret,
             fingerprint(JSON.stringify(target.headers)),
+            fingerprint(JSON.stringify(target.tls)),
             target.source.format,
             target.url,
           ].join(":")
@@ -245,10 +251,13 @@ export const GatewayDiscoveryPlugin = define({
           // A refused key isn't hidden behind its last list. An identity's token can't be renewed on demand yet, so its
           // refusal keeps the list, as any other failure does.
           const named = Boolean(item.target.identity)
+          const tls = item.target.tls
           const result = yield* cache
             .get({
               key: item.key,
-              load: fetchModels(http, item.target, auth.headers, ctx.app),
+              load: fetchModels(tls ? ai : http, item.target, auth.headers, ctx.app).pipe(
+                Effect.provideService(AI.CurrentTls, tls),
+              ),
               keep: (error) => named || !(error instanceof Rejected),
             })
             .pipe(Effect.result)
@@ -286,6 +295,7 @@ export const GatewayDiscoveryPlugin = define({
                 target.identity,
                 fingerprint(target.apiKey),
                 fingerprint(JSON.stringify(target.headers)),
+                fingerprint(JSON.stringify(target.tls)),
                 IntegrationConnection.key(connection),
               ]),
             ),
