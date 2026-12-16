@@ -698,9 +698,7 @@ fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool
     host.remove_transcript_echo(&sent.session, &sent.id);
     let created = host.now_ms();
     let inbox = host.inboxes_mut().entry(sent.session.clone()).or_default();
-    if skip_existing && inbox.items.iter().any(|item| item.id == sent.id) {
-        return;
-    }
+    if skip_existing && inbox.items.iter().any(|item| item.id == sent.id) { return; }
     inbox.upsert(InboxItem {
         id: sent.id.clone(),
         text: sent.draft.text.clone(),

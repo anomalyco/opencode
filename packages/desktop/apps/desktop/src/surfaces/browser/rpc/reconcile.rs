@@ -247,14 +247,10 @@ pub(super) fn session_root_on(app: &App, server_key: &ServerKey, sid: &str) -> S
 /// Whether `sid` on a parked (non-active) `server_key` currently has active execution, queued
 /// steering/compaction work, pending permissions/questions, or in-flight requests.
 pub(in super::super) fn parked_session_busy(app: &App, server_key: &ServerKey, sid: &str) -> bool {
-    let starting = Tracked::untracked(&app.queue.starts).has(sid);
-    if starting {
-        return true;
-    }
+    if Tracked::untracked(&app.queue.starts).has(sid) { return true; }
     let last_idle = crate::servers::runtime::with_parked_session_data(app, server_key, |sessions, _| {
         sessions.iter().find(|s| s.id == sid).and_then(|s| s.idle.get())
-    })
-    .flatten();
+    }).flatten();
     crate::servers::runtime::with_parked_browser_rpc_data(
         app,
         server_key,
@@ -263,7 +259,7 @@ pub(in super::super) fn parked_session_busy(app: &App, server_key: &ServerKey, s
             running_here
                 || inboxes
                     .get(sid)
-                    .is_some_and(|inbox| comes_back::inbox_has_work(inbox, running_here, starting, last_idle))
+                    .is_some_and(|inbox| comes_back::inbox_has_work(inbox, running_here, false, last_idle))
                 || pending.iter().any(|p| p.session() == sid)
                 || requests.iter().any(|(s, _)| s == sid)
         },
