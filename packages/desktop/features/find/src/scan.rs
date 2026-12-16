@@ -756,7 +756,7 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             retire_results(results);
             return false;
         };
-        if matches!(open.answer, Answer::Waiting { .. }) && !matches!(open.copying, Copying::Idle) {
+        if !matches!(open.copying, Copying::Idle) {
             retire_query(query);
             retire_results(results);
             return changed;
