@@ -302,7 +302,7 @@ fn files_wrap_sensitive(
     if !default_open && expanded.none_touched() {
         return group.iter().try_fold(false, |acc, l| Some(acc || step_has_diag(&l.step(slice, ctx.script_diffs)?)));
     }
-    let script = eff.map(|sl| sl.step(slice, ctx.script_diffs)).transpose()?;
+    let script = match eff { Some(sl) => Some(sl.step(slice, ctx.script_diffs)?), None => None };
     let steps = group_hash::steps_from_locs(group, slice, ctx.script_diffs)?;
     let session_dir = (!expanded.none_touched()).then(|| (host.session_dir)()).flatten();
     Some(files_steps_wrap(&steps, script.as_ref(), expanded, default_open, session_dir))
