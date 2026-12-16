@@ -391,12 +391,13 @@ fn answered(state: &mut State, key: ServerKey, attempt: Attempt, result: ProbeRe
 /// `settle` (`:313-340`): applies new entries, starts or stops the poll, and resolves the `retry`
 /// callers whose probes all answered.
 fn settle(state: &mut State, entries: Vec<(ServerKey, Slot)>, reset_streams: &[ServerKey], mut fx: Effects<Effect>) -> Effects<Effect> {
+    let was = state.polling();
+    state.streaming.retain(|k| !reset_streams.contains(k) && entries.iter().any(|(ek, _)| ek == k));
     if entries == state.entries {
+        sync_timer(was, state.polling(), &mut fx);
         return fx;
     }
-    let was = state.polling();
     state.entries = entries;
-    state.streaming.retain(|k| !reset_streams.contains(k) && state.entries.iter().any(|(ek, _)| ek == k));
     let mut done = Vec::new();
     let entries = &state.entries;
     state.waiters.retain_mut(|w| {
