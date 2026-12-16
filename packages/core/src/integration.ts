@@ -205,6 +205,8 @@ export interface Interface extends State.Transformable<Editor> {
     readonly resolve: (
       connection: IntegrationConnection.Info,
     ) => Effect.Effect<Credential.Value | undefined, AuthorizationError>
+    /** Marks a rejected OAuth access token so the next resolve force-refreshes it once. */
+    readonly markRejected: (credentialID: Credential.ID) => Effect.Effect<void>
     /** Runs a key method and stores the resulting credential. */
     readonly key: (input: {
       /** Integration receiving the credential. */
@@ -325,6 +327,8 @@ const layer = Layer.effect(
     const commandAttempts = SynchronizedRef.makeUnsafe(new Map<AttemptID, CommandAttemptEntry>())
     // Runtime-only: statuses describe the current process's view of a connection and are not persisted.
     const statuses = new Map<string, IntegrationConnection.Status>()
+    // OAuth access tokens a provider rejected; the next resolve refreshes them even before their recorded expiry.
+    const rejected = new Set<Credential.ID>()
     const statusKey = (integrationID: ID, connection: IntegrationConnection.Info) =>
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
@@ -825,10 +829,22 @@ const layer = Layer.effect(
           if (!credential) return undefined
           if (credential.value.type !== "oauth") return credential.value
           const refresh = implementationFor(credential.integrationID, credential.value.methodID)?.refresh
-          if (!refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
+          const forced = rejected.has(credential.id)
+          if (!refresh || (!forced && !Credential.expiring(credential.value, yield* Clock.currentTimeMillis)))
             return credential.value
-          return yield* authorize(credentials.refresh(credential.id, { stale: Credential.expiring, refresh }))
+          return yield* authorize(
+            credentials.refresh(credential.id, {
+              stale: (current, now) => rejected.has(credential.id) || Credential.expiring(current, now),
+              refresh: (current) =>
+                refresh(current).pipe(Effect.tap(() => Effect.sync(() => rejected.delete(credential.id)))),
+            }),
+          )
         }),
+        markRejected: Effect.fn("Integration.connection.markRejected")((credentialID) =>
+          Effect.sync(() => {
+            rejected.add(credentialID)
+          }),
+        ),
         key: Effect.fn("Integration.connection.key")(function* (input) {
           const method = state
             .get()

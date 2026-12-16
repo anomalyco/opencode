@@ -30,6 +30,7 @@ const integration = (registered: string[]) =>
     connection: {
       active: () => Effect.undefined,
       resolve: () => Effect.die("unused"),
+      markRejected: () => Effect.die("unused"),
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),

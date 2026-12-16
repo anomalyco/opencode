@@ -612,6 +612,9 @@ export const OpencodePlugin = define<
         return
       }
       if (event.response.status !== 401 && event.response.status !== 403) return
+      const connection = yield* ctx.integration.connection.active("opencode")
+      if (connection?.type === "credential" && connection.method === "oauth")
+        yield* ctx.integration.connection.markRejected(connection.id)
       yield* check(Duration.seconds(30))
       const status = reported
       if (!status) return

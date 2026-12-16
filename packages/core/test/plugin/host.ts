@@ -119,6 +119,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       connection: {
         active: () => Effect.die("unused integration.connection.active"),
         resolve: () => Effect.die("unused integration.connection.resolve"),
+        markRejected: () => Effect.die("unused integration.connection.markRejected"),
         status: () => Effect.die("unused integration.connection.status"),
       },
     },
@@ -359,6 +360,7 @@ export function integrationHost(integration: Integration.Interface): Plugin.Cont
         integration.connection.resolve(
           connection.type === "credential" ? { ...connection, id: Credential.ID.make(connection.id) } : connection,
         ),
+      markRejected: (credentialID) => integration.connection.markRejected(Credential.ID.make(credentialID)),
       status: (input) =>
         integration.connection.status({
           integrationID: Integration.ID.make(input.integrationID),

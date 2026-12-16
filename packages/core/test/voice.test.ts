@@ -109,6 +109,7 @@ const mockIntegration = (
     connection: {
       active: unused,
       resolve,
+      markRejected: unused,
       key: unused,
       external: unused,
       activate: unused,

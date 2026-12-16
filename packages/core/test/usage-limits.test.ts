@@ -88,6 +88,7 @@ const withLimits = <A, E>(
                     },
                   ),
                 resolve: () => Effect.succeed(credential),
+                markRejected: unused,
                 key: unused,
                 external: unused,
                 activate: unused,

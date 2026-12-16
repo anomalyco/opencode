@@ -112,6 +112,7 @@ export const integration = (
     connection: {
       active: unused,
       resolve: unused,
+      markRejected: unused,
       key: unused,
       external: unused,
       activate: unused,

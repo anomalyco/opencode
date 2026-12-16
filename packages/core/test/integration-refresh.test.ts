@@ -81,6 +81,51 @@ for (const cancel of [false, true]) {
   )
 }
 
+for (const expires of [Number.MAX_SAFE_INTEGER, 0]) {
+  it.effect(`force-refreshes a rejected OAuth token before its expiry (expires ${expires})`, () =>
+    Effect.gen(function* () {
+      const services = yield* locations
+      const integrationID = Integration.ID.make("openai")
+      const methodID = Integration.MethodID.make("oauth")
+      let calls = 0
+      yield* services.a.transform((editor) =>
+        editor.method.update({
+          integrationID,
+          method: { id: methodID, type: "oauth", label: "OAuth" },
+          authorize: () => Effect.die("unused sign-in"),
+          refresh: (value) =>
+            Effect.sync(() => {
+              calls++
+              return Credential.OAuth.make({
+                ...value,
+                access: "new-access",
+                refresh: "new-refresh",
+                expires: Number.MAX_SAFE_INTEGER,
+              })
+            }),
+        }),
+      )
+      const stored = yield* services.credentials.create({
+        integrationID,
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID,
+          access: "old-access",
+          refresh: "old-refresh",
+          expires,
+        }),
+      })
+      const connection = { type: "credential" as const, id: stored.id, label: stored.label, method: "oauth" as const }
+      expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "old-access" })
+      yield* services.a.connection.markRejected(stored.id)
+      expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
+      expect(calls).toBe(1)
+      expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
+      expect(calls).toBe(1)
+    }),
+  )
+}
+
 it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
   Effect.gen(function* () {
     const services = yield* locations

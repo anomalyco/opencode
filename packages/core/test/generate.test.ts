@@ -46,6 +46,7 @@ const integrations = Layer.mock(Integration.Service, {
   connection: {
     active: () => Effect.undefined,
     resolve: () => Effect.die("unused"),
+    markRejected: () => Effect.die("unused"),
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
@@ -394,6 +395,7 @@ describe("image and decision generation", () => {
             metadata: { server: "https://console.example", orgID: "org_123", orgName: "Acme" },
           }),
         ),
+      markRejected: () => Effect.die("unused"),
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),
