@@ -9,6 +9,7 @@
 //! answers each question with an error: the palette and Home then search what official's do
 //! (titles; Home's projects too), so they announce nothing.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -209,7 +210,7 @@ pub fn indexing_history(host: &dyn FulltextHost, which: Surface) -> bool {
 }
 
 /// The query each surface searches now, empty while it searches nothing.
-fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> String {
+fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> Cow<'_, str> {
     collapse_ws(host.surface_query(which))
 }
 
@@ -218,20 +219,34 @@ fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> String {
 pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
     let mut changed = false;
     for which in [Surface::Palette, Surface::Home] {
-        let q = fulltext_query(host, which);
-        let landed = {
+        let (matched, typed) = {
+            let q = fulltext_query(host, which);
             let ft = host.fulltext().get(which);
-            let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
-            ft.has_inbox.store(false, Ordering::Release);
-            std::mem::take(&mut *guard)
+            let matched = if ft.has_inbox.load(Ordering::Acquire) {
+                let landed = {
+                    let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
+                    let items = std::mem::take(&mut *guard);
+                    ft.has_inbox.store(false, Ordering::Release);
+                    items
+                };
+                landed.into_iter().rev().find(|a| a.query == *q)
+            } else {
+                None
+            };
+            // `Event::Landed` only transitions states whose query already equals `q` (and keeps
+            // that query), so `needs_typed(&q)` is unchanged whether or not `matched` lands.
+            let typed = ft.state.needs_typed(&q).then(|| q.into_owned());
+            (matched, typed)
         };
-        if let Some(Landed { query, hits }) = landed.into_iter().rev().find(|a| a.query == q) {
+        if let Some(Landed { query, hits }) = matched {
             let rows = hits.map(|(coverage, hits)| (coverage, fulltext_rank(host, which, &query, hits)));
             host.fulltext_mut().get_mut(which).step(Event::Landed { query, rows });
             changed = true;
         }
-        let effect = host.fulltext_mut().get_mut(which).step(Event::Typed(q));
-        match effect {
+        let Some(q) = typed else {
+            continue;
+        };
+        match host.fulltext_mut().get_mut(which).step(Event::Typed(q)) {
             Some(Effect::Ask(q)) => fulltext_ask(host, which, q),
             Some(Effect::Cancel) => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -295,12 +310,10 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String) {
 /// The browser keeps no search tables.
 #[cfg(target_arch = "wasm32")]
 fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String) {
-    host.fulltext()
-        .get(which)
-        .inbox
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Landed { query, hits: Err("no search tables in the browser".into()) });
+    let ft = host.fulltext().get(which);
+    let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
+    guard.push(Landed { query, hits: Err("no search tables in the browser".into()) });
+    ft.has_inbox.store(true, Ordering::Release);
 }
 
 /// `which`'s full text rows now (none while it shows nothing or is off).
