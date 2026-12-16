@@ -305,3 +305,154 @@ fn details_shows_the_footers_in_full_beside_the_work() {
     let screen = h.app.text();
     assert!(screen.contains("Interrupted") && !screen.contains("Build ·"), "{screen}");
 }
+
+fn mount_animated(quiet: bool, messages: Value, ready: &str) -> support::Harness {
+    let config = json!({
+        "animations": true,
+        "tabs": { "enabled": false },
+        "session": { "sidebar": "hide", "verbosity": "low" },
+        "experimental": { "quiet-transcript": quiet },
+    });
+    let deps = Deps {
+        config: support::config(support::decode(&config.to_string())),
+        ..support::deps(Arc::new(Memory::new(routes(messages))))
+    };
+    let h = support::mount_still(100, 30, deps);
+    h.tui.data.set_status(&SessionID(SESSION.into()), SessionStatus::Running);
+    h.tui.navigate(support::session_route(SESSION));
+    h.wait_for(ready);
+    h
+}
+
+fn single_tool(name: &str, retry: bool) -> Value {
+    let mut assistant = json!({
+        "id": "msg_2", "type": "assistant", "agent": "build",
+        "model": { "providerID": "provider", "id": "model" }, "time": { "created": 1500 },
+        "content": [
+            { "type": "text", "text": "Working on it." },
+            { "type": "tool", "id": "c1", "name": name, "time": { "created": 1500, "ran": 1500 },
+              "state": { "status": "running", "input": {}, "metadata": {} } },
+        ],
+    });
+    if retry {
+        assistant["retry"] =
+            json!({ "attempt": 1, "at": 1000, "error": { "type": "provider", "message": "rate limit" } });
+    }
+    json!([assistant, { "id": "msg_1", "type": "user", "text": "Go", "time": { "created": 1000 } }])
+}
+
+fn glyph_fg(h: &support::Harness, needle: &str) -> opentui::style::Color {
+    let frame = h.app.render();
+    let (x, y) = support::at(&frame.text(), needle).unwrap_or_else(|| panic!("{needle:?} missing:\n{}", frame.text()));
+    frame.cell(x as u32, y as u32).unwrap().fg
+}
+
+/// Without Kitty graphics, Quiet's live line maps activities to the expected ANSI fallback glyphs and neutral vs amber
+/// ink, stays unchanged when the experiment is off, and re-colors in place on dark/light theme switches.
+#[test]
+fn quiet_live_line_maps_states_recolors_and_stays_gated() {
+    for (tool, retry, expected, amber) in [
+        ("read", false, "⠋ Reading", false),
+        ("grep", false, "⠋ Searching", false),
+        ("shell", false, "⠋ Running command", false),
+        ("execute", false, "⠋ Running code", false),
+        ("edit", false, "⠋ Editing", false),
+        ("apply_patch", false, "⠋ Editing", false),
+        ("shell", true, "↻ Waiting to retry", true),
+    ] {
+        let h = mount_with(true, "low", single_tool(tool, retry), "Working on it.");
+        let screen = h.wait_for(expected);
+        assert!(screen.contains(expected), "{tool}:\n{screen}");
+        let fg = glyph_fg(&h, expected);
+        if amber {
+            assert_ne!(fg.r, fg.b, "retry glyph should be amber: {fg:?}");
+        } else {
+            assert!(fg.r == fg.g && fg.g == fg.b, "{tool} glyph should be neutral: {fg:?}");
+        }
+    }
+
+    // Thinking (no running tool) and waiting on a subagent both map to neutral ANSI Braille.
+    let child = support::merge(support::test_session("ses_c", "Dig"), json!({ "parentID": SESSION }));
+    let mut routes = routes(turns(1, |_| 0));
+    routes.retain(|route| route.path != "/api/session");
+    routes.push(MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [child], "cursor": {} })));
+    let config = json!({
+        "animations": false,
+        "tabs": { "enabled": false },
+        "session": { "sidebar": "hide", "verbosity": "low" },
+        "experimental": { "quiet-transcript": true },
+    });
+    let deps = Deps {
+        config: support::config(support::decode(&config.to_string())),
+        ..support::deps(Arc::new(Memory::new(routes)))
+    };
+    let h = support::mount_still(100, 30, deps);
+    h.tui.data.set_status(&SessionID(SESSION.into()), SessionStatus::Running);
+    h.tui.navigate(support::session_route(SESSION));
+    h.wait_for("⠋ Thinking");
+    let fg = glyph_fg(&h, "⠋ Thinking");
+    assert!(fg.r == fg.g && fg.g == fg.b, "thinking glyph should be neutral: {fg:?}");
+    h.tui.data.set_status(&SessionID("ses_c".into()), SessionStatus::Running);
+    status(&h, SessionStatus::Idle);
+    h.app.advance(Duration::from_millis(450));
+    let screen = h.wait_for("⠋ Waiting for 1 agent");
+    assert!(screen.contains("⠋ Waiting for 1 agent"), "{screen}");
+    let fg = glyph_fg(&h, "⠋ Waiting for 1 agent");
+    assert!(fg.r == fg.g && fg.g == fg.b, "agents glyph should be neutral: {fg:?}");
+
+    // Theme switch updates the live line's ink in place (dark -> light).
+    let h = mount_with(true, "low", single_tool("shell", false), "Working on it.");
+    h.wait_for("⠋ Running command");
+    let dark_fg = glyph_fg(&h, "⠋ Running command");
+    assert!(h.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
+    h.tui.theme_changed();
+    h.app.advance(Duration::from_millis(1));
+    let light_fg = glyph_fg(&h, "⠋ Running command");
+    assert_ne!(dark_fg, light_fg, "theme switch must re-color Quiet's live line");
+    assert!(light_fg.r == light_fg.g && light_fg.g == light_fg.b, "light ink stays neutral: {light_fg:?}");
+
+    // Route unmount clears the live line cleanly.
+    h.tui.navigate(opencode_tui::Route::Home);
+    h.app.advance(Duration::from_millis(1));
+    assert!(!h.app.text().contains("Running command"), "{}", h.app.text());
+
+    // Experiment off renders the classic still `⋯` spinner instead of Quiet's `⠋` live line.
+    let off = mount_with(false, "low", single_tool("shell", false), "Working on it.");
+    let off_screen = off.app.text();
+    assert!(off_screen.contains("⋯ Running command") && !off_screen.contains("⠋ Running command"), "{off_screen}");
+}
+
+/// With animations on, finishing holds for Quiet's 400 ms settle, fades out over 280 ms, then hides without lingering;
+/// a permission request hides it immediately even mid-fade-out.
+#[test]
+fn quiet_live_line_fades_out_on_finish_and_hides_immediately_on_permission() {
+    let h = mount_animated(true, single_tool("shell", false), "Working on it.");
+    h.wait_for("Running command");
+    status(&h, SessionStatus::Idle);
+    // Still settling at 300 ms, mid-fade-out at 500 ms (400 ms settle + ~100 ms of 280 ms fade).
+    h.app.advance(Duration::from_millis(300));
+    h.app.render();
+    assert!(h.app.text().contains("Running command"), "still settling:\n{}", h.app.text());
+    h.app.advance(Duration::from_millis(200));
+    h.app.render();
+    assert!(h.app.text().contains("Running command"), "still fading out:\n{}", h.app.text());
+    // Gone after the 280 ms fade finishes.
+    h.app.advance(Duration::from_millis(250));
+    h.app.render();
+    assert!(!h.app.text().contains("Running command"), "must vanish after fade:\n{}", h.app.text());
+
+    // Resume, start fading out, then interrupt with a permission request: vanishes immediately.
+    status(&h, SessionStatus::Running);
+    h.wait_for("Running command");
+    status(&h, SessionStatus::Idle);
+    h.app.advance(Duration::from_millis(450));
+    h.app.render();
+    assert!(h.app.text().contains("Running command"), "mid-fade:\n{}", h.app.text());
+    let asked = json!({
+        "id": "evt_perm_fade", "created": 10, "type": "permission.asked",
+        "data": { "id": "perm_fade", "sessionID": SESSION, "action": "shell", "resources": ["ls"], "save": [] },
+    });
+    h.tui.data.apply(vec![serde_json::from_value::<V2Event>(asked).unwrap()]);
+    h.app.advance(Duration::from_millis(1));
+    assert!(!h.app.text().contains("Running command"), "permission hides immediately:\n{}", h.app.text());
+}

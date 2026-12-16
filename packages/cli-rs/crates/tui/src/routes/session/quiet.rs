@@ -22,14 +22,15 @@ use opencode_api::generated::{
     SessionMessageCompaction, SessionMessageSynthetic,
 };
 use opencode_store::{MessageKey, SessionStatus, State};
-use opencode_tui_ui::motion::{Spinner, clamp, smootherstep};
-use opencode_tui_ui::theme::tint;
+use opencode_tui_ui::locale::{string_width, truncate_width};
+use opencode_tui_ui::motion::{ActivityColors, ActivityLine, ActivitySprites, ActivityState, clamp, smootherstep};
+use opencode_tui_ui::theme::{ThemeMode, tint};
 use opencode_tui_ui::tool_info::ToolKind;
 
 use super::grouping::{Group, Kind, has_instruction_paths, nest};
 use super::messages::list::{Context, Messages, Spec};
 use crate::prelude::*;
-use crate::subagents::{Busy, cut, width, within};
+use crate::subagents::{Busy, cut, within};
 
 /// The live line changes or goes once what it says next held this long, and holds what it says at least [`HOLD`]; a
 /// change that keeps changing shows [`DEFER`] after it began.
@@ -224,46 +225,44 @@ fn plural(count: usize, noun: &str) -> String {
     }
 }
 
-/// Styled runs of one row.
-type Rich = Vec<(String, Color)>;
-
-fn spans(rich: &Rich) -> Vec<Span<'static>> {
-    rich.iter().map(|(text, color)| Span::styled(text.clone(), Style::new().fg(*color))).collect()
-}
-
 /// `clauses` joined by ` · ` in `room` cells. Those that do not fit go, the last first, except the ones to `keep`.
-fn join(clauses: Vec<(String, Color, bool)>, separator: Color, room: usize) -> Rich {
-    let mut clauses = clauses;
-    let total = |clauses: &[(String, Color, bool)]| {
-        clauses.iter().map(|(text, _, _)| width(text) + 3).sum::<usize>().saturating_sub(3)
+fn join(mut clauses: Vec<(Cow<'static, str>, bool)>, room: usize) -> String {
+    let total = |clauses: &[(Cow<'static, str>, bool)]| {
+        clauses.iter().map(|(text, _)| string_width(text) + 3).sum::<usize>().saturating_sub(3)
     };
     while total(&clauses) > room && clauses.len() > 1 {
-        let last = clauses.iter().rposition(|(_, _, keep)| !keep).unwrap_or(clauses.len() - 1);
+        let last = clauses.iter().rposition(|(_, keep)| !keep).unwrap_or(clauses.len() - 1);
         drop(clauses.remove(last));
     }
-    let mut out = Rich::with_capacity(clauses.len() * 2);
-    for (index, (text, color, _)) in clauses.into_iter().enumerate() {
+    let mut out = String::new();
+    for (index, (text, _)) in clauses.into_iter().enumerate() {
         if index > 0 {
-            out.push((" · ".to_owned(), separator));
+            out.push_str(" · ");
         }
-        out.push((if width(&text) <= room { text } else { fit(&text, room) }, color));
+        if string_width(&text) <= room {
+            out.push_str(&text);
+        } else {
+            out.push_str(&truncate_width(&text, room));
+        }
     }
     out
 }
 
-/// `text` cut to `room` cells with an ellipsis, as wide as the terminal draws it: unlike [`cut`], an emoji that a
-/// variation selector makes wide takes its two cells.
-fn fit(text: &str, room: usize) -> String {
-    let mut out = String::new();
-    for character in text.chars() {
-        out.push(character);
-        if width(&out) + 1 > room {
-            out.pop();
-            break;
-        }
+/// Opaque background behind the live line, compositing semi-transparent themes over the terminal palette.
+fn page_background(tui: &Tui, theme: &opencode_tui_ui::theme::Theme) -> Color {
+    let bg = theme.background.base;
+    if bg.a == u8::MAX {
+        return bg;
     }
-    out.push('…');
-    out
+    let terminal = tui
+        .app
+        .palette()
+        .and_then(|palette| palette.background.or_else(|| palette.colors.first().copied().flatten()))
+        .unwrap_or_else(|| match tui.app.theme_mode().unwrap_or_else(|| tui.theme.borrow().mode()) {
+            ThemeMode::Light => Color::rgb(255, 255, 255),
+            ThemeMode::Dark => Color::rgb(0, 0, 0),
+        });
+    if bg.a == 0 { terminal } else { tint(terminal, bg, f64::from(bg.a) / 255.0) }
 }
 
 /// A reply's last row: the live line while the session works on it, and nothing once it rests.
@@ -271,15 +270,17 @@ pub struct Tail(Rc<Inner>);
 
 struct Inner {
     app: App,
+    tui: Weak<Tui>,
     /// The reply's row, whose blank row above comes and goes with the line.
     row: View,
     line: View,
-    /// The spinner and the text, which a click opens the session popup from while the line counts background work.
+    /// The indicator and its label, which a click opens the session popup from while the line counts background work.
     hit: View,
-    /// The spinner's place in the prose's column, shown while it spins, and the spinner in its color.
-    slot: View,
-    spinner: RefCell<Option<(Spinner, Color)>>,
-    text: Text,
+    /// Living 3×3 micro-grid paired with phase-locked Quiet Ink text (falls back to Braille/amber glyphs when needed).
+    indicator: ActivityLine,
+    /// Shared Kitty sprite atlas on the frame; acquired while visible (including during the 280 ms fade-out).
+    sprites: Rc<ActivitySprites>,
+    claimed: Cell<bool>,
     /// What the row says, and since when, on the app's clock.
     said: RefCell<Say>,
     since: Cell<Instant>,
@@ -287,14 +288,9 @@ struct Inner {
     next: RefCell<Option<Next>>,
     /// Shows the next once it settled.
     timer: Cell<Option<TimerId>>,
-    color: Cell<Color>,
-    /// The page the line fades in from.
-    backdrop: Cell<Color>,
-    /// When the line began to fade in, until it shows in full.
-    fade: Cell<Option<Instant>>,
+    colors: Cell<ActivityColors>,
     /// The transcript's content width.
     width: Cell<usize>,
-    painted: RefCell<Rich>,
     /// The popup's tab a click opens, while the line counts background work.
     tab: Cell<Option<&'static str>>,
     this: Weak<Inner>,
@@ -304,8 +300,12 @@ struct Inner {
 #[derive(Clone, PartialEq)]
 enum Say {
     Nothing,
-    /// The live line's clauses, and the popup's tab on the background work it counts.
-    Live(Vec<(Cow<'static, str>, bool)>, Option<&'static str>),
+    /// The live line's clauses, activity state, and the popup's tab on the background work it counts.
+    Live {
+        clauses: Vec<(Cow<'static, str>, bool)>,
+        state: ActivityState,
+        tab: Option<&'static str>,
+    },
 }
 
 struct Next {
@@ -320,30 +320,36 @@ impl Tail {
     pub fn new(cx: &Context<'_>, row: &View) -> Self {
         let app = cx.app;
         row.visible(false);
-        let slot = View::new(app).row().width(2).shrink(0.0).visible(false);
-        let text = Text::new(app, "").wrap(WrapMode::None).min_width(0);
-        let hit = View::new(app).row().min_width(0).child(&slot).child(&text);
-        // The prose's column: the live line's spinner in it and its text two cells on.
-        let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 3).child(&hit);
-        let inner = Rc::new_cyclic(|this| Inner {
-            app: app.clone(),
-            row: row.clone(),
-            line,
-            hit,
-            slot,
-            spinner: RefCell::default(),
-            text,
-            said: RefCell::new(Say::Nothing),
-            since: Cell::new(app.now()),
-            next: RefCell::default(),
-            timer: Cell::new(None),
-            color: Cell::new(cx.theme.text.muted),
-            backdrop: Cell::new(cx.theme.background.base),
-            fade: Cell::new(None),
-            width: Cell::new(cx.content_width()),
-            painted: RefCell::default(),
-            tab: Cell::new(None),
-            this: this.clone(),
+        let colors = ActivityColors::new(cx.theme, page_background(cx.tui, cx.theme));
+        let sprites = cx.tui.frame.activity.clone();
+        let resolve_tui = cx.tui.weak();
+        let resolve = Box::new(move || {
+            resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))
+        });
+        let inner = Rc::new_cyclic(|this: &Weak<Inner>| {
+            let indicator =
+                ActivityLine::new(app, colors, sprites.clone(), resolve, bind!(this.clone(), |inner| inner.on_rest()));
+            let hit = View::new(app).row().min_width(0).child(&indicator);
+            // The prose's column: the live line's mark in it and its text two cells on.
+            let line = View::new(app).row().height(1).shrink(0.0).padding_edge(Edge::Left, 3).child(&hit);
+            Inner {
+                app: app.clone(),
+                tui: cx.tui.weak(),
+                row: row.clone(),
+                line,
+                hit,
+                indicator,
+                sprites,
+                claimed: Cell::new(false),
+                said: RefCell::new(Say::Nothing),
+                since: Cell::new(app.now()),
+                next: RefCell::default(),
+                timer: Cell::new(None),
+                colors: Cell::new(colors),
+                width: Cell::new(cx.rows_width()),
+                tab: Cell::new(None),
+                this: this.clone(),
+            }
         });
         let (weak, tui) = (Rc::downgrade(&inner), cx.tui.weak());
         inner.hit.on_click(move |cx, _| {
@@ -368,13 +374,12 @@ impl Tail {
     /// steps or before an agent's report does not blink it; it goes at once while the prompt's dock asks something.
     pub fn update(&self, cx: &Context<'_>) {
         let inner = &self.0;
-        // The row paints again only when what it says, its look or its room changed.
-        let look = (cx.theme.text.muted, cx.theme.background.base, cx.content_width());
-        let restyled =
-            (inner.color.replace(look.0), inner.backdrop.replace(look.1), inner.width.replace(look.2)) != look;
+        let colors = ActivityColors::new(cx.theme, page_background(cx.tui, cx.theme));
+        let look = (colors, cx.rows_width());
+        let restyled = (inner.colors.replace(look.0), inner.width.replace(look.1)) != look;
         let around = Around::get(cx.around, cx.state, cx.session);
         if around.asks {
-            return inner.show(Say::Nothing, restyled);
+            return inner.show(Say::Nothing, restyled, true);
         }
         let running = cx.state.status(cx.session) == SessionStatus::Running;
         inner.want(live(running.then(|| action(cx)), around.busy), restyled);
@@ -384,42 +389,40 @@ impl Tail {
     /// pill fades out. With animations off it shows at once.
     pub fn fade_in(&self) {
         let inner = &self.0;
-        if !matches!(*inner.said.borrow(), Say::Live(..)) || !opencode_tui_ui::motion::running() {
+        if !matches!(*inner.said.borrow(), Say::Live { .. }) {
             return;
         }
-        let fading = inner.fade.replace(Some(inner.app.now())).is_some();
-        inner.draw();
-        if fading {
-            return;
-        }
-        // Each frame until it shows in full; then no frame more.
-        inner.app.animate(bind!(inner.this, |inner, cx, _| {
-            let done = inner.fade.get().is_none_or(|start| handed(start, cx.app().now()) >= 1.0);
-            if done {
-                inner.fade.set(None);
-            }
-            inner.draw();
-            !done
-        }));
+        inner.indicator.fade_in(HANDOFF);
     }
 }
 
 /// The live line: what the session does while it runs and its most pressing background work, as the footer's pill
 /// names it, `Running command · 9 agents`; while it rests and only its background works, `Waiting for 2 agents` or
 /// `1 script running`.
-fn live(action: Option<Cow<'static, str>>, busy: Busy) -> Say {
+fn live(action: Option<(Cow<'static, str>, ActivityState)>, busy: Busy) -> Say {
     let (count, tab) = match busy {
         Busy { agents: 1.., .. } => (plural(busy.agents, "agent"), "subagents"),
         Busy { scripts: 1.., .. } => (plural(busy.scripts, "script"), "scripts"),
         Busy { shells: 1.., .. } => (plural(busy.shells, "shell"), "shell"),
-        _ => return action.map_or(Say::Nothing, |action| Say::Live(vec![(action, true)], None)),
+        _ => {
+            return action.map_or(Say::Nothing, |(label, state)| Say::Live {
+                clauses: vec![(label, true)],
+                state,
+                tab: None,
+            });
+        }
     };
-    let clauses = match action {
-        Some(action) => vec![(action, true), (count.into(), false)],
-        None if busy.agents > 0 => vec![(format!("Waiting for {count}").into(), true)],
-        None => vec![(format!("{count} running").into(), true)],
+    let (clauses, state) = match action {
+        Some((label, ActivityState::Agents { .. })) if busy.agents > 0 => {
+            (vec![(label, true), (count.into(), false)], ActivityState::Agents { agent_count: busy.agents })
+        }
+        Some((label, state)) => (vec![(label, true), (count.into(), false)], state),
+        None if busy.agents > 0 => {
+            (vec![(format!("Waiting for {count}").into(), true)], ActivityState::Agents { agent_count: busy.agents })
+        }
+        None => (vec![(format!("{count} running").into(), true)], ActivityState::Running),
     };
-    Say::Live(clauses, Some(tab))
+    Say::Live { clauses, state, tab: Some(tab) }
 }
 
 /// What the live line reads beside its reply: a permission request or question waits in the session's subtree, which
@@ -450,8 +453,8 @@ pub fn working(state: &State, session: &SessionID, around: &Cell<Option<Around>>
     state.status(session) == SessionStatus::Running || Around::get(around, state, session).busy.any()
 }
 
-/// What the running session does: `Thinking`, `Running command`, `Compacting`.
-fn action(cx: &Context<'_>) -> Cow<'static, str> {
+/// What the running session does: label and paired Living 3×3 [`ActivityState`].
+fn action(cx: &Context<'_>) -> (Cow<'static, str>, ActivityState) {
     let messages = cx.lookup.visible;
     let compacting = messages
         .iter()
@@ -459,15 +462,17 @@ fn action(cx: &Context<'_>) -> Cow<'static, str> {
         .take(8)
         .any(|message| matches!(message, SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))));
     if compacting {
-        return "Compacting".into();
+        return ("Compacting".into(), ActivityState::Thinking);
     }
     let last = messages.iter().rev().find_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => Some(assistant),
         _ => None,
     });
-    let Some(last) = last.filter(|last| last.time.completed.is_none()) else { return "Thinking".into() };
+    let Some(last) = last.filter(|last| last.time.completed.is_none()) else {
+        return ("Thinking".into(), ActivityState::Thinking);
+    };
     if last.retry.is_some() {
-        return "Waiting to retry".into();
+        return ("Waiting to retry".into(), ActivityState::Retry);
     }
     let running = last.content.iter().rev().find_map(|item| match item {
         SessionMessageAssistantContentItem::Tool(tool)
@@ -480,39 +485,43 @@ fn action(cx: &Context<'_>) -> Cow<'static, str> {
         }
         _ => None,
     });
-    let label = match running {
+    match running {
         None => match last.content.last() {
-            Some(SessionMessageAssistantContentItem::Text(text)) if !text.text.trim().is_empty() => "Writing",
-            _ => "Thinking",
+            Some(SessionMessageAssistantContentItem::Text(text)) if !text.text.trim().is_empty() => {
+                ("Writing".into(), ActivityState::Thinking)
+            }
+            _ => ("Thinking".into(), ActivityState::Thinking),
         },
         Some(tool) => match ToolKind::of_ignore_ascii_case(&tool.name) {
-            ToolKind::Shell => "Running command",
-            ToolKind::Execute => "Running code",
-            ToolKind::Read | ToolKind::List => "Reading",
-            ToolKind::Glob | ToolKind::Grep => "Searching",
-            ToolKind::WebSearch => "Searching the web",
-            ToolKind::WebFetch => "Fetching",
-            ToolKind::Edit | ToolKind::Write | ToolKind::Patch => "Editing",
-            ToolKind::Subagent => "Starting agent",
-            ToolKind::Question => "Waiting for your answer",
-            ToolKind::Skill => "Loading skill",
-            _ => return format!("Running {}", cut(&tool.name, 24)).into(),
+            ToolKind::Shell => ("Running command".into(), ActivityState::Running),
+            ToolKind::Execute => ("Running code".into(), ActivityState::Running),
+            ToolKind::Read | ToolKind::List => ("Reading".into(), ActivityState::Reading),
+            ToolKind::Glob | ToolKind::Grep => ("Searching".into(), ActivityState::Reading),
+            ToolKind::WebSearch => ("Searching the web".into(), ActivityState::Reading),
+            ToolKind::WebFetch => ("Fetching".into(), ActivityState::Reading),
+            ToolKind::Edit | ToolKind::Write | ToolKind::Patch => ("Editing".into(), ActivityState::Editing),
+            ToolKind::Subagent => ("Starting agent".into(), ActivityState::Agents { agent_count: 1 }),
+            ToolKind::Question => ("Waiting for your answer".into(), ActivityState::NeedsYou),
+            ToolKind::Skill => ("Loading skill".into(), ActivityState::Reading),
+            ToolKind::Lsp | ToolKind::Context => {
+                (format!("Running {}", cut(&tool.name, 24)).into(), ActivityState::Reading)
+            }
+            _ => (format!("Running {}", cut(&tool.name, 24)).into(), ActivityState::Running),
         },
-    };
-    label.into()
+    }
 }
 
 impl Inner {
-    /// Shows `say` at once unless the line is live, else once it settled; `restyled` paints what it says now again.
+    /// Shows `say` at once unless the line is live, else once it settled; `restyled` updates the look right away.
     fn want(&self, say: Say, restyled: bool) {
         let said = self.said.borrow();
-        if *said == say || !matches!(*said, Say::Live(..)) {
+        if *said == say || !matches!(*said, Say::Live { .. }) {
             drop(said);
-            return self.show(say, restyled);
+            return self.show(say, restyled, false);
         }
         drop(said);
         if restyled {
-            self.draw();
+            self.draw(false, true, false);
         }
         let now = self.app.now();
         let mut next = self.next.borrow_mut();
@@ -536,7 +545,7 @@ impl Inner {
         let wait = due.saturating_duration_since(self.app.now());
         if wait.is_zero() {
             if let Some(next) = self.next.take() {
-                self.show(next.say, false);
+                self.show(next.say, false, false);
             }
             return;
         }
@@ -552,9 +561,9 @@ impl Inner {
         }
     }
 
-    /// Says `say` now, dropping what it would have said next. The row paints again only when that changes what it
-    /// says, `restyled` asks, or the line fades in.
-    fn show(&self, say: Say, restyled: bool) {
+    /// Applies settled `say` now, dropping any pending update. `immediate` bypasses the 280 ms fade-out (for
+    /// permission/question docks).
+    fn show(&self, say: Say, restyled: bool, immediate: bool) {
         self.stop();
         self.next.take();
         let changed = *self.said.borrow() != say;
@@ -562,33 +571,79 @@ impl Inner {
             self.since.set(self.app.now());
             *self.said.borrow_mut() = say;
         }
-        if changed || restyled || self.fade.get().is_some() {
-            self.draw();
+        if !changed && !restyled && !(immediate && self.indicator.is_active()) {
+            return;
+        }
+        self.draw(changed, restyled, immediate);
+    }
+
+    fn draw(&self, changed: bool, restyled: bool, immediate: bool) {
+        let said = self.said.borrow();
+        let live = match &*said {
+            Say::Nothing => None,
+            Say::Live { clauses, state, tab } => Some((clauses.clone(), *state, *tab)),
+        };
+        drop(said);
+        match live {
+            None => {
+                self.point(None);
+                let active = self.indicator.is_active();
+                if immediate || !opencode_tui_ui::motion::running() || (!changed && !active) {
+                    if active {
+                        self.indicator.hide();
+                    }
+                    if changed || active || self.claimed.get() || immediate {
+                        self.row.visible(false);
+                        self.release();
+                    }
+                    return;
+                }
+                if restyled {
+                    self.indicator.set_colors(self.colors.get());
+                }
+                if changed && active {
+                    self.indicator.finish();
+                }
+            }
+            Some((clauses, state, tab)) => {
+                let room = self.width.get().saturating_sub(5).max(1);
+                let label = join(clauses, room);
+                self.acquire();
+                self.row.visible(true);
+                self.point(tab);
+                self.indicator.show(state, label, self.colors.get());
+            }
         }
     }
 
-    /// Paints what the row says, the live line after its spinner, in the room the line's left padding and the spinner
-    /// leave, and shows the row, blank row above included, only while it says something. While the line fades in, its
-    /// colors are mixed into the page by how far it has come.
-    fn draw(&self) {
-        let level = self.fade.get().map_or(1.0, |start| handed(start, self.app.now()));
-        let fade = |color: Color| if level < 1.0 { tint(self.backdrop.get(), color, level) } else { color };
-        let color = fade(self.color.get());
-        let said = self.said.borrow();
-        let room = self.width.get().saturating_sub(5).max(1);
-        let (line, tab) = match &*said {
-            Say::Nothing => (Rich::new(), None),
-            Say::Live(clauses, tab) => {
-                let clauses = clauses.iter().map(|(text, keep)| (text.to_string(), color, *keep)).collect();
-                (join(clauses, color, room), *tab)
+    fn on_rest(&self) {
+        if self.indicator.is_active() || matches!(*self.said.borrow(), Say::Live { .. }) {
+            return;
+        }
+        self.row.visible(false);
+        self.release();
+    }
+
+    fn acquire(&self) {
+        if !self.claimed.replace(true) {
+            self.sprites.acquire();
+            if let Some(tui) = self.tui.upgrade() {
+                crate::frame::ring::watch_placeholders(&tui);
             }
-        };
-        let shown = matches!(*said, Say::Live(..));
-        drop(said);
-        self.row.visible(shown);
-        self.spin(shown.then_some(color));
-        self.point(tab);
-        self.paint(line);
+        }
+    }
+
+    fn release(&self) {
+        if !self.claimed.replace(false) {
+            return;
+        }
+        if self.sprites.release() {
+            if let Some(tui) = self.tui.upgrade() {
+                crate::frame::ring::forget_placeholders(&tui);
+            }
+        } else if self.sprites.has_pending_deletes() {
+            retry_flush(self.app.clone(), self.sprites.clone(), self.tui.clone(), 40);
+        }
     }
 
     /// The popup's tab a click opens, with the clickable pointer over the line while there is one.
@@ -598,51 +653,34 @@ impl Inner {
         }
     }
 
-    /// Shows the spinner in `color` in its place before the text, or with `None` takes it and its place away.
-    fn spin(&self, color: Option<Color>) {
-        let mut spinner = self.spinner.borrow_mut();
-        match (color, spinner.as_mut()) {
-            // A new color lays the spinner out again, so the same one is left alone.
-            (Some(color), Some((shown, was))) => {
-                if *was != color {
-                    shown.set_color(color);
-                    *was = color;
-                }
-            }
-            (Some(color), None) => {
-                let shown = Spinner::new(&self.app).color(color);
-                self.slot.add(&shown);
-                self.slot.visible(true);
-                *spinner = Some((shown, color));
-            }
-            (None, _) => {
-                if let Some((shown, _)) = spinner.take() {
-                    shown.detach();
-                    self.slot.visible(false);
-                }
-            }
-        }
-    }
-
     fn stop(&self) {
         if let Some(timer) = self.timer.take() {
             self.app.cancel_timer(timer);
         }
-    }
-
-    fn paint(&self, line: Rich) {
-        if *self.painted.borrow() == line {
-            return;
-        }
-        self.text.set_text(spans(&line));
-        *self.painted.borrow_mut() = line;
     }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
         self.stop();
+        self.indicator.hide();
+        self.release();
     }
+}
+
+/// Retries flushing queued Kitty `d=I` deletions after a backpressured hide/drop; exit cleanup drains any remainder.
+fn retry_flush(app: App, sprites: Rc<ActivitySprites>, tui: Weak<Tui>, left: u8) {
+    app.set_timeout(Duration::from_millis(50), move |cx| {
+        if sprites.flush_pending() {
+            if !sprites.is_active()
+                && let Some(tui) = tui.upgrade()
+            {
+                crate::frame::ring::forget_placeholders(&tui);
+            }
+        } else if left > 1 {
+            retry_flush(cx.app().clone(), sprites, tui, left - 1);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -792,45 +830,74 @@ mod tests {
 
     #[test]
     fn a_line_drops_its_clauses_from_the_end_and_never_passes_its_room() {
-        let shade = Color::rgb(1, 2, 3);
         let clauses = || {
             vec![
-                ("Running command".to_owned(), shade, true),
-                ("編集 🧑‍🔬 agents".to_owned(), shade, false),
-                ("3 agents".to_owned(), shade, false),
+                (Cow::Borrowed("Running command"), true),
+                (Cow::Borrowed("編集 🧑‍🔬 agents"), false),
+                (Cow::Borrowed("3 agents"), false),
             ]
         };
         // An emoji that a variation selector makes wide takes two cells.
-        let wide = || vec![("☺\u{fe0f}".repeat(6), shade, true)];
+        let wide = || vec![(Cow::Owned("☺\u{fe0f}".repeat(6)), true)];
         for room in 1..60 {
-            let text: String = join(clauses(), shade, room).into_iter().map(|(text, _)| text).collect();
-            assert!(width(&text) <= room, "{room}: {text}");
-            if room >= width("Running command") {
+            let text = join(clauses(), room);
+            assert!(string_width(&text) <= room, "{room}: {text}");
+            if room >= string_width("Running command") {
                 assert!(text.starts_with("Running command"), "{room}: {text}");
             }
-            if room >= width("Running command · 編集 🧑‍🔬 agents · 3 agents") {
+            if room >= string_width("Running command · 編集 🧑‍🔬 agents · 3 agents") {
                 assert!(text.ends_with("3 agents"), "{room}: {text}");
             }
-            let text: String = join(wide(), shade, room).into_iter().map(|(text, _)| text).collect();
-            assert!(width(&text) <= room, "{room}: {text}");
+            let text = join(wide(), room);
+            assert!(string_width(&text) <= room, "{room}: {text}");
         }
+        // Grapheme-wise truncation never splits ZWJ clusters and matches lam-alef's 2-cell terminal width.
+        assert_eq!(string_width("لا"), 2);
+        assert_eq!(join(vec![(Cow::Borrowed("Running لا"), true)], 9), "Running …");
+        assert_eq!(join(vec![(Cow::Borrowed("👨‍👩‍👧👨‍👩‍👧"), true)], 3), "👨‍👩‍👧…");
+        assert_eq!(join(vec![(Cow::Borrowed("👨‍👩‍👧👨‍👩‍👧"), true)], 2), "…");
     }
 
     #[test]
     fn the_live_line_names_the_most_pressing_background_work() {
-        let said = |action: Option<&'static str>, busy: Busy| match live(action.map(Cow::Borrowed), busy) {
-            Say::Live(clauses, tab) => (clauses.into_iter().map(|(text, _)| text.into_owned()).collect(), tab),
-            _ => (Vec::new(), None),
+        let said = |action: Option<(&'static str, ActivityState)>, busy: Busy| match live(
+            action.map(|(label, state)| (Cow::Borrowed(label), state)),
+            busy,
+        ) {
+            Say::Live { clauses, state, tab } => {
+                (clauses.into_iter().map(|(text, _)| text.into_owned()).collect(), Some(state), tab)
+            }
+            Say::Nothing => (Vec::new(), None, None),
         };
         let busy = |agents, scripts, shells| Busy { agents, scripts, shells };
-        assert_eq!(said(Some("Thinking"), busy(0, 0, 0)), (vec!["Thinking".to_owned()], None));
         assert_eq!(
-            said(Some("Reading"), busy(3, 1, 1)),
-            (vec!["Reading".to_owned(), "3 agents".to_owned()], Some("subagents"))
+            said(Some(("Thinking", ActivityState::Thinking)), busy(0, 0, 0)),
+            (vec!["Thinking".to_owned()], Some(ActivityState::Thinking), None)
         );
-        assert_eq!(said(None, busy(1, 2, 0)), (vec!["Waiting for 1 agent".to_owned()], Some("subagents")));
-        assert_eq!(said(None, busy(0, 2, 1)), (vec!["2 scripts running".to_owned()], Some("scripts")));
-        assert_eq!(said(None, busy(0, 0, 1)), (vec!["1 shell running".to_owned()], Some("shell")));
+        assert_eq!(
+            said(Some(("Reading", ActivityState::Reading)), busy(3, 1, 1)),
+            (vec!["Reading".to_owned(), "3 agents".to_owned()], Some(ActivityState::Reading), Some("subagents"))
+        );
+        assert_eq!(
+            said(Some(("Starting agent", ActivityState::Agents { agent_count: 1 })), busy(4, 0, 0)),
+            (
+                vec!["Starting agent".to_owned(), "4 agents".to_owned()],
+                Some(ActivityState::Agents { agent_count: 4 }),
+                Some("subagents"),
+            )
+        );
+        assert_eq!(
+            said(None, busy(1, 2, 0)),
+            (vec!["Waiting for 1 agent".to_owned()], Some(ActivityState::Agents { agent_count: 1 }), Some("subagents"))
+        );
+        assert_eq!(
+            said(None, busy(0, 2, 1)),
+            (vec!["2 scripts running".to_owned()], Some(ActivityState::Running), Some("scripts"))
+        );
+        assert_eq!(
+            said(None, busy(0, 0, 1)),
+            (vec!["1 shell running".to_owned()], Some(ActivityState::Running), Some("shell"))
+        );
         assert!(matches!(live(None, busy(0, 0, 0)), Say::Nothing));
     }
 }

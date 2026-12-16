@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use opencode_plugin::abi;
+use opencode_tui_ui::motion::{KittyTarget, encode_kitty_command};
 use opentui::native::{CapabilityFlags, Multiplexer};
 
 use crate::prelude::*;
@@ -30,14 +31,21 @@ pub(crate) struct Images {
     /// The answer the footer last read, so a cell size or capability the terminal reports later shows without
     /// another change.
     told: RefCell<Option<Value>>,
+    /// The placeholder target and dimmed flag last observed by Quiet's live line.
+    told_activity: Cell<Option<(Option<KittyTarget>, bool)>>,
+    poll_timer: Cell<Option<TimerId>>,
     watching: Cell<bool>,
 }
 
 /// How the footer draws its context ring: `{ "placeholders": [w, h] }` or `{ "pixels": [w, h] }` with the cell's size in
 /// pixels, or `"quarters"` where no image shows.
 pub(crate) fn context_ring(tui: &Tui) -> Value {
+    let first = tui.frame.ring.told.borrow().is_none();
     let answer = answer(tui);
     *tui.frame.ring.told.borrow_mut() = Some(answer.clone());
+    if first && tui.frame.ring.poll_timer.get().is_none() {
+        poll(tui, 20);
+    }
     answer
 }
 
@@ -60,14 +68,62 @@ pub(crate) fn layered(tui: &Tui) {
     }));
 }
 
-/// Has the footer ask again if the answer changed; whether it did.
+/// Starts watching terminal capabilities, cell size, and tmux passthrough for Quiet's live line.
+pub(crate) fn watch_placeholders(tui: &Tui) {
+    let _ = way(tui);
+    tui.frame.ring.told_activity.set(Some(current_placeholders(tui)));
+    watch(tui);
+    if tui.frame.ring.poll_timer.get().is_none() {
+        poll(tui, 20);
+    }
+}
+
+/// The current Kitty `U=1` placeholder target (reusing the ring's exact capability rule) and whether a translucent
+/// backdrop currently dims the screen. Pure lookup safe to call during paint.
+pub(crate) fn activity_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
+    let current = current_placeholders(tui);
+    tui.frame.ring.told_activity.set(Some(current));
+    current
+}
+
+/// Stops requesting redraws for Quiet's live line while no activity indicator is active.
+pub(crate) fn forget_placeholders(tui: &Tui) {
+    tui.frame.ring.told_activity.set(None);
+    if tui.frame.ring.told.borrow().is_none()
+        && let Some(timer) = tui.frame.ring.poll_timer.take()
+    {
+        tui.app.cancel_timer(timer);
+    }
+}
+
+fn current_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
+    let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity.cell());
+    let target = match way_cached(tui, fallback) {
+        Way::Placeholders(cell, tmux) => Some(KittyTarget { cell, tmux }),
+        Way::Direct(_) | Way::Glyphs => None,
+    };
+    (target, dimmed(tui))
+}
+
+/// Has the footer (and Quiet's live line, when active) update if the answer changed; whether either did.
 fn retell(tui: &Tui) -> bool {
     let told = tui.frame.ring.told.borrow().clone();
-    let changed = told.is_some_and(|told| told != answer(tui));
-    if changed {
+    let footer = told.is_some_and(|told| told != answer(tui));
+    let activity = tui.frame.ring.told_activity.get().is_some_and(|prev| {
+        let now = current_placeholders(tui);
+        if prev != now {
+            tui.frame.ring.told_activity.set(Some(now));
+            true
+        } else {
+            false
+        }
+    });
+    if footer {
         tell(tui);
+    } else if activity {
+        tui.app.request_redraw();
     }
-    changed
+    footer || activity
 }
 
 /// The id of the ring image at `percent` in `color`, sent to the terminal first if it has not been; `None` where
@@ -117,6 +173,7 @@ pub(crate) fn image_id(process: u32, count: u32) -> u32 {
 /// terminal keeps them. Deletes them and has the footer ask again.
 pub(crate) fn lost(tui: &Tui) {
     forget(tui, matches!(way(tui), Way::Placeholders(_, true)));
+    tui.frame.activity.lost();
     tell(tui);
 }
 
@@ -141,10 +198,14 @@ impl Way {
 
 fn way(tui: &Tui) -> Way {
     let Ok(capabilities) = tui.app.session().capabilities() else { return Way::Glyphs };
-    let tmux = tui.frame.ring.tmux.get();
-    if tmux.is_none() && capabilities.multiplexer == Multiplexer::Tmux {
+    if tui.frame.ring.tmux.get().is_none() && capabilities.multiplexer == Multiplexer::Tmux {
         ask_tmux(tui);
     }
+    way_cached(tui, tui.frame.ring.cell.get())
+}
+
+fn way_cached(tui: &Tui, fallback_cell: Option<(u16, u16)>) -> Way {
+    let Ok(capabilities) = tui.app.session().capabilities() else { return Way::Glyphs };
     let flags = capabilities.flags;
     let told = Told {
         multiplexer: capabilities.multiplexer,
@@ -155,7 +216,7 @@ fn way(tui: &Tui) -> Way {
             .from_xtversion
             .then_some((capabilities.terminal_name.as_str(), capabilities.terminal_version.as_str())),
     };
-    decide(&told, cell(tui), tmux)
+    decide(&told, measured_cell(tui).or(fallback_cell), tui.frame.ring.tmux.get())
 }
 
 /// What the terminal has told about itself, from OpenTUI's capabilities.
@@ -216,19 +277,16 @@ fn placeholders(name: &str, version: &str) -> bool {
     }
 }
 
-/// The cell's size in pixels, as the terminal last reported it. After a resize OpenTUI forgets it until the terminal
-/// answers again; the images' cell holds until then.
-fn cell(tui: &Tui) -> Option<(u16, u16)> {
+/// The cell's size in pixels, as the terminal last reported it (before falling back to a cached image cell).
+fn measured_cell(tui: &Tui) -> Option<(u16, u16)> {
     let (columns, rows) = tui.app.size();
-    let measured = tui
-        .app
+    tui.app
         .session()
         .resolution()
         .filter(|_| columns > 0 && rows > 0)
         .map(|(width, height)| (width / u32::from(columns), height / u32::from(rows)))
         .filter(|(width, height)| (1..=256).contains(width) && (1..=256).contains(height))
-        .map(|(width, height)| (width as u16, height as u16));
-    measured.or(tui.frame.ring.cell.get())
+        .map(|(width, height)| (width as u16, height as u16))
 }
 
 /// Asks tmux, once, which terminal its client runs in and whether it passes the images through. tmux answers the
@@ -283,19 +341,7 @@ fn forget(tui: &Tui, tmux: bool) {
 
 /// Appends a kitty graphics command, inside tmux's passthrough when `tmux`.
 fn command(bytes: &mut Vec<u8>, control: &str, payload: &[u8], tmux: bool) {
-    let inner = [b"\x1b_G".as_slice(), control.as_bytes(), b";", payload, b"\x1b\\"].concat();
-    if !tmux {
-        bytes.extend(inner);
-        return;
-    }
-    bytes.extend(b"\x1bPtmux;");
-    for byte in inner {
-        if byte == 0x1b {
-            bytes.push(0x1b);
-        }
-        bytes.push(byte);
-    }
-    bytes.extend(b"\x1b\\");
+    encode_kitty_command(bytes, control, payload, tmux);
 }
 
 /// Once at start and after each resize, waits a while for the terminal to report its cell size and capabilities,
@@ -309,14 +355,22 @@ fn watch(tui: &Tui) {
 }
 
 fn poll(tui: &Tui, left: u8) {
-    tui.app.set_timeout(
+    if let Some(timer) = tui.frame.ring.poll_timer.take() {
+        tui.app.cancel_timer(timer);
+    }
+    if tui.frame.ring.told.borrow().is_none() && tui.frame.ring.told_activity.get().is_none() {
+        return;
+    }
+    let timer = tui.app.set_timeout(
         Duration::from_millis(150),
         bind!(tui, |tui, _| {
+            tui.frame.ring.poll_timer.set(None);
             if !retell(&tui) && left > 1 {
                 poll(&tui, left - 1);
             }
         }),
     );
+    tui.frame.ring.poll_timer.set(Some(timer));
 }
 
 /// Has the footer ask again.
