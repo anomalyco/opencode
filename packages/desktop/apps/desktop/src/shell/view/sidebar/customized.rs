@@ -169,6 +169,9 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<CachedItem>) {
             Some(p) => proj_idx(projects, &proj_by_id, p).map_or(ProjectRef::None, ProjectRef::Active),
         };
         let key = if t.is_draft() { uid.clone() } else { super::state::key(t.server.as_str(), &t.id) };
+        if t.server == here && !t.is_draft() && session.is_none_or(|i| i.parent.is_some()) && s.current_tab().as_deref() != Some(uid.as_str()) && *s.route != Route::here(t.id.clone()) && archived_ancestor(s, &t.id) {
+            continue;
+        }
         rows.push(Row {
             key,
             server: t.server.as_str().to_owned(),
@@ -200,10 +203,7 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<CachedItem>) {
         }
         let project = s.project_for_session(info);
         let active = !s.settings_open() && *s.route == Route::here(info.id.to_string());
-        if info.parent.is_some()
-            && !active
-            && s.ancestors(&info.id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.is_archived()))
-        {
+        if info.parent.is_some() && !active && archived_ancestor(s, &info.id) {
             continue;
         }
         // A closed project's recent sessions stay out of the list until used again (`opencode#69108`).
@@ -226,6 +226,13 @@ fn gather(s: &App, show_subagents: bool) -> (Vec<Row>, Vec<CachedItem>) {
         items.push(CachedItem { tab: None, server: here.clone(), session_idx: Some(session_idx), project: project_ref });
     }
     (rows, items)
+}
+
+/// A subagent whose ancestor is archived stays out of the list, tab or not, until the
+/// ancestor is unarchived (`opencode#70951`); the archived root may only be on the
+/// inbox's archived list once the session list leaves it out.
+fn archived_ancestor(s: &App, id: &str) -> bool {
+    s.ancestors(id).skip(1).any(|a| s.session_untracked(a).is_some_and(|p| p.is_archived()) || s.inbox_archived().iter().any(|p| p.id == a))
 }
 
 /// What a section's footer is (`SectionFooter`): the group's other sessions, or the one current
