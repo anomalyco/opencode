@@ -1488,6 +1488,37 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("reports an unexpected recovery error for a running video when its services are unavailable", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const sessionID = Session.ID.make("ses_background_video_unavailable")
+      yield* seedSessions(database, [sessionID])
+      const videoID = VideoID.create()
+      yield* jobs.start({
+        id: videoID,
+        type: "generate_video",
+        recovery: { kind: "video", sessionID, path: "/tmp/unavailable.mp4", videoID },
+        run: Effect.never,
+      })
+      yield* jobs.background(videoID)
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
+      const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+
+      const texts = yield* SessionInbox.list(database.db, sessionID).pipe(
+        Effect.map((inbox) => inbox.flatMap((item) => (item.type === "synthetic" ? [item.payload.text] : []))),
+      )
+      expect(texts).toEqual([
+        `<background-result kind="video" id="${videoID}" state="cancelled">\nVideo request for /tmp/unavailable.mp4 couldn't be saved after the server restarted: an unexpected recovery error.\n</background-result>`,
+      ])
+      expect(yield* restarted.pendingBackground).toEqual([])
+    }),
+  )
+
   it.live("recovers remote video jobs onto their recorded target environment with restored cwd and permissions", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
