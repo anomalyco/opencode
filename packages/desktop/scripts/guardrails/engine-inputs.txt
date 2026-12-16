@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 63
+revision 64
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -49,7 +49,7 @@ c9819a676d668e4a4232129608b19d5b97060648 apps/browser-engine/src/engine/frames.r
 ea58c02dbaa7588ad7c8e4fe3d7b1daf5d10a850 apps/browser-engine/src/engine/guards.rs
 bfc6e1af6cd3a5ca29f4785d819d8eb58c7fc41b apps/browser-engine/src/engine/lifecycle.rs
 1c25a27503ece48a7dcda6489c0fd1142a5a4828 apps/browser-engine/src/engine/nav.rs
-183f472848c5af25d2be6bea1e1d0c944e733ccb apps/browser-engine/src/engine/open_tab.rs
+e95da57c378362f354e29f5b1762dc031b7ddb61 apps/browser-engine/src/engine/open_tab.rs
 bd5d0d1ad07e484a066198278ec24d8bdaf6d40b apps/browser-engine/src/engine/picks.rs
 24489df74f7757210676bc47bac8777befdd4d43 apps/browser-engine/src/engine/profile_cookies.rs
 22fc50b715114f1debd374d59e68b26925e94401 apps/browser-engine/src/engine/sign_in_gate.rs
@@ -80,8 +80,11 @@ d15a5a808dc00b4e278cd1a419012d17cfd0e8ce apps/browser-engine/src/handlers/displa
 e16b039522f93f616310293d4854268c619fc81d apps/browser-engine/src/handlers/mod.rs
 43daed9c34071bbe5e94b438ad698001e01d1a91 apps/browser-engine/src/handlers/render.rs
 3f8fa6024c4b03046904b40d7c0cff0d90477a3a apps/browser-engine/src/handlers/request.rs
-e53f2cdd7cc641d4243b0ee8f7a0bc31dedd2297 apps/browser-engine/src/helper.rs
-638ceb612f54cd642c5a366505c8b614e929de4d apps/browser-engine/src/host_clipboard.rs
+f43068e397ed4688617922265a9e534c9de1ca93 apps/browser-engine/src/helper/mod.rs
+399bf41c4babd7816b5d3151addc1fe72e8df98a apps/browser-engine/src/helper/notifications.rs
+cc24f0a2284c9b3a32bc1440897697d2a32e7aa3 apps/browser-engine/src/helper/passkeys.rs
+ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/mod.rs
+147c733cd823f1bacef195c77815dea8d416e5ee apps/browser-engine/src/host_clipboard/renderer.rs
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
 6d25cbb05c56bcf17c6a5bdce027a8255c5f1796 apps/browser-engine/src/input_guard.rs
