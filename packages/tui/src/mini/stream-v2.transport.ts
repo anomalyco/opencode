@@ -165,7 +165,6 @@ type State = {
   stepModel: RunInput["model"]
   activeCompaction?: string
   sessionCost?: number
-  subagentCost?: number
   fallbackCost?: number
   lastUsage?: { tokens: number; percent?: number; cacheHitPercent?: number }
 }
@@ -1396,10 +1395,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     }
     if (event.type === "session.usage.updated") {
       if (event.data.sessionID !== input.sessionID) return
-      const totalCost = event.data.cost + (event.data.experimental?.subagents?.cost ?? 0)
-      const subagentCost = event.data.experimental?.subagents?.cost ?? 0
-      state.sessionCost = totalCost > 0 ? totalCost : undefined
-      state.subagentCost = subagentCost > 0 ? subagentCost : undefined
+      state.sessionCost = event.data.cost > 0 ? event.data.cost : undefined
       if (state.lastUsage || state.sessionCost) {
         write([], {
           usage: {
@@ -1409,7 +1405,6 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
               ? { cacheHitPercent: state.lastUsage.cacheHitPercent }
               : {}),
             ...(state.sessionCost !== undefined ? { cost: state.sessionCost } : {}),
-            ...(state.subagentCost !== undefined ? { subagentCost: state.subagentCost } : {}),
           },
         })
       }
@@ -1448,7 +1443,6 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
                 ...(stepUsage?.percent !== undefined ? { percent: stepUsage.percent } : {}),
                 ...(stepUsage?.cacheHitPercent !== undefined ? { cacheHitPercent: stepUsage.cacheHitPercent } : {}),
                 ...(nextCost !== undefined && nextCost > 0 ? { cost: nextCost } : {}),
-                ...(state.subagentCost !== undefined ? { subagentCost: state.subagentCost } : {}),
               }
             : undefined,
       })

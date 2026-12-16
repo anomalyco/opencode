@@ -15,7 +15,7 @@ import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionInbox } from "./inbox.js"
-import { fromRow, subagentRollup } from "./info.js"
+import { fromRow } from "./info.js"
 import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -166,17 +166,7 @@ const layer = Layer.effect(
     return Service.of({
       get: Effect.fnUntraced(function* (sessionID) {
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
-        if (!row) return undefined
-        const hasChild = yield* db
-          .select({ id: SessionTable.id })
-          .from(SessionTable)
-          .where(eq(SessionTable.parent_id, row.id))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        if (!hasChild) return fromRow(row)
-        const rollups = yield* subagentRollup(db, [row.id])
-        return fromRow(row, rollups.get(row.id))
+        return row ? fromRow(row) : undefined
       }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"
@@ -230,12 +220,7 @@ const layer = Layer.effect(
         const rows = yield* (input.limit === undefined ? query.all() : query.limit(input.limit).all()).pipe(
           Effect.orDie,
         )
-        const ordered = direction === "previous" ? rows.toReversed() : rows
-        const rollups = yield* subagentRollup(
-          db,
-          ordered.map((row) => row.id),
-        )
-        return ordered.map((row) => fromRow(row, rollups.get(row.id)))
+        return (direction === "previous" ? rows.toReversed() : rows).map((row) => fromRow(row))
       }),
       messages: Effect.fn("SessionStore.messages")(function* (input) {
         return (yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))).map((message) =>

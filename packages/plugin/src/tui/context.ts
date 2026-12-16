@@ -73,8 +73,6 @@ export interface Data {
     root(sessionID: string): string
     family(sessionID: string): string[]
     cost(sessionID: string): number
-    ownCost?(sessionID: string): number
-    subagentCost?(sessionID: string): number
     status(sessionID: string): "idle" | "running"
     readonly pending: {
       list(sessionID: string): SessionInboxInfo[]

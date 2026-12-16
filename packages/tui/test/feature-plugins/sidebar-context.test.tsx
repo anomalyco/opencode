@@ -83,9 +83,8 @@ test("sidebar shows cold start, warm cache hit %, and subagent spend breakdown",
       theme: { text: { base: color, muted: color } },
       data: {
         session: {
-          get: () => ({ location: { directory: "/workspace" } }),
+          get: () => ({ location: { directory: "/workspace" }, cost: opts.cost }),
           cost: () => opts.cost + opts.subagentCost,
-          subagentCost: () => opts.subagentCost,
           message: {
             list: () => [
               {

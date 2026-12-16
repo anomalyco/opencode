@@ -77,18 +77,16 @@ export const layer = Layer.effect(
       const chunks: Array<{ id: string; text: string }> = []
       const commentary = new Set<string>()
       let failed = false
-      let finished = false
-      let recorded = false
       let usage: SessionUsage.Recorded | undefined
-      const recordUsage = Effect.suspend(() => {
-        if (recorded || !usage) return Effect.void
-        recorded = true
-        return bus.publish(SessionEvent.UsageRecorded, {
-          sessionID: input.session.id,
-          source: "title",
-          ...usage,
-        })
-      })
+      const recordUsage = Effect.suspend(() =>
+        usage
+          ? bus.publish(SessionEvent.UsageRecorded, {
+              sessionID: input.session.id,
+              source: "title",
+              ...usage,
+            })
+          : Effect.void,
+      )
       const prepared = yield* context.request.title({
         session: input.session,
         agent: input.agent.id,
@@ -107,8 +105,7 @@ export const layer = Layer.effect(
             if (phase === "final_answer" || phase === null) commentary.delete(event.id)
           }
           if (event.type === "text-delta") chunks.push({ id: event.id, text: event.text })
-          if (event.type === "finish" && !finished) {
-            finished = true
+          if (event.type === "finish") {
             const step = SessionUsage.record(event.usage, input.model.cost)
             usage = usage ? SessionUsage.add(usage, step) : step
           }

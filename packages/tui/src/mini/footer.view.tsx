@@ -215,13 +215,7 @@ export function RunFooterView(props: RunFooterViewProps) {
   const cacheHit = createMemo(() =>
     usage()?.cacheHitPercent !== undefined ? `${usage()!.cacheHitPercent}% cache` : "",
   )
-  const cost = createMemo(() => {
-    const u = usage()
-    if (!u?.cost) return ""
-    return u.subagentCost && u.subagentCost > 0
-      ? `${money.format(u.cost)} (${money.format(u.subagentCost)} sub)`
-      : money.format(u.cost)
-  })
+  const cost = createMemo(() => (usage()?.cost ? money.format(usage()!.cost!) : ""))
   const takeover = createMemo(() => exiting() || (busy() && armed()) || !!props.state().notice.trim())
   const footerDetails = createMemo(() => props.miniSettings().footer === "show" && !takeover())
   const interruptLabel = createMemo(() => {

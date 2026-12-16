@@ -213,11 +213,7 @@ export function SubagentsTab(props: { sessionID: string }) {
           <For each={entries()}>
             {(entry, index) => {
               const active = createMemo(() => index() === store.selected)
-              const cost = createMemo(() => {
-                const own = data.session.ownCost?.(entry.sessionID) ?? data.session.cost(entry.sessionID)
-                const sub = data.session.subagentCost?.(entry.sessionID) ?? 0
-                return own + sub
-              })
+              const cost = createMemo(() => data.session.cost(entry.sessionID))
               const status = createMemo(() => {
                 const parts: string[] = []
                 if (cost() > 0) parts.push(subagentTabMoney.format(cost()))

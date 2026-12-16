@@ -341,7 +341,12 @@ export const layer = Layer.effect(
       if (context.model.compaction?.type === "native") return
       const anchor = context.messages.findLast((message) => message.type === "assistant")
       if (!anchor?.tokens || !hasMeasuredPrompt(anchor, context.model.ref)) return
-      if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
+      if (
+        anchor.model.providerID !== context.model.ref.providerID ||
+        anchor.model.id !== context.model.ref.id ||
+        anchor.model.variant !== context.model.ref.variant
+      )
+        return
       if (promptTokens(anchor.tokens) < 200_000) return
       if (!(yield* flags.enabled("idle_compaction"))) return
       if ((yield* SessionBackground.outstanding(jobs, store, context.session.id)).length) return
@@ -957,21 +962,20 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      type FoldState = Streamed & { readonly settled?: boolean }
       return llm.stream(request, prepared.options).pipe(
         Stream.provideContext(prepared.context ?? Context.empty()),
         Stream.runFoldEffect(
-          (): FoldState => ({ text: "" }),
-          (streamed, event): Effect.Effect<FoldState, AIError | Failure> => {
+          (): Streamed => ({ text: "" }),
+          (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
             if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (event.type !== "finish" || streamed.settled) return Effect.succeed(streamed)
+            if (event.type !== "finish") return Effect.succeed(streamed)
             return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-              Effect.andThen((): Effect.Effect<FoldState, AIError | Failure> => {
+              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
                 switch (event.reason) {
                   case "unknown":
                     return Effect.fail(

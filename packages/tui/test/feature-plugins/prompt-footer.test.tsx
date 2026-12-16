@@ -417,9 +417,8 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
       session: {
         family: () => ["session"],
         status: () => "idle",
-        get: () => ({ id: "session", location: { directory: "/workspace" } }),
+        get: () => ({ id: "session", location: { directory: "/workspace" }, cost: 1.0 }),
         cost: () => 1.45,
-        subagentCost: () => 0.45,
         message: {
           list: () => [
             {

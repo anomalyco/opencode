@@ -42,15 +42,8 @@ export function PromptFooter(props: {
       props.context.data.location.model.list(session.location),
       session.revert?.messageID,
     )
-    const subagentCost =
-      props.context.data.session.subagentCost?.(props.sessionID) ?? session.experimental?.subagents?.cost ?? 0
-    const own = props.context.data.session.ownCost?.(props.sessionID)
-    const totalCost =
-      own !== undefined
-        ? own + subagentCost
-        : session.parentID
-          ? props.context.data.session.cost(props.sessionID) + subagentCost
-          : props.context.data.session.cost(props.sessionID)
+    const totalCost = props.context.data.session.cost(props.sessionID)
+    const subagentCost = session.parentID ? 0 : Math.max(0, totalCost - (session.cost ?? 0))
     const core = [
       usage ? formatContextUsage(usage.tokens, usage.percent) : undefined,
       totalCost > 0 ? money.format(totalCost) : undefined,

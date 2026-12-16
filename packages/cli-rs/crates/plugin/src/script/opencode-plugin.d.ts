@@ -3696,9 +3696,6 @@ declare module "opencode:plugin" {
     model?: ModelRef
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    experimental?: {
-      subagents?: SessionSubagentUsage
-    }
     outcome?: "succeeded" | "failed" | "interrupted"
     time: {
       created: number
@@ -4214,12 +4211,6 @@ declare module "opencode:plugin" {
     retryAfterMs?: number
   }
 
-  export type SessionSubagentUsage = {
-    count: number
-    cost: MoneyUSD
-    tokens: TokenUsageInfo
-  }
-
   export type SessionSynthetic = _Event2<"session.synthetic", {
     sessionID: SessionID
     text: string
@@ -4326,9 +4317,6 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     cost: MoneyUSD
     tokens: TokenUsageInfo
-    experimental?: {
-      subagents?: SessionSubagentUsage
-    }
   }>
 
   export type SessionViewed = _Event2<"session.viewed", {

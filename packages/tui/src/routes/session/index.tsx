@@ -3776,9 +3776,7 @@ function Subagent(props: ToolProps) {
   const cost = createMemo(() => {
     const id = sessionID()
     if (!id) return 0
-    const own = data.session.ownCost?.(id) ?? data.session.cost(id)
-    const sub = data.session.subagentCost?.(id) ?? 0
-    return own + sub
+    return data.session.cost(id)
   })
   const costLabel = createMemo(() => (cost() > 0 ? subagentMoney.format(cost()) : undefined))
 

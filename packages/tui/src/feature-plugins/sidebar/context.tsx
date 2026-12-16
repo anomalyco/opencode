@@ -11,16 +11,11 @@ export function SidebarContext(props: { context: Plugin.Context; sessionID: stri
   const theme = props.context.theme
   const msg = createMemo(() => props.context.data.session.message.list(props.sessionID))
   const session = createMemo(() => props.context.data.session.get(props.sessionID))
-  const subagentCost = createMemo(
-    () =>
-      props.context.data.session.subagentCost?.(props.sessionID) ?? session()?.experimental?.subagents?.cost ?? 0,
-  )
-  const cost = createMemo(() => {
+  const cost = createMemo(() => props.context.data.session.cost(props.sessionID))
+  const subagentCost = createMemo(() => {
     const info = session()
-    const own = props.context.data.session.ownCost?.(props.sessionID)
-    if (own !== undefined) return own + subagentCost()
-    const reported = props.context.data.session.cost(props.sessionID)
-    return info?.parentID ? reported + subagentCost() : reported
+    if (!info || info.parentID) return 0
+    return Math.max(0, cost() - (info.cost ?? 0))
   })
 
   const state = createMemo(() =>
