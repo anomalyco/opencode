@@ -113,12 +113,9 @@ export const owns = (identity: ConfigIdentity.Oidc, credential: Credential.OAuth
   credential.metadata.issuer.replace(/\/+$/, "") === identity.issuer.replace(/\/+$/, "") &&
   credential.metadata.client_id === identity.client_id
 
-/** The credential a refused refresh leaves: still selected, so no other account takes over, but unusable. */
+/** Marks a credential whose refresh was refused so /connect asks to sign in again while keeping its refresh token to retry. */
 export const invalidated = (credential: Credential.OAuth): Credential.OAuth => ({
   ...credential,
-  access: "",
-  refresh: "",
-  expires: 0,
   metadata: { ...credential.metadata, rejected: true },
 })
 
@@ -247,7 +244,9 @@ const layer = Layer.effect(
             return yield* credentials
               .refresh(saved.id, {
                 stale: (current, now) =>
-                  owns(identity, current) && current.metadata?.rejected !== true && due(current, now),
+                  owns(identity, current) &&
+                  (current.metadata?.rejected !== true || Boolean(current.refresh)) &&
+                  due(current, now),
                 // Runs under the credential's refresh lock, so a rejected refresh leaves a credential another
                 // process renewed meanwhile untouched.
                 refresh: (current) =>
@@ -255,7 +254,11 @@ const layer = Layer.effect(
                     Effect.catch((error) =>
                       Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
                         ? Effect.logWarning("identity sign-in expired", { identity: id }).pipe(
-                            Effect.andThen(Effect.fail(signIn("The sign-in expired"))),
+                            Effect.andThen(
+                              current.metadata?.rejected === true
+                                ? Effect.fail(signIn("The sign-in expired"))
+                                : Effect.succeed(invalidated(current)),
+                            ),
                           )
                         : Effect.fail(error),
                     ),
@@ -266,11 +269,13 @@ const layer = Layer.effect(
                 Effect.mapError((error) =>
                   error instanceof SignInRequiredError
                     ? error
-                    : new TokenError({
-                        identity: id,
-                        name: identity.name,
-                        detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
-                      }),
+                    : Predicate.isTagged(error, "IdentityOidc.RefreshRejected")
+                      ? signIn("The sign-in expired")
+                      : new TokenError({
+                          identity: id,
+                          name: identity.name,
+                          detail: `renewing the token failed: ${error instanceof globalThis.Error ? error.message : String(error)}`,
+                        }),
                 ),
               )
           })

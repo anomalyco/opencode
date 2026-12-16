@@ -178,9 +178,11 @@ const layer = Layer.effect(
               return latest.value
             }
             yield* service.update(id, { value })
-            // A routine renewal changes nothing clients show, but one that leaves no token, such as a refresh the
-            // issuer refused, turns the connection into one that needs a new sign-in.
-            if (!value.access && !value.refresh && (current.value.access || current.value.refresh))
+            // A routine renewal changes nothing clients show, but one that turns a connection into needing a new
+            // sign-in, or recovers from one, updates open clients.
+            const needsAuth = (oauth: OAuth) =>
+              (!oauth.access && !oauth.refresh) || oauth.metadata?.rejected === true
+            if (needsAuth(value) !== needsAuth(current.value))
               yield* bus.publish(
                 Event.Updated,
                 { integrationID: current.integrationID, credentialID: id },
