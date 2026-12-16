@@ -843,6 +843,7 @@ module.exports = plugin.defineWindow((ctx) => {
         id: "open",
         title: I18n.T("command.title"),
         group: I18n.T("command.category.server"),
+        slash: { name: "pair" },
         run: () => {
             Layout.OpenSettings("pairing");
         },
