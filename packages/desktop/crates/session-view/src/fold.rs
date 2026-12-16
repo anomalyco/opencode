@@ -417,17 +417,26 @@ pub fn key(id: &str) -> String {
     [KEY_PREFIX, id].concat()
 }
 
+/// A prompt band's sides, inside which its words wrap.
+pub const PROMPT_PAD_X: f32 = 14.0;
+
+/// The width a prompt's words wrap at in a content column `col_w` points wide: the band spans
+/// the column, less its sides.
+pub fn prompt_wrap_width(col_w: f32) -> f32 {
+    col_w - 2.0 * PROMPT_PAD_X
+}
+
 /// The width a prompt's words wrap at in a timeline viewport `viewport` points wide: the row is
-/// the content column inside the timeline's 24 pt sides, the bubble `min(82%, 64ch)` of it
-/// with 12 pt sides. `quotes`: the bubble holds quote cards and is 342 wide.
+/// the content column inside the timeline's 24 pt sides ([`prompt_wrap_width`]). `quotes`: the
+/// band holds quote cards and is 342 wide.
 pub fn text_width(viewport: f32, quotes: bool) -> f32 {
     if quotes {
-        return 342.0 - 24.0;
+        return 342.0 - 2.0 * PROMPT_PAD_X;
     }
     let vp = if viewport.is_finite() { viewport } else { default_viewport() };
     let max_w = crate::style::content_w().max(0.0);
     let row = (vp - crate::style::sides()).clamp(0.0, max_w);
-    (row * 0.82).min(crate::style::bubble_max()) - 24.0
+    prompt_wrap_width(row)
 }
 
 /// The size of prompt `text` wrapped at `width`, laid out as the bubble draws it: a long word

@@ -576,11 +576,11 @@ pub trait TimelineHost: Sized + 'static {
     fn open_quote_more(&mut self, id: String) {
         Self::expanded_mut(self).insert(format!("quote-more:{id}"));
     }
-    /// The button in a prompt's top trailing corner (`timeline::user_menu_button`), which opens
-    /// its actions; `pending` for a steer the server hasn't delivered. `None` for none.
-    fn user_menu(&self, p: &palette::Pal, _session: &str, id: &str, body: &str, _pending: bool) -> Option<El> {
-        timeline::default_user_menu(self, p, id, body)
-    }
+    /// A delivered prompt's actions after Copy in its hover footer (`timeline::user_action_button`s,
+    /// such as Fork and Undo); its menu opens from a right-click. `None` for none.
+    fn user_actions(&self, _p: &palette::Pal, _session: &str, _id: &str) -> Option<El> { None }
+    /// Included in the user-row memo key: [`Self::user_actions`] can change without the message.
+    fn user_actions_version(&self, _session: &str, _id: &str) -> u64 { 0 }
     /// Delivery status belongs below its own bubble, even inside a run of user messages.
     fn user_status(&self, _p: &palette::Pal, _id: &str) -> Option<El> { None }
     /// Included in the user-row memo key; a receipt can change without changing the message.

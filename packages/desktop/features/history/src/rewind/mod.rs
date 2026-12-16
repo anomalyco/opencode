@@ -22,7 +22,7 @@ use opencode_kit::mention::{self, MentionKind};
 use opencode_kit::model::{self, Attachment, Inbox, Message, PromptComment, SessionInfo, Transcript};
 use opencode_kit::wire_error::WireError;
 use opencode_runtime::{ContextFile, DehydratedFile};
-use opencode_ui::popup::{Align, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::popup::{Align, Item, Menu};
 use rune::machine::Attempt;
 use rune::{El, Tx, icon};
 use rune_theme_opencode::icons as ic;
@@ -442,7 +442,7 @@ pub fn commit_staged_revert(host: &mut dyn RewindHost, session: &str) -> bool {
     true
 }
 
-/// Opens message `message_id`'s menu under its corner chevron, as Desktop's `Menu` opens from
+/// Opens message `message_id`'s menu from its footer's actions, as Desktop's `Menu` opens from
 /// its trigger (`message-content.tsx:426-503`), or closes it when it's the one open.
 pub fn toggle_message_menu(host: &mut dyn RewindHost, session: &str, message_id: &str, tx: &mut Tx) {
     let key = menu_key(message_id);
@@ -522,34 +522,56 @@ pub fn inbox_changed(host: &mut dyn RewindHost, sid: &str) {
     }
 }
 
-/// The key of message `id`'s corner chevron, which its menu opens from.
+/// The key of message `id`'s footer actions, which its menu opens from.
 fn menu_key(id: &str) -> String {
     format!("user-menu-{id}")
 }
 
-fn user_menu_shell(host: &dyn RewindHost, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
-    if session.is_empty() || (pending && !can_rewind_session(host, session)) {
+/// A delivered prompt's actions after Copy in its hover footer (`message-content.tsx:440-498`'s
+/// items as buttons): Fork from here, then Undo on the newest prompt or Revert to here on an older
+/// one, where the session can rewind (a subagent's can't fork or rewind). The row carries the menu's
+/// key, so [`toggle_message_menu`] opens the menu from it. Its right-click menu has the rest.
+pub fn user_actions<H: RewindHost + 'static>(host: &H, p: &Pal, session: &str, id: &str) -> Option<El> {
+    if session.is_empty() || !can_rewind_session(host, session) {
         return None;
     }
-    let open = host.rewind().menu_is(session, id);
-    Some(
-        session_view::timeline::user_menu_button(p, menu_key(id), opencode_i18n::t!("ui.message.moreActions"), open)
-            .expanded(open)
-            // `message-content.tsx:436`: default 16 pt `<Icon name="chevron-down" />` inside 20×20 IconButton.
-            .child(icon(&ic::CHEVRON_DOWN, 16.0).color(if open { p.icon } else { p.icon_muted })),
-    )
+    let busy = host.rewind().busy(session);
+    let latest = latest_user_id(host, session).is_some_and(|l| l == id);
+    let button = |key: &str, label: &'static str, glyph: &'static rune::Icon, item: &'static str| {
+        let (sid, mid) = (session.to_owned(), id.to_owned());
+        let b = session_view::timeline::user_action_button(p, format!("{key}-{id}"), label)
+            .child(icon(glyph, 14.0).color(p.icon_muted));
+        if busy {
+            b.inert().opacity(0.5)
+        } else {
+            b.on_press(move |s: &mut H, tx: &mut Tx| run_message_item(s, &sid, &mid, item, tx))
+        }
+    };
+    let fork = button("fork", opencode_i18n::t!("ui.message.forkMessage"), &ic::FORK, "fork");
+    let revert = if latest {
+        button("revert", opencode_i18n::t!("ui.message.undoMessage"), &ic::OUTLINE_UNDO, "revert")
+    } else {
+        button("revert", opencode_i18n::t!("ui.message.revertMessage"), &ic::RESET, "revert")
+    };
+    Some(rune::row().key(menu_key(id)).gap(4.0).center_y().child(fork).child(revert))
 }
 
-/// The chevron in a user message's top trailing corner (`user-message-menu`): `chevron-down` at
-/// 14 pt, icon-muted, or icon-base on the pressed fill while its menu is open (`icon-button.css`'s
-/// ghost-muted).
-pub fn user_menu<H: RewindHost + PopupHost + 'static>(host: &H, p: &Pal, session: &str, id: &str, pending: bool) -> Option<El> {
-    let button = user_menu_shell(host, p, session, id, pending)?;
-    let (sid, mid) = (session.to_owned(), id.to_owned());
-    Some(button.menu_button(menu_key(id), move |s: &mut H, tx: &mut Tx| toggle_message_menu(s, &sid, &mid, tx)))
+/// What [`user_actions`] shows for prompt `id`, for its row's memo key.
+pub fn user_actions_version(host: &dyn RewindHost, session: &str, id: &str) -> u64 {
+    if session.is_empty() || !can_rewind_session(host, session) {
+        return 0;
+    }
+    let latest = latest_user_id(host, session).is_some_and(|l| l == id);
+    1 | (u64::from(latest) << 1) | (u64::from(host.rewind().busy(session)) << 2)
 }
 
-/// Message `mid`'s menu under its chevron: [`message_items`] in a menu of their own.
+/// The newest visible user message before `session`'s staged revert boundary.
+fn latest_user_id<'h>(host: &'h dyn RewindHost, session: &str) -> Option<&'h str> {
+    let revert = host.session(session).and_then(SessionInfo::revert);
+    host.transcript(session)?.visible_user_message_ids(revert).last().copied()
+}
+
+/// Message `mid`'s menu from its footer: [`message_items`] in a menu of their own.
 fn message_menu(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Menu> {
     let menu = Menu::new(opencode_i18n::t!("ui.message.moreActions")).above().align(Align::End).min_width(160.0);
     message_items(host, session, mid, menu)

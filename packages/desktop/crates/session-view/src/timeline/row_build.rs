@@ -154,7 +154,7 @@ impl RowSpec {
             ),
             (quotes, fold_spring),
             [fold.viewport.to_bits(), top.to_bits()],
-            (s.user_status_version(id), md_aux, super::sent_label(id, s.now_minute_ms())),
+            (s.user_status_version(id), md_aux, super::parts::footer_stamp(s, t, id)),
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
@@ -421,7 +421,7 @@ impl RowSpec {
                     && model::user_comments(id).is_empty()
                     && !has_words()
                 {
-                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
+                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_start().child(status))
                 } else { images }
             }
             RowContent::ToolImages { start, end, tools } => {

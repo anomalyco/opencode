@@ -6,13 +6,15 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kit::model::{self, Message, Transcript};
 use rune::{Color, El, col, el, row, text};
 
-use super::{MENU_INSET, PENDING_H, markdown_style};
+use super::{PENDING_H, markdown_style};
 use crate::palette::Pal;
 use crate::style::INSTANT;
 
+/// A prompt band's corners, tightened to 2 pt where it meets another in its run.
+const PROMPT_RADIUS: f32 = 8.0;
+
 pub(super) struct BubbleChrome {
     pub(super) bubble: El,
-    pub(super) fill: Color,
     pub(super) surface: Color,
 }
 
@@ -24,20 +26,25 @@ pub(super) fn user_bubble_shell(
     below: bool,
     glow: f32,
 ) -> BubbleChrome {
+    // A run's bands tighten the corners where they meet, on both sides.
     let (top, end) = (
-        if above { 4.0 } else { 10.0 },
-        if below { 4.0 } else { 10.0 },
+        if above { 2.0 } else { PROMPT_RADIUS },
+        if below { 2.0 } else { PROMPT_RADIUS },
     );
-    let fill = if pending { p.layer1 } else { p.layer2 };
+    let corners = [top, top, end, end];
+    let fill = if pending {
+        p.layer1.alpha(0.5)
+    } else {
+        p.layer1
+    };
     let mut bubble = col()
         .key("bubble")
-        .px(12.0)
+        .w_full()
+        .px(crate::fold::PROMPT_PAD_X)
         .pt(8.0)
-        .corners([10.0, top, end, 10.0])
+        .corners(corners)
         .fill(fill)
         .hover_group_focus()
-        // The bubble stays in the timeline's direction, so its tightened corners always face the
-        // timeline's outer wall; its lines read their own way inside it (`dir_by_paragraph`).
         .hover_motion(INSTANT, INSTANT);
     if glow > 0.0 {
         // A quiet surface lift under the text, with no glow rim.
@@ -47,7 +54,7 @@ pub(super) fn user_bubble_shell(
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .corners([10.0, top, end, 10.0])
+                .corners(corners)
                 .fill(lift.alpha(0.1))
                 .opacity(glow)
                 .opacity_motion(INSTANT),
@@ -59,11 +66,7 @@ pub(super) fn user_bubble_shell(
     } else {
         base_surface
     };
-    BubbleChrome {
-        bubble,
-        fill,
-        surface,
-    }
+    BubbleChrome { bubble, surface }
 }
 
 #[inline(never)]
@@ -104,7 +107,6 @@ pub(super) fn match_pending_el(e: El, pending: bool, session: &str, id: &str, rt
 pub(super) struct BubbleFinish<'a> {
     pub(super) session: &'a str,
     pub(super) id: &'a str,
-    pub(super) fill: Color,
     pub(super) surface: Color,
     pub(super) pending: bool,
     pub(super) rtl: bool,
@@ -112,7 +114,6 @@ pub(super) struct BubbleFinish<'a> {
     pub(super) has_body: bool,
     pub(super) folded: bool,
     pub(super) moving_fold: bool,
-    pub(super) menu_open: bool,
 }
 
 #[inline(never)]
@@ -120,14 +121,13 @@ pub(super) fn build_bubble_face(
     mut bubble: El,
     words: El,
     quotes: Option<El>,
-    menu: Option<El>,
     f: BubbleFinish<'_>,
 ) -> El {
     let at_edge = |e: El| if f.moving_fold { e.ride_bottom(0.0) } else { e };
     if f.moving_fold {
         bubble = bubble.stretch_bottom().clip_y();
     }
-    let mut face = match quotes {
+    match quotes {
         Some(quotes) if f.inline => bubble
             .pb(8.0)
             .child(match_pending_el(quotes, f.pending, f.session, f.id, f.rtl)),
@@ -140,111 +140,89 @@ pub(super) fn build_bubble_face(
         Some(cards) => bubble.w(342.0).pb(12.0).child(words).child(cards),
         None if f.folded => bubble.child(words),
         None => bubble.pb(8.0).child(words),
-    };
-    if let Some(button) = menu {
-        // The bubble's colour fades in over 16 pt behind the chevron, so words under the corner
-        // never compete with it (`message-part.css:499-525`).
-        // It stands at the end of the first line, on its right when that line reads left to right
-        // and on its left when it reads right to left, so it never covers the prompt's first word.
-        let (from, to) = if f.rtl {
-            (f.fill, f.fill.alpha(0.0))
-        } else {
-            (f.fill.alpha(0.0), f.fill)
-        };
-        let fade = el()
-            .key("menu-fade")
-            .w(16.0)
-            .h(20.0)
-            .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, from), (1.0, to)]);
-        let under = el()
-            .key("menu-under")
-            .size(20.0, 20.0)
-            .fill(f.fill)
-            .child(button);
-        let corner = if f.rtl {
-            row()
-                .pin(Some(MENU_INSET), Some(MENU_INSET), None, None)
-                .child(under)
-                .child(fade)
-        } else {
-            row()
-                .pin(None, Some(MENU_INSET), Some(MENU_INSET), None)
-                .child(fade)
-                .child(under)
-        };
-        let corner = corner
-            .key("menu")
-            .unmirrored()
-            .dir(rune::Direction::Ltr)
-            .h(20.0)
-            .corners([4.0; 4]);
-        face = face.child(if f.menu_open || crate::style::hover_none() {
-            corner.opacity(1.0).opacity_motion(INSTANT)
-        } else {
-            corner.group_opacity(0.0, 1.0)
-        });
     }
-    face
 }
 
 #[inline(never)]
 pub(super) fn wrap_bubble_row(
     face: El,
     status: Option<El>,
-    sent: Option<El>,
+    footer: Option<El>,
     over: f32,
     moving_fold: bool,
 ) -> El {
-    // A column sizes the bubble to its longest wrapped line instead of
-    // shrinking the unwrapped text to the width limit.
-    let mut lane = col()
-        .w_frac(0.82)
-        .max_w(crate::style::bubble_max())
-        .self_end()
-        .items_end()
-        .child(face.max_w_frac(1.0));
-    // The sent time hangs in the room under the bubble (`rhythm::L`), out of flow, so showing it
-    // never moves a row; a status (Failed to send) takes its place.
-    if let Some(sent) = sent.filter(|_| status.is_none() && !moving_fold) {
-        lane = lane.child(sent.pin(None, None, Some(0.0), Some(-(SENT_GAP + SENT_H))));
-    }
+    // A prompt spans the column, as a reply's words do.
+    let lane = col().w_full().items_start().child(face.w_full());
     let c = col().w_full().pt(over).child(lane);
-    match status {
-        Some(status) => {
-            let act = row()
-                .key("actions")
-                .w_full()
-                .h(20.0)
-                .mt(8.0)
-                .justify_end()
-                .child(status);
-            c.child(if moving_fold {
-                act.ride_bottom(0.0)
-            } else {
-                act
-            })
-        }
-        None => c,
-    }
+    // Under the band, in its own row's flow as a reply's footer is in its: a status (Failed to
+    // send) or the hover footer.
+    let Some(slot) = status.or(footer) else {
+        return c;
+    };
+    let act = row()
+        .key("actions")
+        .w_full()
+        .h(FOOTER_H)
+        .mt(FOOTER_GAP)
+        .justify_start()
+        .child(slot);
+    c.child(if moving_fold {
+        act.ride_bottom(0.0)
+    } else {
+        act
+    })
 }
 
-/// Room between a bubble's bottom edge and its sent time, and the time's lane (the reply footer's
-/// 20 pt), which together leave the next row's text 6 pt of the 32 pt gap.
-const SENT_GAP: f32 = 6.0;
-const SENT_H: f32 = 20.0;
+/// Room between a band's bottom edge and its footer, and the footer's lane (a reply footer's
+/// 20 pt).
+const FOOTER_GAP: f32 = 8.0;
+const FOOTER_H: f32 = 20.0;
 
-/// A prompt's sent time ("Today, 6:03 AM"), faint like a reply's "Model · 1s" footer and, like it,
-/// shown while the bubble is hovered: `hover` is the group the bubble shares.
-pub(super) fn sent_meta(p: &Pal, label: String, hover: String) -> El {
-    let item = text(label).key("sent").font(super::META).color(p.faint);
-    row()
-        .key("sent-meta")
-        .h(SENT_H)
+/// A prompt's hover footer, laid out as a reply's: Copy, the host's actions, then when it was
+/// sent ("Today, 6:03 AM"), faint, from the band's leading edge. Shown while the run's bubbles
+/// (`hover`, the group they share) are hovered, or while its menu is `open`. `None` when it has
+/// nothing to show.
+pub(super) fn prompt_footer(
+    p: &Pal,
+    copy: Option<El>,
+    actions: Option<El>,
+    sent: Option<String>,
+    hover: String,
+    open: bool,
+) -> Option<El> {
+    if copy.is_none() && actions.is_none() && sent.is_none() {
+        return None;
+    }
+    let time = sent.map(|label| {
+        text(label)
+            .key("sent")
+            .font(super::META)
+            .color(p.faint)
+            .a11y_hidden()
+            .ml(4.0)
+    });
+    let items = row()
+        .key("prompt-footer-items")
+        .h(FOOTER_H)
+        .gap(4.0)
         .center_y()
-        .a11y_hidden()
-        .hover_group_shared(hover)
-        .hover_motion(INSTANT, INSTANT)
-        .child(crate::style::hover_reveal(item))
+        .children(copy)
+        .children(actions)
+        .children(time);
+    let items = if open || crate::style::hover_none() {
+        items.opacity(1.0).opacity_motion(INSTANT)
+    } else {
+        items.group_opacity(0.0, 1.0)
+    };
+    Some(
+        row()
+            .key("prompt-footer")
+            .h(FOOTER_H)
+            .center_y()
+            .hover_group_shared(hover)
+            .hover_motion(INSTANT, INSTANT)
+            .child(items),
+    )
 }
 
 #[inline(never)]
@@ -262,7 +240,7 @@ pub(super) fn pending_footer_row_inner(p: &Pal, status: Option<El>) -> El {
         .w_full()
         .pt(4.0)
         .h(PENDING_H)
-        .justify_end()
+        .justify_start()
         .center_y()
         .instant_changes()
         .child(label)

@@ -435,10 +435,10 @@ fn plain_visible_tenths(line: &str) -> usize {
 
 fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f32> {
     let slice = cap_utf8(text, ESTIMATE_MAX_BYTES).trim_end();
-    // Narrow comment-card bubbles use a fixed 342 pt width (`parts.rs`, > `col_w * 0.82` when `col_w < 417.1`).
+    // Comment-card bands use a fixed 342 pt width (`parts.rs`), wider than a column under 342.
     if slice.is_empty() || slice.contains("ses_") || !opencode_kit::mention::user_mentions(id).is_empty()
-        || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty()) { return None; }
-    let bubble_w = (col_w * 0.82).min(crate::style::bubble_max()) - 24.0;
+        || (col_w < 342.0 && !opencode_kit::model::user_comments(id).is_empty()) { return None; }
+    let bubble_w = crate::fold::prompt_wrap_width(col_w);
     if !bubble_w.is_finite() || bubble_w <= 0.0 { return None; }
     let bubble_w_tenths = (bubble_w * 10.0).ceil() as usize;
     if bubble_w_tenths == 0 { return None; }

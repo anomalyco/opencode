@@ -15,6 +15,7 @@ use crate::focus::FocusExt as _;
 use crate::fold::Fold;
 use crate::palette::Pal;
 use crate::style::INSTANT;
+use crate::working::{COPY, COPY_GLYPH};
 pub use crate::style::{
     BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable,
 };
@@ -56,55 +57,41 @@ pub(super) fn prompts_join_prose(a: &model::ProseText, b: &InboxItem) -> bool {
         && !super::attachments::any(&b.id)
 }
 
-/// A read-only host's corner button for a user prompt: Copy message (`copied::glyph`), as
-/// [`user_menu_button`] lays it out.
-pub fn default_user_menu<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> Option<El> {
-    if body.trim().is_empty() {
-        return None;
-    }
-    let copy_key = format!("copy-u-{id}");
+/// A button in a prompt's hover footer (`IconButton` small ghost-muted, `icon-button.css`): 20 pt
+/// with 4 pt corners and the overlay's hover and press fills, as a reply's Copy. The caller adds
+/// the glyph and the press.
+pub fn user_action_button(p: &Pal, key: String, label: &str) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label.to_owned())
+        .help(label.to_owned())
+        .help_above()
+        .size(COPY, COPY)
+        .center()
+        .radius(4.0)
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .hover_motion(INSTANT, INSTANT)
+}
+
+/// A prompt's Copy in its hover footer, with the same copied tick as a reply's.
+fn copy_prompt_button<S: TimelineHost>(s: &S, p: &Pal, id: &str, body: &str) -> El {
+    let copy_key = copy_key(id);
     let copied = body.to_owned();
-    let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
-    Some(
-        user_menu_button(
-            p,
-            format!("copy-{id}"),
-            opencode_i18n::t!("ui.message.copyMessage"),
-            false,
-        )
+    let glyph = crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted);
+    user_action_button(p, format!("copy-{id}"), opencode_i18n::t!("ui.message.copyMessage"))
         .on_press(move |s: &mut S, tx: &mut Tx| {
             tx.copy(copied.clone());
             crate::copied::mark_copied(s, copy_key.clone(), tx);
         })
-        .child(glyph),
-    )
+        .child(glyph)
 }
 
-/// The bubble's corner button (`Menu.Trigger` as a small ghost-muted `IconButton`,
-/// `icon-button.css`): 20 pt with 4 pt corners, the overlay's hover and press fills, and the
-/// pressed fill while its menu is `open`, which no hover or press adds to, as
-/// `:not([data-expanded])` keeps Desktop's hover off it. The host adds the glyph and the press.
-pub fn user_menu_button(p: &Pal, key: String, label: &str, open: bool) -> El {
-    let b = row()
-        .key(key)
-        .role("button")
-        .label(label.to_owned())
-        .size(20.0, 20.0)
-        .center()
-        .radius(4.0)
-        .focus_inset(p);
-    if open {
-        b.fill(p.pressed)
-    } else {
-        b.hover(p.hover)
-            .press(p.pressed)
-            .hover_motion(INSTANT, INSTANT)
-    }
+fn copy_key(id: &str) -> String {
+    format!("copy-u-{id}")
 }
-
-/// The chevron's inset from the bubble's top and trailing edges: 8 plus half of what a 21 pt
-/// line has over the 20 pt button (`message-part.css:507-511`).
-const MENU_INSET: f32 = 8.0 + (21.0 - 20.0) / 2.0;
 
 fn resolve_fold_scan<S: TimelineHost>(
     s: &S,
@@ -218,7 +205,6 @@ pub fn user_bubble<S: TimelineHost>(
         top: over,
         fold,
     } = place;
-    let menu = s.user_menu(p, session, id, body, pending);
     let open = s.user_menu_open_on(id);
     let chrome = ui::user_bubble_shell(p, pending, above, below, glow);
     let ink = if pending { p.muted } else { p.text };
@@ -310,11 +296,9 @@ pub fn user_bubble<S: TimelineHost>(
         chrome.bubble,
         words,
         quotes,
-        menu,
         ui::BubbleFinish {
             session,
             id,
-            fill: chrome.fill,
             surface: chrome.surface,
             pending,
             rtl,
@@ -322,29 +306,70 @@ pub fn user_bubble<S: TimelineHost>(
             has_body,
             folded,
             moving_fold,
-            menu_open: open,
         },
     );
-    // A right-click anywhere on the bubble opens the chevron's menu, at the pointer.
+    // A right-click anywhere on the bubble opens its menu (when it was sent, Copy, Fork, Revert),
+    // at the pointer.
     let face = crate::images::menu::on_message::<S>(face, session, id);
     let status = if position == PromptPosition::PendingTail {
         None
     } else {
         s.user_status(p, id)
     };
-    // A prompt joined by the next one in its run has 4 pt under it, not room for its time.
-    let sent = (!pending && !below).then(|| sent_label(id, s.now_minute_ms())).flatten();
-    let face = match &sent {
-        Some(_) => face.hover_group_shared(prompt_hover(id)),
-        None => face,
-    };
-    let sent = sent.map(|label| ui::sent_meta(p, label, prompt_hover(id)));
-    ui::wrap_bubble_row(face, status, sent, over, moving_fold)
+    if pending {
+        return ui::wrap_bubble_row(face, status, None, over, moving_fold);
+    }
+    // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
+    let hover = prompt_hover(&run_end(s, session, id, below));
+    let face = face.hover_group_shared(hover.clone());
+    let footer = (!below).then(|| {
+        let copy = has_body.then(|| copy_prompt_button(s, p, id, body));
+        let actions = s.user_actions(p, session, id);
+        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open)
+    });
+    ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold)
 }
 
-/// The hover group a prompt's bubble shares with its sent time, which hangs outside its box.
-fn prompt_hover(id: &str) -> String {
-    format!("prompt-hover:{id}")
+/// The hover group a run of prompts shares with the footer under its last bubble (`end`), which
+/// hangs outside the bubble's row.
+fn prompt_hover(end: &str) -> String {
+    format!("prompt-hover:{end}")
+}
+
+/// The id of the last prompt in the run prompt `id` is in (`id` itself unless the next one
+/// joins it, `below`).
+fn run_end<S: TimelineHost>(s: &S, session: &str, id: &str, below: bool) -> String {
+    if !below {
+        return id.to_owned();
+    }
+    s.with_transcript(session, |t| run_end_in(t, id).map(str::to_owned))
+        .flatten()
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// [`run_end`] in transcript `t`.
+pub(super) fn run_end_in<'t>(t: &'t Transcript, id: &str) -> Option<&'t str> {
+    let mut i = t.hot_index_of(id)?;
+    while t.messages.get(i + 1).is_some_and(|next| joins(&t.messages[i], next)) {
+        i += 1;
+    }
+    Some(t.messages[i].id())
+}
+
+/// What a delivered prompt's row memo keys on for its footer: its sent time, the run it ends,
+/// whether its Copy just copied, and the host's actions.
+pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (
+        sent_label(id, s.now_minute_ms()),
+        run_end_in(t, id),
+        crate::copied::is_copied(s, &copy_key(id)),
+        s.user_actions_version(&t.session, id),
+        s.user_menu_open_on(id),
+    )
+        .hash(&mut h);
+    h.finish()
 }
 
 /// When user message `id` was sent, as its menu and the time under its bubble name it: "Today,

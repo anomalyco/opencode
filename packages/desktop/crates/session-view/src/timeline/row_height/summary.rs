@@ -451,7 +451,7 @@ pub(super) fn cached_user_estimate(
         return None;
     }
     if (len <= ESTIMATE_MAX_BYTES && text.may_have_session_id())
-        || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty())
+        || (col_w < 342.0 && !opencode_kit::model::user_comments(id).is_empty())
     {
         return None;
     }
