@@ -10,7 +10,7 @@ use opencode_code_view::data::review::{
 };
 use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
-use opencode_code_view::{DiffDocState, ExpandMode, SharedFileDiffs};
+use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 use rune::Tx;
 use rune_kit::diff::{DiffMode, FileDiff};
 use rune_kit::{FileNode, TreeModel};
@@ -188,6 +188,45 @@ fn drop_review_parts_off_ui(
     if !diffs.files().is_empty() || diffs.full_text_bytes() > 0 || !meta.is_empty() {
         drop_off_ui((diffs.into_send_drop(), meta, listed, tree, folders, narrow.into_send_drop()));
     }
+}
+
+fn reconcile_narrow(
+    live_narrow: &mobile::NarrowReview,
+    had_meta: bool,
+    narrow: Vec<(String, PreparedDiffDoc)>,
+    files: &[FileDiff],
+) -> mobile::NarrowReview {
+    let live_open = live_narrow.open_paths();
+    if !had_meta && live_open.is_empty() {
+        return mobile::NarrowReview::from_prepared(narrow);
+    }
+    let desired: Vec<String> = live_open
+        .into_iter()
+        .filter(|path| files.iter().any(|f| f.path() == path.as_str()))
+        .collect();
+    if desired.len() == narrow.len() && desired.iter().zip(&narrow).all(|(a, (b, _))| a == b) {
+        return mobile::NarrowReview::from_prepared(narrow);
+    }
+    let mut available = HashMap::with_capacity(narrow.len());
+    let mut unused = Vec::new();
+    for (path, doc) in narrow {
+        if let Some(prev) = available.insert(path, doc) {
+            unused.push(prev);
+        }
+    }
+    let mut merged = Vec::with_capacity(desired.len());
+    for path in desired {
+        if let Some(doc) = available.remove(&path) {
+            merged.push((path, doc));
+        } else if let Some(file) = files.iter().find(|f| f.path() == path.as_str()) {
+            merged.push((path, DiffDocState::inline_prepared(file.clone())));
+        }
+    }
+    unused.extend(available.into_values());
+    if !unused.is_empty() {
+        drop_off_ui(unused);
+    }
+    mobile::NarrowReview::from_prepared(merged)
 }
 
 impl SessionReview {
@@ -383,9 +422,10 @@ impl SessionReview {
         let (branch_current, branch_default) = branches;
         let (diff_mode, expand_mode, wrap) = view;
         let lines_ok = cacheable && meta_lines(&prepared.meta) <= REVIEW_CACHE_MAX_LINES;
+        let resolved_active = self.resolve_active_path(&prepared.tree, &prepared.listed, prepared.active_path.as_deref());
         let unchanged = self.payloads.is_full()
             && !self.narrow.wraps_otherwise(wrap)
-            && self.matches_summary(&prepared, mode, no_git, (&branch_current, &branch_default))
+            && self.matches_summary(&prepared, &resolved_active, mode, no_git, (&branch_current, &branch_default))
             && diffs.matches_state(&self.diffs, diff_mode, expand_mode);
         let can_reload = cacheable && mode == ChangeMode::Git;
         if unchanged {
@@ -411,6 +451,10 @@ impl SessionReview {
         next_diffs.carry_find_from(&self.diffs);
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
+        let want_only = resolved_active.as_deref().and_then(|p| next_diffs.file_index(p));
+        if next_diffs.only() != want_only {
+            next_diffs.show_only(want_only);
+        }
         next_diffs.set_can_reload_working_tree(can_reload);
         next_diffs.trim_inactive_full_texts(ACTIVE_FULL_TEXT_BYTES);
         let bytes = if lines_ok { diff_bytes(next_diffs.files()) } else { usize::MAX };
@@ -420,12 +464,13 @@ impl SessionReview {
         self.root_count = prepared.count;
         let old_meta = std::mem::replace(&mut self.meta, SharedSlice::from(prepared.meta));
         let old_listed = std::mem::replace(&mut self.listed, SharedSlice::from(prepared.listed));
+        self.reconcile_tree(&mut prepared.tree, resolved_active.as_deref());
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
         let old_diffs = std::mem::replace(&mut self.diffs, next_diffs);
-        let mut next_narrow = mobile::NarrowReview::from_prepared(narrow);
+        let mut next_narrow = reconcile_narrow(&self.narrow, !old_meta.is_empty(), narrow, self.diffs.files());
         next_narrow.set_wrap(wrap);
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
-        self.active_path = prepared.active_path;
+        self.active_path = resolved_active;
         self.payloads.step(DiffPayloadsEvent::LandFull);
         self.bump_meta_rev();
         self.bump_tree_rev();
@@ -443,7 +488,7 @@ impl SessionReview {
 
     fn apply_summary(
         &mut self,
-        prepared: PreparedReview,
+        mut prepared: PreparedReview,
         mode: ChangeMode,
         revision: u64,
         no_git: bool,
@@ -456,8 +501,9 @@ impl SessionReview {
             return AppliedPrepared { changed: false, within_budget: true, reopen: Vec::new(), cache: None, focus: None };
         }
         let (branch_current, branch_default) = branches;
+        let resolved_active = self.resolve_active_path(&prepared.tree, &prepared.listed, prepared.active_path.as_deref());
         if self.payloads.is_summary_only()
-            && self.matches_summary(&prepared, mode, no_git, (&branch_current, &branch_default))
+            && self.matches_summary(&prepared, &resolved_active, mode, no_git, (&branch_current, &branch_default))
         {
             if let Some(focus) = self.load.landed(mode, revision, no_git) && self.pending_focus.is_none() {
                 self.pending_focus = Some(focus);
@@ -475,8 +521,14 @@ impl SessionReview {
         self.root_count = prepared.count;
         let old_meta = std::mem::replace(&mut self.meta, SharedSlice::from(prepared.meta));
         let old_listed = std::mem::replace(&mut self.listed, SharedSlice::from(prepared.listed));
+        for path in self.narrow.open_paths() {
+            if !self.listed.contains(&path) {
+                self.narrow.toggle(&[], &path);
+            }
+        }
+        self.reconcile_tree(&mut prepared.tree, resolved_active.as_deref());
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
-        self.active_path = prepared.active_path;
+        self.active_path = resolved_active;
         self.payloads.step(DiffPayloadsEvent::LandSummary);
         self.bump_meta_rev();
         self.bump_tree_rev();
@@ -499,9 +551,43 @@ impl SessionReview {
         }
     }
 
+    fn resolve_active_path(
+        &self,
+        tree: &TreeModel<FileNode<Arc<ReviewFileMeta>>>,
+        listed: &[String],
+        prepared_active: Option<&str>,
+    ) -> Option<String> {
+        let is_file = |p: &&str| tree.get(*p).is_some_and(|n| !n.dir);
+        self.active_path
+            .as_deref()
+            .filter(is_file)
+            .or_else(|| prepared_active.filter(is_file))
+            .map(str::to_owned)
+            .or_else(|| listed.first().cloned())
+    }
+
+    fn reconcile_tree(
+        &self,
+        tree: &mut TreeModel<FileNode<Arc<ReviewFileMeta>>>,
+        resolved_active: Option<&str>,
+    ) {
+        if !self.tree.is_empty() {
+            let live_collapsed = collapsed_folders(&self.tree);
+            tree.expand_all();
+            for id in &live_collapsed {
+                tree.set_expanded(id, false);
+            }
+        }
+        match resolved_active {
+            Some(path) => tree.select(path),
+            None => tree.clear_selection(),
+        }
+    }
+
     fn matches_summary(
         &self,
         prepared: &PreparedReview,
+        resolved_active: &Option<String>,
         mode: ChangeMode,
         no_git: bool,
         branches: (&Option<String>, &Option<String>),
@@ -513,7 +599,7 @@ impl SessionReview {
         };
         same_load
             && self.branch_current == *branches.0 && self.branch_default == *branches.1
-            && self.root_count == prepared.count && self.active_path == prepared.active_path
+            && self.root_count == prepared.count && self.active_path == *resolved_active
             && self.meta.as_ref() == prepared.meta.as_slice() && self.listed.as_ref() == prepared.listed.as_slice()
             && self.folders.len() == prepared.folders.len()
             && prepared.folders.iter().all(|p| matches!(self.folders.get(p), Some(folders::Listing::Unopened)) && !self.tree.is_expanded(p))
