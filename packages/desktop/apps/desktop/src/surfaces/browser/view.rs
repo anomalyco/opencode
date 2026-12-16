@@ -42,9 +42,57 @@ const BROWSER_PROGRESS_KEYS: ProgressKeys = ProgressKeys {
     fill: "browser-dl-fill",
 };
 
-/// Page `tab_id`'s surface, `scale` device pixels a point, or the engine's state while it can't
-/// show pages; `None` when the engine is ready and the page isn't open.
-pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
+thread_local! {
+    static SURFACE_RENDER_SEQ: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Restores the outer unkeyed browser/embed surface counter when a plugin surface render finishes.
+pub(crate) struct SurfaceRenderGuard(Option<u32>);
+
+impl Drop for SurfaceRenderGuard {
+    fn drop(&mut self) {
+        SURFACE_RENDER_SEQ.set(self.0);
+    }
+}
+
+/// Scopes deterministic per-render ordinals for unkeyed browser and embed surface instances.
+pub(crate) fn begin_surface_render() -> SurfaceRenderGuard {
+    SurfaceRenderGuard(SURFACE_RENDER_SEQ.replace(Some(0)))
+}
+
+/// Stable per-instance hover-cursor identity separating simultaneous browser, embed, and PDF
+/// surfaces that may share an `El::key` (such as `"browser-surface"` across split panes) while
+/// staying invariant when a single slot swaps its displayed `tab_id` in place.
+pub(crate) fn surface_instance_id(kind: u8, plugin: &str, item: &str, node_key: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    kind.hash(&mut h);
+    plugin.hash(&mut h);
+    crate::plugin_host::ui::tooltip::current_surface().hash(&mut h);
+    item.hash(&mut h);
+    match node_key {
+        Some(k) => {
+            1u8.hash(&mut h);
+            k.hash(&mut h);
+        }
+        None => {
+            let seq = match SURFACE_RENDER_SEQ.get() {
+                Some(cur) => {
+                    SURFACE_RENDER_SEQ.set(Some(cur.wrapping_add(1)));
+                    cur
+                }
+                None => 0,
+            };
+            2u8.hash(&mut h);
+            seq.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Page `tab_id`'s surface for instance `surface_id`, `scale` device pixels a point, or the
+/// engine's state while it can't show pages; `None` when the engine is ready and the page isn't open.
+pub fn surface(s: &App, p: &Pal, surface_id: u64, tab_id: u64, scale: f32) -> Option<El> {
     let status = s.workspace_panes.browser.host.status();
     // The background download, when the pane opens on it, shows here and goes on.
     if let Some(card) = engine_progress_card(p, &status, BROWSER_PROGRESS_KEYS, || {
@@ -162,6 +210,7 @@ pub fn surface(s: &App, p: &Pal, tab_id: u64, scale: f32) -> Option<El> {
                 })
                 .child(s.workspace_panes.browser.host.surface_el_with_read(
                     "browser-surface",
+                    surface_id,
                     tab.id,
                     scale / zoom,
                     zoom,

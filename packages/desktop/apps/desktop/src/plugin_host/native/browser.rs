@@ -627,12 +627,24 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         if super::embeds::is_embed_tab(app, id) {
             return Err("ui.browserSurface cannot display plugin embed tabs".into());
         }
+        let node_key = match a.get("key") {
+            Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
+            Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
+            _ => None,
+        };
+        let plugin = cx::rendering();
+        let surface_id = crate::browser::view::surface_instance_id(0, plugin.as_deref().unwrap_or(""), "", node_key.as_deref());
         let pal = p(a);
-        let surface = crate::browser::view::surface(app, &pal, id, rune::Tracked::untracked(&app.plugins).panel_scale.get())
+        let surface = crate::browser::view::surface(app, &pal, surface_id, id, rune::Tracked::untracked(&app.plugins).panel_scale.get())
             .unwrap_or_else(|| col().key("browser-no-page").grow(1.0).w_full());
         let surface = viewport::frame(a, app, id, surface);
-        // The node's key lands on this frame, so the page and the engine's states keep their own.
-        Ok(col().grow(1.0).min_h(0.0).w_full().child(surface))
+        // Preserve the node's key on this frame (reading `"key"` above marks it consumed) so the
+        // page (`"browser-surface"`) and the engine's states keep their own inner keys.
+        let frame = col().grow(1.0).min_h(0.0).w_full().child(surface);
+        Ok(match node_key {
+            Some(k) => frame.key(k),
+            None => frame,
+        })
     })
     .ok_or_else(|| "ui.browserSurface draws only in a render".to_owned())?
 }
