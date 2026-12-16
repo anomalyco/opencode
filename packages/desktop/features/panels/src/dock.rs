@@ -461,7 +461,8 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             },
             wire_card: &|card| {
                 card.on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                    s.side_untracked().drawn_rects.bottom.set(Some(r));
+                    let open = bottom_open(s);
+                    s.side_untracked().drawn_rects.bottom.set(open.then_some(r));
                     tx.live_only();
                 })
                 .on_press(|s: &mut H| focus_bottom_pane(s))

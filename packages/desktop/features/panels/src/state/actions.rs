@@ -156,8 +156,7 @@ fn set_side_open(side: &mut SideState, shared: bool, sid: &str, open: bool) {
 }
 
 pub(super) fn prune_chosen_new_tab(side: &mut SideState) {
-    let adding = &side.adding;
-    side.chosen_new_tab.retain(|_, id| adding.iter().any(|n| n.id == *id));
+    side.prune_chosen_new_tab();
 }
 
 fn pane_populated(

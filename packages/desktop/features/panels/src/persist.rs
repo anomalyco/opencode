@@ -359,6 +359,46 @@ impl SideState {
         }
     }
 
+    fn resolved_matches_session(&self, session_id: &str) -> bool {
+        self.resolved
+            .borrow()
+            .as_ref()
+            .and_then(|(_, _, r)| r.as_ref())
+            .is_some_and(|r| r.session_id == session_id)
+    }
+
+    /// Returns whether any transient tab reference (`adding.over`, `compact`, or `SideMenu::Tab`)
+    /// belonging to `session_id` satisfies `f`.
+    pub(crate) fn any_transient_session_tab_key(
+        &self,
+        session_id: &str,
+        mut f: impl FnMut(&str) -> bool,
+    ) -> bool {
+        if self.adding.iter().any(|entry| {
+            entry.session_id == session_id && entry.over.as_deref().is_some_and(&mut f)
+        }) {
+            return true;
+        }
+        if self.compact.active.iter().any(|(sid, key)| sid == session_id && f(key)) {
+            return true;
+        }
+        if [&self.compact.bottom_drag, &self.compact.chat_drag].into_iter().any(|drag| match drag {
+            CompactDrag::Armed { session_id: sid, panel_key }
+            | CompactDrag::Promoted { session_id: sid, panel_key }
+                if sid.as_str() == session_id =>
+            {
+                f(panel_key)
+            }
+            _ => false,
+        }) {
+            return true;
+        }
+        matches!(
+            &self.menu,
+            SideMenu::Tab { key, .. } if self.resolved_matches_session(session_id) && f(key)
+        )
+    }
+
     /// Atomically rekeys all `old_key -> new_key` mappings in one simultaneous pass across
     /// `all`, `active`, `selected`, `panes`, `preview`, and transient tab references in
     /// `session_id` so chained, swapped, or colliding restored tab IDs never clobber each other.
@@ -366,6 +406,19 @@ impl SideState {
         if map.is_empty() {
             return false;
         }
+        self.rekey_session_tabs_with(session_id, |key| map.get(key).cloned())
+    }
+
+    /// Atomically rekeys every key in `session_id` mapped by `map_key` in one simultaneous pass
+    /// across `all`, `active`, `selected`, `panes`, `preview`, and transient tab references
+    /// (`adding.over`, `compact`, `SideMenu::Tab`), deduplicating `all` in first-seen order,
+    /// rebuilding `panes` from surviving mapped entries, and pruning `selected` entries that no
+    /// longer live in `all` or no longer belong to their pane.
+    pub(crate) fn rekey_session_tabs_with(
+        &mut self,
+        session_id: &str,
+        map_key: impl Fn(&str) -> Option<String>,
+    ) -> bool {
         let mut changed = false;
         if let Some(st) = self.sessions.get_mut(session_id) {
             {
@@ -376,10 +429,10 @@ impl SideState {
                 let mut next_all: Vec<String> = Vec::with_capacity(tabs.all.len());
                 let mut next_panes: HashMap<String, SessionPane> = HashMap::new();
                 for (old_key, pane) in std::mem::take(&mut tabs.all).into_iter().zip(pre_panes) {
-                    let new_key = match map.get(old_key.as_str()) {
+                    let new_key = match map_key(old_key.as_str()) {
                         Some(next) if next.as_str() != old_key.as_str() => {
                             changed = true;
-                            next.clone()
+                            next
                         }
                         _ => old_key,
                     };
@@ -394,33 +447,46 @@ impl SideState {
                 }
                 tabs.all = next_all;
                 for k in tabs.active.iter_mut().chain(tabs.selected.values_mut()) {
-                    changed |= rekey_if_changed(k, map);
+                    changed |= rekey_key_with(k, &map_key);
                 }
                 if tabs.panes != next_panes {
                     tabs.panes = next_panes;
                     changed = true;
                 }
+                let stale_panes: Vec<SessionPane> = tabs
+                    .selected
+                    .iter()
+                    .filter_map(|(&pane, sel_key)| {
+                        (!seen.contains(sel_key.as_str())
+                            || session_tab_pane(tabs, sel_key) != pane)
+                            .then_some(pane)
+                    })
+                    .collect();
+                for pane in stale_panes {
+                    tabs.selected.remove(&pane);
+                    changed = true;
+                }
             }
             if let Some(preview) = &mut st.tab_state.preview {
-                changed |= rekey_if_changed(preview, map);
+                changed |= rekey_key_with(preview, &map_key);
             }
         }
         for entry in &mut self.adding {
             if entry.session_id == session_id
                 && let Some(over) = &mut entry.over
             {
-                changed |= rekey_if_changed(over, map);
+                changed |= rekey_key_with(over, &map_key);
             }
         }
         if self.compact.active.iter().any(|(sid, key)| {
             sid == session_id
-                && map.get(key.as_str()).is_some_and(|next| next.as_str() != key.as_str())
+                && map_key(key.as_str()).is_some_and(|next| next.as_str() != key.as_str())
         }) {
             self.compact.active = std::mem::take(&mut self.compact.active)
                 .into_iter()
                 .map(|(sid, mut key)| {
                     if sid == session_id {
-                        changed |= rekey_if_changed(&mut key, map);
+                        changed |= rekey_key_with(&mut key, &map_key);
                     }
                     (sid, key)
                 })
@@ -432,21 +498,15 @@ impl SideState {
                 | CompactDrag::Promoted { session_id: sid, panel_key }
                     if sid.as_str() == session_id =>
                 {
-                    changed |= rekey_if_changed(panel_key, map);
+                    changed |= rekey_key_with(panel_key, &map_key);
                 }
                 _ => {}
             }
         }
-        if let SideMenu::Tab { key, .. } = &mut self.menu {
-            let resolved_matches = self
-                .resolved
-                .borrow()
-                .as_ref()
-                .and_then(|(_, _, r)| r.as_ref())
-                .is_some_and(|r| r.session_id == session_id);
-            if resolved_matches {
-                changed |= rekey_if_changed(key, map);
-            }
+        let resolved_matches = matches!(&self.menu, SideMenu::Tab { .. })
+            && self.resolved_matches_session(session_id);
+        if resolved_matches && let SideMenu::Tab { key, .. } = &mut self.menu {
+            changed |= rekey_key_with(key, &map_key);
         }
         if changed {
             self.resolved.borrow_mut().take();
@@ -456,11 +516,11 @@ impl SideState {
     }
 }
 
-fn rekey_if_changed(key: &mut String, map: &HashMap<String, String>) -> bool {
-    if let Some(next) = map.get(key.as_str())
+fn rekey_key_with(key: &mut String, map_key: &impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(next) = map_key(key.as_str())
         && next.as_str() != key.as_str()
     {
-        *key = next.clone();
+        *key = next;
         true
     } else {
         false
