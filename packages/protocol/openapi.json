@@ -27029,6 +27029,9 @@
               },
               "promotion": {
                 "$ref": "#/components/schemas/Model.Promotion"
+              },
+              "defaultVariant": {
+                "type": "string"
               }
             },
             "additionalProperties": false

@@ -276,6 +276,9 @@ pub(crate) fn save(s: &App) {
                 // whether its input does all that makes one of OpenCode's models free.
                 "cost": [{ "input": if paid(m) && !m.free() { 1.0 } else { 0.0 }, "output": if paid(m) { 1.0 } else { 0.0 } }],
             });
+            if let Some(id) = m.default_variant() {
+                v["experimental"] = json!({ "defaultVariant": id });
+            }
             if let Some(context) = catalog.limits.get(&m.key) {
                 v["limit"] = json!({ "context": context });
             }
