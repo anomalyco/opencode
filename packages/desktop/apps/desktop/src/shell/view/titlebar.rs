@@ -15,6 +15,9 @@ use opencode_i18n::t;
 /// The tab strip's key, whose width at the last layout the tabs share.
 const STRIP: &str = "tab-strip";
 
+/// Floor step (pt) for overflowing strip widths so most 1 pt resize ticks relayout without rebuilding.
+const STRIP_BUCKET_PT: f32 = 8.0;
+
 /// The width Desktop keeps for the traffic lights before top tabs (`macTrafficLightsBaseWidth`).
 const LIGHTS_W: f32 = 74.0;
 
@@ -157,12 +160,15 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         };
         (visible_indices, sections)
     };
-    // The strip's width matters only while the tabs can't all have their full 224 pt: below
-    // that the tabs share it. Read through `layout_with`, a resize where every tab keeps its
-    // full width runs no view; the strip only lays out again.
+    // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
+    // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
+    // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.
     // A divider takes its point and one more gap of the row.
     let fits = full_strip_w(visible_indices.len()) + sections.breaks.len() as f32 * 7.0;
-    let viewport = cx.layout_with(STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
+    let viewport = cx.layout_with(STRIP, move |r| {
+        let w = r[2];
+        (w.is_finite() && w >= 0.0 && w < fits).then(|| if w >= STRIP_BUCKET_PT { (w / STRIP_BUCKET_PT).floor() * STRIP_BUCKET_PT } else { 0.0 })
+    }).flatten();
     let strip = super::tab_strip::tab_strip_filtered(s, p, STRIP, TabOrientation::Horizontal, viewport, Some(new_button(p)), &visible_indices, sections);
     let bar = bar.leading(nav);
     let mut bar = match pinned_bar {

@@ -15,7 +15,8 @@ use self::frame::{
     side_bottom_corners, side_card_base, side_region_outer_base, wrap_body_clip,
     wrap_side_body_inner,
 };
-use self::slot::{SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot_width};
+pub(crate) use self::slot::SLOT_EPS;
+use self::slot::{SlotAxis, SlotEvent, SlotWidthPrep, dispatch_slot, prepare_slot};
 use super::{pane_box, split_handle};
 use crate::SessionPane;
 use crate::host::PanelsHost;
@@ -24,10 +25,12 @@ use crate::resize::{SlotMotion, SlotPhase};
 use crate::state::flight::PaneFlight;
 use crate::state::{ResolvedEntry, ResolvedRegion, side_mounted};
 
-/// Keep the cached header subscribed only until its own live width settles.
-fn apply_slot_width<H: PanelsHost + 'static>(
+/// Keep a slot subscribed only until its own live width or height settles.
+#[allow(clippy::too_many_arguments)]
+fn apply_slot<H: PanelsHost + 'static>(
     host: &H,
     node: El,
+    axis: SlotAxis,
     slot: &rune::Live<f32>,
     motion: &Rc<SlotMotion>,
     target: f32,
@@ -35,7 +38,7 @@ fn apply_slot_width<H: PanelsHost + 'static>(
     dragging: bool,
 ) -> El {
     let (node, token) =
-        match prepare_slot_width(host, node, slot, motion, target, animate, dragging) {
+        match prepare_slot(host, node, axis, slot, motion, target, animate, dragging) {
             SlotWidthPrep::Ready(done) => return done,
             SlotWidthPrep::Flight { node, token } => (node, token),
         };
@@ -52,6 +55,30 @@ fn apply_slot_width<H: PanelsHost + 'static>(
     .on_anim_complete(move |_: &mut H, token, _, _| {
         dispatch_slot(&m_done, &l_done, SlotEvent::Completed(token));
     })
+}
+
+fn apply_slot_width<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    apply_slot(host, node, SlotAxis::Width, slot, motion, target, animate, dragging)
+}
+
+pub(crate) fn apply_slot_height<H: PanelsHost + 'static>(
+    host: &H,
+    node: El,
+    slot: &rune::Live<f32>,
+    motion: &Rc<SlotMotion>,
+    target: f32,
+    animate: bool,
+    dragging: bool,
+) -> El {
+    apply_slot(host, node, SlotAxis::Height, slot, motion, target, animate, dragging)
 }
 
 /// The chat header is built before the side region consumes the pending flight.
