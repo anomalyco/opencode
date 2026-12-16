@@ -581,11 +581,6 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
     flag(s, session, "full_codemode")
 }
 
-/// The server's `media_jobs` flag: running image and video generations show in the activity capsule.
-pub(crate) fn media_jobs(s: &App, session: &str) -> bool {
-    flag(s, session, "media_jobs")
-}
-
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
 /// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {

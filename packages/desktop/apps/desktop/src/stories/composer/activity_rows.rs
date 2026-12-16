@@ -165,7 +165,6 @@ fn open(s: &mut App, play: &mut Play<App>) {
             });
         }
     }
-    crate::session::meta::flags::set_fixture(s, Some(from.directory.to_string()), "media_jobs", true);
     // The Videos variant runs video generations alone, so the capsule names them.
     for (k, m) in MEDIA.iter().enumerate().filter(|(_, m)| variant != 3 || m.kind == "video") {
         let mut info = serde_json::json!({

@@ -129,12 +129,6 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn background_activity_enabled(&self) -> bool {
         true
     }
-    /// Whether the server's `media_jobs` flag is on for `session`: its running image and video
-    /// generations show with its background scripts.
-    fn media_jobs(&self, session: &str) -> bool {
-        let _ = session;
-        false
-    }
     /// Whether decorative capsule animations and 30-fps spinners should render in a static state
     /// on settled software renderers (always `false` on hardware GPUs, pending handover frames, or
     /// when `smoothTimelineV2` is explicitly enabled).

@@ -214,13 +214,9 @@ pub struct Media {
     pub started: i64,
 }
 
-/// The open session's own running image and video generations, oldest first, while the server's
-/// `media_jobs` flag is on. They are background jobs from the start, and run on after the Code
-/// Mode script that started them returns.
+/// The open session's running image and video generations, oldest first. These jobs can
+/// outlive the Code Mode script that started them.
 pub fn media(host: &dyn SubagentsHost, id: &str) -> Vec<Media> {
-    if !host.media_jobs(id) {
-        return Vec::new();
-    }
     let mut out: Vec<Media> = running(host)
         .filter(|j| j.session_id == id)
         .filter_map(|j| {
