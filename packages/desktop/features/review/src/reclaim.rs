@@ -269,18 +269,10 @@ impl ReviewPane {
         }
     }
 
-    /// Whether session `id` has in-flight diff, file-text, listing, or folder work.
+    /// Whether session `id` has in-flight (or settled-but-untaken) diff, file-text, listing, or folder work.
     fn is_session_in_flight(&self, id: &str) -> bool {
-        let asked_id = self
-            .diff_fetch
-            .is_pending()
-            .then_some(self.asked.as_ref().map(|(sid, ..)| sid.as_str()))
-            .flatten();
-        let file_fetch_id = self
-            .file_fetch
-            .is_pending()
-            .then_some(self.file_fetch_session.as_deref())
-            .flatten();
+        let asked_id = self.asked.as_ref().filter(|_| self.diff_fetch.is_busy()).map(|(sid, ..)| sid.as_str());
+        let file_fetch_id = self.file_fetch_session.as_deref().filter(|_| self.file_fetch.is_busy());
         let folder_loading = self
             .sessions
             .get(id)
@@ -597,7 +589,12 @@ impl ReviewPane {
         self.cache.keys().any(|k| k.is_prunable(keep_sessions, keep_dirs))
             || self.vcs_cache.keys().any(|(_, dir)| !keep_dirs.contains(dir))
             || self.waiting.iter().any(|sid| !self.sessions.contains_key(sid))
-            || self.sessions.iter().any(|(sid, sr)| !keep_sessions.contains(sid.as_str()) && sr.has_full_texts())
+            || self.sessions.iter().any(|(sid, sr)| {
+                !keep_sessions.contains(sid.as_str())
+                    && sr.has_full_texts()
+                    && !self.is_session_in_flight(sid)
+                    && !crate::engine::is_file_text_deferred(sr.diffs.files_ptr(), sid)
+            })
     }
 
     /// Drops cached diffs, VCS records, and cold full texts for sessions/directories outside the
@@ -608,10 +605,19 @@ impl ReviewPane {
         if !evicted.is_empty() { drop_off_ui(evicted); }
         self.vcs_cache.retain(|(_, dir), _| keep_dirs.contains(dir));
         self.waiting.retain(|sid| self.sessions.contains_key(sid));
+        let asked_id = self.asked.as_ref().filter(|_| self.diff_fetch.is_busy()).map(|(sid, ..)| sid.as_str());
+        let file_fetch_id = self.file_fetch_session.as_deref().filter(|_| self.file_fetch.is_busy());
         for (sid, sr) in &mut self.sessions {
-            if !keep_sessions.contains(sid.as_str()) {
+            let id = sid.as_str();
+            if keep_sessions.contains(id) { continue; }
+            let in_flight = asked_id == Some(id)
+                || file_fetch_id == Some(id)
+                || self.waiting.contains(id)
+                || sr.folders.values().any(|l| matches!(l, Listing::Loading))
+                || crate::engine::is_file_text_deferred(sr.diffs.files_ptr(), id);
+            if !in_flight {
                 sr.clear_full_texts();
-                crate::engine::forget_file_text_state(sr.diffs.files_ptr(), sid);
+                crate::engine::forget_file_text_state(sr.diffs.files_ptr(), id);
             }
         }
         if self.cache.capacity() > self.cache.len().max(REVIEW_CACHE_CAP) * 2 { self.cache.shrink_to(self.cache.len()); }

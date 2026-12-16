@@ -112,21 +112,24 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
     // Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): a session
     // the server hasn't listed yet has no folder to ask about; `poll` asks once listed.
     if live_server.is_some() && directory.is_empty() {
-        let rebound = {
+        let (rebound, cleared_fetch) = {
             let review = host.review_mut();
             review.refresh.step(RefreshEvent::Clear);
             let sr = review.sessions.entry(session_id.to_owned()).or_default();
             let old_ptr = sr.diffs.files_ptr();
             let rebound = sr.bind_server(server_base);
+            let mut cleared_fetch = false;
             if rebound {
                 forget_file_text_state(old_ptr, session_id);
                 review.clear_asked_for(session_id);
+                cleared_fetch = review.file_fetch_session.as_deref() == Some(session_id);
                 review.clear_file_fetch_for(session_id);
             }
             review.waiting.insert(session_id.to_owned());
-            rebound
+            (rebound, cleared_fetch)
         };
         if rebound { host.on_review_changed(session_id); }
+        if cleared_fetch { super::drain_deferred_file_texts(host); }
         return;
     }
     if host.review_mut().waiting.remove(session_id)
@@ -136,7 +139,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         return set_session_mode(host, session_id, mode);
     }
     let active = host.active_session_id().map(str::to_owned);
-    let (diff_mode, expand_mode, rev, mode, already_loaded, hydrated) = {
+    let (diff_mode, expand_mode, rev, mode, already_loaded, hydrated, cleared_fetch) = {
         let review = host.review_mut();
         let (diff_mode, expand_mode, rev, mode, already_loaded, hydrated, rebound) = {
             let ReviewPane { sessions, cache, vcs_cache, refresh, waiting, diff_mode, expand_mode, revision, session_seq, .. } = review;
@@ -182,14 +185,17 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
             }
             (diff_mode, expand_mode, rev, mode, already_loaded, hydrated, rebound)
         };
+        let had_fetch = review.file_fetch_session.is_some();
         if rebound {
             review.clear_asked_for(session_id);
             review.clear_file_fetch_for(session_id);
         }
         review.evict_inactive_sessions(session_id, active.as_deref());
-        (diff_mode, expand_mode, rev, mode, already_loaded, hydrated || rebound)
+        let cleared_fetch = had_fetch && review.file_fetch_session.is_none();
+        (diff_mode, expand_mode, rev, mode, already_loaded, hydrated || rebound, cleared_fetch)
     };
     if hydrated { host.on_review_changed(session_id); }
+    if cleared_fetch { super::drain_deferred_file_texts(host); }
     if already_loaded { return; }
 
     let Some(srv) = live_server else {
@@ -429,7 +435,7 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
     let directory = host.session_directory(sid).unwrap_or_default().to_owned();
     let server_base = host.live_server().map(|s| s.base.clone()).unwrap_or_default();
     let wrap = host.wrap_lines();
-    let changed = {
+    let (changed, cleared_fetch) = {
         let review = host.review_mut();
         let (changed, old_ptr) = {
             let ReviewPane { sessions, cache, vcs_cache, diff_mode, expand_mode, .. } = review;
@@ -458,18 +464,21 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
                 (rebound, old_ptr)
             }
         };
+        let mut cleared_fetch = false;
         if changed {
             forget_file_text_state(old_ptr, sid);
             if let Some(sr) = review.sessions.get(sid) {
                 forget_file_text_state(sr.diffs.files_ptr(), sid);
             }
             review.clear_asked_for(sid);
+            cleared_fetch = review.file_fetch_session.as_deref() == Some(sid);
             review.clear_file_fetch_for(sid);
         }
-        changed
+        (changed, cleared_fetch)
     };
     if changed { host.on_review_changed(sid); }
     ensure_session_with_scope(host, sid, scope);
+    if cleared_fetch { super::drain_deferred_file_texts(host); }
 }
 
 fn is_multi_file(sr: &SessionReview) -> bool {
@@ -656,7 +665,7 @@ pub(super) fn has_deferred_file_texts() -> bool {
     FILE_TEXT_STATES.with_borrow(|es| es.iter().any(|e| e.deferred))
 }
 
-pub(super) fn is_file_text_deferred(ptr: usize, sid: &str) -> bool {
+pub(crate) fn is_file_text_deferred(ptr: usize, sid: &str) -> bool {
     FILE_TEXT_STATES.with_borrow(|es| es.iter().any(|e| e.deferred && e.same_session(ptr, sid)))
 }
 
