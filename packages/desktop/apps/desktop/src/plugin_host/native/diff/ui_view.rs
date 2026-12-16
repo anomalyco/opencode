@@ -208,8 +208,9 @@ fn sync_session_diff(
                 fetch_texts = true;
             }
             None if clear_when_none && sr.diffs.only().is_some() => {
-                sr.diffs.show_only(None);
+                sr.show_all();
                 bump = true;
+                fetch_texts |= expand == ExpandMode::Expand;
             }
             _ => {}
         }
