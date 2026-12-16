@@ -17,6 +17,7 @@ use super::{is_extension_tree, is_main_world, is_preview_url, is_same_context};
 /// exposing any globals on `globalThis` (#2430). Windows human tabs keep native Windows Security.
 const PASSKEY_REFUSAL_JS: &str = r#"((report, refusal) => {
   const global = globalThis
+  if (global.isSecureContext !== true) return false
   const proto = global.CredentialsContainer && global.CredentialsContainer.prototype
   const credential = global.PublicKeyCredential
   if (!proto) return false
@@ -226,7 +227,7 @@ pub(super) fn install(browser: &Browser, frame: &Frame, ctx: &V8Context) {
             let installed = installer
                 .execute_function(None, Some(&args))
                 .is_some_and(|v| v.is_bool() != 0 && v.bool_value() != 0);
-            if installed {
+            if installed && ctx.is_valid() != 0 {
                 let browser_id = browser.identifier();
                 PASSKEY_CONTEXTS.with(|cell| {
                     let mut list = cell.borrow_mut();

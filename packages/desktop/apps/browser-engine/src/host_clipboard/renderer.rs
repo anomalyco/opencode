@@ -27,6 +27,7 @@ use crate::selection::MAX_COPIED_TEXT_BYTES;
 const HOST_CLIPBOARD_BRIDGE_JS: &str = r#"((bridge) => {
   "use strict"
   const global = globalThis
+  if (global.isSecureContext !== true) return null
   const clipProto = global.Clipboard && global.Clipboard.prototype
   if (!clipProto || typeof clipProto.writeText !== "function") return null
   const defineProperty = Object.defineProperty, getOwnDesc = Object.getOwnPropertyDescriptor
@@ -419,21 +420,25 @@ pub(crate) fn install(browser: &Browser, frame: &Frame, ctx: &V8Context) {
                 .execute_function(None, Some(&args))
                 .filter(|v| v.is_function() != 0)
             {
-                let browser_id = browser.identifier();
-                let frame_id = CefString::from(&frame.identifier()).to_string();
-                CLIPBOARD_DISPATCHERS.with(|cell| {
-                    let mut list = cell.borrow_mut();
-                    list.retain(|e| e.ctx.is_valid() != 0);
-                    if !list.iter().any(|e| crate::helper::is_same_context(&e.ctx, ctx)) {
-                        list.push(ClipboardContext {
-                            browser_id,
-                            frame_id,
-                            ctx_gen,
-                            ctx: ctx.clone(),
-                            dispatch,
+                if ctx.is_valid() != 0 {
+                    let browser_id = browser.identifier();
+                    if is_enabled(browser_id) {
+                        let frame_id = CefString::from(&frame.identifier()).to_string();
+                        CLIPBOARD_DISPATCHERS.with(|cell| {
+                            let mut list = cell.borrow_mut();
+                            list.retain(|e| e.ctx.is_valid() != 0);
+                            if !list.iter().any(|e| crate::helper::is_same_context(&e.ctx, ctx)) {
+                                list.push(ClipboardContext {
+                                    browser_id,
+                                    frame_id,
+                                    ctx_gen,
+                                    ctx: ctx.clone(),
+                                    dispatch,
+                                });
+                            }
                         });
                     }
-                });
+                }
             }
         }
     }

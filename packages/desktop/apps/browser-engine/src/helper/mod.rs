@@ -195,6 +195,17 @@ impl DeferredContexts {
         }
     }
 
+    fn pop(&mut self) -> Option<V8Context> {
+        let Self::Scheduled(list) = self else {
+            return None;
+        };
+        let next = if list.is_empty() { None } else { Some(list.remove(0)) };
+        if list.is_empty() {
+            *self = Self::Idle;
+        }
+        next
+    }
+
     fn take(&mut self) -> Vec<V8Context> {
         match std::mem::replace(self, Self::Idle) {
             Self::Idle => Vec::new(),
@@ -273,8 +284,9 @@ wrap_task! {
 
     impl Task {
         fn execute(&self) {
-            let pending = DEFERRED_CONTEXTS.with(|cell| cell.borrow_mut().take());
-            for ctx in pending {
+            loop {
+                let next = DEFERRED_CONTEXTS.with(|cell| cell.borrow_mut().pop());
+                let Some(ctx) = next else { break };
                 if ctx.is_valid() == 0 {
                     continue;
                 }
