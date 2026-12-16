@@ -1027,6 +1027,20 @@ sign-in page: your identity provider when LiteLLM has SSO set up, otherwise Lite
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
 
+To use several proxies in the same session, enable `experimental.litellm_gateways`, give each proxy a provider ID, and set its `canonical` to `litellm`.
+
+```jsonc title="opencode.jsonc"
+{
+  "experimental": { "litellm_gateways": true },
+  "providers": {
+    "staging": { "canonical": "litellm", "settings": { "baseURL": "https://staging.example.com" } },
+    "production": { "canonical": "litellm", "settings": { "baseURL": "https://production.example.com" } },
+  },
+}
+```
+
+Connect to each provider separately in `/connect`. A model named `coder` on both proxies appears as `staging/coder` and `production/coder`. Signing out of either provider leaves the other connected.
+
 To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
 [AI gateways](/enterprise#litellm).
 
