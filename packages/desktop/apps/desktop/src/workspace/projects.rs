@@ -239,7 +239,7 @@ impl ProjectsHost for App {
     }
 
     fn restore_composer_focus(&mut self) {
-        if self.has_composer() && self.fixture_run.stage.is_none() {
+        if self.has_composer() && !crate::location_missing::replaces_composer(self) && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }
@@ -289,7 +289,10 @@ impl ProjectsHost for App {
             } else if switching {
                 self.save_tabs();
             }
-            if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+            if self.fixture_run.stage.is_none()
+                && !crate::location_missing::replaces_composer(self)
+                && crate::auto_focus_composer(tx)
+            {
                 self.composer.focused = true;
             }
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);

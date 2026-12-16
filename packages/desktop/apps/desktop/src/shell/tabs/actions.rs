@@ -395,7 +395,9 @@ impl App {
         if let Some(pid) = self.project_at(&dir).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
-        self.composer.focused = self.fixture_run.stage.is_none() && !session_view::style::touch_controls();
+        self.composer.focused = self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && !session_view::style::touch_controls();
         self.save_tabs();
     }
 
