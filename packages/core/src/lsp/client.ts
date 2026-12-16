@@ -1,7 +1,19 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { readFileSync } from "node:fs"
-import path from "node:path"
-import { pathToFileURL } from "node:url"
+import type { PlatformPath } from "node:path"
+import { encodeFilePath } from "@opencode/util/path"
+
+export interface Session {
+  readonly write: (data: string) => void
+  readonly kill: () => void
+}
+
+export interface SpawnInput {
+  readonly command: readonly string[]
+  readonly root: string
+  readonly env: Record<string, string>
+  readonly onStdout: (chunk: Uint8Array) => void
+  readonly onStderr: (chunk: Uint8Array) => void
+  readonly onExit: () => void
+}
 
 export interface Options {
   readonly command: readonly string[]
@@ -10,11 +22,20 @@ export interface Options {
   readonly initialization?: Record<string, unknown>
   readonly refresh?: "reopen" | "change"
   readonly timeoutMs?: number
+  readonly path: PlatformPath
   readonly language: (file: string) => string
+  readonly readFile: (file: string) => Promise<string>
+  readonly spawn: (input: SpawnInput) => Promise<Session>
 }
 
 type Pending = {
   readonly resolve: (value: unknown) => void
+  readonly reject: (error: Error) => void
+  readonly timer: ReturnType<typeof setTimeout>
+}
+
+type Waiter = {
+  readonly resolve: (value: unknown[]) => void
   readonly reject: (error: Error) => void
   readonly timer: ReturnType<typeof setTimeout>
 }
@@ -56,100 +77,150 @@ function readFrames(state: { buffer: Buffer }, chunk: Buffer) {
   }
 }
 
+function isTransient(error: unknown) {
+  if (!(error instanceof Error)) return false
+  if ("code" in error && (error.code === -32801 || error.code === -32802)) return true
+  return /content modified|server cancelled/i.test(error.message)
+}
+
 // One process per project root. The client speaks just enough JSON-RPC for diagnostics, definition,
 // references and hover, matching the tools OpenCode v2 otherwise lacks.
 export class Client {
   readonly command: readonly string[]
   readonly root: string
+  private readonly path: PlatformPath
   private readonly language: (file: string) => string
   private readonly env: Record<string, string>
-  private readonly initialization?: Record<string, unknown>
+  private readonly initializationOptions?: Record<string, unknown>
   private readonly refresh: "reopen" | "change"
   private readonly timeoutMs: number
-  private child: ChildProcessWithoutNullStreams | null = null
+  private readonly readFile: (file: string) => Promise<string>
+  private readonly spawn: (input: SpawnInput) => Promise<Session>
+  private session: Session | null = null
   private readonly state = { buffer: Buffer.alloc(0) }
   private nextId = 1
   private readonly pending = new Map<number, Pending>()
   private readonly diagnostics = new Map<string, unknown[]>()
   private readonly versions = new Map<string, number>()
-  private readonly waiters = new Map<string, (value: unknown[] | null) => void>()
+  private readonly waiters = new Map<string, Set<Waiter>>()
   private readonly opened = new Set<string>()
   private stderr = ""
-  private ready: Promise<void> | undefined
+  private initializing: Promise<void> | undefined
   private pull = false
   private dead = false
+  private retired = false
+  private active = 0
 
   constructor(options: Options) {
     this.command = options.command
     this.root = options.root
+    this.path = options.path
     this.env = options.env ?? {}
-    this.initialization = options.initialization
+    this.initializationOptions = options.initialization
     this.refresh = options.refresh ?? "reopen"
     this.timeoutMs = options.timeoutMs ?? 30_000
     this.language = options.language
+    this.readFile = options.readFile
+    this.spawn = options.spawn
   }
 
   get running() {
-    return this.child !== null
+    return this.session !== null && this.usable
   }
 
   get usable() {
-    return !this.dead
+    return !this.dead && !this.retired
   }
 
-  start() {
-    if (this.child) return this.child
+  private uri(file: string) {
+    return `file://${encodeFilePath(file)}`
+  }
+
+  private async start() {
+    if (this.session) return this.session
     this.stderr = ""
-    const child = spawn(this.command[0], this.command.slice(1), {
-      cwd: this.root,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, NO_COLOR: "1", ...this.env },
+    let handle: Session | undefined
+    let exited = false
+    const session = await this.spawn({
+      command: this.command,
+      root: this.root,
+      env: this.env,
+      onStdout: (chunk) => {
+        for (const message of readFrames(this.state, Buffer.from(chunk))) this.handle(message)
+      },
+      onStderr: (chunk) => {
+        this.stderr = (this.stderr + Buffer.from(chunk).toString()).slice(-2000)
+      },
+      onExit: () => {
+        exited = true
+        if (!handle || this.session !== handle) return
+        this.session = null
+        this.fail(new Error(`language server exited. ${this.stderrTail()}`))
+      },
     })
-    this.child = child
-    child.stdout.on("data", (chunk: Buffer) => {
-      for (const message of readFrames(this.state, chunk)) this.handle(message)
-    })
-    child.stderr.on("data", (chunk: Buffer) => {
-      this.stderr = (this.stderr + chunk.toString()).slice(-2000)
-    })
-    child.on("error", (error) => {
-      if (this.child !== child) return
-      this.child = null
-      this.fail(error)
-    })
-    child.on("exit", () => {
-      if (this.child !== child) return
-      this.child = null
-      this.fail(new Error(`language server exited. ${this.stderrTail()}`))
-    })
-    return child
+    if (this.dead || this.retired) {
+      session.kill()
+      throw new Error("language server is no longer available")
+    }
+    if (exited) {
+      session.kill()
+      throw new Error(`language server exited. ${this.stderrTail()}`)
+    }
+    handle = session
+    this.session = session
+    return session
   }
 
   dispose() {
     this.dead = true
-    const child = this.child
-    if (!child) return
-    this.child = null
+    const session = this.session
+    if (!session) {
+      this.fail(new Error("language server disposed"))
+      return
+    }
     try {
       this.write({ jsonrpc: "2.0", id: this.nextId++, method: "shutdown", params: null })
       this.write({ jsonrpc: "2.0", method: "exit", params: null })
     } catch {
       // The server may already be gone; killing below covers it.
     }
-    setTimeout(() => child.kill(), 300).unref()
+    this.session = null
+    this.fail(new Error("language server disposed"))
+    setTimeout(() => session.kill(), 300).unref()
   }
 
-  async initialize() {
-    if (this.ready) return this.ready
-    this.ready = (async () => {
+  retire() {
+    if (this.retired || this.dead) return
+    this.retired = true
+    if (this.active === 0) this.dispose()
+  }
+
+  private async use<T>(operation: () => Promise<T>) {
+    if (this.dead || this.retired) throw new Error("language server is no longer available")
+    this.active++
+    try {
+      return await operation()
+    } finally {
+      this.active--
+      if (this.retired && this.active === 0) this.dispose()
+    }
+  }
+
+  initialize() {
+    return this.use(() => this.initializeSession())
+  }
+
+  private initializeSession() {
+    if (this.initializing) return this.initializing
+    this.initializing = (async () => {
       try {
-        this.start()
-        const rootUri = pathToFileURL(this.root).href
+        await this.start()
+        const rootUri = this.uri(this.root)
         const result = await this.send("initialize", {
           processId: process.pid,
           rootUri,
-          ...(this.initialization ? { initializationOptions: this.initialization } : {}),
-          workspaceFolders: [{ uri: rootUri, name: path.basename(this.root) }],
+          ...(this.initializationOptions ? { initializationOptions: this.initializationOptions } : {}),
+          workspaceFolders: [{ uri: rootUri, name: this.path.basename(this.root) }],
           capabilities: {
             workspace: { configuration: true, workspaceFolders: true },
             window: { workDoneProgress: true },
@@ -170,12 +241,16 @@ export class Client {
         throw error
       }
     })()
-    return this.ready
+    return this.initializing
   }
 
-  async check(file: string, timeoutMs = this.timeoutMs) {
-    await this.initialize()
-    const uri = pathToFileURL(file).href
+  check(file: string, timeoutMs = this.timeoutMs) {
+    return this.use(() => this.checkFile(file, timeoutMs))
+  }
+
+  private async checkFile(file: string, timeoutMs: number) {
+    await this.initializeSession()
+    const uri = this.uri(file)
     if (this.pull) {
       await this.sync(file)
       return this.pollDiagnostics(uri, timeoutMs)
@@ -185,16 +260,24 @@ export class Client {
     return wait
   }
 
-  async position(file: string, line: number, character: number) {
+  position(file: string, line: number, character: number) {
+    return this.use(() => this.positionFile(file, line, character))
+  }
+
+  private async positionFile(file: string, line: number, character: number) {
     await this.sync(file)
     return {
-      textDocument: { uri: pathToFileURL(file).href },
+      textDocument: { uri: this.uri(file) },
       position: { line: line - 1, character: character - 1 },
     }
   }
 
-  async request(method: string, params: unknown, timeoutMs = this.timeoutMs) {
-    await this.initialize()
+  request(method: string, params: unknown, timeoutMs = this.timeoutMs) {
+    return this.use(() => this.requestMethod(method, params, timeoutMs))
+  }
+
+  private async requestMethod(method: string, params: unknown, timeoutMs: number) {
+    await this.initializeSession()
     return this.send(method, params, timeoutMs)
   }
 
@@ -217,8 +300,8 @@ export class Client {
   }
 
   private write(message: unknown) {
-    if (!this.child || !this.child.stdin.writable) throw new Error("language server is not running")
-    this.child.stdin.write(frame(message))
+    if (!this.session) throw new Error("language server is not running")
+    this.session.write(frame(message))
   }
 
   private notify(message: unknown) {
@@ -226,14 +309,18 @@ export class Client {
   }
 
   private fail(error: Error) {
+    this.dead = true
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer)
       pending.reject(error)
     }
     this.pending.clear()
-    for (const [uri, resolve] of this.waiters) {
+    for (const [uri, set] of this.waiters) {
+      for (const waiter of set) {
+        clearTimeout(waiter.timer)
+        waiter.reject(error)
+      }
       this.waiters.delete(uri)
-      resolve(null)
     }
   }
 
@@ -246,6 +333,22 @@ export class Client {
       .join(" | ")
   }
 
+  private addWaiter(uri: string, waiter: Waiter) {
+    const set = this.waiters.get(uri)
+    if (set) {
+      set.add(waiter)
+      return
+    }
+    this.waiters.set(uri, new Set([waiter]))
+  }
+
+  private removeWaiter(uri: string, waiter: Waiter) {
+    const set = this.waiters.get(uri)
+    if (!set) return
+    set.delete(waiter)
+    if (set.size === 0) this.waiters.delete(uri)
+  }
+
   private handle(value: unknown) {
     const message = record(value)
     if (!message) return
@@ -256,10 +359,13 @@ export class Client {
         if (typeof uri !== "string") return
         const diagnostics = Array.isArray(params?.diagnostics) ? params.diagnostics : []
         this.diagnostics.set(uri, diagnostics)
-        const waiter = this.waiters.get(uri)
-        if (waiter) {
+        const waiters = this.waiters.get(uri)
+        if (waiters) {
           this.waiters.delete(uri)
-          waiter(diagnostics)
+          for (const waiter of waiters) {
+            clearTimeout(waiter.timer)
+            waiter.resolve(diagnostics)
+          }
         }
         return
       }
@@ -280,17 +386,20 @@ export class Client {
     clearTimeout(pending.timer)
     if (message.error) {
       const error = record(message.error)
-      pending.reject(new Error(typeof error?.message === "string" ? error.message : "language server request failed"))
+      const failure = new Error(typeof error?.message === "string" ? error.message : "language server request failed")
+      if (typeof error?.code === "number") Object.assign(failure, { code: error.code })
+      pending.reject(failure)
       return
     }
     pending.resolve(message.result)
   }
 
   private async open(file: string) {
-    await this.initialize()
-    const uri = pathToFileURL(file).href
+    await this.initializeSession()
+    const uri = this.uri(file)
     if (this.opened.has(uri)) return uri
-    const text = readFileSync(file, "utf8")
+    const text = await this.readFile(file)
+    if (this.opened.has(uri)) return uri
     this.notify({
       jsonrpc: "2.0",
       method: "textDocument/didOpen",
@@ -304,17 +413,18 @@ export class Client {
   }
 
   private async sync(file: string) {
-    const uri = pathToFileURL(file).href
+    const uri = this.uri(file)
     if (!this.opened.has(uri)) return this.open(file)
     if (this.refresh === "change") {
       const version = (this.versions.get(uri) ?? 1) + 1
+      const text = await this.readFile(file)
       this.versions.set(uri, version)
       this.notify({
         jsonrpc: "2.0",
         method: "textDocument/didChange",
         params: {
           textDocument: { uri, version },
-          contentChanges: [{ text: readFileSync(file, "utf8") }],
+          contentChanges: [{ text }],
         },
       })
       return uri
@@ -328,7 +438,6 @@ export class Client {
   private async pollDiagnostics(uri: string, timeoutMs: number) {
     const deadline = Date.now() + timeoutMs
     for (;;) {
-      let diagnostics: unknown[] | null = null
       try {
         const result = await this.send(
           "textDocument/diagnostic",
@@ -336,27 +445,29 @@ export class Client {
           Math.max(1000, deadline - Date.now()),
         )
         const items = record(result)?.items
-        diagnostics = Array.isArray(items) ? items : []
-      } catch {
-        // rust-analyzer cancels the request while it is still loading the crate.
+        if (!Array.isArray(items)) throw new Error("language server returned an invalid diagnostic report")
+        return items
+      } catch (error) {
+        if (!isTransient(error)) throw error
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) throw error
+        await new Promise((resolve) => setTimeout(resolve, Math.min(250, remaining)))
       }
-      if (diagnostics !== null && diagnostics.length > 0) return diagnostics
-      if (Date.now() + 1000 > deadline) return diagnostics ?? []
-      await new Promise((resolve) => setTimeout(resolve, 250))
     }
   }
 
   private waitForDiagnostics(uri: string, timeoutMs: number, options: { fresh?: boolean } = {}) {
     if (!options.fresh && this.diagnostics.has(uri)) return Promise.resolve(this.diagnostics.get(uri) ?? [])
-    return new Promise<unknown[]>((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters.delete(uri)
-        resolve([])
-      }, timeoutMs)
-      this.waiters.set(uri, (value) => {
-        clearTimeout(timer)
-        resolve(value ?? [])
-      })
+    return new Promise<unknown[]>((resolve, reject) => {
+      const waiter: Waiter = {
+        resolve,
+        reject,
+        timer: setTimeout(() => {
+          this.removeWaiter(uri, waiter)
+          reject(new Error(`No diagnostics from language server within ${timeoutMs}ms`))
+        }, timeoutMs),
+      }
+      this.addWaiter(uri, waiter)
     })
   }
 }
