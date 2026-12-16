@@ -1871,16 +1871,18 @@ export function createData(config: CreateDataInput) {
           return store.session.pending[sessionID] ?? []
         },
         // An execution's idle boundary promotes every pending steer at once, so a steer only waits behind work
-        // once the current execution has delivered input.
+        // once the current execution has delivered input. Idle compaction/control rows created at or before
+        // the last idle marker also outlived their boundary and are stranded.
         status(sessionID: string, inboxID: string): DataPendingStatus | undefined {
           const pending = store.session.pending[sessionID] ?? []
-          const item = pending.find((entry) => entry.id === inboxID && entry.type === "user")
+          const item = pending.find((entry) => entry.id === inboxID)
           if (!item) return undefined
           if (item.delivery === "queue") return "queued"
           const messages = store.session.message[sessionID] ?? []
           const boundary = messages.findLastIndex((entry) => entry.type === "idle")
           if ((store.session.active[sessionID] ?? "idle") === "idle")
             return boundary >= 0 && item.time.created <= messages[boundary].time.created ? "stranded" : "starting"
+          if (item.type !== "user") return "starting"
           return messages
             .slice(boundary + 1)
             .some((entry) => entry.type === "user" && !pending.some((other) => other.id === entry.id))

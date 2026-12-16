@@ -445,10 +445,21 @@ fn session_or_subtree_busy_on(
     if super::super::reconcile::parked_session_busy(app, srv, sid) {
         return true;
     }
+    let starts = rune::Tracked::untracked(&app.queue.starts);
+    let idles: std::collections::HashMap<String, Option<i64>> = crate::servers::runtime::with_parked_session_data(
+        app,
+        srv,
+        |sessions, _| sessions.iter().map(|s| (s.id.to_string(), s.idle.get())).collect(),
+    )
+    .unwrap_or_default();
     crate::servers::runtime::with_parked_browser_rpc_data(app, srv, |_, running, inboxes, pending, _| {
         let descends = |x: &str| x != sid && crate::session_state::ancestors_any_on(app, srv, x, |a| a == sid);
         if running.iter().any(|x| descends(x))
-            || inboxes.iter().any(|(x, inbox)| super::super::comes_back::inbox_has_work(inbox) && descends(x))
+            || inboxes.iter().any(|(x, inbox)| {
+                let last_idle = idles.get(x).copied().flatten();
+                super::super::comes_back::inbox_has_work(inbox, running.contains(x), starts.has(x), last_idle)
+                    && descends(x)
+            })
         {
             return true;
         }

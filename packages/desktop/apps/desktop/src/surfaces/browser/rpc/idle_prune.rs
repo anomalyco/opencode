@@ -307,6 +307,12 @@ fn collect_parked_busy_ancestors(
                 seeds.insert(sid.clone());
             }
         }
+        let idles: FxHashMap<String, Option<i64>> = crate::servers::runtime::with_parked_session_data(
+            app,
+            &srv,
+            |sessions, _| sessions.iter().map(|s| (s.id.to_string(), s.idle.get())).collect(),
+        )
+        .unwrap_or_default();
         crate::servers::runtime::with_parked_browser_rpc_data(
             app,
             &srv,
@@ -318,7 +324,8 @@ fn collect_parked_busy_ancestors(
                     seeds.insert(sid.clone());
                 }
                 for (sid, inbox) in inboxes {
-                    if inbox_has_work(inbox) {
+                    let last_idle = idles.get(sid).copied().flatten();
+                    if inbox_has_work(inbox, running.contains(sid), starts.has(sid), last_idle) {
                         seeds.insert(sid.clone());
                     }
                 }

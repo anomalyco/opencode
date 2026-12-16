@@ -696,6 +696,7 @@ pub fn judge_sends_by_inbox(host: &mut dyn SendFailedHost, session: &str, ids: &
 
 fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool) {
     host.remove_transcript_echo(&sent.session, &sent.id);
+    let created = host.now_ms();
     let inbox = host.inboxes_mut().entry(sent.session.clone()).or_default();
     if skip_existing && inbox.items.iter().any(|item| item.id == sent.id) {
         return;
@@ -705,6 +706,7 @@ fn move_to_inbox(host: &mut dyn SendFailedHost, sent: &Sent, skip_existing: bool
         text: sent.draft.text.clone(),
         files: sent.files.clone(),
         delivery: sent.prompt.as_ref().and_then(|p| p.delivery).unwrap_or(Delivery::Steer),
+        created,
     });
 }
 

@@ -100,6 +100,29 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("draining excludes the terminal settlement window", () =>
+    Effect.gen(function* () {
+      const settled = yield* Deferred.make<void>()
+      const releaseSettled = yield* Deferred.make<void>()
+      const coordinator = yield* SessionRunCoordinator.make({
+        drain: () => Effect.void,
+        settled: () =>
+          Deferred.succeed(settled, undefined).pipe(Effect.andThen(Deferred.await(releaseSettled))),
+      })
+      const run = yield* coordinator.run("session").pipe(Effect.forkChild)
+      yield* Deferred.await(settled)
+
+      expect([...(yield* coordinator.active)]).toEqual(["session"])
+      expect([...(yield* coordinator.draining)]).toEqual([])
+      expect(yield* coordinator.isActive("session")).toBe(true)
+
+      yield* Deferred.succeed(releaseSettled, undefined)
+      yield* Fiber.join(run)
+      expect([...(yield* coordinator.active)]).toEqual([])
+      expect([...(yield* coordinator.draining)]).toEqual([])
+    }),
+  )
+
   it.effect("cleans active executions after failure and defect", () =>
     Effect.gen(function* () {
       const failure = new Error("failed")

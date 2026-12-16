@@ -392,8 +392,8 @@ impl ReconcileStamp {
                 || !Tracked::untracked(&app.pending).is_empty()
                 || !Tracked::untracked(&app.requests).is_empty()
                 || Tracked::untracked(&app.inboxes)
-                    .values()
-                    .any(super::super::comes_back::inbox_has_work)
+                    .keys()
+                    .any(|sid| app.inbox_active_for(sid))
                 || app.checkout.has_parked_active_work()
                 || st.sessions.values().any(|att| {
                     matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })

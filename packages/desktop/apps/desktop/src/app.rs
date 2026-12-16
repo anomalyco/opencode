@@ -213,8 +213,6 @@ pub(crate) fn auto_focus_composer(tx: &Tx) -> bool {
 
 fn clamp_zoom(z: f32) -> f32 { z.clamp(shortcuts::ZOOM_MIN, shortcuts::ZOOM_MAX) }
 
-fn inbox_active(i: &Inbox) -> bool { stop::resuming(i) }
-
 /// As in Desktop: the server's image for a project or its letter, never a file found in its
 /// folder (a repo may hold another app's icon, `~/code` every app's).
 fn desktop_icons() -> project_icon::Icons {
@@ -658,7 +656,20 @@ impl App {
     /// Parked `Delivery::Queue` items sit in the queue tray without keeping the session or
     /// timeline busy (`packages/app/src/session/composer/adapter.ts:38`,
     /// `packages/app/src/session/timeline/controller.tsx:217`).
-    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inboxes.get(id).is_some_and(inbox_active) }
+    /// Whether `id`'s pending inbox work keeps it busy (Working). Parked `Delivery::Queue` items
+    /// never count, and steers or compactions admitted at or before the last idle boundary while
+    /// neither running nor starting are stranded: visible in the inbox, not busy.
+    pub(crate) fn inbox_active_for(&self, id: &str) -> bool {
+        opencode_kit::model::inbox_active_for(
+            self.inboxes.get(id),
+            self.running.contains(id),
+            self.queue.starts.has(id),
+            self.stops.confirmed(id),
+            self.session_untracked(id).and_then(|s| s.idle.get()),
+        )
+    }
+
+    pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inbox_active_for(id) }
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
@@ -706,8 +717,8 @@ impl App {
     /// an unsettled turn in its transcript.
     pub fn session_busy(&self, id: &str) -> bool {
         if self.stops.pending(id) { return false; }
-        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
         if self.stops.confirmed(id) { return false; }
+        if self.running.contains(id) || self.inbox_busy(id) || self.queue.starts.has(id) { return true; }
         if self.active_unsynced() {
             return Tracked::untracked(&self.transcripts).get(id).is_some_and(|t| self.transcript_unsettled(t));
         }
@@ -725,7 +736,7 @@ impl App {
         if self.session_busy(id) { return true; }
         if self.stops.pending(id) { return false; }
         if self.running.iter().any(|x| x != id && self.descends(x, id))
-            || self.inboxes.iter().any(|(x, inbox)| x != id && inbox_active(inbox) && self.descends(x, id))
+            || self.inboxes.keys().any(|x| x != id && self.inbox_active_for(x) && self.descends(x, id))
         {
             return true;
         }

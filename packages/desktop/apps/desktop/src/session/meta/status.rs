@@ -131,7 +131,7 @@ impl App {
         }
         let mut queued_by_root: FxHashMap<&str, usize> = FxHashMap::default();
         for (sid, inbox) in &*self.inboxes {
-            let resuming = crate::stop::resuming(inbox);
+            let resuming = self.inbox_active_for(sid);
             let queued = inbox.queued().count();
             if resuming || queued > 0 {
                 let root = self.root_of(sid);
@@ -231,7 +231,7 @@ impl App {
     /// or holds a live permission request waiting on approval (`sessionBusy`).
     pub fn family_busy(&self, root: &str) -> bool {
         self.has_live_family(root)
-            || self.inboxes.iter().any(|(id, inbox)| crate::stop::resuming(inbox) && self.root_of(id) == root)
+            || self.inboxes.keys().any(|id| self.inbox_active_for(id) && self.root_of(id) == root)
             || self.pending.iter().any(|p| matches!(p, Pending::Permission { .. }) && self.root_of(p.session()) == root)
     }
 

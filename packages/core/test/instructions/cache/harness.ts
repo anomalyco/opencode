@@ -790,6 +790,7 @@ export class App {
         })
         return SessionExecution.Service.of({
           active: coordinator.active,
+          draining: coordinator.draining,
           isActive: coordinator.isActive,
           resume: coordinator.run,
           wake: coordinator.wake,

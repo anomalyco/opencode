@@ -447,9 +447,10 @@ mod enabled {
     /// The open session still running, with a steer and a queued prompt waiting for it.
     fn pending(s: &mut App) {
         let id = sid(s);
+        let created = *s.now_ms;
         s.running.insert(id.clone());
         let inbox = s.inboxes.entry(id).or_default();
-        let item = |id: &str, text: &str, delivery| InboxItem { id: id.into(), text: text.into(), delivery, files: vec![] };
+        let item = |id: &str, text: &str, delivery| InboxItem { id: id.into(), text: text.into(), delivery, files: vec![], created };
         inbox.upsert(item("msg_story_steer", STEER_TEXT, Delivery::Steer));
         inbox.upsert(item("msg_story_queue", QUEUED_TEXT, Delivery::Queue));
     }

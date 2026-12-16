@@ -296,6 +296,39 @@ describe("SessionExecution lifecycle", () => {
     }),
   )
 
+  it.effect("draining excludes stopping executions while active keeps them", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessionID = Session.ID.make("ses_draining_stopping")
+      yield* seedSessions(database, [sessionID])
+      const started = yield* Deferred.make<void>()
+      const cleanup = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.await(cleanup)),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID).pipe(Effect.forkScoped)
+      yield* Deferred.await(started)
+      expect(Array.from(yield* execution.active)).toEqual([sessionID])
+      expect(Array.from(yield* execution.draining)).toEqual([sessionID])
+      const interrupting = yield* execution.interrupt(sessionID).pipe(Effect.forkChild)
+      for (let i = 0; i < 20 && (yield* execution.draining).has(sessionID); i++) yield* Effect.yieldNow
+      expect(yield* execution.isActive(sessionID)).toBeTrue()
+      expect(Array.from(yield* execution.active)).toEqual([sessionID])
+      expect(Array.from(yield* execution.draining)).toEqual([])
+
+      yield* Deferred.succeed(cleanup, undefined)
+      expect(yield* Fiber.join(interrupting)).toBeTrue()
+      yield* execution.awaitIdle(sessionID)
+      expect(Array.from(yield* execution.draining)).toEqual([])
+    }),
+  )
+
   it.effect("does not resume a user-cancelled background child whose notification was not admitted", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

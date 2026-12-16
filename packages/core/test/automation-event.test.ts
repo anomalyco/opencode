@@ -98,6 +98,7 @@ const it = testEffect(
     SessionExecution.node.replace(
       Layer.mock(SessionExecution.Service, {
         active: Effect.succeed(new Set<Session.ID>()),
+        draining: Effect.succeed(new Set<Session.ID>()),
         wake: (id) =>
           Effect.sync(() => {
             wakes.push(id)

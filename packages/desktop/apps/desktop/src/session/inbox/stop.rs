@@ -346,11 +346,6 @@ pub fn press(s: &mut App, tx: &mut rune::Tx) {
     s.stop_tx(tx);
 }
 
-/// Whether steer or compaction work waits in `inbox` for the resumed run to deliver it.
-pub fn resuming(inbox: &opencode_kit::model::Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
-}
-
 /// A late negative reply must not confirm the next Stop. Take-back also
 /// checks the attempt: its positive reply may arrive after the stop closed.
 pub fn acknowledged(s: &mut App, sid: &str, attempt: u32, interrupted: bool) {

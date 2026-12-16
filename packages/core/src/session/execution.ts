@@ -23,6 +23,8 @@ import { toSessionError } from "./to-session-error.js"
 export interface Interface {
   /** Snapshots active execution owned by this process. */
   readonly active: Effect.Effect<ReadonlySet<SessionSchema.ID>>
+  /** Snapshots executions genuinely draining: active and not stopping or settling. */
+  readonly draining: Effect.Effect<ReadonlySet<SessionSchema.ID>>
   /** Checks process-local ownership, including interruption cleanup and terminal settlement. */
   readonly isActive: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /**
@@ -259,6 +261,7 @@ export const layer = Layer.effect(
     interruption = coordinator.interruption
     return Service.of({
       active: coordinator.active,
+      draining: coordinator.draining,
       isActive: coordinator.isActive,
       interrupt: (sessionID, options) =>
         Effect.gen(function* () {
@@ -327,6 +330,7 @@ export const noopLayer = Layer.succeed(
   Service,
   Service.of({
     active: Effect.succeed(new Set()),
+    draining: Effect.succeed(new Set()),
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
     wake: () => Effect.void,

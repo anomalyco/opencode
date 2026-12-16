@@ -56,6 +56,7 @@ const execution = Layer.succeed(
   SessionExecution.Service,
   SessionExecution.Service.of({
     active: Effect.sync(() => new Set(activeSessions)),
+    draining: Effect.sync(() => new Set(activeSessions)),
     isActive: (sessionID) => Effect.sync(() => activeSessions.has(sessionID)),
     resume: (sessionID) =>
       Effect.sync(() => {
@@ -289,6 +290,7 @@ describe("Session.prompt", () => {
       const session = yield* Session.Service
       activeSessions.add(sessionID)
       expect(Array.from(yield* session.active)).toEqual([sessionID])
+      expect(Array.from(yield* session.draining)).toEqual([sessionID])
     }).pipe(Effect.ensuring(Effect.sync(() => activeSessions.clear()))),
   )
 

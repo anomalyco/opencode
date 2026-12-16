@@ -45,11 +45,17 @@ pub(in super::super) fn is_child_session_on(
     })
 }
 
-/// Matches `App::inbox_busy` so parked `Delivery::Queue` items and synthetic waiting notices do
-/// not pin idle offscreen `browser-rpc-attach` threads.
+/// Matches `App::inbox_busy` / `App::inbox_active_for`: parked `Delivery::Queue` items and
+/// synthetic waiting notices do not count, and steers or compactions stranded at or before the
+/// last idle boundary do not pin idle offscreen `browser-rpc-attach` threads.
 #[inline]
-pub(in super::super) fn inbox_has_work(inbox: &Inbox) -> bool {
-    inbox.steering().next().is_some() || inbox.compaction.is_some()
+pub(in super::super) fn inbox_has_work(
+    inbox: &Inbox,
+    running: bool,
+    starting: bool,
+    last_idle: Option<i64>,
+) -> bool {
+    opencode_kit::model::inbox_active_for(Some(inbox), running, starting, false, last_idle)
 }
 
 fn session_has_activity(
@@ -59,10 +65,14 @@ fn session_has_activity(
     inboxes: &HashMap<String, Inbox>,
     pending: &[Pending],
     requests: &HashSet<(String, String)>,
+    last_idle: Option<i64>,
 ) -> bool {
+    let running = running.contains(sid);
     starting
-        || running.contains(sid)
-        || inboxes.get(sid).is_some_and(inbox_has_work)
+        || running
+        || inboxes
+            .get(sid)
+            .is_some_and(|inbox| inbox_has_work(inbox, running, starting, last_idle))
         || pending.iter().any(|p| p.session() == sid)
         || requests.iter().any(|(s, _)| s == sid)
 }
@@ -87,17 +97,22 @@ pub(in super::super) fn subagent_busy_or_unsynced(
             Tracked::untracked(&app.inboxes),
             Tracked::untracked(&app.pending),
             Tracked::untracked(&app.requests),
+            app.session_untracked(sid).and_then(|s| s.idle.get()),
         );
     }
     if !parked_sse_ready {
         return true;
     }
+    let last_idle = crate::servers::runtime::with_parked_session_data(app, &key.0, |sessions, _| {
+        sessions.iter().find(|s| s.id == sid).and_then(|s| s.idle.get())
+    })
+    .flatten();
     // Mirror active server 1:1 on parked servers; keep (`true`) when vault is unavailable or unsynced.
     crate::servers::runtime::with_parked_browser_rpc_data(
         app,
         &key.0,
         |synced, running, inboxes, pending, requests| {
-            !synced || session_has_activity(sid, starting, running, inboxes, pending, requests)
+            !synced || session_has_activity(sid, starting, running, inboxes, pending, requests, last_idle)
         },
     )
     .unwrap_or(true)

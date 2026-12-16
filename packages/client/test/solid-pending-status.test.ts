@@ -56,6 +56,8 @@ function fixture() {
         ),
       move: (id: string, delivery: "steer" | "queue") =>
         emit("session.inbox.delivery.changed", { inboxID: id, delivery }),
+      enqueueControl: (id: string, type: "compaction" | "move" = "compaction") =>
+        emit("session.inbox.enqueued", { inboxID: id, item: { type, delivery: "steer", payload: {} } }),
       status: (id: string) => data.session.pending.status(sessionID, id),
     }
   })
@@ -162,6 +164,28 @@ test("a remote idle prompt is starting", () => {
     expect(setup.status("msg_remote")).toBe("starting")
     setup.started()
     expect(setup.status("msg_remote")).toBe("starting")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("an idle compaction or control row created at or before the last idle marker is stranded", () => {
+  const setup = fixture()
+  try {
+    setup.enqueueControl("msg_compaction")
+    setup.started()
+    setup.settled("failed")
+    expect(setup.data.session.status(sessionID)).toBe("idle")
+    expect(setup.status("msg_compaction")).toBe("stranded")
+
+    setup.enqueueControl("msg_compaction_next")
+    expect(setup.status("msg_compaction_next")).toBe("starting")
+
+    setup.enqueueControl("msg_move", "move")
+    setup.started()
+    expect(setup.status("msg_move")).toBe("starting")
+    setup.settled("succeeded")
+    expect(setup.status("msg_move")).toBe("stranded")
   } finally {
     setup.dispose()
   }

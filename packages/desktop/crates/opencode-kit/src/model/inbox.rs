@@ -52,6 +52,8 @@ pub struct InboxItem {
     pub text: String,
     pub delivery: Delivery,
     pub files: Vec<Attachment>,
+    /// When the server admitted it (epoch ms), or 0 when unknown.
+    pub created: i64,
 }
 
 fn raw_inbox_item_id(v: &Value) -> Option<&str> {
@@ -81,6 +83,11 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
     }
     let secrets = parse_attached_secrets(&payload["metadata"]);
     let delivery = Delivery::parse(&item["delivery"])?;
+    let created = if v["item"].is_object() {
+        v["eventCreated"].as_i64().or_else(|| v["created"].as_i64()).unwrap_or(0)
+    } else {
+        v["time"]["created"].as_i64().unwrap_or(0)
+    };
     let id = s(id);
     if !secrets.is_empty() {
         set_user_secrets(&id, secrets);
@@ -95,7 +102,7 @@ pub fn parse_inbox_item(v: &Value) -> Option<InboxItem> {
     if !mentions.is_empty() {
         attachment::store_user_files(&id, files.clone(), mentions);
     }
-    let item = InboxItem { id, text, delivery, files };
+    let item = InboxItem { id, text, delivery, files, created };
     sync_steer_files(&item);
     Some(item)
 }
@@ -213,6 +220,27 @@ pub fn step_notice(state: NoticeState, event: NoticeEvent) -> (NoticeState, Opti
     }
 }
 
+/// Whether a session's pending inbox work should keep it busy (Working).
+/// Parked `Delivery::Queue` items never count. A steer or compaction admitted at or before
+/// `last_idle` while the session is neither running nor starting is stranded: it stays visible
+/// and actionable in the inbox without lighting up busy/Working state. A confirmed stop
+/// suppresses pending work until a successor starts.
+pub fn inbox_active_for(
+    inbox: Option<&Inbox>,
+    running: bool,
+    starting: bool,
+    stop_confirmed: bool,
+    last_idle: Option<i64>,
+) -> bool {
+    if stop_confirmed {
+        return false;
+    }
+    let Some(inbox) = inbox else { return false };
+    let live = |created: i64| running || starting || last_idle.is_none_or(|idle| created > idle);
+    inbox.steering().any(|item| live(item.created))
+        || inbox.compaction.as_ref().is_some_and(|_| live(inbox.compaction_created))
+}
+
 /// One session's undelivered prompts, in admission order, kept current from
 /// `session.inbox.*` events and revision-stamped listings.
 #[derive(Clone, Debug)]
@@ -227,6 +255,8 @@ pub struct Inbox {
     last_list_since: u64,
     /// The id of a compaction the server admitted but hasn't started.
     pub compaction: Option<String>,
+    /// When that compaction was admitted (epoch ms), or 0 when unknown.
+    pub compaction_created: i64,
     /// Background shells and subagents that came back, in admission order: the notices
     /// Desktop shows for them under the running work while they wait ([`NoticeState`]).
     notices: Vec<NoticeState>,
@@ -253,6 +283,7 @@ impl Default for Inbox {
             reads_floor_rev: rev,
             last_list_since: 0,
             compaction: None,
+            compaction_created: 0,
             notices: Vec::new(),
             notice_effects: Vec::new(),
             created_rev: rev,
@@ -565,9 +596,15 @@ impl Inbox {
         self.last_list_since = since;
         self.synced = true;
         if self.compaction_rev <= since {
-            let next_comp = rows.iter().find(|i| i["type"] == "compaction").map(|i| s(&i["id"]));
+            let row = rows.iter().find(|i| i["type"] == "compaction");
+            let next_comp = row.map(|i| s(&i["id"]));
+            let next_created = row.and_then(|i| i["time"]["created"].as_i64()).unwrap_or(0);
             if next_comp != self.compaction {
                 self.compaction = next_comp;
+                self.compaction_created = next_created;
+                self.compaction_rev = since;
+            } else if self.compaction.is_some() && self.compaction_created == 0 && next_created != 0 {
+                self.compaction_created = next_created;
                 self.compaction_rev = since;
             }
         }
@@ -639,6 +676,11 @@ impl Inbox {
         };
         let moved = compaction != self.compaction;
         if moved {
+            self.compaction_created = if compaction.is_some() {
+                d["eventCreated"].as_i64().or_else(|| d["created"].as_i64()).unwrap_or(0)
+            } else {
+                0
+            };
             self.compaction = compaction;
             self.compaction_rev = self.bump_revision();
         }
@@ -693,5 +735,91 @@ impl Inbox {
             _ => false,
         } || moved;
         if changed { InboxChange::Changed } else { InboxChange::None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn item(id: &str, delivery: Delivery, created: i64) -> InboxItem {
+        InboxItem { id: id.into(), text: id.into(), delivery, files: Vec::new(), created }
+    }
+
+    fn inbox_with_steer(created: i64, delivery: Delivery) -> Inbox {
+        let mut inbox = Inbox::default();
+        inbox.upsert(item("msg_steer", delivery, created));
+        inbox
+    }
+
+    fn inbox_with_compaction(created: i64) -> Inbox {
+        let mut inbox = Inbox::default();
+        inbox.compaction = Some("msg_compaction".into());
+        inbox.compaction_created = created;
+        inbox
+    }
+
+    #[test]
+    fn parse_inbox_item_reads_created_from_listing_and_event() {
+        let listed = parse_inbox_item(&json!({
+            "id": "msg_listed_created",
+            "type": "user",
+            "delivery": "steer",
+            "time": { "created": 1234 },
+            "payload": { "text": "listed" }
+        }))
+        .unwrap();
+        assert_eq!(listed.created, 1234);
+
+        let event = parse_inbox_item(&json!({
+            "inboxID": "msg_event_created",
+            "eventCreated": 5678,
+            "item": { "type": "user", "delivery": "steer", "payload": { "text": "event" } }
+        }))
+        .unwrap();
+        assert_eq!(event.created, 5678);
+
+        let unknown = parse_inbox_item(&json!({
+            "inboxID": "msg_event_unknown_created",
+            "item": { "type": "user", "delivery": "steer", "payload": { "text": "unknown" } }
+        }))
+        .unwrap();
+        assert_eq!(unknown.created, 0);
+    }
+
+    #[test]
+    fn stranded_pending_steer_and_compaction_do_not_make_session_busy() {
+        let steer = inbox_with_steer(100, Delivery::Steer);
+        assert!(!inbox_active_for(Some(&steer), false, false, false, Some(100)));
+        let compaction = inbox_with_compaction(100);
+        assert!(!inbox_active_for(Some(&compaction), false, false, false, Some(100)));
+        assert!(inbox_active_for(Some(&steer), true, false, false, Some(100)));
+        assert!(inbox_active_for(Some(&compaction), false, true, false, Some(100)));
+    }
+
+    #[test]
+    fn fresh_pending_steer_and_compaction_make_session_busy() {
+        let steer = inbox_with_steer(101, Delivery::Steer);
+        assert!(inbox_active_for(Some(&steer), false, false, false, Some(100)));
+        let compaction = inbox_with_compaction(101);
+        assert!(inbox_active_for(Some(&compaction), false, false, false, Some(100)));
+        let old = inbox_with_steer(100, Delivery::Steer);
+        assert!(inbox_active_for(Some(&old), false, false, false, None));
+    }
+
+    #[test]
+    fn queued_delivery_never_makes_session_busy() {
+        let queued = inbox_with_steer(101, Delivery::Queue);
+        assert!(!inbox_active_for(Some(&queued), false, false, false, Some(100)));
+        assert!(!inbox_active_for(Some(&queued), true, false, false, Some(100)));
+    }
+
+    #[test]
+    fn confirmed_stop_suppresses_pending_inbox_work() {
+        let steer = inbox_with_steer(101, Delivery::Steer);
+        assert!(!inbox_active_for(Some(&steer), false, false, true, Some(100)));
+        let compaction = inbox_with_compaction(101);
+        assert!(!inbox_active_for(Some(&compaction), false, false, true, Some(100)));
     }
 }
