@@ -47,12 +47,13 @@ fn draft_has_content_untracked(s: &App, key: &str) -> bool {
 }
 
 fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
-    if composer_holds_untracked(s, r, id)
+    let held = composer_holds_untracked(s, r, id);
+    if held
         && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).edit_any(id)
     {
         return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
     }
-    if r.shown.as_deref() == Some(id) {
+    if held {
         Some(rune::Tracked::untracked(&s.composer).text.as_str()).filter(|t| !t.trim().is_empty())
     } else {
         r.draft_first_line(id)
@@ -72,12 +73,18 @@ fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
 /// with zero allocations: hashes Inbox disclosures/cutoffs plus draft-tab presence and first-line
 /// titles so unrelated `restore.persist` writes never invalidate sidebar regions.
 pub(in super::super) fn restore_stamp(s: &App) -> u64 {
+    if !s.shows_sidebar() { return 0; }
+    drafts_restore_stamp(s)
+}
+
+/// Inner untracked `RESTORE` and live-draft stamp without the `shows_sidebar()` guard, shared
+/// with sidebar caches queried even while the sidebar is hidden or narrow.
+pub(crate) fn drafts_restore_stamp(s: &App) -> u64 {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
     type Key = ([(u64, u64); 7], u64, u8);
     thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
-    if !s.shows_sidebar() { return 0; }
     let (is_inbox, settings_open, slots) = (s.nav_surface() == crate::tabs::actions::NavSurface::Inbox, s.settings_open(), &s.kernel.slots);
     let r = slots.untracked(&crate::restore::RESTORE);
     let parked_ver = r.parked_drafts_version();
