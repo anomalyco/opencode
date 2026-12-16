@@ -92,8 +92,7 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
     Err(Exit(1).into())
 }
 
-/// The directory the server resolves the request's location from: the query, then the header. Without either the
-/// server uses its own default.
+/// The directory the request targets, from the query or the header.
 fn directory(url: &url::Url, headers: &[(String, String)]) -> Option<String> {
     let query = url.query_pairs().find(|(name, _)| name == "location[directory]").map(|(_, value)| value.into_owned());
     query.filter(|value| !value.is_empty()).or_else(|| {

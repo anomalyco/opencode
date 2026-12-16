@@ -36,7 +36,6 @@ export default Runtime.handler(
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
     const url = new URL(request.path, endpoint.url)
-    // The request's own headers go along, so `x-opencode-directory` picks the same Location here.
     yield* waitForPlugins(
       OpenCode.make({ baseUrl: endpoint.url, headers }),
       url.searchParams.get("location[directory]") ?? undefined,
