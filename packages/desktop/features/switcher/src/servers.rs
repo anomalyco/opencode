@@ -350,7 +350,6 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let h: &dyn SwitcherHost = host;
     let q = h.switcher().query();
-    let ask_base = asks_sessions(h, q);
     let mut landed: Vec<(usize, Reply<SessionInfo>)> = Vec::new();
     let mut needs_mut = false;
     for (idx, r) in h.switcher().remotes.iter().enumerate() {
@@ -365,9 +364,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                 tx.wake_at(due);
             }
         }
-        if !needs_mut {
-            let ask = ask_base && !h.server_health_failed(&r.server);
-            needs_mut = r.source.query() != Some(q) || (!ask && r.source.loading());
+        if !needs_mut && r.source.query() != Some(q) {
+            needs_mut = true;
         }
     }
     if !needs_mut {
@@ -375,6 +373,7 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
     }
     let mut changed = false;
     let q = q.to_owned();
+    let ask_base = asks_sessions(host, &q);
     let healthy: Vec<bool> = host.switcher().remotes.iter().map(|r| !host.server_health_failed(&r.server)).collect();
     let sw = host.switcher_mut();
     let mut seq = std::mem::take(&mut sw.seq);
@@ -431,8 +430,9 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
         }
         let fx = search::step(&mut seq, &mut r.source, search::Event::Tick { now });
         run(r, fx, tx);
-        let ask = ask_base && ok;
-        if r.source.query() != Some(q.as_str()) || (!ask && r.source.loading()) {
+        // `search::step` ignores same-query `Event::Query` even when `!ask`.
+        if r.source.query() != Some(q.as_str()) {
+            let ask = ask_base && ok;
             let wait = !q.is_empty() && crate::parse_session_id(&q).is_none();
             let fx = search::step(&mut seq, &mut r.source, search::Event::Query { query: q.clone(), ask, wait, now });
             run(r, fx, tx);

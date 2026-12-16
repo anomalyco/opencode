@@ -86,7 +86,7 @@ pub fn read(host: &mut dyn ProjectSwitcherHost) -> Vec<Listed> {
 
 /// Each poll while the dialog is open: what each server lists now.
 pub fn poll(host: &mut dyn ProjectSwitcherHost) -> bool {
-    if host.project_switcher().servers().is_empty() {
+    if !host.project_switcher().is_open() {
         return false;
     }
     let next = read(host);
