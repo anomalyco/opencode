@@ -379,7 +379,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
         || (app.persists() && b.cookies.needs_migration_start(connected, ready, host.engine_cookies()))
         || (connected && ready && host.engine_cookies() && b.cookies.has_disk_count_active())
         || b.app_icons.has_landed()
-        || super::preview::has_pending_preview_work(app, b)
+        || app.has_pending_preview_work(b)
         || host.has_preview_fetches()
         || !matches!(b.overlay.state, super::comment::Overlay::Idle)
         || !b.overlay.describe.is_idle()

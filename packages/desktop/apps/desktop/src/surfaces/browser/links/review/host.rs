@@ -124,11 +124,29 @@ impl App {
     }
 
     pub(crate) fn is_browser_tab_drawn_in_open_pane(&self, tab_id: u64) -> bool {
-        !self.plugins.window_blurred.get()
-            && !self.narrow()
-            && !self.settings_open()
-            && self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner))
-            && self.side_tab_visible(&crate::panels::panel_key(PLUGIN, &tab_id.to_string()))
+        if self.plugins.window_blurred.get()
+            || self.narrow()
+            || self.settings_open()
+            || !self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner))
+        {
+            return false;
+        }
+        let key = crate::panels::panel_key(PLUGIN, &tab_id.to_string());
+        if !self.side_tab_visible(&key) {
+            return false;
+        }
+        let Some(sid) = self.panel_session_id() else { return false };
+        let Some(pane) = self
+            .kernel
+            .slots
+            .get(&crate::panels::SIDE)
+            .sessions
+            .get(sid)
+            .map(|st| crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key))
+        else {
+            return false;
+        };
+        self.shown_new_tab(sid, pane, Some(&key)).is_none()
     }
 
     pub(crate) fn is_browser_tab_currently_selected_and_open(&self, tab_id: u64) -> bool {

@@ -37,26 +37,26 @@ fn reject_head(responder: &PreviewResponder, req_id: u64, status: u16) {
     responder.send_head(req_id, false, status, "application/octet-stream".into(), None, None);
 }
 
-/// Whether queued preview proxy errors or stale/signed-out preview bindings require
-/// `App::pump_preview_fetches` to run.
-pub(crate) fn has_pending_preview_work(app: &App, b: &super::super::BrowserPane) -> bool {
-    b.visibility.cache.preview_errors_pending.load(Ordering::Acquire)
-        || b.preview_bindings.iter().any(|(&tab_id, bind)| {
-            b.host.tab(tab_id).is_none()
-                || crate::servers::runtime::live_server_for_key(app, &bind.server_key).is_none()
-        })
+fn tab_needs_preview_binding(host: &browser_pane::BrowserHost, tab_id: u64) -> bool {
+    host.tab(tab_id).is_some_and(|t| !matches!(t.preview_spec, Some(PreviewSpec::Local { .. })))
 }
 
 impl App {
+    /// Whether queued preview proxy errors or stale/local/signed-out preview bindings require
+    /// `App::pump_preview_fetches` to run.
+    pub(crate) fn has_pending_preview_work(&self, b: &super::super::BrowserPane) -> bool {
+        b.visibility.cache.preview_errors_pending.load(Ordering::Acquire)
+            || b.preview_bindings.iter().any(|(&tab_id, bind)| {
+                !tab_needs_preview_binding(&b.host, tab_id)
+                    || crate::servers::runtime::live_server_for_key(self, &bind.server_key).is_none()
+            })
+    }
+
     pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
+        // `reopen_resolved_preview_tab` calls this before updating `preview_spec`, so
+        // `PreviewSpec::Local` bindings are pruned in `pump_preview_fetches` instead of
+        // skipped here (avoiding dropped bindings on Local -> Remote/Artifact reopens).
         self.revoke_preview_binding(tab_id);
-        if rune::Tracked::untracked(&self.workspace_panes.browser)
-            .host
-            .tab(tab_id)
-            .is_some_and(|t| matches!(t.preview_spec, Some(PreviewSpec::Local { .. })))
-        {
-            return;
-        }
         if let Some((server_key, server)) = self.preview_server_for(sid) {
             self.workspace_panes.browser.next_preview_gen =
                 self.workspace_panes.browser.next_preview_gen.wrapping_add(1).max(1);
@@ -121,14 +121,14 @@ impl App {
                 changed = true;
             }
         }
-        // Revoke bindings (and immediately close sockets) for closed tabs or signed-out servers.
+        // Revoke bindings (and immediately close sockets) for closed tabs, local previews, or signed-out servers.
         let dead_tabs: Vec<u64> = self
             .workspace_panes
             .browser
             .preview_bindings
             .iter()
             .filter_map(|(&tab_id, b)| {
-                let live_tab = self.workspace_panes.browser.host.tab(tab_id).is_some();
+                let live_tab = tab_needs_preview_binding(&self.workspace_panes.browser.host, tab_id);
                 let live_srv = crate::servers::runtime::live_server_for_key(self, &b.server_key).is_some();
                 (!(live_tab && live_srv)).then_some(tab_id)
             })

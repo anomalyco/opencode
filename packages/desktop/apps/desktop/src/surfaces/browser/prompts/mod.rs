@@ -164,23 +164,9 @@ impl Feature<App> for BrowserFeature {
     }
 }
 
-/// Whether `key` is a control owned by an open in-pane browser modal (primary or tab-suffixed).
-pub(super) fn is_modal_key(key: Option<&str>) -> bool {
+fn matches_pane_key(key: Option<&str>, bases: &[&str]) -> bool {
     let Some(key) = key else { return false };
-    [
-        PROMPT_CARD_KEY,
-        PROMPT_INPUT_KEY,
-        PROMPT_STOP_KEY,
-        PROMPT_CANCEL_KEY,
-        PROMPT_OK_KEY,
-        AUTH_CARD_KEY,
-        AUTH_USER_KEY,
-        AUTH_PASS_KEY,
-        AUTH_CANCEL_KEY,
-        AUTH_SUBMIT_KEY,
-    ]
-    .iter()
-    .any(|&base| {
+    bases.iter().any(|&base| {
         key == base
             || key
                 .strip_prefix(base)
@@ -189,17 +175,36 @@ pub(super) fn is_modal_key(key: Option<&str>) -> bool {
     })
 }
 
-fn is_perm_key(key: Option<&str>) -> bool {
-    matches!(
+/// Whether `key` is a control owned by an open in-pane browser modal (primary or tab-suffixed).
+pub(super) fn is_modal_key(key: Option<&str>) -> bool {
+    matches_pane_key(
         key,
-        Some(
-            "browser-perm-never"
-                | "browser-perm-block"
-                | "browser-perm-allow-once"
-                | "browser-perm-allow-always"
-                | "browser-perm-allow-session"
-                | "browser-perm-dismiss"
-        )
+        &[
+            PROMPT_CARD_KEY,
+            PROMPT_INPUT_KEY,
+            PROMPT_STOP_KEY,
+            PROMPT_CANCEL_KEY,
+            PROMPT_OK_KEY,
+            AUTH_CARD_KEY,
+            AUTH_USER_KEY,
+            AUTH_PASS_KEY,
+            AUTH_CANCEL_KEY,
+            AUTH_SUBMIT_KEY,
+        ],
+    )
+}
+
+fn is_perm_key(key: Option<&str>) -> bool {
+    matches_pane_key(
+        key,
+        &[
+            "browser-perm-never",
+            "browser-perm-block",
+            "browser-perm-allow-once",
+            "browser-perm-allow-always",
+            "browser-perm-allow-session",
+            "browser-perm-dismiss",
+        ],
     )
 }
 
@@ -326,8 +331,8 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
     };
     let mut stale_dialogs = Vec::new();
     let mut stale_auths = Vec::new();
-    let mut new_dialogs = Vec::new();
-    let mut new_auths = Vec::new();
+    let mut new_dialogs: Vec<(u64, u64, DialogKind, String)> = Vec::new();
+    let mut new_auths: Vec<(u64, u64)> = Vec::new();
     if forms_dirty {
         let host = &rune::Tracked::untracked(&s.workspace_panes.browser).host;
         let ui = s.kernel.slots.untracked(&BROWSER_PROMPTS);
@@ -345,7 +350,7 @@ pub fn sync_ui(s: &mut App, tx: &mut Tx) {
             let Some(t) = host.tab(tid) else { continue };
             if let Some(d) = t.prompts.dialog.open()
                 && ui.dialogs.get(&tid).is_none_or(|f| f.id != d.id)
-                && !new_dialogs.iter().any(|&(id, ..)| id == tid)
+                && !new_dialogs.iter().any(|(id, ..)| *id == tid)
             {
                 new_dialogs.push((tid, d.id, d.kind, d.default_text.clone()));
             }
