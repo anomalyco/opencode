@@ -614,6 +614,68 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  for (const { label, chunks, expected } of [
+    {
+      label: "keeps a changed id and a blank id on an incomplete call",
+      chunks: [
+        [{ index: 0, id: "a", function: { name: "weather", arguments: '{"ci' } }],
+        [{ index: 0, id: "changed", function: { arguments: 'ty":"' } }],
+        [{ index: 0, id: "", function: { arguments: 'Paris"}' } }],
+      ],
+      expected: [{ id: "a", input: { city: "Paris" } }],
+    },
+    {
+      label: "keeps distinct indexes separate when the id repeats in a batch",
+      chunks: [
+        [
+          { index: 0, id: "a", function: { name: "weather", arguments: '{"city":"Paris"}' } },
+          { index: 1, id: "a", function: { name: "weather", arguments: '{"city":"London"}' } },
+        ],
+      ],
+      expected: [
+        { id: "a", input: { city: "Paris" } },
+        { id: "a", input: { city: "London" } },
+      ],
+    },
+    {
+      label: "keeps a reused index separate from a later real index in the same batch",
+      chunks: [
+        [
+          { index: 0, id: "a", function: { name: "weather", arguments: "{}" } },
+          { index: 0, id: "b", function: { name: "weather", arguments: "" } },
+          { index: 1, id: "c", function: { name: "weather", arguments: '{"city":"' } },
+        ],
+        [
+          { index: 1, function: { arguments: 'Paris"}' } },
+          { index: 0, id: "", function: { arguments: '{"city":"London"}' } },
+        ],
+      ],
+      expected: [
+        { id: "a", input: {} },
+        { id: "b", input: { city: "London" } },
+        { id: "c", input: { city: "Paris" } },
+      ],
+    },
+  ]) {
+    it.effect(label, () =>
+      Effect.gen(function* () {
+        const response = yield* generateResponse({
+          ...request,
+          tools: [
+            ToolDefinition.make({ name: "weather", description: "Get weather", inputSchema: { type: "object" } }),
+          ],
+        }).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(...chunks.map((tool_calls) => deltaChunk({ tool_calls })), deltaChunk({}, "tool_calls")),
+            ),
+          ),
+        )
+        expect(response.toolCalls).toMatchObject(expected)
+      }),
+    )
+  }
+
   it.effect("rejects a stream without a required finish reason", () =>
     Effect.gen(function* () {
       const error = yield* ai
