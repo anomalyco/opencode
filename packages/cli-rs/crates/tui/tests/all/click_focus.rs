@@ -2,6 +2,8 @@
 
 use crate::support;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -9,6 +11,7 @@ use opencode_api::memory::{Memory, Route as MemoryRoute};
 use opencode_api::pty::{self, Incoming, Remote};
 use opencode_plugin::abi;
 use opencode_tui::{Args, Deps};
+use opencode_tui_ui::keymap::{KeymapLayer, TuiCommand};
 use opencode_tui_ui::toast::{ToastOptions, Variant};
 use opentui::AppOptions;
 use opentui::prelude::*;
@@ -85,7 +88,12 @@ struct Focus {
 support::deref_harness!(Focus);
 
 fn mount() -> Focus {
-    let memory = Memory::new(routes());
+    mount_with(Vec::new())
+}
+
+/// [`mount`] with `first` answering before the usual routes.
+fn mount_with(first: Vec<MemoryRoute>) -> Focus {
+    let memory = Memory::new(first.into_iter().chain(routes()).collect());
     let deps = Deps {
         config: support::config(support::decode(r#"{"animations":false}"#)),
         events: true,
@@ -244,6 +252,43 @@ fn a_click_on_the_terminal_focuses_it_and_one_on_the_session_pane_gives_it_back(
     assert!(h.sent().ends_with(b"t"), "a click on the terminal did not focus it:\n{}", h.app.text());
     assert_eq!(h.prompt_text(), "");
     h.click_then_type("session pane", (20, 8), "g");
+}
+
+/// W05 and #71399: while the terminal has the input, a click on the background hint only gives the prompt the input
+/// back, as under TS's click guard; the next one moves the running work.
+#[test]
+fn a_click_on_the_background_hint_takes_the_input_back_first() {
+    let tool = json!({
+        "type": "tool", "id": "call_1", "name": "bash", "time": { "created": 2000, "ran": 2000 },
+        "state": { "status": "running", "input": { "command": "make" }, "metadata": {} },
+    });
+    let assistant = json!({
+        "id": "msg_2", "type": "assistant", "agent": "build", "model": { "providerID": "provider", "id": "model" },
+        "time": { "created": 2000 }, "content": [tool],
+    });
+    let messages = json!({ "data": [assistant], "cursor": {} });
+    let h = mount_with(vec![MemoryRoute::json("GET", "/api/session/ses_a/message", 200, &messages)]);
+    h.tui.data.set_status(&opencode_api::generated::SessionID("ses_a".into()), opencode_store::SessionStatus::Running);
+    let hint = h.find("Press ctrl+b", 0);
+    let at = h.open_terminal();
+    h.app.click(at.0, at.1);
+    assert!(!h.prompt_focused(), "the terminal did not take the input");
+    let posts = || h.memory.requests().iter().filter(|seen| seen.path == "/api/session/ses_a/background").count();
+    let dispatched = Rc::new(Cell::new(0));
+    let counted = dispatched.clone();
+    let spy = TuiCommand::new("session.background", move |_, _| {
+        counted.set(counted.get() + 1);
+        false
+    });
+    let _spy = h.tui.keymap.layer(KeymapLayer::global(vec![spy]).priority(10)).unwrap();
+    h.app.advance(Duration::from_millis(600));
+    h.app.click(hint.0 + 10, hint.1);
+    assert!(h.prompt_focused(), "the click did not give the prompt the input back");
+    assert_eq!(dispatched.get(), 0, "the click ran session.background while the terminal had the input");
+    h.app.advance(Duration::from_millis(600));
+    h.app.click(hint.0 + 10, hint.1);
+    assert_eq!(dispatched.get(), 1);
+    assert!(h.app.wait_until(support::WAIT, || posts() == 1), "the second click moved nothing");
 }
 
 #[test]

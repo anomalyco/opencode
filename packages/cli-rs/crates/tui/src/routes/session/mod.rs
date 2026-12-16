@@ -208,6 +208,7 @@ impl RouteView for Session {
         self.chrome.sync(tui, changes, dock);
         let child = self.chrome.child();
         self.child.set(child);
+        self.prompt.set_disabled(next_blocked || child);
         if child {
             // A read-only child has no prompt; its strip stands where the prompt's footer would.
             self.prompt.root().visible(false);
