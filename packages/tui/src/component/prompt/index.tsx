@@ -49,11 +49,11 @@ import {
   takeDraft,
 } from "./draft-stash"
 import { usePromptRestore } from "../../prompt/restore"
-import { Skill } from "@opencode/schema/skill"
 import { computePromptTraits } from "../../prompt/traits"
 import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
 import { usePromptStash } from "../../prompt/stash"
 import { DialogStash } from "../dialog-stash"
+import { typedSkillMentions } from "./typed-mentions"
 import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
@@ -87,6 +87,7 @@ import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { useInteractivity } from "../../context/interactivity"
 import { abbreviateHome } from "../../runtime"
 import { Slot } from "../../plugin/render"
+import { Skill } from "@opencode/schema/skill"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import {
   deduplicatePromptImages,
@@ -1363,6 +1364,14 @@ export function Prompt(props: PromptProps) {
     if (trimmed) {
       resetComposer()
       props.onSubmit?.()
+    }
+    // The skills docs say a typed `@skill-id` mention loads the skill; picking from the `@` popup
+    // attaches one as a chip, so scan the submitted text for exact typed mentions and attach them
+    // the same way (`typed-mentions.ts`).
+    if (currentMode !== "shell") {
+      const skillIDs = data.location.skill.list(currentLocation.ref) ?? []
+      const typed = typedSkillMentions(inputText, entry.skills ?? [], skillIDs.map((skill) => skill.id), measure)
+      if (typed.length > 0) entry.skills = [...(entry.skills ?? []), ...typed]
     }
     const restoreEntry = () => {
       if (disposed || input.isDestroyed || input.plainText !== "") return
