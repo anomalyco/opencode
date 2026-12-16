@@ -260,7 +260,7 @@ fn build_pill(
         .child(super::look::wash(fill))
         .child(el().size(16.0, 16.0).center().a11y_hidden().child(avatar))
         .child(title)
-        .children(show_draft.then(|| el().key("draft").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))))
+        .children(show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(if preview_only && !has_status { 0.0 } else { 18.0 }).child(super::super::pins::draft_mark(p))))
         .children(tail);
     pill = if lifted {
         pill.motion(super::GLIDE).elevate(p.floating)

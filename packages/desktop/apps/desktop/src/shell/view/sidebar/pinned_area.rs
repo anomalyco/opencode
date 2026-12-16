@@ -297,7 +297,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[String], ctx: Ver
             item = item.description(super::pins::row_description(d.status, d.muted, show_draft));
         }
         if show_draft {
-            item = item.child(el().key("draft").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+            item = item.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
         }
         if let Some(m) = mark {
             // Matches `TabNavItem` (`pinned-area.tsx:545-565`, `tab-nav.css:1-8`): 20×20 slot 4 pt from end.
