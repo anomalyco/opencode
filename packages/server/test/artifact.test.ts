@@ -172,6 +172,19 @@ export default {
         api.experimental.artifacts.delete({ artifactID: created.data.id, location: { directory: enabledOther } }),
       ).rejects.toMatchObject({ _tag: "ArtifactNotFoundError" })
 
+      // A preview link opened from another project's session still serves the report and its assets
+      const otherQuery = `?location%5Bdirectory%5D=${encodeURIComponent(enabledOther)}`
+      const otherHtml = await handler(
+        new Request(`http://opencode.local/api/experimental/artifacts/${created.data.id}/view/${otherQuery}`),
+      )
+      expect(otherHtml.status).toBe(200)
+      expect(await otherHtml.text()).toContain("<h1>v1</h1>")
+      const otherJs = await handler(
+        new Request(`http://opencode.local/api/experimental/artifacts/${created.data.id}/view/assets/app.js${otherQuery}`),
+      )
+      expect(otherJs.status).toBe(200)
+      expect(await otherJs.text()).toBe("window.VERSION = 1")
+
       const v1Js = await handler(
         new Request(`http://opencode.local/api/experimental/artifacts/${created.data.id}/view/assets/app.js`),
       )

@@ -46,9 +46,14 @@ export const makeArtifact = Effect.gen(function* () {
       readonly location?: { readonly directory?: string; readonly workspace?: string }
       readonly sessionID?: Session.ID
       readonly artifactID?: Artifact.ID
+      readonly preferArtifact?: boolean
     },
   ) =>
     Effect.gen(function* () {
+      if (options.preferArtifact && options.artifactID !== undefined) {
+        const directory = yield* Artifact.locate(database, options.artifactID)
+        if (directory !== undefined) return Location.Ref.make({ directory: AbsolutePath.make(directory) })
+      }
       const requestedDir = explicitDirectory(request, options.location)
       if (requestedDir !== undefined) {
         return Location.Ref.make({ directory: AbsolutePath.make(requestedDir) })
@@ -72,6 +77,7 @@ export const makeArtifact = Effect.gen(function* () {
       readonly location?: { readonly directory?: string; readonly workspace?: string }
       readonly sessionID?: Session.ID
       readonly artifactID?: Artifact.ID
+      readonly preferArtifact?: boolean
     },
     effect: Effect.Effect<A, E, Artifact.Service | Location.Service>,
   ) =>
@@ -195,7 +201,9 @@ export const makeArtifact = Effect.gen(function* () {
     ) =>
       inLocation(
         request,
-        { location: query.location, artifactID },
+        // Preview links open from any session on this server, so serve the artifact from the directory it was
+        // created in, not the caller's directory, which may belong to another project.
+        { location: query.location, artifactID, preferArtifact: true },
         Effect.gen(function* () {
           const artifacts = yield* Artifact.Service
           const parsed = new URL(request.url, "http://localhost")
