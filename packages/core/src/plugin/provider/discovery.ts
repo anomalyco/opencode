@@ -308,7 +308,9 @@ export const GatewayDiscoveryPlugin = define({
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* FiberHandle.run(loading, refresh())
-    yield* Effect.sleep(SharedCache.interval).pipe(
+    // SharedCache measures freshness from when the load finishes.
+    yield* FiberHandle.awaitEmpty(loading).pipe(
+      Effect.andThen(Effect.sleep(SharedCache.interval)),
       Effect.andThen(FiberHandle.run(loading, refresh(), { onlyIfMissing: true })),
       Effect.forever,
       Effect.forkScoped,

@@ -13,6 +13,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
@@ -400,6 +401,29 @@ describe("GatewayDiscoveryPlugin", () => {
         },
       })
       expect(yield* eventually(modelIDs, (ids) => ids.includes("other"))).toEqual(["coder", "other"])
+    }),
+  )
+
+  it.effect("refreshes models ten minutes after each response", () =>
+    Effect.gen(function* () {
+      let requests = 0
+      const http = HttpClient.make((request) =>
+        Effect.gen(function* () {
+          const id = `model-${++requests}`
+          yield* Effect.sleep("125 millis")
+          return HttpClientResponse.fromWeb(request, Response.json({ data: [{ id }] }))
+        }),
+      )
+      yield* configure({ providers: { "acme-ai": acme("https://gateway.test") } })
+      yield* install().pipe(Effect.provideService(HttpClient.HttpClient, http))
+      yield* drain
+      expect(yield* modelIDs).toEqual(["model-1"])
+
+      for (const id of ["model-2", "model-3"]) {
+        yield* TestClock.adjust("10 minutes")
+        yield* drain
+        expect(yield* modelIDs).toEqual([id])
+      }
     }),
   )
 
