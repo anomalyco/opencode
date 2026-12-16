@@ -723,7 +723,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
                         Request::Lookup(id) => match server.fetch_session(&id) {
                             Ok(info) => send(Incoming::Info(info)),
-                            Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
+                            Err(e) if e.is_session_not_found() => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },
                         Request::Active { epoch } => send(match server.active_sessions() {

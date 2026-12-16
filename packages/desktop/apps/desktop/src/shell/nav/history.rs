@@ -197,19 +197,20 @@ impl App {
         true
     }
 
-    /// A tab is closed or sessions are deleted: their pages leave the history.
+    /// A tab is closed or sessions are deleted: their pages on the active server leave the history.
     pub fn forget_history(&mut self, gone: impl Fn(&App, &str) -> bool) {
         self.sync_history();
+        let active = crate::servers::runtime::active(self).clone();
         let ids: Vec<String> = self
             .nav
             .stack
             .iter()
             .filter_map(|p| match &p.route {
-                Route::Session { id, server } if server == crate::servers::runtime::active(self) && gone(self, id) => Some(id.clone()),
+                Route::Session { id, server } if *server == active && gone(self, id) => Some(id.clone()),
                 _ => None,
             })
             .collect();
-        self.nav.forget(|p| matches!(&p.route, Route::Session { id, .. } if ids.contains(id)));
+        self.nav.forget(|p| matches!(&p.route, Route::Session { id, server } if *server == active && ids.contains(id)));
     }
 }
 

@@ -48,7 +48,10 @@ pub(super) fn on_live_connected(
     }
     crate::shell::navigation::subagents::resume(s, active_srv);
     if let Source::Live { requests: Some(r), .. } = &*s.source {
-        for id in missing_tabs.into_iter().chain(missing) {
+        for id in missing_tabs {
+            r.send(opencode_kit::client::Request::Lookup(id)).ok();
+        }
+        for id in missing {
             r.send(opencode_kit::client::Request::Info(id)).ok();
         }
     }
