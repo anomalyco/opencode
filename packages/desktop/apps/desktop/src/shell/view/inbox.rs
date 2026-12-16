@@ -371,7 +371,7 @@ impl Line {
             Line::Header(g) => header(p, group_id(g), group_label(g)),
             Line::Drafts => header(p, "drafts", t!("sidebar.inbox.section.drafts")),
             Line::Draft { at, pos, size } => match s.tab(&drafts[at]) {
-                Some(tab) => draft_card(s, p, tab).position_in_set(pos, size),
+                Some(tab) => draft_card(s, p, tab, pos, size),
                 None => el().key(self.element_key(order, drafts)).h(CARD_H),
             },
             Line::Toggle(Group::Archived) => {

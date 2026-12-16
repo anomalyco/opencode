@@ -11,7 +11,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kernel::Slot;
 use rune::{El, RetainedRegion, Transition, col};
 
-/// Per-window isolated [`RetainedRegion`] handles for the session and draft composer bodies.
+/// Per-window isolated [`RetainedRegion`] handles for the session composer, draft composer, and
+/// active sidebar draft row (so first-line draft edits splice both composer and sidebar).
 #[derive(Default)]
 pub(crate) struct ComposerEditorRegion {
     pub(crate) region: RetainedRegion,
@@ -19,6 +20,7 @@ pub(crate) struct ComposerEditorRegion {
     pub(crate) draft_region: RetainedRegion,
     pub(crate) last_draft_chrome_stamp: Cell<Option<u64>>,
     pub(crate) last_draft_title_hash: Cell<Option<u64>>,
+    pub(crate) sidebar_draft_region: RetainedRegion,
 }
 
 pub(crate) static COMPOSER_EDITOR_REGION: Slot<ComposerEditorRegion> = Slot::new();
@@ -186,8 +188,8 @@ pub(in crate::shell::view) fn composer_launch_token(s: &App) -> Option<&str> {
 }
 
 /// Allocation-free hash of the draft title (`crate::tabs::draft_title` / `inbox::drafts`) derived
-/// from `s.composer`'s first non-empty line, so `composer_on_change` falls back to a full rebuild
-/// whenever a visible sidebar draft title would change.
+/// from `s.composer`'s first non-empty line, so `composer_on_change` invalidates the visible
+/// sidebar draft region (or falls back to a full rebuild when unmounted) whenever the title changes.
 pub(in crate::shell::view) fn draft_title_hash(s: &App) -> u64 {
     let text = rune::Tracked::untracked(&s.composer).text.as_str();
     let first = text
@@ -202,6 +204,17 @@ pub(in crate::shell::view) fn draft_title_hash(s: &App) -> u64 {
         }
     }
     h.finish()
+}
+
+/// Records `draft_title_hash(s)` when the active draft's retained sidebar row renders, so
+/// `composer_on_change` catches edits that revert to an earlier title (such as backspace) while
+/// skipping redundant sidebar invalidations when the collapsed first line is unchanged.
+pub(crate) fn note_draft_title_rendered(s: &App, draft_id: &str) {
+    if matches!(rune::Tracked::untracked(&s.route), Route::Draft(id) if id == draft_id)
+        && let Some(slot) = s.kernel.slots.try_untracked(&COMPOSER_EDITOR_REGION)
+    {
+        slot.last_draft_title_hash.set(Some(draft_title_hash(s)));
+    }
 }
 
 /// Structural chrome stamp for `s.composer`: tracks only flags that affect outer dock/toolbar
