@@ -4,6 +4,7 @@ pub use opencode_feature_history::rewind::*;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{Inbox, SessionInfo, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::Menu;
 use rune::Tx;
@@ -52,6 +53,11 @@ impl RewindHost for App {
 
     fn rewind_server(&self) -> &str {
         crate::servers::runtime::active(self).as_str()
+    }
+
+    fn with_rewind_server(&mut self, server: &str, f: &mut dyn FnMut(&mut dyn RewindHost)) -> bool {
+        let key = ServerKey::new(server);
+        crate::servers::runtime::with_server(self, &key, |s| f(s)).is_some()
     }
 
     fn clear_draft_revision(&self, session: &str) -> Option<u64> {
@@ -194,8 +200,13 @@ impl RewindHost for App {
     }
 
     fn dismiss_rewound_toast(&mut self, session: &str) {
+        let server = self.rewind_server();
         if let Some(e) = self.toast.current()
-            && matches!(&e.action, Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u))) if u.session == session)
+            && matches!(
+                &e.action,
+                Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u)))
+                    if u.server == server && u.session == session
+            )
         {
             crate::status_toast::dismiss(self);
         }
