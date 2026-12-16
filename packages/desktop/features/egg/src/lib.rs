@@ -403,7 +403,7 @@ pub(crate) fn mark(what: &str, now: f64) {
         return;
     }
     let (heap, footprint) = memory_stats();
-    eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
+    opencode_kernel::diag_eprintln!("egg memory {what} t={now:.3} heap={heap} footprint={footprint}");
 }
 
 /// `--egg-trace <file>`: one JSON line per frame of what the egg drew, as the harness reads

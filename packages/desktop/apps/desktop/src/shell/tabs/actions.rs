@@ -269,24 +269,6 @@ impl App {
         self.tab_at(key).map(|i| &self.tabs[i])
     }
 
-    /// Home's button and ⌘B: Home, or back to the tab that opened Home if it's still here.
-    pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
-        if self.project_navigation() {
-            crate::view::home::browse::open(self, tx);
-            return true;
-        }
-        if self.route == Route::Home && !self.settings_open() {
-            if let Some(uid) = self.gestures.home_return_tab.take()
-                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
-            {
-                self.select_tab(&uid, tx);
-            }
-            return false;
-        }
-        self.go_home(tx);
-        true
-    }
-
     /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
         if !self.shows_sidebar() {

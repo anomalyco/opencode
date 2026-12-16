@@ -498,6 +498,13 @@ impl Server {
         self.write("POST", &format!("/api/session/{session}/background"), None).map(|_| ())
     }
 
+    pub fn scratch(&self) -> Result<String, WireError> {
+        let path = "/api/experimental/location/scratch";
+        let result = self.write("POST", path, None)?;
+        result["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)
+            .ok_or_else(|| WireError::new("POST", path, WireKind::Shape("no directory in the reply".into())))
+    }
+
     pub fn create_session(&self, directory: &str) -> Result<SessionInfo, WireError> {
         self.create(serde_json::json!({ "location": { "directory": directory } }))
     }

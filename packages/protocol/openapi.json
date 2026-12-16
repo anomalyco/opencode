@@ -17457,6 +17457,78 @@
         "summary": "Reset revisions"
       }
     },
+    "/api/experimental/location/scratch": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.location.scratch",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Location.PublicRef",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Location.PublicRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Create a persistent working directory for a session without a project.",
+        "summary": "Create a scratch location"
+      }
+    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -21798,6 +21870,9 @@
               "codemode_vm": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "all_flags": {
                 "type": "boolean"
               },
@@ -21828,6 +21903,9 @@
               "codemode_wait": {
                 "type": "boolean"
               },
+              "subagent_join": {
+                "type": "boolean"
+              },
               "codemode_repl": {
                 "type": "boolean"
               },
@@ -21855,9 +21933,6 @@
               "compaction_jobs": {
                 "type": "boolean"
               },
-              "session_tools": {
-                "type": "boolean"
-              },
               "sqlite_fts": {
                 "type": "boolean"
               },
@@ -21877,6 +21952,9 @@
                 "type": "boolean"
               },
               "mcp_apps": {
+                "type": "boolean"
+              },
+              "no_project": {
                 "type": "boolean"
               },
               "sidebar_multi_select": {
@@ -22438,6 +22516,11 @@
         "required": ["package"],
         "additionalProperties": false
       },
+      "Config.Provider.DiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
+      },
       "Config.Provider.Settings": {
         "type": "object",
         "properties": {
@@ -22539,6 +22622,21 @@
           },
           "identity": {
             "type": "string"
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/Config.Provider.DiscoveryFormat"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$",
+                "description": "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`."
+              }
+            },
+            "required": ["format"],
+            "additionalProperties": false
           },
           "models": {
             "type": "object",
@@ -25789,6 +25887,9 @@
           },
           "command": {
             "type": "string"
+          },
+          "persistent": {
+            "type": "boolean"
           }
         },
         "required": ["kind", "id", "sessionID", "status", "time", "shellID", "command"],

@@ -1,14 +1,13 @@
 name: check-test
 
 # Pull requests run the fast tier: the affected unit tests on Linux. The full tier — unit tests on Windows and the
-# compiled builds on both OSes — runs on pushes to dev and beta and on nightly and manual runs. A stable release also
+# compiled builds on both OSes — runs on pushes to dev and on nightly and manual runs. A stable release also
 # runs it through release.yml's gate, with unit tests on Linux only. A manual dispatch with `packages` set runs only
 # those workspace packages' unit tests on Linux.
 on:
   push:
     branches:
       - dev
-      - beta
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
@@ -26,7 +25,7 @@ on:
 
 concurrency:
   # A new push to a pull request cancels its stale run. Every push and manual run keeps its own group, so each
-  # dev and beta commit gets a verdict.
+  # dev commit gets a verdict.
   group: ${{ case(github.event_name == 'pull_request', format('{0}-{1}', github.workflow, github.event.pull_request.number), format('{0}-{1}', github.workflow, github.run_id)) }}
   cancel-in-progress: true
 
@@ -73,6 +72,8 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
+        with:
+          cache: ${{ !inputs.release_gate && 'true' || 'false' }}
 
       - name: Test Effect simplification rules
         if: runner.os == 'Linux' && !inputs.packages
@@ -166,6 +167,8 @@ jobs:
     if: ${{ !inputs.packages && github.event_name != 'pull_request' && !github.event.pull_request.draft }}
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 90
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
     defaults:
       run:
         working-directory: packages/desktop
@@ -178,7 +181,8 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: ${{ !inputs.release_gate }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: packages/desktop -> target
           key: web-wasm32
@@ -187,27 +191,31 @@ jobs:
         id: bindgen
         run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
       - id: bindgen-cache
+        if: ${{ !inputs.release_gate }}
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cargo/bin/wasm-bindgen
           key: wasm-bindgen-cli-${{ steps.bindgen.outputs.version }}-linux
       - name: Install wasm-bindgen-cli
         if: steps.bindgen-cache.outputs.cache-hit != 'true'
-        run: cargo install wasm-bindgen-cli --version "${{ steps.bindgen.outputs.version }}" --locked
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
+      - if: ${{ !inputs.release_gate }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/seer/ghostty-vt
           key: ghostty-vt-wasm32-${{ hashFiles('packages/desktop/crates/terminal/build.rs', 'packages/desktop/crates/terminal/build_support.rs') }}
       - name: Build Rune Web
         shell: pwsh
         run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
-      - name: Upload Rune Web bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - id: upload
+        name: Upload Rune Web bundle
+        uses: ./.github/release/upload
         with:
           name: check-web
           path: ${{ runner.temp }}/web
-          if-no-files-found: error
-          retention-days: 1
+          retention-days: "1"
 
   build:
     name: build (${{ matrix.settings.name }})
@@ -235,20 +243,24 @@ jobs:
 
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
-
-      - name: Download Rune Web bundle
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: check-web
-          path: ${{ runner.temp }}/web
+          cache: ${{ !inputs.release_gate && 'true' || 'false' }}
+
+      - name: Download verified Rune Web bundle
+        uses: ./.github/release/download
+        with:
+          pattern: check-web
+          digests: check-web=${{ needs.build-web.outputs.digest }}
+          require-digests: "true"
 
       - name: Verify compiled service lifecycle
         timeout-minutes: 10
         working-directory: packages/cli
         env:
           NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/in/check-web
         run: |
-          OPENCODE_WEB_DIR="${{ runner.temp }}/web" bun run script/build.ts --single --skip-install
+          bun run script/build.ts --single --skip-install
           bun run script/service-smoke.ts
 
       # Unit tests import workspace sources and never build the libraries they use, so this checks those builds. The
@@ -276,6 +288,7 @@ jobs:
         working-directory: packages/cli
         env:
           NODE_OPTIONS: ${{ runner.os == 'Windows' && '--max-old-space-size=4096' || '' }}
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/in/check-web
         run: |
-          OPENCODE_WEB_DIR="${{ runner.temp }}/web" bun run script/build-node.ts --single --skip-install --outdir=dist/node
+          bun run script/build-node.ts --single --skip-install --outdir=dist/node
           bun run script/service-smoke.ts --node

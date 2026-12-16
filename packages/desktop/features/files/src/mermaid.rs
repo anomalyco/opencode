@@ -3,31 +3,71 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_code_view::CodeDocState;
 use opencode_search::{SlabFind, SlabMatch};
-use rune::{El, TextHighlight, Tx, col};
-use rune_kit::mermaid::DrawingModel;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::markdown_style;
+use opencode_ui::style::{INSTANT, markdown_style};
+use opencode_ui::widgets::{file_diagram_key, zoomable};
+use rune::{El, TextHighlight, Tx, col};
+use rune_kit::MarkdownStyle;
+use rune_kit::mermaid::DrawingModel;
 
 use super::markdown;
+use crate::FilesHost;
 
 pub(crate) fn kind(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("mmd") || ext.eq_ignore_ascii_case("mermaid"))
 }
 
+/// A standalone drawing has no fence. Markdown fences are numbered within a slice,
+/// so both the row and the fence index matter even when two drawings are identical.
+#[derive(Hash)]
+pub(super) enum Scope<'a> {
+    File { sid: &'a str, path: &'a str },
+    Fence { pane: u64, row: usize, index: usize },
+}
+
+impl Scope<'_> {
+    pub(super) fn id(self, source: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        (self, source).hash(&mut h);
+        h.finish()
+    }
+}
+
+pub(super) fn preview<H: FilesHost + 'static>(
+    p: &Pal,
+    card: El,
+    id: u64,
+    shown: Option<u64>,
+    source: Rc<str>,
+    style: Rc<MarkdownStyle>,
+) -> El {
+    let card = card
+        .key(file_diagram_key(id))
+        .opacity(if shown == Some(id) { 0.0 } else { 1.0 })
+        .radius(6.0);
+    zoomable(p, card, move |s: &mut H, tx| {
+        s.open_diagram(id, Rc::clone(&source), Rc::clone(&style), tx);
+    })
+}
+
 pub(crate) struct Diagram {
+    id: u64,
     model: DrawingModel,
+    source: Rc<str>,
+    style: Rc<MarkdownStyle>,
     keys: Vec<String>,
     ids: HashMap<String, usize>,
     slab: SlabFind,
 }
 
 impl Diagram {
-    fn new(model: DrawingModel) -> Self {
+    fn new(id: u64, model: DrawingModel, source: Rc<str>, style: Rc<MarkdownStyle>) -> Self {
         let mut slab = SlabFind::default();
         let mut keys = Vec::new();
         let mut ids = HashMap::new();
@@ -36,7 +76,7 @@ impl Diagram {
             ids.insert(id.to_owned(), keys.len());
             keys.push(id.to_owned());
         }
-        Self { model, keys, ids, slab }
+        Self { id, model, source, style, keys, ids, slab }
     }
 
     pub(crate) fn matches(&self, query: &str) -> Vec<SlabMatch> {
@@ -61,6 +101,8 @@ impl Diagram {
             .saturating_mul(std::mem::size_of::<(String, usize)>() + 1)
             .saturating_add(self.ids.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())));
         std::mem::size_of::<Self>()
+            .saturating_add(self.source.len())
+            .saturating_add(std::mem::size_of::<MarkdownStyle>())
             .saturating_add(keys_b)
             .saturating_add(ids_b)
             .saturating_add(self.slab.estimated_bytes())
@@ -72,8 +114,9 @@ impl Diagram {
         }
     }
 
-    pub(crate) fn view<H: 'static>(
+    pub(crate) fn view<H: FilesHost + 'static>(
         &self,
+        s: &H,
         sid: &str,
         path: &str,
         p: &Pal,
@@ -82,6 +125,14 @@ impl Diagram {
         let d = self
             .model
             .draw(|key| self.ids.get(key).map_or_else(Vec::new, |id| paint(*id)));
+        let figure = preview::<H>(
+            p,
+            d.el.label(path.to_owned()).opacity_motion(INSTANT),
+            self.id,
+            s.open_diagram_id(),
+            Rc::clone(&self.source),
+            Rc::clone(&self.style),
+        );
         opencode_ui::scroller::scroller(scroll_key(sid, path)).build::<H>(
             p,
             col().w_full().grow(1.0).min_h(0.0).fill(p.bg_base),
@@ -89,7 +140,7 @@ impl Diagram {
                 .w_full()
                 .min_h(d.size[1])
                 .center()
-                .child(d.el.role("figure").label(path.to_owned())),
+                .child(figure),
         )
     }
 }
@@ -184,8 +235,11 @@ impl Stage {
         {
             return;
         }
-        let style = markdown_style(p, p.text, width);
-        let diagram = rune_kit::mermaid::prepare(doc.text(), &style, width).map(|m| Rc::new(Diagram::new(m)));
+        let style = Rc::new(markdown_style(p, p.text, width));
+        let diagram = rune_kit::mermaid::prepare(doc.text(), &style, width).map(|model| {
+            let id = Scope::File { sid, path }.id(doc.text());
+            Rc::new(Diagram::new(id, model, Rc::from(doc.text()), style))
+        });
         self.0.replace(Some(Layout {
             rev: doc.keys_rev,
             width: width.to_bits(),

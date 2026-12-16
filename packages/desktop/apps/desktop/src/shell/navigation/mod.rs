@@ -222,6 +222,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
         .saturating_add(sec.vhdr_key.capacity())
         .saturating_add(sec.vmore_key.capacity())
         .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
+        .saturating_add(section_keys_rc_bytes(&sec.hidden_sessions, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes));
     if let Some(h) = &sec.heading {

@@ -112,6 +112,7 @@ struct RowData<'a> {
     active: bool,
     mark: Option<TabItemStatus>,
     muted: bool,
+    has_draft: bool,
     shortcut: Option<usize>,
     sel_key: &'a str,
     highlighted: bool,
@@ -146,10 +147,12 @@ fn build_tab_row(
         }
     };
     let is_editing = editing.is_some();
+    let show_draft = d.has_draft && !is_editing;
     let ink = if d.highlighted || (!d.muted && d.mark.is_some()) { p.text } else { p.muted };
     let make_title = || text(d.face.title.clone()).font(UI).color(ink).grow(1.0).shrink().a11y_hidden().dir(rune::Direction::Auto);
     let title_el = match editing {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).child(field),
+        None if show_draft => row().key("title").grow(1.0).shrink().min_w(0.0).h(28.0).center_y().child(make_title().truncate_fade_width(TITLE_FADE / UI.size)),
         None if status_el.is_some() || ctx.hover_none => row()
             .key("title")
             .grow(1.0)
@@ -304,6 +307,7 @@ fn build_tab_row(
         })
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el)
+        .children(show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(18.0).child(super::super::pins::draft_mark(p))))
         .children(tail);
 
     if let Some((color, _)) = combine {
@@ -325,8 +329,8 @@ fn build_tab_row(
     } else if shift != 0.0 {
         slot = slot.offset(0.0, shift);
     }
-    if d.muted {
-        slot = slot.description(super::super::pins::muted_description(d.mark));
+    if d.muted || show_draft {
+        slot = slot.description(super::super::pins::row_description(d.mark, d.muted, show_draft));
     }
     slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
         if super::super::selection::handle_context_menu(s, &sel_ctx, press, tx) {
@@ -354,6 +358,7 @@ pub(super) fn tab_row(
     let active = ctx.current_tab == Some(uid);
     let mark = crate::view::tab_strip::status(s, t);
     let muted = !draft && crate::session_menu::preferences::muted(&t.server, &t.id) && mark != Some(TabItemStatus::Busy);
+    let has_draft = !draft && super::super::pins::session_has_draft(s, &t.server, &t.id, active);
     let shortcut = nav_order.iter().take(9).position(|u| u == uid).map(|i| i + 1);
     let (mut sel_buf, mut sel_ov) = ([0u8; 160], String::new());
     let sel_key = stack_key(&mut sel_buf, &mut sel_ov, "tab:", uid);
@@ -378,6 +383,7 @@ pub(super) fn tab_row(
         active,
         mark,
         muted,
+        has_draft,
         shortcut,
         sel_key,
         highlighted,
@@ -397,7 +403,7 @@ pub(super) fn tab_row(
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
         (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), ctx.gutter.to_bits()),
         (uid, tkey.as_str(), t.server.as_str(), t.id.as_str(), draft, tab_index, grouped, grouped.then_some(g.key.as_str()), g.manual_id()),
-        (active, multi_selected, marked, mark, muted, shortcut, data.face.title.as_str(), data.face.dir, project_key),
+        (active, multi_selected, marked, mark, muted, has_draft, shortcut, data.face.title.as_str(), data.face.dir, project_key),
     )
         .hash(&mut h);
     rune::memo(anchor_key, h.finish(), || build_tab_row(s, p, g, tab_index, ctx, &data, None, None, None, 0.0))

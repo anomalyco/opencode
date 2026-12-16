@@ -69,7 +69,7 @@ import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { useClient } from "../../context/client"
 import { useEditorContext } from "../../context/editor"
 import { useDialog } from "../../ui/dialog"
-import { clickedLink } from "../../ui/link"
+import { clickedLink, plainClick } from "../../ui/link"
 import { DialogSelect } from "../../ui/dialog-select"
 import { DialogSessionRename } from "../../component/dialog-session-rename"
 import { TodoItem } from "../../component/todo-item"
@@ -2252,6 +2252,8 @@ function turnTokenToolSummary(tool: SessionMessageAssistantTool) {
 
 function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
   const theme = useTheme()
+  const renderer = useRenderer()
+  const keymap = Keymap.use()
   const shortcut = Keymap.useShortcut("session.background")
   const running = createMemo(() => {
     if (!shortcut()) return
@@ -2276,7 +2278,17 @@ function BackgroundToolHint(props: { messages: SessionMessageInfo[] }) {
     <Show when={visible() && shortcut()}>
       {(value) => (
         <box marginTop={1} paddingLeft={3} flexShrink={0}>
-          <text fg={theme.text.muted}>
+          <text
+            alignSelf="flex-start"
+            fg={theme.text.muted}
+            onMouseUp={(event) => {
+              if (event.button !== 0 || !plainClick(renderer, event)) return
+              const anchor = renderer.getSelection()?.anchor
+              if (!anchor || anchor.x !== event.x || anchor.y !== event.y) return
+              event.stopPropagation()
+              keymap.dispatch("session.background")
+            }}
+          >
             Press <span style={{ fg: theme.text.base }}>{value()}</span> to move running work to the background
           </text>
         </box>

@@ -73,6 +73,18 @@ pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
     (on, sum)
 }
 
+/// Narrow stamp of `shown`'s fork source, returning `0` in O(1) for non-forked sessions.
+pub(super) fn fork_origin_stamp(s: &App, shown: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let Some(src) = super::host::resolve_fork_source(s, shown, false) else { return 0 };
+    let created = s.session_untracked(shown).map_or(0, |i| i.created);
+    let retry = matches!(src, super::host::ForkSourceRef::Unloaded { .. })
+        .then(|| s.kernel.slots.version(&crate::mentions::SESSION_REFS));
+    let mut h = DefaultHasher::new();
+    (created, src, retry).hash(&mut h);
+    h.finish().max(1)
+}
+
 /// Narrow structural session stamp covering `timeline-area`, `timeline-fade`, `composer-dock`, and
 /// non-cost `session-header` chrome for `id` (excluding `SessionInfo.cost`/usage). Memoized per
 /// `(id, ChromeKey)` so streaming ticks return in O(1) while replaying exact `Tracked` reads.
@@ -119,7 +131,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
                 subagent_needs_t = model.is_none_or(|m| m.id.is_empty());
                 (s.subtree_running(&i.id), i.outcome_str(), i.busy, i.idle, i.created, i.updated, subagent_needs_t.then(|| s.own_transcript_version(&i.id)))
             });
-            (&*i.title, i.parent.as_deref(), i.project.as_str(), proj_id, i.revert(), i.archived(), i.agent.as_str(), model.map(|m| (m.provider.as_str(), m.id.as_str(), m.variant.as_str())), subagent_dock).hash(&mut h);
+            (&*i.title, i.parent.as_deref(), i.fork_source(), i.project.as_str(), proj_id, i.revert(), i.archived(), i.agent.as_str(), model.map(|m| (m.provider.as_str(), m.id.as_str(), m.variant.as_str())), subagent_dock).hash(&mut h);
             super::super::header::hash_ancestors(s, i, &mut h);
         }
         (h.finish(), subagent_needs_t)
@@ -686,7 +698,7 @@ fn session_media_content_stamp(s: &App, shown: &str) -> (u64, u64) {
             if it.text.contains("![") || it.text.contains("://") || it.text.contains("www.") { flags |= MEDIA_MD; }
         }
     }
-    let rich = (flags & MEDIA_VIDEO != 0) || (s.settings.transcript_media() && (flags & MEDIA_GALLERY != 0));
+    let rich = (flags & MEDIA_VIDEO != 0) || (s.settings.transcript_media() && (flags & MEDIA_GALLERY != 0 || crate::session::media::index(s, shown).is_some_and(|i| !i.is_empty())));
     let eff = (flags & (MEDIA_FILES | MEDIA_MD)) | if rich { MEDIA_VIDEO } else { 0 };
     if eff == 0 { return (0, 0); }
     let media_id = rune::Tracked::id(&s.composer_ext.attach.store);

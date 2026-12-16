@@ -403,7 +403,8 @@ impl Pickers {
 
     /// Desktop's model when neither the session nor its agent names one (`selection.tsx:366-404`):
     /// the configured model, else the most recent pick, else the first model of the first
-    /// connected provider, each only while a connected provider lists it.
+    /// connected provider (preferring non-speed entries), each only while a connected provider
+    /// lists it, with its remembered speed applied.
     pub fn fallback_model(&self) -> Option<ModelRef> {
         let cat = &*self.catalog;
         let connected = |provider: &str| cat.provider_order.is_empty() || cat.provider_order.iter().any(|p| p == provider);
@@ -411,11 +412,30 @@ impl Pickers {
         let pick = |m: &Model| ModelRef { id: m.id().to_owned(), provider: m.provider().to_owned(), variant: String::new() };
         let configured = cat.configured.clone().filter(|c| find(&c.provider, &c.id).is_some());
         configured
-            .or_else(|| self.prefs.recent.iter().find_map(|k| k.split_once(':').and_then(|(p, id)| find(p, id))).map(pick))
-            .or_else(|| match cat.provider_order.is_empty() {
-                true => cat.models.first().map(pick),
-                false => cat.provider_order.iter().find_map(|p| cat.models.iter().find(|m| m.provider() == p.as_str())).map(pick),
+            .or_else(|| {
+                self.prefs
+                    .recent
+                    .iter()
+                    .find_map(|k| {
+                        let std_key = self.standard_key(k);
+                        cat.models.find_key(&std_key).filter(|m| connected(m.provider()))
+                    })
+                    .map(pick)
             })
+            .or_else(|| match cat.provider_order.is_empty() {
+                true => cat.models.iter().find(|m| !m.is_speed()).or_else(|| cat.models.first()).map(pick),
+                false => cat
+                    .provider_order
+                    .iter()
+                    .find_map(|p| {
+                        cat.models
+                            .iter()
+                            .find(|m| m.provider() == p.as_str() && !m.is_speed())
+                            .or_else(|| cat.models.iter().find(|m| m.provider() == p.as_str()))
+                    })
+                    .map(pick),
+            })
+            .map(|m| self.with_remembered_speed(m))
     }
 
     /// Lights the row `key` (Desktop's `list.setActive`).
@@ -518,6 +538,17 @@ impl Pickers {
     pub fn remembered_speed_key(&self, key: &str) -> String {
         if self.speed_of(key).is_some() { return key.to_owned(); }
         self.prefs.speed(key).and_then(|sp| self.speed_model_key(key, Some(sp))).unwrap_or_else(|| key.to_owned())
+    }
+
+    /// Applies the speed last remembered for `model` when `model` itself is not a speed variant,
+    /// preserving `model.variant`.
+    pub fn with_remembered_speed(&self, mut model: ModelRef) -> ModelRef {
+        let resolved = self.remembered_speed_key(&model.key());
+        if let Some(m) = self.catalog.models.find_key(&resolved) {
+            m.id().clone_into(&mut model.id);
+            m.provider().clone_into(&mut model.provider);
+        }
+        model
     }
 
     /// Speed a favorite was originally starred at (for legacy speed-variant favorites).

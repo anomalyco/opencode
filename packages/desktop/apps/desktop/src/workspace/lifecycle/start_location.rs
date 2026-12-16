@@ -35,17 +35,18 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     }
     let server = crate::servers::runtime::current();
     let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
-    // Only backfill drafts on this server that defaulted to `$HOME` before this server's first
-    // `DefaultDirectory` reply arrived; never rewrite another server's drafts or an intentional
-    // `$HOME` draft picked after initial connect.
-    if prev.is_none() && s.projects.is_empty() && crate::arg("--directory").is_none() {
+    // Web has no local home. Its first draft can open without a directory before the
+    // server replies, even when that server already lists projects.
+    if prev.is_none() && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
-        if *s.default_dir == home && !s.tabs.iter().any(|t| t.server != server) {
+        let fallback = s.projects.is_empty();
+        let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);
+        if pending(&s.default_dir) && !s.tabs.iter().any(|t| t.server != server) {
             (*s.default_dir).clone_from(&directory);
         }
         let mut updated = false;
         for tab in s.tabs.iter_mut() {
-            if tab.server == server && tab.is_draft() && tab.directory == home {
+            if tab.server == server && tab.is_draft() && pending(&tab.directory) {
                 tab.directory.clone_from(&directory);
                 updated = true;
             }
@@ -94,5 +95,64 @@ pub(crate) fn resolve(s: &App, here: Option<String>) -> Option<String> {
                 }
             })
         }
+    }
+}
+
+pub(crate) fn no_project(s: &App) -> bool {
+    crate::session::meta::flags::server_flag_state(s, crate::servers::runtime::active(s), "no_project") == Some(true)
+}
+
+/// Only substitute scratch for a missing current project. An explicit default directory wins.
+pub(crate) fn scratch_default(s: &App) -> bool {
+    s.settings.start_in == StartIn::Project && no_project(s)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Scratch {
+    New,
+    Pick,
+}
+
+impl App {
+    /// A remote server owns its folders. Keep the original draft and its contents until
+    /// that server replies, ignoring the reply if the user left or dismissed the picker.
+    pub(crate) fn start_scratch(&mut self, action: Scratch, tx: &mut rune::Tx) {
+        if matches!(action, Scratch::Pick) && opencode_kit::path::is_scratch(self.draft_dir()) {
+            self.close_project_switcher(true);
+            return;
+        }
+        let route = rune::Tracked::version(&self.route);
+        let server = crate::servers::runtime::active(self).clone();
+        let apply = move |s: &mut App, dir: String, tx: &mut rune::Tx| {
+            tx.instant();
+            match action {
+                Scratch::New => s.new_session_in(&dir, tx),
+                Scratch::Pick => {
+                    s.close_project_switcher(true);
+                    s.set_draft_dir(dir);
+                }
+            }
+        };
+        if !self.live() {
+            if let Some(dir) = self.fixture_run.fixture["scratch"].as_str().map(str::to_owned) {
+                apply(self, dir, tx);
+            }
+            return;
+        }
+        self.job(move |srv| {
+            let result = srv.scratch();
+            Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                if route != rune::Tracked::version(&s.route) || crate::servers::runtime::active(s) != &server {
+                    return;
+                }
+                if matches!(action, Scratch::Pick) && !s.kernel.slots.get(&crate::project_switcher::PROJECT_SWITCHER).is_open() {
+                    return;
+                }
+                match result {
+                    Ok(dir) => apply(s, dir, tx),
+                    Err(error) => crate::status_toast::failed_wire(s, opencode_i18n::t!("common.requestFailed"), &error),
+                }
+            }) as crate::jobs::Apply
+        });
     }
 }

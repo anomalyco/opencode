@@ -608,13 +608,13 @@ fn exit_fault(mut child: Child, mut group: os_proc::ChildGroup, engine: &Install
     }
     let code = status.and_then(|s| s.code()).map(|c| c as u32);
     if let Some(code) = code {
-        eprintln!("browser engine: ended while starting with exit code {code:#010x}");
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with exit code {code:#010x}\n")).ok();
     }
     #[cfg(target_os = "macos")]
     if code.is_none() {
         let sig = status.and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)).unwrap_or(0);
         if sig != 0 {
-            eprintln!("browser engine: ended while starting with signal {sig}");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended while starting with signal {sig}\n")).ok();
         }
         if sig == libc::SIGKILL && macos_bundle_damaged(engine) {
             return Fault::Damaged(sig as u32);

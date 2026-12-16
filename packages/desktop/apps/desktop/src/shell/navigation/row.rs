@@ -251,6 +251,7 @@ fn render_session_row(
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
+    let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, sr.selected);
     let sel_key = format!("nav:{}", sr.session.key);
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
     let hover_none = session_view::style::hover_none();
@@ -295,7 +296,7 @@ fn render_session_row(
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
-            (pos, size, under_project, under_server, marked, muted, multi_selected),
+            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
             .hash(&mut h);
@@ -363,6 +364,9 @@ fn render_session_row(
                     }
                     if line_idx == 0 {
                         if !line.contains(&RowItem::Title) { cells.push(el().grow(1.0).shrink().min_w(0.0)); }
+                        if has_draft {
+                            cells.push(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p)));
+                        }
                         if !in_slot && sr.status != Status::Idle && (include_spinner || sr.status != Status::Working)
                             && let Some(m) = status_mark(p, sr.status)
                         {
@@ -372,6 +376,9 @@ fn render_session_row(
                         }
                     }
                     if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
+                }
+                if lines.is_empty() && has_draft {
+                    stack = stack.child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).shrink().min_w(0.0)).child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))));
                 }
                 if sr.hidden_until_reply {
                     stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
@@ -387,9 +394,14 @@ fn render_session_row(
                 };
                 if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
             };
+            let with_draft = |extra: Option<El>| match (has_draft, extra) {
+                (true, Some(e)) => Some(row().gap(4.0).center_y().child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))).child(e)),
+                (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
+                (false, e) => e,
+            };
             if under_project || sr.depth > 0 {
                 let show_muted = muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
                 let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
             } else {
@@ -405,7 +417,8 @@ fn render_session_row(
                 let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
                 let show_muted = !has_trailing && muted && sr.status != Status::Working;
                 let slot = trailing_for(&|| {
-                    if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None }
+                    let extra = if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None };
+                    with_draft(extra)
                 });
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
             }
@@ -460,7 +473,7 @@ fn render_session_row(
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
         let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
-        if muted {
+        if muted || has_draft {
             let tab_status = match sr.status {
                 Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
                 Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
@@ -468,7 +481,7 @@ fn render_session_row(
                 Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
                 Status::Idle => None,
             };
-            row_el.description(crate::view::sidebar::pins::muted_description(tab_status))
+            row_el.description(crate::view::sidebar::pins::row_description(tab_status, muted, has_draft))
         } else {
             row_el
         }

@@ -574,16 +574,16 @@ pub fn draft_parked(host: &dyn RestoreHost, key: &str) -> Option<Parked> {
 
 /// Keeps `text` and `parked` as draft `key`'s while another shows.
 pub fn park_draft(host: &mut dyn RestoreHost, key: String, text: String, parked: Parked) {
+    let blank = text.trim().is_empty();
+    let owner = (!blank && !key.starts_with("draft_") && host.restore().draft_owner(&key).is_none()).then(|| owner_server_for_draft(host, &key));
     let r = host.restore_mut();
     r.edits.remove(&key);
-    if parked.worth_keeping(&text) {
-        r.parked.insert(key.clone(), parked);
-    } else {
-        r.parked.remove(&key);
-    }
-    if text.trim().is_empty() {
+    if parked.worth_keeping(&text) { r.parked.insert(key.clone(), parked); } else { r.parked.remove(&key); }
+    if blank {
         r.drafts.remove(&key);
+        r.draft_owners.remove(&key);
     } else {
+        if let Some(srv) = owner { r.draft_owners.insert(key.clone(), srv); }
         r.drafts.insert(key, DraftText::live(text));
     }
 }

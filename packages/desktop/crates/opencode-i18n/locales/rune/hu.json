@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Beilleszt {{count}} sort a terminálba?",
   "rune.terminal.paste.titleOne": "Beilleszt vezérlőkaraktereket a terminálba?",
   "rune.textRendering.default.mac": "Alapértelmezett (élsimított)",
+  "rune.tips.mobile.description": "Érd el az OpenCode-ot a telefonodról bárhol a világon.",
+  "rune.tips.mobile.title": "Folytasd a telefonodon",
   "rune.toast.renameFailed": "Nem sikerült átnevezni a munkamenetet",
   "rune.toast.renameNoAnswer": "A kiszolgáló nem erősítette meg időben az új címet, ezért visszaállt az utoljára elfogadott cím. Próbálja újra egy pillanat múlva.",
   "rune.tool.failed": "{{tool}} sikertelen",

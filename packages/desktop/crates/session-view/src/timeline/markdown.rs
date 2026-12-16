@@ -152,6 +152,7 @@ struct PreparedSegment<'a> {
     segment: Cow<'a, str>,
     seg_scope: String,
     marks: Vec<(usize, Vec<Range<usize>>, bool)>,
+    ordinals: Vec<usize>,
     ranges: Vec<Vec<Range<usize>>>,
     active: Option<usize>,
 }
@@ -167,6 +168,7 @@ fn prepare_segment<'a>(
 ) -> PreparedSegment<'a> {
     let marks = crate::genui::hits_in(hits, &range);
     let active = marks.iter().position(|(_, _, on)| *on);
+    let ordinals: Vec<_> = marks.iter().map(|(i, _, _)| *i).collect();
     let ranges: Vec<_> = marks.iter().map(|(_, m, _)| m.clone()).collect();
     let segment = if suffix.is_empty() {
         Cow::Borrowed(&src[range.clone()])
@@ -178,6 +180,7 @@ fn prepare_segment<'a>(
         segment,
         seg_scope,
         marks,
+        ordinals,
         ranges,
         active,
     }
@@ -186,11 +189,12 @@ fn prepare_segment<'a>(
 #[inline(never)]
 fn segment_highlights<'a>(
     p: &Pal,
+    row_key: &str,
     marks: &'a [(usize, Vec<Range<usize>>, bool)],
 ) -> Vec<(&'a [Range<usize>], rune_kit::Highlight)> {
     marks
         .iter()
-        .map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark(p, *i, *on)))
+        .map(|(i, m, on)| (m.as_slice(), crate::style::markdown_mark_in(p, row_key, *i, *on)))
         .collect()
 }
 
@@ -206,7 +210,7 @@ type StyledWrapFn<'a> = dyn Fn(
     + 'a;
 
 struct MarkdownViewHooks<'a> {
-    genui_reply: &'a dyn Fn(&str, &str, &dyn Fn() -> f32, crate::genui::Hits<'_>) -> Option<El>,
+    genui_reply: &'a dyn Fn(&str, Option<&[usize]>, &str, &dyn Fn() -> f32, crate::genui::Hits<'_>) -> Option<El>,
     table_bleed: &'a dyn Fn(&str, bool) -> (rune_kit::MarkdownStyle, bool, f32, f32),
     try_split: &'a dyn Fn(&str, &rune_kit::MarkdownStyle, bool, f32, f32) -> Option<El>,
     document_fade: &'a dyn Fn(bool) -> f32,
@@ -233,15 +237,16 @@ fn markdown_view_outlined(
     col_w: f32,
     hooks: &MarkdownViewHooks<'_>,
 ) -> (El, f32, f32) {
-    use row_height::{FLAG_TICK, FLAG_VIDEO};
+    use row_height::FLAG_VIDEO;
     let render_seg = |tag: char, range: Range<usize>, suffix: &str| -> El {
         let prep = prepare_segment(row_key, src, hits, tag, range, suffix);
         let seg_hits = hits.map(|_| (prep.ranges.as_slice(), prep.active));
-        if let Some(view) = (hooks.genui_reply)(&prep.seg_scope, &prep.segment, &|| fade, seg_hits)
+        if let Some(view) =
+            (hooks.genui_reply)(&prep.seg_scope, Some(&prep.ordinals), &prep.segment, &|| fade, seg_hits)
         {
             return view;
         }
-        let highlights = segment_highlights(p, &prep.marks);
+        let highlights = segment_highlights(p, row_key, &prep.marks);
         let (width, bool_code_ov) = (hooks.md_width)(&prep.segment);
         (hooks.styled_wrap)(
             &prep.seg_scope,
@@ -261,7 +266,6 @@ fn markdown_view_outlined(
     let media_el = if video_el.is_none()
         && !streaming
         && (hooks.transcript_media)()
-        && scan.is_none_or(|sc| sc.has(FLAG_TICK))
     {
         (hooks.media_reply)(&|range, suffix| render_seg('m', range, suffix))
     } else {
@@ -271,7 +275,7 @@ fn markdown_view_outlined(
         || {
             let whole_fade = || (hooks.document_fade)(false);
             if scan.is_none_or(|sc| row_build::scan_may_have_ui(sc, streaming, src))
-                && let Some(view) = (hooks.genui_reply)(row_key, src, &whole_fade, hits)
+                && let Some(view) = (hooks.genui_reply)(row_key, None, src, &whole_fade, hits)
             {
                 return (view, col_w, 0.0);
             }
@@ -410,12 +414,14 @@ fn markdown_view_inner<S: TimelineHost>(
         hits,
         col_w,
         &MarkdownViewHooks {
-            genui_reply: &|scope, body, fade_fn, section_hits| {
-                crate::genui::reply(
+            genui_reply: &|scope, ordinals, body, fade_fn, section_hits| {
+                crate::genui::reply_in(
                     s,
                     p,
                     session,
                     scope,
+                    row_key,
+                    ordinals,
                     body,
                     || fade_fn(),
                     streaming,
@@ -491,7 +497,8 @@ fn markdown_view_inner<S: TimelineHost>(
                     render_seg(range, suffix)
                 })
             },
-            transcript_media: &|| s.transcript_media(),
+            transcript_media: &|| s.transcript_media() && (scan.is_none_or(|sc| sc.has(FLAG_TICK))
+                || message.is_some_and(|id| s.reply_index(session).is_some_and(|index| index.contains(id)))),
             media_reply: &|render_seg| {
                 let cfg = crate::media::Config::read(true, s.knobs());
                 crate::media::gallery::reply_markdown(

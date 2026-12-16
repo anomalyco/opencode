@@ -115,6 +115,7 @@ impl StreamDelta {
 /// Zero-DOM `session.step.streamed` SSE frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamStep {
+    pub event_created: Option<i64>,
     pub session_id: String,
     pub assistant_message_id: String,
     pub location: Option<EventLocation>,
@@ -130,6 +131,7 @@ impl StreamStep {
     /// Materializes the exact wire JSON `data` object lazily for subscribing plugins or fixtures.
     pub fn to_value(&self) -> Value {
         let cap = 2
+            + usize::from(self.event_created.is_some())
             + usize::from(self.location.is_some())
             + usize::from(self.hub_at_us.is_some());
         let mut map = serde_json::Map::with_capacity(cap);
@@ -138,6 +140,9 @@ impl StreamStep {
             "assistantMessageID".to_owned(),
             Value::String(self.assistant_message_id.clone()),
         );
+        if let Some(created) = self.event_created {
+            map.insert("eventCreated".to_owned(), created.into());
+        }
         if let Some(loc) = &self.location {
             map.insert("eventLocation".to_owned(), loc.to_value());
         }

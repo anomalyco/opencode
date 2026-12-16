@@ -16,7 +16,7 @@ use session_view::session_chips::SessionRef;
 use crate::{App, Route, Source};
 
 pub(crate) static MENTIONS: Slot<Mentions> = Slot::new();
-static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
+pub(crate) static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.

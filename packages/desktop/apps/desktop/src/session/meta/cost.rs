@@ -443,6 +443,7 @@ pub(crate) fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         && *created == b.created
         && a.outcome_str() == b.outcome_str()
         && a.revert() == b.revert()
+        && a.fork_source() == b.fork_source()
         && a.archived() == b.archived()
         && *browser == b.browser
 }

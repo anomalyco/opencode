@@ -88,6 +88,7 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
                 | RowContent::TurnDiff { .. }
                 | RowContent::CompactionQueued(_)
                 | RowContent::TurnDivider(_)
+                | RowContent::ForkOrigin(_)
         ) || spec.folds()
             || spec.key.starts_with("a-")
             || spec.prompt_fold_in(cx.expanded).is_some()
@@ -233,7 +234,7 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
             crate::disclosure::fold(k)
         };
         row.fold_glide(spring).fold_feather(feather)
-    } else if matches!(spec.content, RowContent::TurnDivider(_)) {
+    } else if matches!(spec.content, RowContent::TurnDivider(_) | RowContent::ForkOrigin(_)) {
         let feather = DIVIDER_FEATHER.min(k.get(&crate::disclosure::FOLD_FEATHER));
         let spring = if smooth {
             crate::knobs::growth(k)

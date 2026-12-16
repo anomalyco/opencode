@@ -574,6 +574,12 @@ fn image_source(directory: Option<&str>, src: &str) -> Option<Source> {
     if raw.is_empty() || browser_policy::is_raw_unc_href(raw) {
         return None;
     }
+    // Keep artifact view routes intact. An empty server URL matches only relative routes.
+    let artifact = browser_policy::preview::artifact_link(raw, "")
+        .or_else(|| browser_policy::preview::artifact_address(raw).map(|_| raw.to_owned()));
+    if let Some(path) = artifact {
+        return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });
+    }
     // A machine's file (`lnx:/home/kit/a.png`) reads through the server's machine route.
     if let Some(path) = percent_decode_path(raw).and_then(|p| opencode_kit::machine_path::canonical(&p)) {
         return has_image_suffix(&path).then(|| Source::File { directory: String::new(), path });

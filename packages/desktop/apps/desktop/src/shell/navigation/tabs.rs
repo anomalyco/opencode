@@ -110,6 +110,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 .child(dot)
                 .child(groups::rename_field(p, field, GROUP_HEAD))
         } else {
+            let hidden_draft = collapsed && crate::view::sidebar::pins::any_hidden_tab_draft(s, &indices);
             let hdr_ver = {
                 use std::hash::{DefaultHasher, Hash, Hasher};
                 let mut h = DefaultHasher::new();
@@ -117,7 +118,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                     (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
                     opencode_i18n::locale().id(),
                     opencode_ui::scroller::device_scale().to_bits(),
-                    (g.id.as_str(), g.name.as_str(), g.color, collapsed),
+                    (g.id.as_str(), g.name.as_str(), g.color, collapsed, hidden_draft),
                 )
                     .hash(&mut h);
                 h.finish()
@@ -130,7 +131,7 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                 let dot = el().size(8.0, 8.0).radius(4.0).fill(groups::swatch_color(p, g.color));
                 let gid = g.id.clone();
                 let rename_id = g.id.clone();
-                row()
+                let header_row = row()
                     .key(hdr_key.clone())
                     .role("button")
                     .label(g.name.clone())
@@ -160,6 +161,8 @@ pub fn vertical(s: &App, p: &Pal) -> El {
                     .child(dot)
                     .child(text(g.name.clone()).font(GROUP_HEAD).color(p.muted).truncate())
                     .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)));
+                if hidden_draft { header_row.description_static(t!("rune.sidebar.unsentDraft")) } else { header_row }
             })
         };
         let mut block = col().key(["nav-tabgrp-", g.id.as_str()].concat()).w_full().gap(2.0).child(hdr);

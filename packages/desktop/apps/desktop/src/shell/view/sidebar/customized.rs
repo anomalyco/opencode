@@ -670,7 +670,16 @@ impl Ctx<'_, '_> {
         });
         let new_session = project.zip(owner_server.clone()).map(|(proj, srv)| (proj.directory.clone(), srv));
         let project_menu = project.zip(owner_server).map(|(proj, srv)| (proj.id.clone(), srv));
-        group_header(s, self.p, &g.key, label, lead, section, first, g.collapsed, g.open, new_session, project_menu)
+        // A collapsed server can own project groups rather than rows of its own.
+        let hidden_draft = g.collapsed && g.rows.iter()
+            .chain(g.children.iter().flatten().flat_map(|child| &child.rows))
+            .any(|&i| {
+                let item = &self.items[i];
+                let id = item.tab.and_then(|idx| self.tabs.get(idx)).map(|t| t.id.as_str())
+                    .or_else(|| item_session(self.sessions, item).map(|info| info.id.as_str()));
+                id.is_some_and(|id| super::pins::session_has_draft(s, &item.server, id, self.rows[i].active))
+            });
+        group_header(s, self.p, &g.key, label, lead, section, first, g.collapsed, g.open, hidden_draft, new_session, project_menu)
     }
 
     /// The sessions under each open tab in the section: its subagents (`tabFooter`), after them.

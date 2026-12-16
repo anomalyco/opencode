@@ -295,6 +295,7 @@ mod native {
                 r.clear_draft_memory(&tab.id);
                 if let Some(text) = text {
                     r.set_draft_text(tab.id.clone(), text);
+                    if !tab.is_draft() { r.set_draft_owner(tab.id.clone(), tab.server.clone()); }
                 }
                 if let Some(parked) = parked {
                     r.parked.insert(tab.id.clone(), parked);

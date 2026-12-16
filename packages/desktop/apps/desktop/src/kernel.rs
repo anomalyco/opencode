@@ -484,6 +484,8 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after("panels.sync_composer");
 
     b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.register_slot(&crate::session::media::INDEX);
+    b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));
 
     b.schedule(stage::INGEST_PAGES, "session_pages.poll", |s, _, tx| s.poll_pages(tx))
@@ -597,6 +599,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
         .after_all(&["session_state.poll", "tips.poll"]);
 
     b.schedule(stage::REACT_SHELL, "layout_state.poll", |s, now, tx| crate::layout_state::poll(s, now, tx));
+    b.schedule(stage::REACT_SHELL, "session.landing", |s, _, tx| s.resolve_landing(tx));
     b.schedule(stage::REACT_SHELL, "splash.poll", |s, _, tx| crate::view::splash::poll(s, tx));
     // Known/precaution: reads `tab_layout()` and `narrow` settled by `layout_state.poll` -> `narrow.poll`.
     b.schedule(stage::REACT_SHELL, "inbox_model.poll", |s, now, tx| crate::inbox_model::poll(s, now, tx))

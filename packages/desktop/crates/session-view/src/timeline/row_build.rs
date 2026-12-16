@@ -320,6 +320,13 @@ impl RowSpec {
                         self.wrap(s, interrupted_divider(s, p, *run))
                     });
                 }
+                RowContent::ForkOrigin(run) => {
+                    let source = s.fork_source(&t.session);
+                    let ver = (cx.base, *run, s.can_open_session(), &source);
+                    return self.memo_row(p, shell, stamp_cache::TAG_FORK_ORIGIN, ver, || {
+                        self.wrap(s, super::fork_origin::view(s, p, source.as_ref(), *run))
+                    });
+                }
                 RowContent::Compaction { message, piece, run } => {
                     if let Message::Compaction(c) = &t.messages[*message as usize]
                         && c.status != model::CompactionStatus::Running
@@ -384,6 +391,10 @@ impl RowSpec {
             RowContent::PendingFooter => parts::pending_footer_row(s, p, parts::pending_tail(proj)),
             RowContent::CompactionQueued(run) => crate::compaction::queued(s, p, *run),
             RowContent::TurnDivider(run) => interrupted_divider(s, p, *run),
+            RowContent::ForkOrigin(run) => {
+                let source = s.fork_source(&t.session);
+                super::fork_origin::view(s, p, source.as_ref(), *run)
+            }
             RowContent::TurnDiff { from, detail: diff } => {
                 crate::turn_diff::view(s, p, &t.session, t.messages[diff.idle as usize].id(), from, &diff.files, diff.pt)
             }

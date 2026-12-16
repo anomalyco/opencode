@@ -4,28 +4,49 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use opencode_kit::model::{NoticeKind, Outcome};
+
 use super::blocks::has_open_thought;
 use super::view::{item_key, plan, step_foot, step_head};
 use super::{Label, Step, file_tool, label};
 use crate::TimelineHost;
 use crate::activity::label as activity;
+use crate::activity::notice_glyph::NoticeHeading;
 use crate::timeline::GroupLocs;
 use crate::timeline::group_hash::plan::Dependencies;
 use crate::tools::script::ScriptOutputMeta;
 
 pub(super) enum Heading {
-    Activity(activity::Activity),
+    Activity { activity: activity::Activity, script_failed: bool },
+    Notice(NoticeHeading),
     Used(Label),
 }
 
 impl Heading {
     pub(super) fn new(steps: &[Step], named: Option<activity::Activity>) -> Self {
-        named.map_or_else(|| Self::Used(label(steps)), Self::Activity)
+        if let Some(activity) = named {
+            let script_failed = steps.iter().any(|step| match step {
+                Step::Notice(n) => matches!(n.kind, NoticeKind::Job { script: Some(Outcome::Error), .. }),
+                _ => super::call(step).is_some_and(|c| c.script_failed()),
+            });
+            return Self::Activity { activity, script_failed };
+        }
+        // A live thought leaves the group and rejoins when it settles. Neither thoughts nor
+        // commentary change which notice names the group. Calls and file changes do.
+        let mut work = steps.iter().filter(|s| !matches!(s, Step::Thought { .. } | Step::Text { .. }));
+        if let (Some(Step::Notice(n)), None) = (work.next(), work.next())
+            && let Some(heading) = NoticeHeading::new(&n.kind)
+        {
+            return Self::Notice(heading);
+        }
+        Self::Used(label(steps))
     }
 
     pub(super) fn text(&self) -> String {
         match self {
-            Self::Activity(a) => a.text(),
+            Self::Activity { activity, script_failed: true } => format!("{} · {}", activity.text(), crate::activity::script_notice::outcome_label(Outcome::Error)),
+            Self::Activity { activity, .. } => activity.text(),
+            Self::Notice(n) => n.text(),
             Self::Used(l) => l.text(),
         }
     }
@@ -35,8 +56,9 @@ impl Heading {
         let clauses = |v: &Vec<activity::Clause>| v.capacity() * size_of::<activity::Clause>()
             + v.iter().map(|c| c.id.capacity() + c.text.capacity()).sum::<usize>();
         match self {
+            Self::Notice(n) => n.title.len(),
             Self::Used(l) => l.title.len() + l.before.len() + l.between.len() + l.after.len() + l.text.len(),
-            Self::Activity(a) => a.verb.capacity() + a.main.capacity() + strings(&a.chips)
+            Self::Activity { activity: a, .. } => a.verb.capacity() + a.main.capacity() + strings(&a.chips)
                 + strings(&a.others) + strings(&a.other_chips) + a.other_chips_verb.as_ref().map_or(0, String::capacity)
                 + clauses(&a.main_clauses) + clauses(&a.other_clauses) + a.cars.capacity() * size_of::<activity::Car>()
                 + a.cars.iter().map(|c| c.id.capacity() + c.verb.capacity() + strings(&c.chips) + clauses(&c.clauses)).sum::<usize>(),

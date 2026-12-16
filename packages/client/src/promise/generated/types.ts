@@ -533,6 +533,8 @@ export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
 
+export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
 export type ConfigModelReasoning =
   | { supported: false }
   | { supported: true; toggle?: boolean; effort?: Array<string>; budget?: { min?: number; max?: number } }
@@ -1172,6 +1174,7 @@ export type JobShell = {
   progress?: JobProgress
   shellID: string
   command: string
+  persistent?: boolean
 }
 
 export type JobSubagent = {
@@ -3103,6 +3106,7 @@ export type ConfigEntry =
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
             identity?: string
+            discovery?: { format: ConfigProviderDiscoveryFormat; path?: string }
             models?: {
               [x: string]: {
                 modelID?: string
@@ -3160,6 +3164,7 @@ export type ConfigEntry =
         experimental?: {
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
+          session_tools?: boolean
           all_flags?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -3170,6 +3175,7 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_wait?: boolean
+          subagent_join?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
@@ -3179,7 +3185,6 @@ export type ConfigEntry =
           opencode_api?: boolean
           idle_compaction?: boolean
           compaction_jobs?: boolean
-          session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
@@ -3187,6 +3192,7 @@ export type ConfigEntry =
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
           video_generate?:
@@ -5777,6 +5783,8 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

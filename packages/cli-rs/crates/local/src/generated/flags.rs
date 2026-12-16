@@ -11,6 +11,7 @@ pub const FLAGS: &[&str] = &[
     "model_speeds",
     "full_codemode",
     "codemode_wait",
+    "subagent_join",
     "codemode_repl",
     "codemode_shell_timeout",
     "codemode_agents",
@@ -20,7 +21,6 @@ pub const FLAGS: &[&str] = &[
     "opencode_api",
     "idle_compaction",
     "compaction_jobs",
-    "session_tools",
     "sqlite_fts",
     "portkey",
     "bifrost",
@@ -28,6 +28,7 @@ pub const FLAGS: &[&str] = &[
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
+    "no_project",
     "sidebar_multi_select",
     "env_secrets",
 ];

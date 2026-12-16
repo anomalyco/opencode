@@ -143,7 +143,8 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                         let should_mark = (del == id && mark_root)
                             || open_chain.iter().any(|a| a == del)
                             || has_session_tab(s, &server, del)
-                            || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del);
+                            || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)
+                            || Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str()));
                         if should_mark {
                             let parent_hint = if del == id {
                                 surviving_parent.as_deref()
@@ -201,6 +202,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 crate::connect::picker_reads::ensure_active(s, &RECONNECT_LISTS, true, tx);
             }
             s.windows_forgotten();
+            crate::session::media::invalidate(s, None);
             crate::location_missing::reconnected(s, tx);
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
@@ -217,6 +219,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.reconnected_starts(tx);
             s.resync_view();
             crate::session_state::reconnected(s, tx);
+            s.kernel.slots.get_mut(&crate::mentions::SESSION_REFS).clear();
             crate::settings::pages::extensions::on_server_reconnected(s, &active_server);
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
@@ -342,6 +345,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.parent != info.parent
                         || old.project != info.project
                         || old.revert() != info.revert()
+                        || old.fork_source() != info.fork_source()
                         || old.outcome_str() != info.outcome_str()
                         || old.archived() != info.archived()
                         || old.browser != info.browser
@@ -507,7 +511,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 *s.route = Route::Home;
                 return true;
             }
-            if has_tab || s.services.session_states.get(here.as_str(), &id).is_some() {
+            let is_fork_source = Tracked::untracked(&s.sessions)
+                .iter()
+                .any(|x| x.fork_source() == Some(id.as_str()));
+            if has_tab || is_fork_source || s.services.session_states.get(here.as_str(), &id).is_some() {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }

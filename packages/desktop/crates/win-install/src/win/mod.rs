@@ -2,7 +2,11 @@
 //! hand-back layered over `rune_update::win_install`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use rune_update::handoff::windows::PublishFailure;
+pub use rune_update::tx::InstallLock;
+use rune_update::tx::windows as tx_win;
 use rune_update::win_install as ru;
 use windows_registry::CURRENT_USER;
 
@@ -22,6 +26,7 @@ pub use ru::{
     should_retire_legacy_staged, should_retire_ready, stage_receipt_path, strip_prefix_ci,
     write_stage_receipt,
 };
+pub use tx_win::is_dir_hold_error;
 
 fn default_receipt_spec() -> ru::ProductSpec {
     Product::from_build(
@@ -36,6 +41,51 @@ fn default_receipt_spec() -> ru::ProductSpec {
 
 pub fn bundle_version(dir: &Path) -> Option<String> {
     ru::bundle_version(dir, EXE, Some(DLL))
+}
+
+/// Acquires the exclusive sibling install lock (`.{root_name}.install.lock`) shared with
+/// `rune-update` so standalone setup swaps cannot race with an in-app update supervisor.
+pub fn acquire_install_lock(root: &Path, blocking: bool) -> Result<InstallLock, String> {
+    InstallLock::acquire(root, blocking).map_err(|e| e.to_string())
+}
+
+/// Replaces the contents of `root` in place from `staged` (evacuating the prior bundle to `old`)
+/// when an external directory handle prevents renaming `root` itself.
+///
+/// Retries brief sharing/lock holds while `root` remains intact or cleanly rolled back, and runs
+/// Win32 holder diagnostics once on final failure. Returns `Err((diagnostic, restored))` where
+/// `restored` is `false` only when rollback could not restore `root` (meaning `old` must be kept).
+pub fn replace_root_dir(
+    root: &Path,
+    staged: &Path,
+    old: &Path,
+    exe_name: &str,
+    companion_dll: Option<&str>,
+) -> Result<(), (String, bool)> {
+    const RETRY_TRIES: usize = 20;
+    let mut attempt = 0;
+    loop {
+        match tx_win::publish_inplace(root, staged, old, Some(exe_name), companion_dll) {
+            Ok(()) => return Ok(()),
+            Err((err, status)) => {
+                let restored = !matches!(status, PublishFailure::Unrestored);
+                attempt += 1;
+                if restored && attempt < RETRY_TRIES && tx_win::is_dir_hold_error(&err.io) {
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                let diag = tx_win::format_publish_error(
+                    err.phase,
+                    &err.path,
+                    root,
+                    exe_name,
+                    companion_dll,
+                    &err.io,
+                );
+                return Err((diag, restored));
+            }
+        }
+    }
 }
 
 pub fn write_receipt(root: &Path) -> Result<(), String> {

@@ -710,7 +710,7 @@ export const layer = Layer.effect(
      *   [U U][item][new messages…]
      *
      * window = the previous compaction and everything since. item = one encrypted compaction item, which only
-     * replays on the model that made it. U = a user message as typed.
+     * replays on the model that made it. U = a user message or automation task.
      */
     const compactNatively = Effect.fnUntraced(function* (
       trigger: Trigger,
@@ -1210,6 +1210,9 @@ const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) =
   return { ...request, messages: request.messages.slice(0, index) }
 }
 
+const isTaskInput = (message: SessionMessage.Info) =>
+  message.type === "user" || (message.type === "synthetic" && message.metadata?.source === "automation")
+
 const recentStart = (
   entries: ReadonlyArray<{ readonly message: SessionMessage.Info; readonly text: string }>,
   keep: number,
@@ -1222,8 +1225,8 @@ const recentStart = (
   if (start > 0) return start
 
   // Everything fits. Keep only the latest exchange rather than duplicating the whole conversation beside the summary.
-  const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
-  if (latestUser > 0) return latestUser
+  const latestInput = entries.findLastIndex((entry) => isTaskInput(entry.message))
+  if (latestInput > 0) return latestInput
 
   // One exchange, nothing older. Summarize it all and keep nothing, unless a previous summary already
   // kept recent text, in which case keep everything and summarize only the summary before it.
@@ -1284,15 +1287,13 @@ const clip = (value: string) => {
   return `${chars.slice(0, half).join("")}\n[… ${omitted} characters omitted …]\n${chars.slice(-half).join("")}`
 }
 
-/** The newest whole, real user messages within `keep` tokens: no synthetic guidance, no half of an attachment. */
+/** Keep whole user messages and automation tasks within the token budget, excluding other synthetic context. */
 export const recentUserMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
-  const users = messages
-    .filter((message) => message.type === "user")
-    .map((message) => ({ ...message, skills: undefined }))
+  const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
   const sendable = SessionModelRequest.boundMedia(
     SessionModelRequest.unsupportedParts(
       toLLMMessages(users, model.ref),

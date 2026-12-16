@@ -218,6 +218,12 @@ impl App {
     ) -> bool {
         let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
         let sid = e.session_id.as_ref();
+        if matches!(ty, "session.asset.removed" | "session.revert.staged" | "session.revert.cleared"
+            | "session.revert.committed" | "session.moved" | "session.deleted")
+            || (matches!(ty, "session.asset.added" | "session.asset.updated") && data["asset"]["source"] == "reply")
+        {
+            crate::session::media::invalidate(self, Some(sid));
+        }
         if let Some(raw) = e.raw_progress.as_deref() {
             if self.wants_tool_progress_meta()
                 && let Some(full) = raw.materialize_data(sid)

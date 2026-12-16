@@ -116,7 +116,7 @@ impl Dependencies {
     }
 
     pub(crate) fn media_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
-        let inline = self.links && s.transcript_media();
+        let inline = s.transcript_media() && (self.links || (self.markdown && s.reply_index(session).is_some_and(|i| !i.is_empty())));
         if !(self.images || self.markdown || self.videos || inline) {
             return None;
         }

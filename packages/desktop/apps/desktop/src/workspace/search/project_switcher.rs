@@ -39,6 +39,14 @@ impl ProjectSwitcherHost for App {
         App::project_worktrees(self, id, root)
     }
 
+    fn offers_scratch(&self) -> bool {
+        self.is_draft_route() && crate::start_location::no_project(self)
+    }
+
+    fn choose_scratch(&mut self, tx: &mut Tx) {
+        self.start_scratch(crate::start_location::Scratch::Pick, tx);
+    }
+
     fn is_draft_route(&self) -> bool {
         matches!(*self.route, Route::Draft(_))
     }

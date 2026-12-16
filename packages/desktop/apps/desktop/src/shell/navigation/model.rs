@@ -489,6 +489,8 @@ pub struct Section {
     pub rows: Vec<Row>,
     pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
+    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
     pub read: Rc<[(ServerKey, SharedStr)]>,

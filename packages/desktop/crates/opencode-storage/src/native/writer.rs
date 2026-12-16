@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::io::Write as _;
 use std::sync::mpsc::SyncSender;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -152,7 +153,7 @@ fn step_buffer<K: Hash + Eq + Clone, V: Clone>(seq: &mut Seq, machine: &mut Writ
                 timers.insert(timer, None);
             }
             WriteBehindEffect::WriteBatch { attempt, batch } => out.push((attempt, batch)),
-            WriteBehindEffect::ReportError(e) => eprintln!("opencode-storage: {timer} write failed, retrying: {e}"),
+            WriteBehindEffect::ReportError(e) => { writeln!(std::io::stderr(), "opencode-storage: {timer} write failed, retrying: {e}").ok(); }
             WriteBehindEffect::RejectClosed => {}
         }
     }

@@ -686,6 +686,8 @@
   "rune.timeline.openChangeInSidebar": "Abrir alteração na barra lateral",
   "rune.timeline.openFileInSidebar": "Abrir arquivo na barra lateral",
   "rune.timeline.openLinesInSidebar": "Abrir linhas na barra lateral",
+  "rune.tips.mobile.description": "Acesse o OpenCode pelo celular de qualquer lugar do mundo.",
+  "rune.tips.mobile.title": "Continue no celular",
   "rune.toast.renameFailed": "Falha ao renomear a sessão",
   "rune.toast.renameNoAnswer": "O servidor não confirmou o novo título a tempo, então o último título aceito voltou. Tente novamente em instantes.",
   "rune.tool.failed": "{{tool}} falhou",

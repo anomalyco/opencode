@@ -44,6 +44,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
     let multi_selected = super::selection::is_selected(s, &sel_key);
     let status = s.session_row_status(session);
     let muted = crate::session_menu::preferences::muted(server, id);
+    let has_draft = super::pins::session_has_draft(s, server, id, active);
     let show_avatar = !open_tab && project.is_some();
     let icons_ver = show_avatar.then(|| {
         let _ = &*s.appearance_state.icons;
@@ -63,7 +64,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
             session_view::style::hover_none(),
             icons_ver,
             (server.as_str(), id, &*session.title, sel_key.as_str(), label.as_deref(), project_key),
-            (active, multi_selected, open_tab, depth, status, muted),
+            (active, multi_selected, open_tab, depth, status, muted, has_draft),
         )
             .hash(&mut h);
         h.finish()
@@ -108,8 +109,20 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         if let Some(label) = label {
             row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
         }
+        if has_draft {
+            row = row.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+        }
         if let Some(m) = mark {
             row = row.child(el().key("status").size(20.0, 20.0).center().child(m));
+        }
+        if muted || has_draft {
+            let tab_status = status.map(|st| match st {
+                crate::TabStatus::Busy => rune_kit::shell::TabItemStatus::Busy,
+                crate::TabStatus::Attention => rune_kit::shell::TabItemStatus::Attention,
+                crate::TabStatus::Unread => rune_kit::shell::TabItemStatus::Unread,
+                crate::TabStatus::Failed => rune_kit::shell::TabItemStatus::Failed,
+            });
+            row = row.description(super::pins::row_description(tab_status, muted, has_draft));
         }
         if open_tab {
             row = row.child(el().key("open-tab").label(t!("sidebar.organize.openTab")).pin(Some(8.0), None, None, None).size(16.0, 16.0).center().child(el().size(4.0, 4.0).radius(2.0).fill(p.icon_faint)));
@@ -140,7 +153,7 @@ pub(super) enum Lead<'a> {
 /// The label toggles the group; at its end a collapsed group counts its open tabs, and a
 /// project's pencil (shown on hover, over the count) starts a session there.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lead, section: bool, first: bool, collapsed: bool, open: usize, new_session: Option<(String, opencode_kit::servers::ServerKey)>, project_menu: Option<(String, opencode_kit::servers::ServerKey)>) -> El {
+pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lead, section: bool, first: bool, collapsed: bool, open: usize, hidden_draft: bool, new_session: Option<(String, opencode_kit::servers::ServerKey)>, project_menu: Option<(String, opencode_kit::servers::ServerKey)>) -> El {
     let menu_anchor = format!("{key}-menu");
     let menu_open = project_menu.is_some() && s.popup.open_at(&menu_anchor);
     let icons_ver = matches!(lead, Lead::Project(_)).then(|| {
@@ -165,7 +178,7 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
             session_view::scroller::device_scale().to_bits(),
             icons_ver,
             lead_key,
-            (key, label.as_str(), section, first, collapsed, open, menu_open),
+            (key, label.as_str(), section, first, collapsed, open, hidden_draft, menu_open),
             new_session.as_ref().map(|(dir, srv)| (dir.as_str(), srv.as_str())),
             project_menu.as_ref().map(|(pid, srv)| (pid.as_str(), srv.as_str())),
         )
@@ -202,6 +215,9 @@ pub(super) fn group_header(s: &App, p: &Pal, key: &str, label: String, lead: Lea
             })
             .child(el().size(16.0, 16.0).center().child(glyph))
             .child(text(label).font(font).color(ink).group_color(hover_ink).grow(1.0).shrink().truncate().dir(rune::Direction::Auto));
+        let button = if hidden_draft {
+            button.description_static(t!("rune.sidebar.unsentDraft")).child(super::pins::draft_mark(p))
+        } else { button };
         let opts_btn = project_menu.map(|(pid, server)| {
             let anchor = menu_anchor.clone();
             let b = super::super::home::projects::icon_button(p, &anchor, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
@@ -437,6 +453,7 @@ pub(super) struct RecentTabRow<'a> {
     pub active: bool,
     pub marked: bool,
     pub muted: bool,
+    pub has_draft: bool,
     pub raw_mark: Option<rune_kit::shell::TabItemStatus>,
     pub mark: Option<rune_kit::shell::TabItemStatus>,
     pub subtitle: Option<String>,
@@ -471,9 +488,11 @@ pub(super) fn recent_tab_row(
     let lead = row().key("avatar").size(16.0, 16.0).center().a11y_hidden().child(avatar);
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if highlighted || editing { p.text } else { p.faint };
+    let show_draft = row_data.has_draft && !editing;
+    let draft_el = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(if row_data.mark.is_some() { 18.0 } else { 0.0 }).child(super::pins::draft_mark(p)));
     let title_el = match row_data.editor {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).mr(4.0).child(field),
-        None if row_data.mark.is_some() => row()
+        None if !show_draft && row_data.mark.is_some() => row()
             .key("title")
             .grow(1.0)
             .shrink()
@@ -510,11 +529,11 @@ pub(super) fn recent_tab_row(
     }
     if let Some(sub) = row_data.subtitle {
         let sub_el = text(sub).key("subtitle").font(UI).color(p.muted).truncate_fade_width(16.0 / UI.size).a11y_hidden();
-        let line1 = row().key("line1").w_full().gap(6.0).center_y().child(lead).child(title_el);
+        let line1 = row().key("line1").w_full().gap(6.0).center_y().child(lead).child(title_el).children(draft_el);
         let line2 = row().key("line2").w_full().pl(22.0).pr(if row_data.mark.is_some() { 24.0 } else { 0.0 }).child(sub_el);
         r = r.child(col().key("lines").grow(1.0).shrink().min_w(0.0).child(line1).child(line2));
     } else {
-        r = r.child(lead).child(title_el);
+        r = r.child(lead).child(title_el).children(draft_el);
     }
     if !editing && let Some(st) = row_data.mark {
         let glyph = super::sections::status_mark(p, st);
@@ -557,6 +576,9 @@ pub(super) fn recent_tab_row(
     }
     r = if row_data.muted {
         super::pins::marked_slot(r, super::pins::muted_mark(p), row_data.raw_mark)
+            .description(super::pins::row_description(row_data.raw_mark, true, show_draft))
+    } else if show_draft {
+        r.description(super::pins::row_description(row_data.mark, false, true))
     } else {
         let words = crate::view::tab_strip::tab_words();
         match row_data.mark {
