@@ -229,7 +229,8 @@ pub(super) fn scan_raw_json_patch(raw: &str, count_lines: bool) -> (Option<FileS
     let mut state = HunkScanState::Header;
     let (mut status, mut additions, mut deletions) = (None, 0u32, 0u32);
     let (mut seen_diff_git, mut seen_old_file, mut seen_hunk) = (false, false, false);
-    while let Some(first) = iter.next_ascii() {
+    let mut at_start = true;
+    while let Some(mut first) = iter.next_ascii() {
         if first == b'\n' {
             if let HunkScanState::Counted { old_rem, new_rem } = &mut state {
                 if *old_rem > 0 && *new_rem > 0 {
@@ -244,6 +245,24 @@ pub(super) fn scan_raw_json_patch(raw: &str, count_lines: bool) -> (Option<FileS
         }
         match state {
             HunkScanState::Header => {
+                if at_start {
+                    // Trim leading whitespace (after ANSI stripping) only before an initial bare
+                    // `@@ ` hunk header to match `review.rs::parse_diff_fields`, leaving later
+                    // lines and indented hunk-body `@@` lines untrimmed.
+                    let mut indented = false;
+                    while first.is_ascii_whitespace() || first == 0x0b {
+                        indented = first != b'\n';
+                        let Some(next) = iter.next_ascii() else {
+                            return (None, 0, 0);
+                        };
+                        first = next;
+                    }
+                    at_start = false;
+                    if indented && first != b'@' {
+                        iter.skip_to_eol();
+                        continue;
+                    }
+                }
                 if first == b'@' {
                     let (counts, hit_eol) = parse_hunk_header(&mut iter);
                     if !hit_eol { iter.skip_to_eol(); }
