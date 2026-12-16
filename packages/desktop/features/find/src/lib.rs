@@ -432,7 +432,19 @@ pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
     }
     let same = {
         let f = s.find();
-        f.answered() == Some(f.query())
+        let q = f.query();
+        if q.is_empty() {
+            f.open().is_some_and(|o| {
+                matches!(o.answer, Answer::None)
+                    && o.active == 0
+                    && matches!(o.anchor, Anchor::Settled)
+                    && !o.preview.is_open()
+                    && matches!(o.indexing, scan::Indexing::Idle)
+                    && matches!(o.matching, scan::Matching::Idle)
+            })
+        } else {
+            f.answered() == Some(q)
+        }
     };
     if same {
         tx.instant();
@@ -463,7 +475,7 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
         let f = s.find();
         (f.open().and_then(|o| o.checked.as_ref().map(|c| c.1)), f.count(), f.counting())
     };
-    scan::sync_index_with(s, Some(tx));
+    let copy_advanced = scan::sync_index_with(s, Some(tx));
     let reveal_ran = flush_pending_reveal(s, tx);
     let close_stale = (s.find().preview_open()
         && (!s.find_previews_enabled() || !s.timeline_visible() || s.settings_open()))
@@ -479,8 +491,9 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     let Some(open) = f.open() else {
         return true;
     };
-    // A copy under way goes on next frame.
-    let copying = matches!(open.copying, Copying::Running { .. });
+    // A copy under way goes on next frame only while syncing is actively advancing it
+    // (opening Settings pauses syncing, so do not spin zero-delay wakes while paused).
+    let copying = copy_advanced && matches!(open.copying, Copying::Running { .. });
     if copying {
         tx.wake_after(std::time::Duration::ZERO);
     }
