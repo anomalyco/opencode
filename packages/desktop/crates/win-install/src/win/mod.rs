@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune_update::handoff::windows::PublishFailure;
+pub use rune_update::tx::InstallLock;
 use rune_update::tx::windows as tx_win;
 use rune_update::win_install as ru;
 use windows_registry::CURRENT_USER;
@@ -40,6 +41,12 @@ fn default_receipt_spec() -> ru::ProductSpec {
 
 pub fn bundle_version(dir: &Path) -> Option<String> {
     ru::bundle_version(dir, EXE, Some(DLL))
+}
+
+/// Acquires the exclusive sibling install lock (`.{root_name}.install.lock`) shared with
+/// `rune-update` so standalone setup swaps cannot race with an in-app update supervisor.
+pub fn acquire_install_lock(root: &Path, blocking: bool) -> Result<InstallLock, String> {
+    InstallLock::acquire(root, blocking).map_err(|e| e.to_string())
 }
 
 /// Replaces the contents of `root` in place from `staged` (evacuating the prior bundle to `old`)

@@ -361,7 +361,11 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
         log(&format!("ignoring preloaded update: {e}"));
         return Ok(false);
     }
-    let old = beside(root, &format!("old-{}", std::process::id()));
+    // Share `.{root_name}.install.lock` with `rune-update`'s `--apply-update` supervisor across
+    // the entire swap, receipt check, and rollback critical section.
+    let _install_lock = win_install::acquire_install_lock(root, true)
+        .map_err(|e| format!("couldn't lock {} for installation: {e}", root.display()))?;
+    let old = unique_beside(root, "old")?;
     let (replaced, in_place) = match rename_if_present(root, &old) {
         Ok(replaced) => {
             let placed = match &mut source {
@@ -390,9 +394,14 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
                     stage.path.as_path()
                 }
             };
+            let old_existed_before = std::fs::symlink_metadata(&old).is_ok();
             if let Err((diag, restored)) = win_install::replace_root_dir(root, staged, &old, EXE, Some(DLL)) {
                 if restored {
-                    win_install::remove_dir(&old);
+                    // Only remove an empty backup shell that this attempt created; never delete a
+                    // pre-existing or non-empty backup directory.
+                    if !old_existed_before {
+                        std::fs::remove_dir(&old).ok();
+                    }
                     if matches!(source, Source::Preloaded(_)) {
                         log(&format!("couldn't use the preloaded update: {diag}; unpacking the embedded archive"));
                         return Ok(false);
@@ -408,8 +417,12 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
     // has a receipt. A failed receipt can then be retried from the same NSIS invocation.
     if replaces_electron && let Err(e) = win_install::write_receipt(root) {
         if in_place {
-            let discard = beside(root, &format!("revert-{}", std::process::id()));
-            if let Err((why, _)) = win_install::replace_root_dir(root, &old, &discard, EXE, Some(DLL)) {
+            let discard = unique_beside(root, "revert")?;
+            let discard_existed_before = std::fs::symlink_metadata(&discard).is_ok();
+            if let Err((why, restored)) = win_install::replace_root_dir(root, &old, &discard, EXE, Some(DLL)) {
+                if restored && !discard_existed_before {
+                    std::fs::remove_dir(&discard).ok();
+                }
                 return Err(format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()));
             }
             win_install::remove_dir(&discard);
@@ -494,6 +507,25 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
             win_install::remove_dir(&path);
         }
     }
+}
+
+/// Allocates a fresh sibling path beside `root` (`<parent>\.<folder>.<prefix>-<pid>[-<seq>]`)
+/// that does not currently exist, so a reused PID can never collide with a prior backup directory.
+fn unique_beside(root: &Path, prefix: &str) -> Result<PathBuf, String> {
+    let pid = std::process::id();
+    for seq in 0u32..1024 {
+        let candidate = if seq == 0 {
+            beside(root, &format!("{prefix}-{pid}"))
+        } else {
+            beside(root, &format!("{prefix}-{pid}-{seq}"))
+        };
+        match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => continue,
+            Err(e) => return Err(path_error(&candidate, &e)),
+        }
+    }
+    Err(format!("couldn't allocate a fresh sibling folder beside {}", root.display()))
 }
 
 /// `<parent>\.<folder>.<what>`, beside the install as the updater keeps its folders.
