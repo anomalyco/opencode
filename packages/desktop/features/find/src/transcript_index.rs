@@ -60,7 +60,7 @@ pub(crate) fn retire_index(index: Arc<Index>) {
     let Index { source, letters, ends, rendered, by_key } = index;
     let (owned_source, source_bytes) = take_owned_source(source);
     let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
-    if remaining == 0 || index_body_reaches(&letters, &ends, &rendered, &by_key, remaining) {
+    if remaining == 0 || index_body_bytes_capped(&letters, &ends, &rendered, &by_key, remaining) >= remaining {
         retire((owned_source, letters, ends, rendered, by_key));
     }
 }
@@ -72,18 +72,58 @@ pub(crate) fn retire_results(results: Arc<Results>) {
     let Results { source, hits, by_key, total: _ } = results;
     let (owned_source, source_bytes) = take_owned_source(source);
     let remaining = RETIRE_MIN_BYTES.saturating_sub(source_bytes);
-    if remaining == 0 || results_body_reaches(&hits, &by_key, remaining) {
+    if remaining == 0 || results_body_bytes_capped(&hits, &by_key, remaining) >= remaining {
         retire((owned_source, hits, by_key));
     }
 }
 
-fn index_body_reaches(
+/// Frees uniquely-owned components of a retired Find pipeline off-UI in one batch when their
+/// combined estimated heap bytes reach [`RETIRE_MIN_BYTES`]; shared `Arc` handles and smaller
+/// pipelines drop inline. `extra` carries already-owned side buffers sized by `extra_bytes`.
+pub(crate) fn retire_pipeline_parts<T: Send + 'static>(
+    extra: T,
+    extra_bytes: usize,
+    source: Option<Arc<Source>>,
+    index: Option<Arc<Index>>,
+    results: Option<Arc<Results>>,
+) {
+    let mut index_source = None;
+    let mut results_source = None;
+    let mut owned_index = None;
+    let mut owned_results = None;
+    let mut bytes = extra_bytes;
+    if let Some(index) = index.and_then(Arc::into_inner) {
+        let Index { source, letters, ends, rendered, by_key } = index;
+        index_source = Some(source);
+        if bytes < RETIRE_MIN_BYTES {
+            let added = index_body_bytes_capped(&letters, &ends, &rendered, &by_key, RETIRE_MIN_BYTES - bytes);
+            bytes = bytes.saturating_add(added);
+        }
+        owned_index = Some((letters, ends, rendered, by_key));
+    }
+    if let Some(results) = results.and_then(Arc::into_inner) {
+        let Results { source, hits, by_key, total: _ } = results;
+        results_source = Some(source);
+        if bytes < RETIRE_MIN_BYTES {
+            bytes = bytes.saturating_add(results_body_bytes_capped(&hits, &by_key, RETIRE_MIN_BYTES - bytes));
+        }
+        owned_results = Some((hits, by_key));
+    }
+    let owned_sources = [index_source, results_source, source].map(|s| {
+        let (inner, src_bytes) = s.map_or((None, 0), take_owned_source);
+        bytes = bytes.saturating_add(src_bytes);
+        inner
+    });
+    retire_if_large((extra, owned_sources, owned_index, owned_results), bytes);
+}
+
+fn index_body_bytes_capped(
     letters: &str,
     ends: &[usize],
     rendered: &[Option<Arc<Rendered>>],
     by_key: &HashMap<Box<str>, u32>,
-    min_bytes: usize,
-) -> bool {
+    cap: usize,
+) -> usize {
     let mut total = letters
         .len()
         .saturating_add(ends.len().saturating_mul(std::mem::size_of::<usize>()))
@@ -93,13 +133,13 @@ fn index_body_reaches(
                 .capacity()
                 .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<u32>() + 1),
         );
-    if total >= min_bytes {
-        return true;
+    if total >= cap {
+        return cap;
     }
     for k in by_key.keys() {
         total = total.saturating_add(k.len());
-        if total >= min_bytes {
-            return true;
+        if total >= cap {
+            return cap;
         }
     }
     for r in rendered.iter().flatten() {
@@ -107,52 +147,52 @@ fn index_body_reaches(
             continue;
         }
         total = total.saturating_add(std::mem::size_of::<Rendered>());
-        if total >= min_bytes {
-            return true;
+        if total >= cap {
+            return cap;
         }
         for t in r.texts() {
             total = total
                 .saturating_add(std::mem::size_of::<(String, Vec<(usize, usize)>)>())
                 .saturating_add(t.len())
                 .saturating_add(32);
-            if total >= min_bytes {
-                return true;
+            if total >= cap {
+                return cap;
             }
         }
     }
-    false
+    total
 }
 
-fn results_body_reaches(hits: &[RowHit], by_key: &HashMap<Box<str>, usize>, min_bytes: usize) -> bool {
+fn results_body_bytes_capped(hits: &[RowHit], by_key: &HashMap<Box<str>, usize>, cap: usize) -> usize {
     let mut total = hits.len().saturating_mul(std::mem::size_of::<RowHit>()).saturating_add(
         by_key
             .capacity()
             .saturating_mul(std::mem::size_of::<Box<str>>() + std::mem::size_of::<usize>() + 1),
     );
-    if total >= min_bytes {
-        return true;
+    if total >= cap {
+        return cap;
     }
     for h in hits {
         total = total
             .saturating_add(h.key.len())
             .saturating_add(h.ranges.capacity().saturating_mul(std::mem::size_of::<Vec<Range<usize>>>()));
-        if total >= min_bytes {
-            return true;
+        if total >= cap {
+            return cap;
         }
         for r in &h.ranges {
             total = total.saturating_add(r.capacity().saturating_mul(std::mem::size_of::<Range<usize>>()));
-            if total >= min_bytes {
-                return true;
+            if total >= cap {
+                return cap;
             }
         }
     }
     for k in by_key.keys() {
         total = total.saturating_add(k.len());
-        if total >= min_bytes {
-            return true;
+        if total >= cap {
+            return cap;
         }
     }
-    false
+    total
 }
 
 /// Rows a key matches itself; past this, the rows on screen now and the rest on the worker.
