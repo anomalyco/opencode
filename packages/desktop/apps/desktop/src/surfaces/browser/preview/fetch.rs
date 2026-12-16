@@ -54,24 +54,18 @@ impl App {
     }
 
     pub(crate) fn bind_preview_tab(&mut self, tab_id: u64, sid: Option<&str>) {
-        // `reopen_resolved_preview_tab` calls this before updating `preview_spec`, so
-        // `PreviewSpec::Local` bindings are pruned in `pump_preview_fetches` instead of
-        // skipped here (avoiding dropped bindings on Local -> Remote/Artifact reopens).
-        self.revoke_preview_binding(tab_id);
-        if let Some((server_key, server)) = self.preview_server_for(sid) {
-            self.insert_preview_binding(tab_id, server_key, server);
-        }
+        self.bind_preview_tab_for(tab_id, None, sid);
     }
 
     /// Binds `tab_id` to explicit `owner` when supplied (never re-inferring from bare `sid`),
-    /// revoking any existing binding when `owner` has no live server handle.
+    /// revoking any existing binding and skipping `tab_id` when it is missing, uses
+    /// `PreviewSpec::Local`, or `owner` has no live server handle.
     pub(crate) fn bind_preview_tab_for(&mut self, tab_id: u64, owner: Option<&ServerKey>, sid: Option<&str>) {
-        let Some(key) = owner else {
-            self.bind_preview_tab(tab_id, sid);
-            return;
-        };
         self.revoke_preview_binding(tab_id);
-        if let Some((server_key, server)) = self.preview_server_for_owner(Some(key), sid) {
+        if !tab_needs_preview_binding(&rune::Tracked::untracked(&self.workspace_panes.browser).host, tab_id) {
+            return;
+        }
+        if let Some((server_key, server)) = self.preview_server_for_owner(owner, sid) {
             self.insert_preview_binding(tab_id, server_key, server);
         }
     }
