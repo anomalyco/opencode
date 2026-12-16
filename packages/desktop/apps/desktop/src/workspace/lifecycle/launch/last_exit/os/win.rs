@@ -49,6 +49,7 @@ pub(in super::super) fn encode_fault_record(
     seq: u64,
     session_hash: u64,
     consecutive: u32,
+    recorded_at_ms: u64,
 ) -> [u8; RECORD_BYTES] {
     encode_record(
         tag,
@@ -60,6 +61,7 @@ pub(in super::super) fn encode_fault_record(
         seq,
         session_hash,
         consecutive,
+        recorded_at_ms,
     )
 }
 

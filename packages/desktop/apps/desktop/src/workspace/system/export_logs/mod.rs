@@ -9,6 +9,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod archive;
 #[cfg(not(target_arch = "wasm32"))]
+mod crash;
+#[cfg(not(target_arch = "wasm32"))]
 mod diagnostics;
 #[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
 mod perf_export;

@@ -42,6 +42,8 @@ mod place;
 pub(crate) use codec::{decode_record, encode_record};
 #[cfg(not(target_arch = "wasm32"))]
 use codec::{decode_raw_fields, hash_session};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use fault_log::format_utc_iso;
 
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
 pub const RECORD_BYTES: usize = 64;
@@ -71,7 +73,7 @@ pub enum Previous {
     /// First launch, unreadable record, or the previous session quit cleanly (`tag = 0`).
     Clean,
     /// Previous session left `tag = 1` (`Running`): external kill or power loss; never guessed.
-    Interrupted { pid: u32, seq: u64 },
+    Interrupted { pid: u32, seq: u64, recorded_at_ms: Option<u64> },
     /// Previous session wrote a verified fatal reason before exiting.
     Ended {
         reason: Reason,
@@ -84,6 +86,7 @@ pub enum Previous {
         session_hash: u64,
         consecutive: u32,
         opened_home: bool,
+        recorded_at_ms: Option<u64>,
     },
 }
 
@@ -212,8 +215,8 @@ mod imp {
 
     use super::os::{
         EncodedPaths, LeaseProbe, arm_fault_log, close_raw, commit_short_and_avail,
-        encode_fault_record, install_os_hooks, into_raw_fd, is_valid_raw_fd, open_file,
-        open_raw_emergency, pid_alive, prepare_fault_log_dir, raw_pid, read_raw,
+        encode_fault_record, install_os_hooks, into_raw_fd, is_valid_raw_fd, now_unix_ms,
+        open_file, open_raw_emergency, pid_alive, prepare_fault_log_dir, raw_pid, read_raw,
         reserve_main_stack_guarantee, try_lock_profile_lease, write_raw,
         write_raw_truncate_emergency, write_skip_sentinel,
     };
@@ -457,10 +460,10 @@ mod imp {
         let read_all = file.read(&mut raw).ok() == Some(RECORD_BYTES);
         let opened_home = SKIPPED_HASH.load(Ordering::Acquire) != 0;
         let (previous, prev_seq) = if read_all {
-            if let Some((tag, _, _, _, _, _, _, sh, cons)) = decode_raw_fields(&raw) {
-                PREV_TAG.store(tag, Ordering::Release);
-                PREV_HASH.store(sh, Ordering::Release);
-                PREV_CONSECUTIVE.store(cons, Ordering::Release);
+            if let Some(prev) = decode_raw_fields(&raw) {
+                PREV_TAG.store(prev.tag, Ordering::Release);
+                PREV_HASH.store(prev.session_hash, Ordering::Release);
+                PREV_CONSECUTIVE.store(prev.consecutive, Ordering::Release);
             }
             decode_record(&raw, opened_home).unwrap_or((Previous::Clean, 0))
         } else {
@@ -478,7 +481,7 @@ mod imp {
         if let Some(Effect::WriteRunning { seq }) = effect {
             let fd = into_raw_fd(file);
             if !TERMINAL_RECORDED.load(Ordering::Acquire) {
-                let buf = encode_record(TAG_RUNNING, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0);
+                let buf = encode_record(TAG_RUNNING, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0, now_unix_ms());
                 write_raw(fd, &buf);
             }
             RECORD_FD.store(fd, Ordering::Release);
@@ -506,7 +509,7 @@ mod imp {
                 if let Some(paths) = PATHS.get() {
                     std::fs::remove_file(&paths.skip).ok();
                 }
-                let buf = encode_record(TAG_CLEAN, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0);
+                let buf = encode_record(TAG_CLEAN, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0, now_unix_ms());
                 write_raw(fd, &buf);
             }
         }
@@ -631,22 +634,21 @@ mod imp {
                     opened_temp = true;
                     let mut existing = [0u8; RECORD_BYTES];
                     if read_raw(fd, &mut existing)
-                        && let Some((pt, _, _, ppid, _, _, pseq, psh, pcons)) =
-                            decode_raw_fields(&existing)
+                        && let Some(prev) = decode_raw_fields(&existing)
                     {
                         if holds.is_none()
-                            && pt == TAG_RUNNING
-                            && ppid != 0
-                            && ppid != self_pid
-                            && pid_alive(ppid)
+                            && prev.tag == TAG_RUNNING
+                            && prev.pid != 0
+                            && prev.pid != self_pid
+                            && pid_alive(prev.pid)
                         {
                             close_raw(fd);
                             return;
                         }
-                        prev_tag = pt;
-                        prev_hash = psh;
-                        prev_cons = pcons;
-                        seq = pseq.wrapping_add(1);
+                        prev_tag = prev.tag;
+                        prev_hash = prev.session_hash;
+                        prev_cons = prev.consecutive;
+                        seq = prev.seq.wrapping_add(1);
                     } else {
                         seq = 1;
                     }
@@ -681,6 +683,7 @@ mod imp {
             seq,
             session_hash,
             consecutive,
+            now_unix_ms(),
         );
         if !terminal && TERMINAL_RECORDED.load(Ordering::Acquire) {
             if opened_temp {
