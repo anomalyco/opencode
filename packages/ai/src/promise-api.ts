@@ -102,6 +102,7 @@ export const make = <const Name extends string>(input: {
                     responseStream(response).pipe(
                       Stream.tapError((error) => Effect.sync(() => failures.set(error, Cause.fail(error)))),
                     ),
+                    controller.signal,
                   ),
                 ),
               ),

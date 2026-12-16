@@ -19,6 +19,7 @@ import type {
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
 } from "./websocket-channel.js"
+import { makeTimeoutBudget } from "../semantic-timeout.js"
 import {
   annotateTransportError,
   transportError,
@@ -522,7 +523,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       socket.checkpoint = socket.pending.checkpoint
       socket.pending = undefined
     })
-    return { frames, complete, http: socket.channel.http }
+    return { frames, complete, http: socket.channel.http, idleTimeout }
   })
 
   const bind = (options: Options): WebSocketChannelExecutor => {
@@ -530,10 +531,15 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     return {
       execute: (exchange) => {
         let execution: WebSocketChannelExecution | undefined
+        const timeoutBudget = makeTimeoutBudget({ suspended: true })
         return Effect.succeed({
           get http() {
             return execution?.http
           },
+          get idleTimeout() {
+            return execution?.idleTimeout
+          },
+          timeoutBudget,
           frames: Stream.unwrap(
             Effect.suspend(() => {
               const existing = states.get(options.session)
@@ -556,6 +562,7 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
                 Effect.andThen(cancelIdle(owner)),
                 Effect.andThen(start(owner, exchange, idleLimit)),
                 Effect.tap((started) => Effect.sync(() => (execution = started))),
+                Effect.tap(() => timeoutBudget.release(true)),
                 Effect.map((started) => started.frames),
               )
             }),

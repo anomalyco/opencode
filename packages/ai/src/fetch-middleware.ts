@@ -76,19 +76,26 @@ const streamToWebResponse = <R>(
   response: HttpClientResponse.HttpClientResponse,
   stream: Stream.Stream<Uint8Array, unknown, R>,
   context: Context.Context<R>,
+  signal?: AbortSignal,
 ) =>
-  new Response(NULL_BODY.has(response.status) ? null : Stream.toReadableStreamWith(stream, context), {
-    status: response.status,
-    headers: response.headers,
-  })
+  new Response(
+    NULL_BODY.has(response.status)
+      ? null
+      : Stream.toReadableStreamWith(stream, context, signal ? { signal } : undefined),
+    {
+      status: response.status,
+      headers: response.headers,
+    },
+  )
 
 export const toWebResponse = <R = never>(
   response: HttpClientResponse.HttpClientResponse,
   context: Context.Context<R>,
   stream?: Stream.Stream<Uint8Array, unknown, R>,
+  signal?: AbortSignal,
 ) =>
   stream === undefined
     ? Option.getOrElse(HttpClientResponse.toWeb(response), () =>
-        streamToWebResponse(response, response.stream, context),
+        streamToWebResponse(response, response.stream, context, signal),
       )
-    : streamToWebResponse(response, stream, context)
+    : streamToWebResponse(response, stream, context, signal)

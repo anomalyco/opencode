@@ -1,6 +1,7 @@
-import type { Effect, Scope, Stream } from "effect"
+import type { Duration, Effect, Scope, Stream } from "effect"
 import type { Headers } from "effect/http"
 import type { AIError, HttpContext, LLMRequest } from "../../schema/index.js"
+import type { TimeoutBudget } from "../semantic-timeout.js"
 
 export interface WebSocketChannelExecutor {
   readonly execute: (
@@ -11,6 +12,8 @@ export interface WebSocketChannelExecutor {
 export interface WebSocketChannelExecution {
   readonly frames: Stream.Stream<string, AIError>
   readonly http?: HttpContext
+  readonly idleTimeout?: Duration.Duration
+  readonly timeoutBudget?: TimeoutBudget
   /** Commits staged state after the decoded Route stream ends successfully. */
   readonly complete: Effect.Effect<void>
 }

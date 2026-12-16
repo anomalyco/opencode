@@ -376,6 +376,7 @@ export const makeDirect = (
         let observed = false
         return {
           http: connection.http,
+          idleTimeout,
           frames: connection.receive.pipe(
             Stream.timeoutOrElse({
               duration: idleTimeout,
