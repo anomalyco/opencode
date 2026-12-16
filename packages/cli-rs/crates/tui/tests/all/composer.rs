@@ -873,3 +873,30 @@ fn quiet_counts_the_work_as_the_popup_and_the_pill_matches() {
     let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1 };
     assert!(harness.wait(|harness| busy(harness) == expected), "{:?}", busy(&harness));
 }
+
+/// Folding a completed branch in the All view counts every hidden descendant, not only direct children.
+#[test]
+fn folded_completed_chain_counts_all_hidden_descendants() {
+    let sessions = [
+        session("ses_a", None, "Root", 4),
+        session("ses_1", Some("ses_a"), "Scan (@explore subagent)", 3),
+        session("ses_2", Some("ses_1"), "Lint (@explore subagent)", 2),
+        session("ses_3", Some("ses_2"), "Test (@explore subagent)", 1),
+    ];
+    let mut routes = vec![
+        MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": sessions, "cursor": {} })),
+        MemoryRoute::json("GET", "/api/session/active", 200, &json!({})),
+    ];
+    routes.extend(self::routes());
+    let harness = mount_routes(None, routes);
+    // With nothing active, the popup opens directly in the All view.
+    harness.app.press("down");
+    assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
+    harness.app.press("space");
+    assert!(
+        harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("2 agents")),
+        "{}",
+        harness.app.text()
+    );
+    harness.app.press("escape");
+}

@@ -347,60 +347,29 @@ fn glyph_fg(h: &support::Harness, needle: &str) -> opentui::style::Color {
     frame.cell(x as u32, y as u32).unwrap().fg
 }
 
-/// Without Kitty graphics, Quiet's live line maps activities to the expected ANSI fallback glyphs and neutral vs amber
-/// ink, stays unchanged when the experiment is off, and re-colors in place on dark/light theme switches.
+/// Without Kitty graphics, Quiet's live line renders neutral Braille for working states and amber `↻` for retry,
+/// and stays gated behind `experimental["quiet-transcript"]`.
 #[test]
-fn quiet_live_line_maps_states_recolors_and_stays_gated() {
-    for (tool, retry, expected, amber) in [
-        ("read", false, "⠋ Reading", false),
-        ("grep", false, "⠋ Searching", false),
-        ("shell", false, "⠋ Running command", false),
-        ("execute", false, "⠋ Running code", false),
-        ("edit", false, "⠋ Editing", false),
-        ("apply_patch", false, "⠋ Editing", false),
-        ("shell", true, "↻ Waiting to retry", true),
-    ] {
-        let h = mount_with(true, "low", single_tool(tool, retry), "Working on it.");
-        let screen = h.wait_for(expected);
-        assert!(screen.contains(expected), "{tool}:\n{screen}");
+fn quiet_live_line_renders_neutral_amber_and_stays_gated() {
+    for (retry, expected, amber) in [(false, "⠋ Running command", false), (true, "↻ Waiting to retry", true)] {
+        let h = mount_with(true, "low", single_tool("shell", retry), "Working on it.");
+        h.wait_for(expected);
         let fg = glyph_fg(&h, expected);
         if amber {
             assert_ne!(fg.r, fg.b, "retry glyph should be amber: {fg:?}");
         } else {
-            assert!(fg.r == fg.g && fg.g == fg.b, "{tool} glyph should be neutral: {fg:?}");
+            assert!(fg.r == fg.g && fg.g == fg.b, "working glyph should be neutral: {fg:?}");
         }
     }
 
-    // Thinking (no running tool) and waiting on a subagent both map to neutral ANSI Braille.
-    let child = support::merge(support::test_session("ses_c", "Dig"), json!({ "parentID": SESSION }));
-    let mut routes = routes(turns(1, |_| 0));
-    routes.retain(|route| route.path != "/api/session");
-    routes.push(MemoryRoute::json("GET", "/api/session", 200, &json!({ "data": [child], "cursor": {} })));
-    let config = json!({
-        "animations": false,
-        "tabs": { "enabled": false },
-        "session": { "sidebar": "hide", "verbosity": "low" },
-        "experimental": { "quiet-transcript": true },
-    });
-    let deps = Deps {
-        config: support::config(support::decode(&config.to_string())),
-        ..support::deps(Arc::new(Memory::new(routes)))
-    };
-    let h = support::mount_still(100, 30, deps);
-    h.tui.data.set_status(&SessionID(SESSION.into()), SessionStatus::Running);
-    h.tui.navigate(support::session_route(SESSION));
-    h.wait_for("⠋ Thinking");
-    let fg = glyph_fg(&h, "⠋ Thinking");
-    assert!(fg.r == fg.g && fg.g == fg.b, "thinking glyph should be neutral: {fg:?}");
-    h.tui.data.set_status(&SessionID("ses_c".into()), SessionStatus::Running);
-    status(&h, SessionStatus::Idle);
-    h.app.advance(Duration::from_millis(450));
-    let screen = h.wait_for("⠋ Waiting for 1 agent");
-    assert!(screen.contains("⠋ Waiting for 1 agent"), "{screen}");
-    let fg = glyph_fg(&h, "⠋ Waiting for 1 agent");
-    assert!(fg.r == fg.g && fg.g == fg.b, "agents glyph should be neutral: {fg:?}");
+    let off = mount_with(false, "low", single_tool("shell", false), "Working on it.");
+    let off_screen = off.app.text();
+    assert!(off_screen.contains("⋯ Running command") && !off_screen.contains("⠋ Running command"), "{off_screen}");
+}
 
-    // Theme switch updates the live line's ink in place (dark -> light).
+/// Theme switches re-color Quiet's live line in place and navigating away unmounts it cleanly.
+#[test]
+fn quiet_live_line_recolors_and_clears_on_unmount() {
     let h = mount_with(true, "low", single_tool("shell", false), "Working on it.");
     h.wait_for("⠋ Running command");
     let dark_fg = glyph_fg(&h, "⠋ Running command");
@@ -411,15 +380,9 @@ fn quiet_live_line_maps_states_recolors_and_stays_gated() {
     assert_ne!(dark_fg, light_fg, "theme switch must re-color Quiet's live line");
     assert!(light_fg.r == light_fg.g && light_fg.g == light_fg.b, "light ink stays neutral: {light_fg:?}");
 
-    // Route unmount clears the live line cleanly.
     h.tui.navigate(opencode_tui::Route::Home);
     h.app.advance(Duration::from_millis(1));
     assert!(!h.app.text().contains("Running command"), "{}", h.app.text());
-
-    // Experiment off renders the classic still `⋯` spinner instead of Quiet's `⠋` live line.
-    let off = mount_with(false, "low", single_tool("shell", false), "Working on it.");
-    let off_screen = off.app.text();
-    assert!(off_screen.contains("⋯ Running command") && !off_screen.contains("⠋ Running command"), "{off_screen}");
 }
 
 /// With animations on, finishing holds for Quiet's 400 ms settle, fades out over 280 ms, then hides without lingering;

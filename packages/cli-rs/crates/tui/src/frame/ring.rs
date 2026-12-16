@@ -98,7 +98,7 @@ pub(crate) fn forget_placeholders(tui: &Tui) {
 }
 
 fn current_placeholders(tui: &Tui) -> (Option<KittyTarget>, bool) {
-    let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity.cell());
+    let fallback = tui.frame.ring.cell.get().or_else(|| tui.frame.activity_if_init().and_then(|s| s.cell()));
     // OpenTUI 0.9.14 (opentui#2268) leaves single-cell U+10EEEE placeholders outside OSC 66 explicit width.
     let target = match way_cached(tui, fallback, true) {
         Way::Placeholders(cell, tmux) => Some(KittyTarget { cell, tmux }),
@@ -175,7 +175,9 @@ pub(crate) fn image_id(process: u32, count: u32) -> u32 {
 /// terminal keeps them. Deletes them and has the footer ask again.
 pub(crate) fn lost(tui: &Tui) {
     forget(tui, matches!(way(tui), Way::Placeholders(_, true)));
-    tui.frame.activity.lost();
+    if let Some(activity) = tui.frame.activity_if_init() {
+        activity.lost();
+    }
     tell(tui);
 }
 
@@ -212,16 +214,22 @@ fn way_cached(tui: &Tui, fallback_cell: Option<(u16, u16)>, allow_explicit_width
     let told = Told {
         multiplexer: capabilities.multiplexer,
         graphics: flags.contains(CapabilityFlags::KITTY_GRAPHICS),
-        explicit_width: !allow_explicit_width && flags.contains(CapabilityFlags::EXPLICIT_WIDTH),
+        explicit_width: flags.contains(CapabilityFlags::EXPLICIT_WIDTH),
         true_colour: flags.contains(CapabilityFlags::RGB),
         named: capabilities
             .from_xtversion
             .then_some((capabilities.terminal_name.as_str(), capabilities.terminal_version.as_str())),
     };
-    decide(&told, measured_cell(tui).or(fallback_cell), tui.frame.ring.tmux.get())
+    decide_way(&told, measured_cell(tui).or(fallback_cell), tui.frame.ring.tmux.get(), allow_explicit_width)
+}
+
+fn decide_way(told: &Told<'_>, cell: Option<(u16, u16)>, tmux: Option<bool>, allow_explicit_width: bool) -> Way {
+    let told = Told { explicit_width: !allow_explicit_width && told.explicit_width, ..*told };
+    decide(&told, cell, tmux)
 }
 
 /// What the terminal has told about itself, from OpenTUI's capabilities.
+#[derive(Clone, Copy)]
 struct Told<'a> {
     multiplexer: Multiplexer,
     /// It answered the kitty graphics query.
@@ -465,20 +473,22 @@ mod tests {
 
     #[test]
     fn activity_placeholders_allow_explicit_width_on_ghostty_and_kitty() {
-        let check = |name, version, rgb| {
+        let way_of = |name, version, rgb, allow_explicit_width| {
             let told = Told {
                 multiplexer: Multiplexer::None,
                 graphics: true,
-                explicit_width: false,
+                explicit_width: true,
                 true_colour: rgb,
                 named: Some((name, version)),
             };
-            matches!(decide(&told, Some((19, 40)), None), Way::Placeholders((19, 40), false))
+            decide_way(&told, Some((19, 40)), None, allow_explicit_width)
         };
-        assert!(check("ghostty", "0.0.0-20261116.r18851", true));
-        assert!(check("kitty", "0.49.2", true));
-        assert!(!check("kitty", "0.27.0", true));
-        assert!(!check("ghostty", "0.0.0-20261116.r18851", false));
-        assert!(!check("xterm.js", "6.1.0", true));
+        for (name, version) in [("ghostty", "0.0.0-20261116.r18851"), ("kitty", "0.49.2")] {
+            assert!(matches!(way_of(name, version, true, false), Way::Direct((19, 40))));
+            assert!(matches!(way_of(name, version, true, true), Way::Placeholders((19, 40), false)));
+        }
+        assert!(!matches!(way_of("kitty", "0.27.0", true, true), Way::Placeholders(..)));
+        assert!(!matches!(way_of("ghostty", "0.0.0-20261116.r18851", false, true), Way::Placeholders(..)));
+        assert!(!matches!(way_of("xterm.js", "6.1.0", true, true), Way::Placeholders(..)));
     }
 }

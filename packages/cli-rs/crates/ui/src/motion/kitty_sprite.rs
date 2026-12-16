@@ -3,11 +3,13 @@
 use super::activity::{ActivityColors, ActivityFrame, ActivityState, Field, FieldKey, MICRO_SPEED};
 use crate::theme::linear_to_srgb;
 use base64::Engine;
+use opencode_util::rng::SplitMix64;
 use opentui::App;
 use opentui::style::Color;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// Maximum steady frames uploaded per pump call so initial warmup stays gentle over slow links.
 const FRAMES_PER_PUMP: usize = 12;
@@ -45,15 +47,43 @@ pub fn placeholder_color(id: u32) -> Color {
     Color::rgb((id >> 16) as u8, (id >> 8) as u8, id as u8)
 }
 
+const SALT_BITS: u32 = 12;
+const COUNT_BITS: u32 = 10;
+const COUNT_SLOTS: u32 = 1 << COUNT_BITS;
+const SALT_MASK: u32 = (1 << SALT_BITS) - 1;
+const COUNT_MASK: u32 = COUNT_SLOTS - 1;
+
+/// Derives a 12-bit per-instance salt with `SplitMix64` over `process`, `tmux_pane`, and `entropy` (timestamp nanos
+/// and monotonic instance counter) so concurrent clients in shared tmux panes avoid colliding even when PIDs match
+/// modulo 1024 or 4096.
+pub fn instance_salt(process: u32, tmux_pane: Option<&str>, entropy: u64) -> u32 {
+    let mut seed = u64::from(process).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ entropy;
+    if let Some(pane) = tmux_pane {
+        for &byte in pane.as_bytes() {
+            seed = seed.rotate_left(7) ^ u64::from(byte);
+        }
+    }
+    SplitMix64(seed).below(u64::from(1_u32 << SALT_BITS)) as u32
+}
+
+fn new_instance_salt() -> u32 {
+    static INSTANCE: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    let seq = INSTANCE.fetch_add(1, Ordering::Relaxed).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let pane = std::env::var("TMUX_PANE").ok();
+    instance_salt(std::process::id(), pane.as_deref(), nanos ^ seq)
+}
+
 /// Steady-frame image ID (`0x80_0000..=0xbf_ffff`), disjoint from the context ring (`0x40_0000..=0x7f_ffff`), zero,
-/// and transient poses, and tagged with `process & 0x3ff` as the context ring is.
-pub fn steady_image_id(process: u32, count: u32) -> u32 {
-    0x80_0000 | ((process & 0x3ff) << 12) | (count & 0xfff)
+/// and transient poses. Splits the 22 payload bits into a 12-bit per-instance salt and a 10-bit wrapping counter
+/// (1024 slots, above the worst-case 8-state cache of 602 frames).
+pub fn steady_image_id(salt: u32, count: u32) -> u32 {
+    0x80_0000 | ((salt & SALT_MASK) << COUNT_BITS) | (count & COUNT_MASK)
 }
 
 /// Transient-pose image ID (`0xc0_0000..=0xff_ffff`), disjoint from steady frames, the context ring, and zero.
-pub fn transient_image_id(process: u32, count: u32) -> u32 {
-    0xc0_0000 | ((process & 0x3ff) << 12) | (count & 0xfff)
+pub fn transient_image_id(salt: u32, count: u32) -> u32 {
+    0xc0_0000 | ((salt & SALT_MASK) << COUNT_BITS) | (count & COUNT_MASK)
 }
 
 /// Appends one Kitty graphics command, wrapped in tmux DCS passthrough when `tmux` is true.
@@ -95,6 +125,9 @@ struct Upload {
 /// Deleted IDs move to `pending_delete` before flushing so a rejected write never corrupts `uploads` or drops IDs.
 pub struct ActivitySprites {
     app: App,
+    salt: u32,
+    next_steady: Cell<u32>,
+    next_transient: Cell<u32>,
     drawn: RefCell<Option<Drawn>>,
     uploads: RefCell<Vec<(ActivityState, Upload)>>,
     poses: RefCell<VecDeque<(FieldKey, u32)>>,
@@ -106,6 +139,9 @@ impl ActivitySprites {
     pub fn new(app: &App) -> Self {
         Self {
             app: app.clone(),
+            salt: new_instance_salt(),
+            next_steady: Cell::new(0),
+            next_transient: Cell::new(0),
             drawn: RefCell::new(None),
             uploads: RefCell::default(),
             poses: RefCell::default(),
@@ -209,7 +245,7 @@ impl ActivitySprites {
             if sent >= total || sent_now >= FRAMES_PER_PUMP || written >= limit / 4 {
                 break;
             }
-            let Some(id) = next_steady_id(&uploads, &self.pending_delete.borrow()) else { break };
+            let Some(id) = self.alloc_steady_id(&uploads, &self.pending_delete.borrow()) else { break };
             let field = state.field(sent as f64 / total as f64);
             let mut bytes =
                 Vec::with_capacity(usize::from(drawn.target.cell.0) * usize::from(drawn.target.cell.1) * 6 + 256);
@@ -261,7 +297,7 @@ impl ActivitySprites {
                 return None;
             }
         }
-        let id = next_transient_id(&poses, &self.pending_delete.borrow())?;
+        let id = self.alloc_transient_id(&poses, &self.pending_delete.borrow())?;
         let mut bytes = Vec::new();
         place_image(&mut bytes, id, drawn.target, &rasterize(drawn, field));
         if bytes.len() > write_limit(&self.app) {
@@ -351,30 +387,32 @@ fn delete(bytes: &mut Vec<u8>, id: u32, tmux: bool) {
     encode_kitty_command(bytes, &format!("a=d,d=I,i={id},q=2"), b"", tmux);
 }
 
-fn next_steady_id(uploads: &[(ActivityState, Upload)], pending: &[(u32, bool)]) -> Option<u32> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let pid = std::process::id();
-    for _ in 0..4096 {
-        let id = steady_image_id(pid, NEXT.fetch_add(1, Ordering::Relaxed));
-        if !uploads.iter().any(|(_, upload)| upload.ids.contains(&id))
-            && !pending.iter().any(|&(queued, _)| queued == id)
-        {
-            return Some(id);
+impl ActivitySprites {
+    fn alloc_steady_id(&self, uploads: &[(ActivityState, Upload)], pending: &[(u32, bool)]) -> Option<u32> {
+        for _ in 0..COUNT_SLOTS {
+            let count = self.next_steady.get();
+            self.next_steady.set(count.wrapping_add(1));
+            let id = steady_image_id(self.salt, count);
+            if !uploads.iter().any(|(_, upload)| upload.ids.contains(&id))
+                && !pending.iter().any(|&(queued, _)| queued == id)
+            {
+                return Some(id);
+            }
         }
+        None
     }
-    None
-}
 
-fn next_transient_id(poses: &VecDeque<(FieldKey, u32)>, pending: &[(u32, bool)]) -> Option<u32> {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let pid = std::process::id();
-    for _ in 0..4096 {
-        let id = transient_image_id(pid, NEXT.fetch_add(1, Ordering::Relaxed));
-        if !poses.iter().any(|(_, live)| *live == id) && !pending.iter().any(|&(queued, _)| queued == id) {
-            return Some(id);
+    fn alloc_transient_id(&self, poses: &VecDeque<(FieldKey, u32)>, pending: &[(u32, bool)]) -> Option<u32> {
+        for _ in 0..COUNT_SLOTS {
+            let count = self.next_transient.get();
+            self.next_transient.set(count.wrapping_add(1));
+            let id = transient_image_id(self.salt, count);
+            if !poses.iter().any(|(_, live)| *live == id) && !pending.iter().any(|&(queued, _)| queued == id) {
+                return Some(id);
+            }
         }
+        None
     }
-    None
 }
 
 fn frames_for(state: ActivityState) -> usize {

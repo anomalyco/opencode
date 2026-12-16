@@ -13,7 +13,8 @@ pub use activity::{
 };
 pub use curve::{clamp, coast, intensity_at, smootherstep};
 pub use kitty_sprite::{
-    ActivitySprites, KittyTarget, encode_kitty_command, placeholder_color, steady_image_id, transient_image_id,
+    ActivitySprites, KittyTarget, encode_kitty_command, instance_salt, placeholder_color, steady_image_id,
+    transient_image_id,
 };
 pub use one_cell::{
     OneCellClip, OneCellFrame, OneCellMotion, Pace, WORK_SPINNER_NAMES, octant_glyph, one_cell_frame, seed_launch,

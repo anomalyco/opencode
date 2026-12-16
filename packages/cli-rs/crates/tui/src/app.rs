@@ -501,7 +501,9 @@ impl Drop for Tui {
     /// frees them as it ends.
     fn drop(&mut self) {
         crate::features::startup::end_loading(self);
-        let _ = self.frame.activity.clear();
+        if let Some(activity) = self.frame.activity_if_init() {
+            let _ = activity.clear();
+        }
         self.dialogs.release();
     }
 }
@@ -759,8 +761,11 @@ pub fn run_on(app: App, launch: Launch, started: impl FnOnce(&Rc<Tui>) -> opentu
     let result = app.run();
     // Delete any Living 3×3 Kitty images still tracked; after host termination the session is closed, so flush
     // remaining `d=I` commands straight to stdout once the local terminal returns.
-    if !tui.frame.activity.clear() && !tui.app.is_headless() {
-        crate::features::epilogue::write_raw(&tui.frame.activity.take_deletions());
+    if let Some(activity) = tui.frame.activity_if_init()
+        && !activity.clear()
+        && !tui.app.is_headless()
+    {
+        crate::features::epilogue::write_raw(&activity.take_deletions());
     }
     // Print as soon as the terminal returns: a second Ctrl+C can interrupt teardown.
     if let Some(text) = crate::features::epilogue::text(&tui).filter(|_| result.is_ok()) {

@@ -46,7 +46,12 @@
   any depth via `agents_below` / `working_below` (including unloaded subagents counted once through their jobs, while
   the session route discovers each working direct child's children once): `⠖ 3 agents` while subagents work (in all
   modes, matching Quiet's live line and the `Subagents` tab), else `⠖ 2 scripts`, else `⠖ 1 shell`
-  (`plugins/prompt_footer.rs`). A click opens the popup on its tab. Its spinner and
+  (`plugins/prompt_footer.rs`). Because `GET /api/session/active` returns only bare `SessionID`s without `parentID`
+  across all roots, `discover_working` intentionally avoids crawling settled historical children or unknown active
+  sessions on unrelated roots; on a cold attach with `subagent_join=false` and depth ≥ 3 where every intermediate
+  ancestor (`A`, `B`) already settled while a deeper descendant (`C`) still runs without a loaded job under the root,
+  `C` is not counted until an ancestor is synced (note `subagent_join=true` is now the default in local/dev per
+  `#71501`). A click opens the popup on its tab. Its spinner and
   the popup's turn through `SPINNER_FRAMES_LOW`, the usual ten steps one dot row lower, so the glyph sits on the line
   of the text beside it (`crates/ui/src/motion/spinner.rs`).
 - **Asks.** The permission and form docks show the requests of the viewed session and of every session below it, at

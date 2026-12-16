@@ -321,7 +321,7 @@ impl Tail {
         let app = cx.app;
         row.visible(false);
         let colors = ActivityColors::new(cx.theme, page_background(cx.tui, cx.theme));
-        let sprites = cx.tui.frame.activity.clone();
+        let sprites = cx.tui.frame.activity(app);
         let resolve_tui = cx.tui.weak();
         let resolve = Box::new(move || {
             resolve_tui.upgrade().map_or((None, false), |tui| crate::frame::ring::activity_placeholders(&tui))

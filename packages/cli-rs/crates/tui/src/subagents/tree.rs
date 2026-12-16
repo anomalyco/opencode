@@ -277,6 +277,23 @@ impl<'a> Level<'a, '_> {
     fn unfolds(&self, info: &SessionInfo) -> bool {
         self.family.children(info.id.as_str()).iter().any(|child| self.shown(child))
     }
+
+    /// Total shown descendants hidden beneath `id`, guarding against `parentID` cycles.
+    fn hidden_descendants(&self, id: &'a str) -> usize {
+        let mut visited: HashSet<&'a str> = HashSet::from([id]);
+        let mut stack: Vec<&'a str> = vec![id];
+        let mut count = 0;
+        while let Some(current) = stack.pop() {
+            for child in self.family.children(current) {
+                let child_id = child.id.as_str();
+                if visited.insert(child_id) && self.shown(child) {
+                    count += 1;
+                    stack.push(child_id);
+                }
+            }
+        }
+        count
+    }
 }
 
 fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<Row>, seen: &mut HashSet<&'a str>) {
@@ -302,7 +319,7 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
         // A folded branch counts what it hides, unless it asks itself: the agents working in it, else its rows.
         if fold == Some(false) && !facts.glyph.attention() {
             let hidden = match facts.below {
-                0 => cx.family.children(id).iter().filter(|child| cx.shown(child)).count(),
+                0 => cx.hidden_descendants(id),
                 below => below,
             };
             (row.badge, row.tone, row.clock) = (super::agents(hidden), Tone::Muted, None);

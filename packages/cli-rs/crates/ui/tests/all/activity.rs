@@ -1,7 +1,7 @@
 use opencode_tui_ui::motion::{
     ACTIVITY_FADE, ACTIVITY_MORPH, Activity, ActivityColors, ActivityLine, ActivitySprites, ActivityState, KittyTarget,
-    SPINNER_FRAMES, SPINNER_INTERVAL, balanced_opacity, encode_kitty_command, set_running, steady_image_id,
-    transient_image_id,
+    SPINNER_FRAMES, SPINNER_INTERVAL, balanced_opacity, encode_kitty_command, instance_salt, set_running,
+    steady_image_id, transient_image_id,
 };
 use opentui::AppOptions;
 use opentui::prelude::*;
@@ -237,20 +237,30 @@ fn hidden_or_culled_activity_line_stops_ticking() {
 
 #[test]
 fn kitty_ids_are_disjoint_and_drop_emits_deletions() {
-    for pid in [0_u32, 1, 7, 1023] {
-        for count in [0_u32, 1, 4095, 4096] {
-            let s = steady_image_id(pid, count);
-            let t = transient_image_id(pid, count);
-            let ring = 0x40_0000 | ((pid & 0x3ff) << 12) | (count & 0xfff);
+    for salt in [0_u32, 1, 7, 1023, 4095] {
+        for count in [0_u32, 1, 1023, 1024] {
+            let s = steady_image_id(salt, count);
+            let t = transient_image_id(salt, count);
+            let ring = 0x40_0000 | ((salt & 0x3ff) << 12) | (count & 0xfff);
             assert!(s != 0 && s <= 0xff_ffff && (0x80_0000..=0xbf_ffff).contains(&s));
             assert!(t != 0 && t <= 0xff_ffff && (0xc0_0000..=0xff_ffff).contains(&t));
             assert_ne!(s, ring);
             assert_ne!(t, ring);
             assert_ne!(s, t);
-            assert_eq!((s >> 12) & 0x3ff, pid & 0x3ff);
-            assert_eq!((t >> 12) & 0x3ff, pid & 0x3ff);
+            assert_eq!((s >> 10) & 0xfff, salt & 0xfff);
+            assert_eq!((t >> 10) & 0xfff, salt & 0xfff);
         }
     }
+    // Identical `pid & 0x3ff` clients get distinct salts/IDs from full PID, TMUX_PANE, or entropy.
+    let s1 = instance_salt(100, Some("%1"), 42);
+    let s2 = instance_salt(1124, Some("%1"), 42);
+    let s3 = instance_salt(100, Some("%2"), 42);
+    let s4 = instance_salt(100, Some("%1"), 43);
+    assert_eq!(100 & 0x3ff, 1124 & 0x3ff);
+    assert_ne!(steady_image_id(s1, 0), steady_image_id(s2, 0));
+    assert_ne!(steady_image_id(s1, 0), steady_image_id(s3, 0));
+    assert_ne!(steady_image_id(s1, 0), steady_image_id(s4, 0));
+    assert_ne!(transient_image_id(s1, 0), transient_image_id(s3, 0));
 
     // Tmux DCS passthrough doubles ESC bytes inside control and payload.
     let mut wrapped = Vec::new();
@@ -379,4 +389,55 @@ fn disabling_animations_mid_morph_settles_deterministically_and_hide_cancels_on_
     app.render();
     assert!(!line.is_active(), "off-screen fade must finish by 320 ms");
     assert_eq!(rested.get(), 1);
+
+    // Changing state while parked keeps `synced` cleared so revealing 1 s later begins the 300 ms morph at reveal.
+    let parked_app = test_app(32);
+    let parked_holder = View::new(parked_app.app());
+    let parked_line = ActivityLine::new(
+        parked_app.app(),
+        dark_colors(),
+        Rc::new(ActivitySprites::new(parked_app.app())),
+        Box::new(|| (None, false)),
+        || {},
+    );
+    parked_holder.add(&parked_line);
+    parked_app.root().add(&parked_holder);
+    parked_line.show(ActivityState::Thinking, "Thinking".into(), dark_colors());
+    parked_app.render();
+    parked_app.advance(Duration::from_millis(80));
+    parked_app.render();
+    parked_holder.visible(false);
+    for _ in 0..4 {
+        parked_app.render();
+        parked_app.advance(Duration::from_millis(20));
+    }
+    // Change to Running while hidden, flush the label layout update, then wait 1 s (well past 300 ms morph).
+    parked_line.show(ActivityState::Running, "Running".into(), dark_colors());
+    parked_app.render();
+    let idle = parked_app.idle(Duration::from_secs(1));
+    assert_eq!((idle.frames, idle.wakeups), (0, 0), "parked state change must not wake loop: {idle:?}");
+    let row_fgs = |app: &TestApp| {
+        let frame = app.render();
+        (2..9_u32).map(|x| frame.cell(x, 0).unwrap().fg).collect::<Vec<_>>()
+    };
+    parked_holder.visible(true);
+    let at_reveal = row_fgs(&parked_app);
+    // Compare against a control that revealed immediately without the 1 s hidden wait (exact same clock & progress 0).
+    let ref_app = test_app(32);
+    let ref_holder = View::new(ref_app.app());
+    let ref_line = ActivityLine::new(
+        ref_app.app(),
+        dark_colors(),
+        Rc::new(ActivitySprites::new(ref_app.app())),
+        Box::new(|| (None, false)),
+        || {},
+    );
+    ref_holder.add(&ref_line);
+    ref_app.root().add(&ref_holder);
+    ref_line.show(ActivityState::Thinking, "Thinking".into(), dark_colors());
+    ref_app.render();
+    ref_app.advance(Duration::from_millis(80));
+    ref_app.render();
+    ref_line.show(ActivityState::Running, "Running".into(), dark_colors());
+    assert_eq!(at_reveal, row_fgs(&ref_app), "morph must not advance while parked");
 }

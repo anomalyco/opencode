@@ -19,6 +19,7 @@ use opencode_api::generated::{
     SessionMessageShellStatus, ShellRemoveInput,
 };
 use opencode_tui_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
+use opencode_tui_ui::locale::{string_width, truncate_width};
 use opencode_tui_ui::motion::{SPINNER_FRAMES_LOW, SPINNER_INTERVAL};
 use opentui::widget::Input;
 
@@ -861,10 +862,11 @@ impl Popup {
                 (_, Tone::Muted) => theme.text.muted,
             };
             let prefix = 2 * row.depth + if row.glyph.is_some() { 2 } else { 0 };
-            let parent = row.parent.as_ref().map(|parent| format!("  in {}", cut(parent, 24))).unwrap_or_default();
-            let room = |right: usize| inner.saturating_sub(right + 2 + prefix + width(&parent));
+            let parent =
+                row.parent.as_ref().map(|parent| format!("  in {}", truncate_width(parent, 24))).unwrap_or_default();
+            let room = |right: usize| inner.saturating_sub(right + 2 + prefix + string_width(&parent));
             // The model shows wherever the title keeps its room beside it: all of a short one, 24 cells of a long one.
-            let title = width(&row.title).clamp(1, 24);
+            let title = string_width(&row.title).clamp(1, 24);
             let model = row.model.as_ref().filter(|model| room(total_badge_w + width(model) + 2) >= title);
             let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
             let mut right = Vec::new();
@@ -897,7 +899,7 @@ impl Popup {
                     Style::new().fg(if focused { foreground } else { glyph.color(theme) }),
                 ));
             }
-            spans.push(Span::styled(cut(&row.title, room(right_width).max(8)), Style::new().fg(foreground)));
+            spans.push(Span::styled(truncate_width(&row.title, room(right_width).max(8)), Style::new().fg(foreground)));
             if !parent.is_empty() {
                 spans.push(Span::styled(parent, Style::new().fg(dim)));
             }
@@ -1205,4 +1207,22 @@ fn terminal_rows(tui: &Tui, session: &SessionID) -> Vec<Row> {
         })
         .chain([Row { key: Some(Key::Terminal(None)), title: "+ New terminal".to_owned(), ..Row::default() }])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_title_truncation_keeps_zwj_emoji_intact() {
+        let title = format!("{}👩‍💻test", "a".repeat(21));
+        for budget in 8..=30 {
+            let trimmed = truncate_width(&title, budget);
+            assert!(string_width(&trimmed) <= budget, "budget {budget}: {trimmed:?}");
+            assert!(!trimmed.contains("\u{200d}…"), "broken ZWJ at budget {budget}: {trimmed:?}");
+            assert!(!trimmed.contains("👩…"), "split woman before ZWJ at budget {budget}: {trimmed:?}");
+        }
+        assert_eq!(truncate_width(&title, 23), format!("{}…", "a".repeat(21)));
+        assert_eq!(truncate_width(&title, 24), format!("{}👩‍💻…", "a".repeat(21)));
+    }
 }

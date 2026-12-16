@@ -656,7 +656,12 @@ impl ActivityLine {
             *activity = Activity::new(normalized);
             self.driver.handoff.set(None);
         } else if state_changed {
-            let now = self.driver.now();
+            let now = if self.driver.parked.get() {
+                self.driver.synced.set(None);
+                self.driver.clock.get()
+            } else {
+                self.driver.now()
+            };
             activity.select(normalized, now, true);
         }
         drop(activity);
@@ -680,8 +685,13 @@ impl ActivityLine {
         if !self.driver.active.get() || !running() || self.driver.activity.borrow().is_fading() || duration.is_zero() {
             return;
         }
-        self.driver.handoff.set(Some((self.driver.now(), duration)));
-        self.driver.start();
+        if self.driver.parked.get() {
+            self.driver.synced.set(None);
+            self.driver.handoff.set(Some((self.driver.clock.get(), duration)));
+        } else {
+            self.driver.handoff.set(Some((self.driver.now(), duration)));
+            self.driver.start();
+        }
         self.touch();
     }
 
@@ -743,6 +753,7 @@ impl Driver {
         let (_, _, width, height) = painter.visible_rect();
         if width == 0 || height == 0 {
             if !self.activity.borrow().is_fading() {
+                self.parked.set(true);
                 self.synced.set(None);
             }
             return;
