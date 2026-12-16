@@ -463,13 +463,11 @@ impl Restore {
         *self.pending_draft_server.borrow_mut() = None;
     }
 
-    /// Replaces parked draft text for `key` (removing blank entries).
+    /// Replaces parked draft text for `key` (removing blank entries), keeping `draft_owners` intact
+    /// because shell-mode and staged-attachment drafts live outside `Restore`.
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
             self.drafts.remove(&key);
-            if !self.parked.contains_key(&key) && !self.blobs.has_any_for(&key) {
-                self.draft_owners.remove(&key);
-            }
         } else {
             self.drafts.insert(key, DraftText::live(text));
         }
@@ -493,9 +491,9 @@ impl Restore {
     #[inline]
     pub fn draft_owner(&self, key: &str) -> Option<&ServerKey> { self.draft_owners.get(key) }
 
-    /// Records the owning server for an existing-session draft with text, parked parts, or blobs.
+    /// Records the owning server for an existing-session draft (including pre-insert callers).
     pub fn set_draft_owner(&mut self, key: String, server: ServerKey) {
-        if !key.starts_with("draft_") && (self.drafts.contains_key(&key) || self.parked.contains_key(&key) || self.blobs.has_any_for(&key)) {
+        if !key.starts_with("draft_") {
             self.draft_owners.insert(key, server);
         }
     }

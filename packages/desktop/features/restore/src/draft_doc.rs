@@ -585,6 +585,7 @@ fn dispatch_blob_reads(
     }
     let (arrived, has_arrived) = {
         let blobs = &mut host.restore_mut().blobs;
+        blobs.promoted.remove(key);
         blobs.pending.entry(key.to_owned()).or_default().extend(
             files.iter().map(|(slot, meta)| BlobStub {
                 slot: *slot,

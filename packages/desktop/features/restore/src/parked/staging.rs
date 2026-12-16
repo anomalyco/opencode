@@ -101,8 +101,30 @@ fn has_parked_inlines(window_id: &str, server: &ServerKey, draft: &str) -> bool 
     })
 }
 
-pub(super) fn has_staged_attachments(window_id: &str, server: &ServerKey, draft: &str) -> bool {
+pub(crate) fn has_staged_attachments(window_id: &str, server: &ServerKey, draft: &str) -> bool {
     has_parked_uploads(window_id, server, draft) || has_parked_inlines(window_id, server, draft)
+}
+
+pub(super) fn server_for_staged(window_id: &str, draft: &str) -> Option<ServerKey> {
+    PARKED_UPLOADS
+        .with(|m| {
+            m.borrow()
+                .iter()
+                .find_map(|((w, s, k), v)| (w == window_id && k == draft && !v.is_empty()).then(|| s.clone()))
+        })
+        .or_else(|| {
+            PARKED_INLINE_FILES.with(|m| {
+                m.borrow()
+                    .iter()
+                    .find_map(|((w, s, k), v)| (w == window_id && k == draft && !v.is_empty()).then(|| s.clone()))
+            })
+        })
+}
+
+pub(super) fn has_staged_any_server(window_id: &str, draft: &str) -> bool {
+    PARKED_UPLOADS.with(|m| m.borrow().iter().any(|((w, _, k), v)| w == window_id && k == draft && !v.is_empty()))
+        || PARKED_INLINE_FILES
+            .with(|m| m.borrow().iter().any(|((w, _, k), v)| w == window_id && k == draft && !v.is_empty()))
 }
 
 pub(crate) fn parked_attachment_keys(window_id: &str) -> Vec<(ServerKey, String)> {

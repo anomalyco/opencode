@@ -24,11 +24,12 @@ use rune::{Mark, MarkRange, TextEdit};
 mod staging;
 
 pub(crate) use staging::{
-    all_parked_inlines, merged_inactive_parked, parked_attachment_keys, parked_attachments_only,
+    all_parked_inlines, has_staged_attachments, merged_inactive_parked, parked_attachment_keys,
+    parked_attachments_only,
 };
 use staging::{
-    clone_parked_inlines, clone_parked_uploads, has_staged_attachments, push_parked_inline,
-    push_parked_upload, take_parked_inlines, take_parked_uploads,
+    clone_parked_inlines, clone_parked_uploads, has_staged_any_server, push_parked_inline,
+    push_parked_upload, server_for_staged, take_parked_inlines, take_parked_uploads,
 };
 
 use crate::state::{DraftText, shrink_vec_2x, vec_has_slack};
@@ -41,21 +42,28 @@ pub(crate) fn owner_server_for_draft(host: &dyn RestoreHost, key: &str) -> Serve
     if let Some(server) = host.tabs().into_iter().find(|t| t.id == key).map(|t| t.server) {
         return server;
     }
-    if !key.starts_with("draft_") {
-        if let RestoreRoute::Session { server, id } = host.route()
-            && id == key
-        {
-            return server;
-        }
-        let r = host.restore();
-        if let Some(server) = r.draft_owner(key) {
-            return server.clone();
-        }
-        if r.shown.as_deref() == Some(key)
-            && let Some(server) = r.shown_server()
-        {
-            return server.clone();
-        }
+    let is_draft = key.starts_with("draft_");
+    if !is_draft
+        && let RestoreRoute::Session { server, id } = host.route()
+        && id == key
+    {
+        return server;
+    }
+    let r = host.restore();
+    if !is_draft
+        && let Some(server) = r.draft_owner(key)
+    {
+        return server.clone();
+    }
+    if r.shown.as_deref() == Some(key)
+        && let Some(server) = r.shown_server()
+    {
+        return server.clone();
+    }
+    if is_draft
+        && let Some(server) = server_for_staged(host.window_id(), key)
+    {
+        return server;
     }
     host.active_server()
 }
@@ -612,6 +620,14 @@ pub(crate) fn put_composer_draft(host: &mut dyn RestoreHost, key: Option<&str>) 
     }
 }
 
+fn has_staged_for_draft(host: &dyn RestoreHost, key: &str) -> bool {
+    if key.starts_with("draft_") {
+        has_staged_any_server(host.window_id(), key)
+    } else {
+        has_staged_attachments(host.window_id(), &owner_server_for_draft(host, key), key)
+    }
+}
+
 /// Whether draft `key` holds anything worth reopening: words, files, context or cards.
 pub fn draft_has_content(host: &dyn RestoreHost, key: &str) -> bool {
     if composer_holds(host, key) {
@@ -620,13 +636,14 @@ pub fn draft_has_content(host: &dyn RestoreHost, key: &str) -> bool {
             || !host.attach_paths().is_empty()
             || !host.attach_context().is_empty()
             || host.quote_any()
-            || host.restore().blobs.has_any_for(key);
+            || host.restore().blobs.has_any_for(key)
+            || has_staged_for_draft(host, key);
     }
     let r = host.restore();
     r.drafts.contains_key(key)
         || r.parked.get(key).is_some_and(|p| !p.is_empty())
         || r.blobs.has_any_for(key)
-        || has_staged_attachments(host.window_id(), &owner_server_for_draft(host, key), key)
+        || has_staged_for_draft(host, key)
 }
 
 /// The shown draft's tab closed but the draft stays (it can be reopened): it's parked as a
