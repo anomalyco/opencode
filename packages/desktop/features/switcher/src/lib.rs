@@ -161,6 +161,12 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     // Live server & multi-server
     fn live_server(&self) -> Option<Server>;
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
+    /// The window's foreground server owning `Switcher::loaded` (defaults to
+    /// [`Self::active_server`]). Hosts that temporarily check out parked servers while polling
+    /// background replies override this so a parked server is not mistaken for `loaded`'s owner.
+    fn foreground_server(&self) -> ServerKey { self.active_server() }
+    /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
     fn server_label(&self, key: &ServerKey) -> String { key.as_str().to_owned() }
     fn server_health_failed(&self, _key: &ServerKey) -> bool { false }
     /// Snapshots of other visible servers when opening cross-server Sessions or Archived search.

@@ -284,6 +284,10 @@ impl SwitcherHost for App {
         crate::windows::peer::waker(self)
     }
 
+    fn foreground_server(&self) -> ServerKey {
+        if self.live() { crate::servers::runtime::desired(self) } else { crate::servers::runtime::active(self).clone() }
+    }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn server_label(&self, key: &ServerKey) -> String {
         crate::servers::registry::label_of(self, key)
     }
@@ -415,9 +419,10 @@ impl SwitcherHost for App {
     }
 
     fn unarchive_row(&mut self, server: &ServerKey, id: &str) -> bool {
-        // A session the window never listed (the server found it, or another server's list has
-        // it) is listed first, archived, so its move has somewhere to come back to.
-        let seed = self.switcher().known_session(server, id).cloned();
+        // A session the window never listed (from `server`'s snapshot, or `loaded` only when
+        // `server` is the foreground peer) is listed first so its move can roll back.
+        let active_server = self.foreground_server();
+        let seed = self.switcher().known_session(&active_server, server, id, crate::servers::runtime::same_peer_key).cloned();
         crate::servers::runtime::with_server(self, server, |s| {
             if s.session(id).is_none()
                 && !s.inbox_archived().iter().any(|a| a.id == id)
