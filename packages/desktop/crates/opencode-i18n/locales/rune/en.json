@@ -560,6 +560,8 @@
   "rune.settings.experimental.row.timelineTiles.title": "Timeline icon tiles",
   "rune.settings.general.row.closeToTray.description": "Hide the last window when you close it. Click the tray icon to reopen it or right-click to quit OpenCode.",
   "rune.settings.general.row.closeToTray.title": "Close to system tray",
+  "rune.settings.general.row.mentionPastedImages.description": "Pasting an image also adds its @mention to the message",
+  "rune.settings.general.row.mentionPastedImages.title": "Mention pasted images",
   "rune.settings.general.row.terminalMarks.description": "Starts {{shell}} with a script that marks each command, how it ended and the folder it ran in, so you can jump between them. Your profile isn't changed.",
   "rune.settings.general.row.terminalMarks.descriptionBash": "Starts {{shell}} with a script that marks each command, how it ended and the folder it ran in, so you can jump between them. Your startup files aren't changed. Only for a server on this computer.",
   "rune.settings.general.row.terminalMarks.descriptionCmd": "Starts cmd with a prompt that marks each command and the folder it ran in, so you can jump between them. cmd can't say how a command ended. Your own prompt is kept.",
