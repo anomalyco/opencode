@@ -8,21 +8,6 @@ const command = require("./command");
 
 const cover = {};
 
-function diagnosticDetail(raw) {
-    if (typeof raw !== "string") {
-        return null;
-    }
-    const text = raw
-        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*?OPENCODE_SSH_REGISTRATION_END/g, "")
-        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*$/, "")
-        .replace(/\r\n?/g, "\n")
-        .trim();
-    if (text.length === 0 || /^\{"exitCode":(?:-?\d+|null)\}$/.test(text)) {
-        return null;
-    }
-    return text;
-}
-
 // Desktop's panel text inherits 13/24 (`text-13-regular` is no utility class there), and its
 // heading draws 16 on 28.8 (measured over CDP).
 const MUTED = Object.freeze({
@@ -83,7 +68,7 @@ cover.render = function render(env, v, props) {
         ];
         if (item.error) {
             const errorText = ui.text(I18n.T(`error.${item.error}`), MUTED);
-            const detail = diagnosticDetail(item.detail);
+            const detail = command.diagnosticDetail(item.detail);
             if (detail !== null) {
                 children.push(
                     ui.col({ w: "full", maxW: 480, gap: 8, align: "center" }, [

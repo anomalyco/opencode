@@ -33,21 +33,6 @@ function stageOf(snapshot) {
     return snapshot.item ? snapshot.item.stage : null;
 }
 
-function diagnosticDetail(raw) {
-    if (typeof raw !== "string") {
-        return null;
-    }
-    const text = raw
-        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*?OPENCODE_SSH_REGISTRATION_END/g, "")
-        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*$/, "")
-        .replace(/\r\n?/g, "\n")
-        .trim();
-    if (text.length === 0 || /^\{"exitCode":(?:-?\d+|null)\}$/.test(text)) {
-        return null;
-    }
-    return text;
-}
-
 // A call is in flight, or the dialog's own attempt connects.
 function isBusy(s, snapshot) {
     return (
@@ -194,7 +179,7 @@ dialog.view = function view(s, snapshot) {
     } else if (snapshot.item && snapshot.item.error) {
         err = `error.${snapshot.item.error}`;
     }
-    const detail = err !== null && snapshot.item ? diagnosticDetail(snapshot.item.detail) : null;
+    const detail = err !== null && snapshot.item ? command.diagnosticDetail(snapshot.item.detail) : null;
     let primary;
     if (challenge) {
         primary = {
