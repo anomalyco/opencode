@@ -33,6 +33,7 @@ import { VideoGeneration } from "../../video-generation.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -131,7 +132,8 @@ export const layer = (options?: Options) =>
 
       const wake = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
         const owner = yield* store.get(sessionID)
-        if (owner && !owner.revert) yield* execution.wake(sessionID)
+        if (owner && !owner.revert && !CodeModeAgents.isClosedWorker(owner.id, owner.metadata))
+          yield* execution.wake(sessionID)
       })
       const { stopTree } = SessionStopTree.make(sessions, jobs)
 
@@ -1175,6 +1177,12 @@ export const layer = (options?: Options) =>
             .all()
             .pipe(Effect.orDie)
           const wakes = new Set(marked.map((row) => row.sessionID).filter((id) => !suspended.has(id)))
+          // Classify durable wakes owned by dead Code Mode workers before adoption: an unkept unclaimed
+          // agent() child joins orphanedWorkers and is cleaned up below, while a kept one can still be adopted.
+          for (const row of marked) {
+            if (suspended.has(row.sessionID)) continue
+            yield* isDeadWorkerTree(row.sessionID)
+          }
           yield* Effect.addFinalizer(() =>
             Effect.gen(function* () {
               state.defer = false
@@ -1362,6 +1370,8 @@ export const layer = (options?: Options) =>
           // descendant of a dead worker tree must not be stamped as one, and an idle worker has no claim to release.
           for (const session of new Map([...deadSessions, ...orphanedWorkers]).values()) {
             yield* cleanupDeadWorker(session.id)
+            wakes.delete(session.id)
+            yield* SessionInbox.retireWakes(db, session.id)
             if (deadSessions.has(session.id)) yield* store.release(session.id)
             if (orphanedWorkers.has(session.id))
               yield* sessions

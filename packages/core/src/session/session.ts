@@ -160,7 +160,11 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     inboxID: SessionMessage.ID,
   ) {
-    yield* mutatePending(sessionID, inboxID, admission.steer)
+    yield* mutatePending(sessionID, inboxID, (input) =>
+      admission.steer(input, {
+        commit: () => SessionInbox.armWake(database.db, sessionID, inboxID),
+      }),
+    )
     yield* execution.wake(sessionID)
   }, Effect.uninterruptible)
   const queueInbox = Effect.fn("Session.queueInbox")(
@@ -181,35 +185,39 @@ export const make = Effect.fn("Session.make")(function* () {
               type: "user",
               delivery: input.delivery ?? "steer",
             })
-            if (existing) return { item: existing, fresh: false }
+            if (existing) return existing
             // Preparation, the staged revert commit and admission share one acquisition of the session's location
             // services, so projections see its config whoever called prompt.
-            const item = yield* Effect.gen(function* () {
+            return yield* Effect.gen(function* () {
               const item = yield* restore(SessionPrompt.prepare({ session, messageID, input }))
               // Commit a staged revert only after preparation succeeds, before admitting new work.
               if (session.revert) yield* SessionRevert.commit(bus, session)
-              return yield* admission.admit({
-                id: messageID,
-                sessionID: session.id,
-                item,
-              })
+              return yield* admission.admit(
+                {
+                  id: messageID,
+                  sessionID: session.id,
+                  item,
+                },
+                input.resume === false
+                  ? undefined
+                  : { commit: () => SessionInbox.armWake(database.db, session.id, messageID) },
+              )
             }).pipe(
               instances.provide(session),
               Effect.provideService(Database.Service, database),
               Effect.provideService(FSUtil.Service, fs),
             )
-            return { item, fresh: true }
           }).pipe(
             Effect.catchTag("SessionInbox.LifecycleConflict", () => new PromptConflictError({ sessionID, messageID })),
           )
-          // resume: false is admit-only: it must not wake on restart before a caller resumes it.
-          if (input.resume === false && admitted.fresh) {
-            yield* SessionInbox.retireWake(database.db, sessionID, admitted.item.id)
+          if (input.resume !== false) {
+            // A reconcile retry may upgrade an admitted-only prompt, so arm its durable wake again.
+            yield* SessionInbox.armWake(database.db, sessionID, admitted.id)
+            yield* execution.wake(sessionID)
           }
-          if (input.resume !== false) yield* execution.wake(sessionID)
           // Checkpoint an accepted handoff before observing cancellation. Prompt preparation above stays interruptible.
           if (onAccepted) yield* onAccepted
-          return admitted.item
+          return admitted
         }),
       ),
   )

@@ -46,6 +46,7 @@ import { VideoID } from "@opencode/schema/generate"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { location } from "./fixture/location"
+import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { Agent } from "@opencode/core/agent"
 import { ID } from "@opencode/core/model"
@@ -82,6 +83,7 @@ const it = testEffect(
       CodeModeSnapshotFile.node,
       Session.node,
     ]),
+    [offlineModels, SessionExecution.node.replace(SessionExecution.noopLayer)],
   ),
 )
 
@@ -264,19 +266,12 @@ describe("SessionExecution lifecycle", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
-      const inbox = yield* SessionInbox.Service
+      const sessions = yield* Session.Service
       const sessionID = Session.ID.make("ses_failed_pre_promote")
-      yield* seedSessions(database, [sessionID])
+      const directory = (yield* tmpdirScoped("opencode-pre-promote-")).path
+      yield* seedSessions(database, [sessionID], { directory })
       const id = SessionMessage.ID.create()
-      yield* inbox.admit({
-        id,
-        sessionID,
-        item: {
-          type: "user",
-          payload: SessionInbox.UserPayload.make({ text: "hello" }),
-          delivery: "steer",
-        },
-      })
+      yield* sessions.prompt({ sessionID, id, text: "hello" })
       const wake = () =>
         database.db
           .select({ wake: SessionInboxTable.wake_on_restart })
@@ -320,6 +315,42 @@ describe("SessionExecution lifecycle", () => {
       expect(drained).toEqual([sessionID])
       expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
       expect(yield* wake()).toBeUndefined()
+    }),
+  )
+
+  it.effect("keeps an admit-only prompt asleep across restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const sessionID = Session.ID.make("ses_admit_only_restart")
+      const directory = (yield* tmpdirScoped("opencode-admit-only-")).path
+      yield* seedSessions(database, [sessionID], { directory })
+      const id = SessionMessage.ID.create()
+      yield* sessions.prompt({ sessionID, id, text: "hello", resume: false })
+      const wake = yield* database.db
+        .select({ wake: SessionInboxTable.wake_on_restart })
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.id, id))
+        .get()
+        .pipe(Effect.orDie)
+      expect(wake?.wake).toBe(false)
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const restarted = yield* buildExecution(scope, (input) =>
+        SessionInbox.promote(database.db, bus, input.sessionID, "input").pipe(
+          Effect.tap(() => Effect.sync(() => void drained.push(input.sessionID))),
+          Effect.asVoid,
+        ),
+      )
+      yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(restarted, SessionExecution.Service).awaitIdle(sessionID)
+      expect(drained).toEqual([])
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([
+        { id, type: "user", payload: { text: "hello" } },
+      ])
     }),
   )
 
@@ -1272,6 +1303,62 @@ describe("SessionRestart background recovery", () => {
       expect(Option.isNone(yield* snapshots.read(runID))).toBe(true)
       expect(yield* store.listSuspended()).toEqual([])
       expect((yield* jobs.pendingBackground).map((item) => item.id)).toEqual([])
+    }),
+  )
+
+  it.live("keeps an unkept Code Mode agent child with an unpromoted prompt idle across restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const bus = yield* Bus.Service
+      const sessions = yield* Session.Service
+      const parent = Session.ID.make("ses_unkept_agent_parent")
+      const child = Session.ID.make("ses_unkept_agent_child")
+      const directory = (yield* tmpdirScoped("opencode-unkept-agent-")).path
+      yield* seedSessions(database, [parent], { directory })
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        directory,
+        metadata: {
+          [CodeModeAgents.METADATA_KEY]: {
+            childID: child,
+            structured: false,
+            kind: "agent",
+            runID: "cm_unkept_parent",
+          },
+        },
+      })
+      const id = SessionMessage.ID.create()
+      yield* sessions.prompt({ sessionID: child, id, text: "hello" })
+      const wake = () =>
+        database.db
+          .select({ wake: SessionInboxTable.wake_on_restart })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.id, id))
+          .get()
+          .pipe(Effect.orDie)
+      expect((yield* wake())?.wake).toBe(true)
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const drained: Session.ID[] = []
+      const restarted = yield* buildExecution(scope, (input) =>
+        SessionInbox.promote(database.db, bus, input.sessionID, "input").pipe(
+          Effect.tap(() => Effect.sync(() => void drained.push(input.sessionID))),
+          Effect.asVoid,
+        ),
+      )
+      yield* Context.get(restarted, SessionRestart.Service).resumeSuspendedSessions
+      yield* Context.get(restarted, SessionExecution.Service).awaitIdle(child)
+      yield* Effect.sleep(50)
+      expect(drained).not.toContain(child)
+      expect((yield* wake())?.wake).toBe(false)
+      expect((yield* store.get(child))?.metadata).toMatchObject({
+        [CodeModeAgents.METADATA_KEY]: { childID: child, closed: true },
+      })
+      expect(yield* SessionInbox.list(database.db, child)).toMatchObject([
+        { id, type: "user", payload: { text: "hello" } },
+      ])
     }),
   )
 
@@ -2316,9 +2403,7 @@ describe("SessionRestart background recovery", () => {
       expect(Exit.isSuccess(exit)).toBe(true)
       yield* Deferred.await(healthyDrained)
       yield* execution.awaitIdle(healthy)
-      yield* execution.awaitIdle(parent)
-      // The parent's admitted user prompt also has a durable wake and drains on restart.
-      expect(drained.toSorted()).toEqual([parent, healthy].toSorted())
+      expect(drained).toEqual([healthy])
       expect((yield* claims(database))[healthy]).toBe(false)
       expect(warnings.join("\n")).toContain("Failed to admit recovered subagent notification due to ID conflict")
       expect(yield* jobs.pendingBackground).toEqual([marker])
@@ -2726,7 +2811,7 @@ function seedSessions(
   values: Partial<
     Pick<
       typeof SessionTable.$inferInsert,
-      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata"
+      "time_suspended" | "resume_attempts" | "parent_id" | "permission" | "metadata" | "directory"
     >
   > = {},
 ) {
