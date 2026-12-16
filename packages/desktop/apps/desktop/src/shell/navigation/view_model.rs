@@ -8,7 +8,7 @@ mod sections;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings};
+use opencode_feature_settings::new_navigation::{GroupBy, NavigationSettings, SortBy};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key_in;
@@ -226,10 +226,21 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
         sb.activity.cmp(&sa.activity).then_with(|| sa.key.cmp(&sb.key))
     };
+    // Sort by from the List options menu orders each section's sessions. Subagents keep newest
+    // first, since their preview lists only the newest few.
+    let cmp_sorted = |&a: &usize, &b: &usize| {
+        let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
+        match settings.sort_by {
+            SortBy::Updated => Ordering::Equal,
+            SortBy::Created => sb.created.cmp(&sa.created),
+            SortBy::Name => rune::text::compare_names(&sa.title, &sb.title),
+        }
+        .then_with(|| cmp_recent(&a, &b))
+    };
     let cmp_manual = |&a: &usize, &b: &usize| {
         let ra = manual_rank.get(&*input.sessions[a].key).map_or(0, |&i| i + 1);
         let rb = manual_rank.get(&*input.sessions[b].key).map_or(0, |&i| i + 1);
-        ra.cmp(&rb).then_with(|| cmp_recent(&a, &b))
+        ra.cmp(&rb).then_with(|| cmp_sorted(&a, &b))
     };
     let cmp_started = |&a: &usize, &b: &usize| {
         let (sa, sb) = (&input.sessions[a], &input.sessions[b]);
@@ -279,7 +290,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         .filter_map(|k| by_key.get(k.as_str()).copied().filter(|&idx| zones[idx] == Some(Zone::Pinned)))
         .collect();
     let pinned_entries = flatten.flatten_roots(pinned_roots);
-    let archived_entries = build_entries(archived_list, &cmp_recent);
+    let archived_entries = build_entries(archived_list, &cmp_sorted);
 
     let mut drafts_sorted: Vec<&NavDraft> = input.drafts.iter().collect();
     drafts_sorted.sort_unstable_by_key(|&d| (std::cmp::Reverse(d.updated), std::ptr::from_ref(d).addr()));
@@ -331,7 +342,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
     };
 
     match settings.group_by.effective(input.servers.len()) {
-        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_recent))),
+        GroupBy::None => specs.push(Spec::sessions("main", SectionKind::Main, None, build_entries(ungrouped_sessions, &cmp_sorted))),
         GroupBy::Status => {
             let (mut attn, mut run, mut rec) = (Vec::new(), Vec::new(), Vec::new());
             for idx in ungrouped_sessions {
@@ -345,7 +356,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             });
             specs.push(Spec::sessions("status:attention", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Attention)), flatten.flatten_roots(attn)));
             specs.push(Spec::sessions("status:running", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Running)), build_entries(run, &cmp_started)));
-            specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_recent)));
+            specs.push(Spec::sessions("status:recent", SectionKind::Group, Some(SectionHeading::Status(StatusBucket::Recent)), build_entries(rec, &cmp_sorted)));
         }
         GroupBy::Project => {
             struct ProjectBucket {
@@ -395,7 +406,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             ordered.sort_unstable_by(|a, b| a.1.rank.cmp(&b.1.rank).then_with(|| rune::text::compare_names(&a.1.name, &b.1.name)).then_with(|| a.0.cmp(&b.0)));
             for (id, b) in ordered {
                 let heading = SectionHeading::Project { server: b.server, project_id: b.project_id, name: b.name, shelf: b.shelf };
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_recent)));
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(heading), build_entries(b.list, &cmp_sorted)));
             }
         }
         GroupBy::Server => {
@@ -417,7 +428,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 buckets.into_iter().map(|(server, bucket)| (format!("server:{server}"), bucket)).collect();
             ordered.sort_unstable_by(|a, b| a.1.0.cmp(&b.1.0).then_with(|| rune::text::compare_names(&a.1.1, &b.1.1)).then_with(|| a.0.cmp(&b.0)));
             for (id, (_, name, list)) in ordered {
-                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
+                specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_sorted)));
             }
         }
         GroupBy::Date => {
@@ -428,7 +439,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
             }
             for (date, list) in DateSection::ALL.into_iter().zip(lists) {
                 let heading = Some(SectionHeading::Date(date));
-                specs.push(Spec::sessions(format!("date:{}", date.id()), SectionKind::Group, heading, build_entries(list, &cmp_recent)));
+                specs.push(Spec::sessions(format!("date:{}", date.id()), SectionKind::Group, heading, build_entries(list, &cmp_sorted)));
             }
         }
     }

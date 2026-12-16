@@ -54,6 +54,15 @@ impl GroupBy {
 }
 
 named_enum! {
+    /// Order of the sessions inside each section of the Sessions list.
+    SortBy {
+        Updated => "updated", "sidebar.recent.view.sortBy.updated",
+        Created => "created", "sidebar.recent.view.sortBy.created",
+        Name => "name", "sidebar.recent.view.sortBy.name",
+    } default Updated
+}
+
+named_enum! {
     RowDetails {
         Compact => "compact", "navigation.setting.rowDetails.compact",
         Detailed => "detailed", "navigation.setting.rowDetails.detailed",
@@ -143,6 +152,7 @@ pub struct NavigationSettings {
     pub mode: NavMode,
     pub tab_position: TabPosition,
     pub group_by: GroupBy,
+    pub sort_by: SortBy,
     pub row_details: RowDetails,
     pub row_layout: Option<RowLayout>,
     pub show: ShowWindow,
@@ -166,6 +176,7 @@ impl Default for NavigationSettings {
             mode: NavMode::Sessions,
             tab_position: TabPosition::Side,
             group_by: GroupBy::None,
+            sort_by: SortBy::Updated,
             row_details: RowDetails::Compact,
             row_layout: None,
             show: ShowWindow::All,
@@ -203,6 +214,7 @@ impl NavigationSettings {
             "mode": self.mode.name(),
             "tabPosition": self.tab_position.name(),
             "groupBy": self.group_by.name(),
+            "sortBy": self.sort_by.name(),
             "rowDetails": self.row_details.name(),
             "show": self.show.name(),
             "showDays": self.show_days,
@@ -233,6 +245,7 @@ impl NavigationSettings {
             mode: NavMode::parse(v["mode"].as_str()),
             tab_position: TabPosition::parse(v["tabPosition"].as_str()),
             group_by: GroupBy::parse(v["groupBy"].as_str()),
+            sort_by: SortBy::parse(v["sortBy"].as_str()),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
             row_layout: RowLayout::from_json(&v["rowLayout"]),
             show: ShowWindow::parse(v["show"].as_str()),
