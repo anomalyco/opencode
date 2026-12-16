@@ -21,9 +21,9 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
     return handlers
       .handle(
         "credential.list",
-        Effect.fnUntraced(function* () {
+        Effect.fnUntraced(function* (query) {
           const credential = yield* Credential.Service
-          return { data: entries(yield* credential.all()) }
+         return { data: entries(yield* credential.all(), query.query.reveal === true) }
         }),
       )
       .handle(
@@ -41,7 +41,7 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
               message: `Credential already exists: ${ctx.payload.id}`,
             })
           const created = yield* credential.create(ctx.payload)
-          const entry = entries(yield* credential.list(created.integrationID)).find((item) => item.id === created.id)
+          const entry = entries(yield* credential.list(created.integrationID), true).find((item) => item.id === created.id)
           return { data: entry ?? { ...created, active: false } }
         }),
       )
@@ -75,13 +75,22 @@ export const CredentialHandler = HttpApiBuilder.group(Api, "server.credential", 
 )
 
 // Credential listings order each integration's selected credential last.
-function entries(credentials: Credential.Info[]) {
-  const selected = new Map(credentials.map((item) => [item.integrationID, item.id]))
-  return credentials.map((item) => ({
-    id: item.id,
-    integrationID: item.integrationID,
-    label: item.label,
-    active: selected.get(item.integrationID) === item.id,
-    value: item.value,
-  }))
+// Unless the caller asks to reveal secrets, every secret field is masked with a placeholder.
+const MASKED = "**********"
+
+function maskValue(value: Credential.Value): Credential.Value {
+ if (value.type === "oauth") return { ...value, refresh: MASKED, access: MASKED }
+ if (value.type === "key") return { ...value, key: MASKED }
+ return value
+}
+
+function entries(credentials: Credential.Info[], reveal = false) {
+ const selected = new Map(credentials.map((item) => [item.integrationID, item.id]))
+ return credentials.map((item) => ({
+ id: item.id,
+ integrationID: item.integrationID,
+ label: item.label,
+ active: selected.get(item.integrationID) === item.id,
+ value: reveal ? item.value : maskValue(item.value),
+ }))
 }

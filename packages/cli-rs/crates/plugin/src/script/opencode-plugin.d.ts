@@ -4945,7 +4945,9 @@ declare module "opencode:plugin" {
         value: CredentialValue
         activate?: boolean
       }) => Promise<CredentialEntry>
-      list: (input?: {}) => Promise<CredentialEntry[]>
+      list: (input?: {
+        reveal?: boolean
+      }) => Promise<CredentialEntry[]>
       remove: (input: {
         credentialID: string
       }) => Promise<void>
