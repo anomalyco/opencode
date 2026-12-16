@@ -1,14 +1,18 @@
 //! Request and land session diffs and directory VCS metadata.
 
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use opencode_code_view::ExpandMode;
 use opencode_code_view::data::review::{
     FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFetchSpec, collapsed_folders,
     fetch_live_diff_only, fetch_live_summary_only, fetch_live_vcs, load_fixture_diffs,
 };
 use opencode_kit::wire_error::WireKind;
 use rune::time::Instant;
+use rune_kit::diff::FileDiff;
 use serde_json::Value;
 
 use crate::{
@@ -111,8 +115,11 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         let rebound = {
             let review = host.review_mut();
             review.refresh.step(RefreshEvent::Clear);
-            let rebound = review.sessions.entry(session_id.to_owned()).or_default().bind_server(server_base);
+            let sr = review.sessions.entry(session_id.to_owned()).or_default();
+            let old_ptr = sr.diffs.files_ptr();
+            let rebound = sr.bind_server(server_base);
             if rebound {
+                forget_file_text_state(old_ptr, session_id);
                 review.clear_asked_for(session_id);
                 review.clear_file_fetch_for(session_id);
             }
@@ -137,7 +144,9 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
             waiting.remove(session_id);
             let (preferred_mode, expand_mode, rev) = (*diff_mode, *expand_mode, *revision);
             let sr = touch_session(sessions, session_seq, session_id);
+            let old_ptr = sr.diffs.files_ptr();
             let rebound = sr.bind_server(server_base);
+            if rebound { forget_file_text_state(old_ptr, session_id); }
             let keep_multi = !rebound && is_multi_file(sr);
             let (diff_mode, expand_mode) = if !rebound && sr.payloads.is_full() {
                 (sr.diffs.mode(), sr.diffs.expand_mode())
@@ -155,6 +164,8 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
                     match scope {
                         ReviewFetchScope::Full => {
                             sr.hydrate_from_cache(cached, vcs_cached, diff_mode, expand_mode, wrap);
+                            forget_file_text_state(old_ptr, session_id);
+                            forget_file_text_state(sr.diffs.files_ptr(), session_id);
                             if keep_multi { restore_multi_file(sr); }
                         }
                         ReviewFetchScope::SummaryOnly => sr.hydrate_summary_from_cache(cached, vcs_cached),
@@ -187,12 +198,14 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         let (files, meta, listed, cur_b, def_b, texts) = load_fixture_diffs(fixture, session_id, mode);
         {
             let sr = host.review_mut().sessions.entry(session_id.to_owned()).or_default();
+            let old_ptr = sr.diffs.files_ptr();
             let keep_multi = is_multi_file(sr);
             sr.branch_current = cur_b;
             sr.branch_default = def_b;
             sr.root_count = meta.len();
             let meta: Vec<Arc<_>> = meta.into_iter().map(Arc::new).collect();
             sr.land(files, meta, listed, diff_mode, expand_mode, wrap, false);
+            forget_file_text_state(old_ptr, session_id);
             if keep_multi { restore_multi_file(sr); }
             for (path, text) in texts { sr.diffs.attach_file_text(&path, &text); }
             let _ = sr.load.landed(mode, rev, false);
@@ -361,8 +374,9 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
         let (applied, file_count) = {
             let ReviewPane { sessions, cache, session_seq, .. } = review;
             let sr = touch_session(sessions, session_seq, &fetched.session_id);
-            if !fetched.server_base.is_empty() {
-                sr.bind_server(&fetched.server_base);
+            let old_ptr = sr.diffs.files_ptr();
+            if !fetched.server_base.is_empty() && sr.bind_server(&fetched.server_base) {
+                forget_file_text_state(old_ptr, &fetched.session_id);
             }
             if sr.mode != fetched.mode {
                 opencode_code_view::prepared::drop_off_ui(prepared);
@@ -372,6 +386,10 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
                 is_multi_file(sr) && super::matches_server(sr, &fetched.server_base);
             let existing = cache_key.as_ref().and_then(|k| cache.get(k));
             let applied = sr.apply_prepared(prepared, (fetched.mode, fetched.revision, no_git, cache_key.is_some(), skip_unchanged_cache), (branch_current, branch_default), (diff_mode, expand_mode, wrap), existing);
+            if applied.changed {
+                forget_file_text_state(old_ptr, &fetched.session_id);
+                forget_file_text_state(sr.diffs.files_ptr(), &fetched.session_id);
+            }
             if keep_multi && applied.changed && applied.focus.is_none() {
                 restore_multi_file(sr);
             }
@@ -413,10 +431,11 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
     let wrap = host.wrap_lines();
     let changed = {
         let review = host.review_mut();
-        let changed = {
+        let (changed, old_ptr) = {
             let ReviewPane { sessions, cache, vcs_cache, diff_mode, expand_mode, .. } = review;
             let (preferred_mode, expand_mode) = (*diff_mode, *expand_mode);
             let sr = sessions.entry(sid.to_owned()).or_default();
+            let old_ptr = sr.diffs.files_ptr();
             let rebound = sr.bind_server(&server_base);
             let keep_multi = !rebound && is_multi_file(sr);
             let diff_mode = sr.effective_diff_mode(preferred_mode);
@@ -434,12 +453,16 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
                 } else if !rebound {
                     sr.clear_for_mode_switch();
                 }
-                true
+                (true, old_ptr)
             } else {
-                rebound
+                (rebound, old_ptr)
             }
         };
         if changed {
+            forget_file_text_state(old_ptr, sid);
+            if let Some(sr) = review.sessions.get(sid) {
+                forget_file_text_state(sr.diffs.files_ptr(), sid);
+            }
             review.clear_asked_for(sid);
             review.clear_file_fetch_for(sid);
         }
@@ -505,4 +528,195 @@ fn update_dir_sessions(host: &mut dyn ReviewHost, server_base: &str, dkey: &str,
         host.on_review_changed(sid);
     }
     !notify.is_empty()
+}
+
+/// Explicit per-epoch failure state for automatic full-file text fetching on one session.
+#[derive(Default)]
+pub(super) enum FileTextFailure {
+    #[default]
+    None,
+    /// Per-file failure bitset indexed by `FileDiff` position (uncapped for per-file isolation).
+    Files(Vec<u64>),
+    /// An attach evicted another file under the full-text budget; stop chaining for this epoch.
+    BudgetExhausted,
+}
+
+impl FileTextFailure {
+    pub(super) fn is_blocked(&self, i: usize) -> bool {
+        match self {
+            Self::None => false,
+            Self::BudgetExhausted => true,
+            Self::Files(b) => b.get(i / 64).is_some_and(|w| (w & (1u64 << (i % 64))) != 0),
+        }
+    }
+
+    fn record_file(&mut self, i: usize) {
+        if matches!(self, Self::BudgetExhausted) { return; }
+        if matches!(self, Self::None) { *self = Self::Files(Vec::new()); }
+        if let Self::Files(b) = self {
+            if b.len() <= i / 64 { b.resize(i / 64 + 1, 0); }
+            b[i / 64] |= 1u64 << (i % 64);
+        }
+    }
+
+    fn clear_file(&mut self, i: usize) {
+        let Self::Files(b) = self else { return };
+        if let Some(w) = b.get_mut(i / 64) { *w &= !(1u64 << (i % 64)); }
+        while b.last() == Some(&0) { b.pop(); }
+        if b.is_empty() { *self = Self::None; }
+    }
+}
+
+type FileTextEpoch = (ChangeMode, u64, Option<u64>, Option<usize>);
+fn file_text_epoch(sr: &SessionReview) -> FileTextEpoch {
+    (sr.mode, sr.generation, sr.load.loaded_revision().map(|(_, r)| r), sr.diffs.only())
+}
+
+struct FileTextEntry {
+    files: Weak<Vec<FileDiff>>,
+    sid: String,
+    server: String,
+    dir_key: String,
+    epoch: FileTextEpoch,
+    failure: FileTextFailure,
+    deferred: bool,
+}
+
+impl FileTextEntry {
+    fn is_live(&self) -> bool { self.files.strong_count() > 0 && (self.deferred || !matches!(self.failure, FileTextFailure::None)) }
+    fn same_session(&self, ptr: usize, sid: &str) -> bool { self.files.strong_count() > 0 && self.files.as_ptr().addr() == ptr && self.sid == sid }
+    fn matches(&self, ptr: usize, sid: &str, srv: &str, dkey: &str, epoch: FileTextEpoch) -> bool {
+        self.same_session(ptr, sid) && self.server == srv && self.dir_key == dkey && self.epoch == epoch
+    }
+}
+
+// Tracked alongside live `SharedFileDiffs` (`Weak`) so `SessionReview`/`ReviewPane` stay
+// unchanged; rest hooks prune only dead entries so live sessions keep failure isolation across idle.
+thread_local! {
+    static FILE_TEXT_STATES: RefCell<Vec<FileTextEntry>> = const { RefCell::new(Vec::new()) };
+    static FILE_TEXT_STATES_REST: Cell<bool> = const { Cell::new(false) };
+}
+
+fn mutate_file_text_states(register_rest: bool, f: impl FnOnce(&mut Vec<FileTextEntry>)) {
+    if !register_rest && FILE_TEXT_STATES.with_borrow(Vec::is_empty) { return; }
+    if register_rest {
+        FILE_TEXT_STATES_REST.with(|done| if !done.replace(true) {
+            rune::register_thread_rest_hook(|| {
+                let _ = FILE_TEXT_STATES.try_with(|c| if let Ok(mut v) = c.try_borrow_mut() {
+                    v.retain(FileTextEntry::is_live);
+                    v.shrink_to_fit();
+                });
+            });
+        });
+    }
+    FILE_TEXT_STATES.with_borrow_mut(|es| {
+        f(es);
+        es.retain(FileTextEntry::is_live);
+        if es.is_empty() { es.shrink_to_fit(); } else if es.capacity() > es.len().max(4) * 2 { es.shrink_to(es.len()); }
+    });
+}
+
+fn upsert_file_text(sr: &SessionReview, sid: &str, srv: &str, dkey: &str, f: impl FnOnce(&mut FileTextEntry)) {
+    let (shared, epoch) = (sr.diffs.shared_files(), file_text_epoch(sr));
+    let ptr = Rc::as_ptr(&shared).addr();
+    mutate_file_text_states(true, |es| {
+        es.retain(|e| e.files.strong_count() > 0 && (!e.same_session(ptr, sid) || e.matches(ptr, sid, srv, dkey, epoch)));
+        let pos = es.iter().position(|e| e.same_session(ptr, sid)).unwrap_or_else(|| {
+            es.push(FileTextEntry {
+                files: Rc::downgrade(&shared), sid: sid.to_owned(), server: srv.to_owned(),
+                dir_key: dkey.to_owned(), epoch, failure: FileTextFailure::None, deferred: false,
+            });
+            es.len() - 1
+        });
+        f(&mut es[pos]);
+    });
+}
+
+pub(super) fn record_file_text_failure(sr: &SessionReview, sid: &str, srv: &str, dkey: &str, path: Option<&str>) {
+    upsert_file_text(sr, sid, srv, dkey, |e| {
+        e.deferred = false;
+        let Some(path) = path else { e.failure = FileTextFailure::BudgetExhausted; return; };
+        let mut marked = false;
+        for (i, fd) in sr.diffs.files().iter().enumerate() {
+            if fd.path() == path { e.failure.record_file(i); marked = true; }
+        }
+        if !marked && let Some(i) = sr.diffs.file_index(path) { e.failure.record_file(i); }
+    });
+}
+
+pub(super) fn defer_file_text(sr: &SessionReview, sid: &str, srv: &str, dir: &str) {
+    if sr.diffs.files().is_empty() { return; }
+    let dkey = dir_key(dir);
+    upsert_file_text(sr, sid, srv, &dkey, |e| {
+        if !matches!(e.failure, FileTextFailure::BudgetExhausted) { e.deferred = true; }
+    });
+}
+
+pub(super) fn has_deferred_file_texts() -> bool {
+    FILE_TEXT_STATES.with_borrow(|es| es.iter().any(|e| e.deferred))
+}
+
+pub(super) fn is_file_text_deferred(ptr: usize, sid: &str) -> bool {
+    FILE_TEXT_STATES.with_borrow(|es| es.iter().any(|e| e.deferred && e.same_session(ptr, sid)))
+}
+
+fn update_file_text_session(ptr: usize, sid: &str, f: impl FnOnce(&mut FileTextEntry)) {
+    mutate_file_text_states(false, |es| if let Some(e) = es.iter_mut().find(|e| e.same_session(ptr, sid)) { f(e); });
+}
+
+pub(super) fn clear_failed_file_index(ptr: usize, sid: &str, index: usize) {
+    update_file_text_session(ptr, sid, |e| e.failure.clear_file(index));
+}
+
+pub(crate) fn clear_deferred_file_text(ptr: usize, sid: &str) {
+    update_file_text_session(ptr, sid, |e| e.deferred = false);
+}
+
+pub(crate) fn forget_file_text_state(ptr: usize, sid: &str) {
+    mutate_file_text_states(false, |es| es.retain(|e| !e.same_session(ptr, sid)));
+}
+
+pub(super) fn clear_pane_file_text_state(review: &ReviewPane, clear_failures: bool) {
+    mutate_file_text_states(false, |es| for e in es {
+        if review.sessions.get(&e.sid).is_some_and(|sr| e.same_session(sr.diffs.files_ptr(), &e.sid)) {
+            e.deferred = false;
+            if clear_failures { e.failure = FileTextFailure::None; }
+        }
+    });
+}
+
+pub(super) fn first_missing_file_text<'a>(sr: &'a SessionReview, sid: &str, srv: &str, dir: &str) -> Option<&'a str> {
+    if sr.diffs.expand_mode() != ExpandMode::Expand || !super::matches_server(sr, srv) { return None; }
+    if FILE_TEXT_STATES.with_borrow(Vec::is_empty) { return super::next_unblocked_file(sr, None); }
+    let (ptr, epoch, dkey) = (sr.diffs.files_ptr(), file_text_epoch(sr), dir_key(dir));
+    FILE_TEXT_STATES.with_borrow(|es| {
+        let failure = es.iter().find(|e| e.matches(ptr, sid, srv, &dkey, epoch)).map(|e| &e.failure);
+        super::next_unblocked_file(sr, failure)
+    })
+}
+
+pub(super) fn take_next_deferred_file_text(
+    host: &dyn ReviewHost, srv_base: &str, skip_a: Option<&str>, skip_b: Option<&str>,
+) -> Option<(String, String, String)> {
+    let review = host.review();
+    let mut chosen: Option<(String, String, String)> = None;
+    mutate_file_text_states(false, |es| {
+        let mut best: Option<usize> = None;
+        for (idx, e) in es.iter_mut().enumerate() {
+            if !e.deferred || skip_a == Some(e.sid.as_str()) || skip_b == Some(e.sid.as_str()) { continue; }
+            let (id, ptr) = (e.sid.as_str(), e.files.as_ptr().addr());
+            let Some(sr) = review.sessions.get(id).filter(|sr| e.same_session(sr.diffs.files_ptr(), id)) else { continue };
+            let Some(dir) = host.session_directory(id).filter(|d| !d.is_empty()) else { e.deferred = false; continue };
+            if sr.diffs.expand_mode() != ExpandMode::Expand || !super::matches_server(sr, srv_base) { e.deferred = false; continue; }
+            let (dkey, epoch) = (dir_key(dir), file_text_epoch(sr));
+            if !e.matches(ptr, id, srv_base, &dkey, epoch) { e.failure = FileTextFailure::None; }
+            let Some(path) = super::next_unblocked_file(sr, Some(&e.failure)) else { e.deferred = false; continue };
+            if chosen.as_ref().is_none_or(|(b, ..)| id < b.as_str()) {
+                best = Some(idx);
+                chosen = Some((id.to_owned(), dir.to_owned(), path.to_owned()));
+            }
+        }
+        if let Some(idx) = best { es[idx].deferred = false; }
+    });
+    chosen
 }
