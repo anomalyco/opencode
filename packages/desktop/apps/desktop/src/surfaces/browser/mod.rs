@@ -78,50 +78,18 @@ mod web {
     }
 
     impl App {
-        pub fn browser_tab_external_url(&self, _: u64) -> Option<String> {
-            None
-        }
-
-        pub fn external_url_allowed_for_session(&self, _: Option<&str>, _: &str) -> bool {
-            true
-        }
-
+        pub fn browser_tab_external_url(&self, _: u64) -> Option<String> { None }
+        pub fn external_url_allowed_for_session(&self, _: Option<&str>, _: &str) -> bool { true }
         pub fn open_browser_tab_externally(&mut self, _: u64, _: &mut Tx) {}
-
         pub fn setup_browser(&mut self, _: Waker) {}
-
-        pub fn opens_as_page(&self, _: &str) -> bool {
-            false
-        }
-
-        pub fn opens_as_page_for_session(&self, _: Option<&str>, _: &str) -> bool {
-            false
-        }
-
-        pub fn can_preview_in_browser_for_session(&self, _: Option<&str>) -> bool {
-            false
-        }
-
-        pub fn open_workspace_preview_tab(&mut self, _: &str, _: &str, _: Option<SessionPane>, _: bool) -> u64 {
-            0
-        }
-
-        pub fn try_open_artifact_link(&mut self, _: &str, _: &str) -> bool {
-            false
-        }
-
-        pub fn open_new_browser_tab_for_session(&mut self, _: Option<&str>, _: &str, _: Option<SessionPane>, _: bool) -> u64 {
-            0
-        }
-
-        pub fn browser_links_enabled(&self) -> bool {
-            false
-        }
-
-        pub fn browser_agent_pages_enabled(&self) -> bool {
-            true
-        }
-
+        pub fn opens_as_page(&self, _: &str) -> bool { false }
+        pub fn opens_as_page_for_session(&self, _: Option<&str>, _: &str) -> bool { false }
+        pub fn can_preview_in_browser_for_session(&self, _: Option<&str>) -> bool { false }
+        pub fn open_workspace_preview_tab(&mut self, _: &str, _: &str, _: Option<SessionPane>, _: bool) -> u64 { 0 }
+        pub fn try_open_artifact_link(&mut self, _: &str, _: &str) -> bool { false }
+        pub fn open_new_browser_tab_for_session(&mut self, _: Option<&str>, _: &str, _: Option<SessionPane>, _: bool) -> u64 { 0 }
+        pub fn browser_links_enabled(&self) -> bool { false }
+        pub fn browser_agent_pages_enabled(&self) -> bool { true }
         pub fn sync_visible_browser_tabs(&mut self) {}
         pub fn session_browser_heard(&self, _: &str) -> Option<u64> { None }
         pub fn browser_heard_stamp(&self) -> u64 { 0 }
@@ -317,7 +285,7 @@ mod native {
         /// `BROWSER_RPC`, and parked server snapshots before falling back to `active`).
         pub fn browser_server_for_session(&self, sid: Option<&str>) -> opencode_kit::servers::ServerKey {
             if let Some(id) = sid {
-                if let Some(k) = crate::servers::runtime::server_for_session(self, id) {
+                if let Some(k) = crate::servers::runtime::session_server_key(self, id) {
                     return k;
                 }
                 if let Some(k) = crate::surfaces::browser::rpc::server_for_session(self, id) {
@@ -479,12 +447,25 @@ mod native {
             tid.parse::<u64>().ok().filter(|&id| self.workspace_panes.browser.host.tab(id).is_some())
         }
 
-        /// Best default browser tab for `sid`: its active browser tab, else its most recent live tab,
-        /// else the host's focused tab.
+        /// Best default browser tab for `sid`: its active browser tab, else the host's focused tab
+        /// when owned by `sid`, else `sid`'s most recent live non-embed tab.
         pub fn default_browser_tab_for_session(&self, sid: &str) -> Option<u64> {
+            let owned = |id: u64| {
+                self.browser_tab_session(id) == Some(sid)
+                    && !crate::plugin_host::native::embeds::is_embed_tab(self, id)
+            };
             self.active_browser_tab_for_session(sid)
-                .or_else(|| self.workspace_panes.browser.session_tabs.get(sid)?.iter().rev().copied().find(|&id| self.workspace_panes.browser.host.tab(id).is_some()))
-                .or_else(|| self.workspace_panes.browser.host.focused_tab_id().filter(|&id| !crate::plugin_host::native::embeds::is_embed_tab(self, id)))
+                .or_else(|| self.workspace_panes.browser.host.focused_tab_id().filter(|&id| owned(id)))
+                .or_else(|| {
+                    self.workspace_panes
+                        .browser
+                        .session_tabs
+                        .get(sid)?
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&id| self.workspace_panes.browser.host.tab(id).is_some() && owned(id))
+                })
         }
 
         /// The pane of the routed session's selected browser tab while the keyboard is in it: its
@@ -519,13 +500,17 @@ mod native {
         /// Safe local workspace root for classifying local `file:///` paths into isolated
         /// `PreviewSpec::Local` grants (`#63002`); never forwarded as engine `file_roots`.
         pub fn browser_file_roots(&self, sid: Option<&str>) -> Vec<String> {
-            if !self.session_server_is_local(sid) {
+            self.browser_file_roots_for(None, sid, None)
+        }
+
+        pub(crate) fn browser_file_roots_for(
+            &self, owner: Option<&opencode_kit::servers::ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>,
+        ) -> Vec<String> {
+            if !self.session_server_is_local_for(owner, sid) {
                 return Vec::new();
             }
-            let Some(id) = sid else {
-                return Vec::new();
-            };
-            let dir = self.link_directory(id);
+            let Some(id) = sid else { return Vec::new() };
+            let dir = self.browser_session_directory_for(owner, id, fallback_dir);
             self.pinned_sidecar_root(&dir).into_iter().collect()
         }
 

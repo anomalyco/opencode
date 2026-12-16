@@ -269,12 +269,22 @@ impl App {
     /// filesystem/system/broad-home root), if any.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn broad_workspace_refusal(&self, sid: Option<&str>) -> Option<browser_policy::Refusal> {
-        let dir = self.link_directory(sid?);
+        self.broad_workspace_refusal_for(None, sid, None)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn broad_workspace_refusal_for(
+        &self,
+        owner: Option<&opencode_kit::servers::ServerKey>,
+        sid: Option<&str>,
+        fallback_dir: Option<&str>,
+    ) -> Option<browser_policy::Refusal> {
+        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
         if dir.is_empty() {
             return None;
         }
         use browser_policy::{LocalWorkspaceRoot, Refusal, WorkspaceRootSafety};
-        if self.session_server_is_local(sid) {
+        if self.session_server_is_local_for(owner, sid) {
             match self.pinned_sidecar_root_status(&dir) {
                 LocalWorkspaceRoot::Home => Some(Refusal::HomeWorkspace),
                 LocalWorkspaceRoot::Broad => Some(Refusal::BroadWorkspace),
@@ -294,11 +304,13 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn broad_workspace_refusal_for_path(
         &self,
+        owner: Option<&opencode_kit::servers::ServerKey>,
         sid: Option<&str>,
+        fallback_dir: Option<&str>,
         target: &str,
     ) -> Option<browser_policy::Refusal> {
-        let broad = self.broad_workspace_refusal(sid)?;
-        let dir = self.link_directory(sid?);
+        let broad = self.broad_workspace_refusal_for(owner, sid, fallback_dir)?;
+        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
         if browser_policy::path_within_root_lex(target, &dir) {
             return Some(broad);
         }

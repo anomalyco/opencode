@@ -16,6 +16,7 @@ use std::path::Path;
 use browser_pane::policy::is_raw_unc_href;
 use browser_pane::policy::preview::{is_html_path, preview_path_valid, relative_to_root, root_is_windows};
 use opencode_kit::browser_rpc::{Outcome, failure_code};
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::json;
 
@@ -103,11 +104,24 @@ impl PendingPreviews {
     }
 }
 
-fn session_dir<'a>(att: &'a SessionAttachment, app: &'a App) -> &'a str {
-    app.session(&att.session_id)
-        .map(|info| info.directory.as_str())
-        .filter(|d| !d.is_empty())
-        .unwrap_or(&att.location.directory)
+impl App {
+    /// Crate-visible bridge for `surfaces::browser::preview` to read `BROWSER_RPC`'s recorded
+    /// directory for `(key, sid)` without widening `BrowserRpcState::sessions` visibility.
+    /// Callers running during `rpc` poll dispatch (while `sessions` is temporarily taken via
+    /// `std::mem::take`) also forward `att.location.directory` via `fallback_dir`.
+    pub(crate) fn browser_rpc_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String> {
+        self.kernel
+            .slots
+            .try_untracked(&super::BROWSER_RPC)
+            .and_then(|st| st.sessions.get(&(key.clone(), sid.to_owned())))
+            .map(|att| att.location.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+    }
+}
+
+fn session_dir(att: &SessionAttachment, app: &App) -> String {
+    super::reconcile::session_directory_for(app, &att.server_key, &att.session_id, &att.location.directory)
 }
 
 fn workspace_uses_windows(dir: &str) -> bool {
@@ -119,7 +133,7 @@ fn workspace_uses_windows(dir: &str) -> bool {
 /// non-HTML Files path.
 pub(super) fn is_html_preview_request(att: &SessionAttachment, app: &App, raw_path: &str) -> bool {
     let trimmed = raw_path.trim();
-    let win_rules = workspace_uses_windows(session_dir(att, app));
+    let win_rules = workspace_uses_windows(&session_dir(att, app));
     if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
         && let Some(decoded) = decode_file_url_for(trimmed, win_rules)
     {
@@ -133,9 +147,13 @@ pub(super) fn is_html_preview_request(att: &SessionAttachment, app: &App, raw_pa
 /// directory populated (official `packages/gui-plugins/src/browser/model.ts:308, 433`).
 pub(super) fn is_on_screen_ready(app: &App, att: &SessionAttachment) -> bool {
     matches!(&*app.route, Route::Session { server, id } if *server == att.server_key && id == &att.session_id)
-        && app
-            .session(&att.session_id)
-            .is_some_and(|info| !info.directory.is_empty())
+        && if att.server_key == *crate::servers::runtime::active(app) {
+            app.session(&att.session_id)
+                .is_some_and(|info| !info.directory.is_empty())
+        } else {
+            !super::reconcile::session_directory_for(app, &att.server_key, &att.session_id, &att.location.directory)
+                .is_empty()
+        }
 }
 
 /// Decodes a `file://` URL using the workspace's OS rules (`win_rules`) rather than the client's
@@ -234,7 +252,11 @@ fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate
         {
             return Some((pinned, rel));
         }
-        for root in app.browser_file_roots(Some(&att.session_id)) {
+        for root in app.browser_file_roots_for(
+            Some(&att.server_key),
+            Some(&att.session_id),
+            Some(att.location.directory.as_str()),
+        ) {
             if let Some(rel) = relative_to_root(candidate, &root) {
                 return Some((root, rel));
             }
@@ -246,7 +268,7 @@ fn match_workspace_root(att: &SessionAttachment, app: &App, dir: &str, candidate
 /// Normalizes and validates a non-HTML `preview` path against `att`'s session directory.
 fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str) -> Result<(String, String), &'static str> {
     let dir = session_dir(att, app);
-    let win_rules = workspace_uses_windows(dir);
+    let win_rules = workspace_uses_windows(&dir);
     let trimmed = raw_path.trim();
     if trimmed.is_empty() || is_raw_unc_href(trimmed) {
         return Err(REFUSED_MSG);
@@ -254,7 +276,7 @@ fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str)
     let (matched_root, rel) = if trimmed.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
         let local = decode_file_url_for(trimmed, win_rules).ok_or(REFUSED_MSG)?;
         let norm = normalize_absolute(&local, win_rules).ok_or(REFUSED_MSG)?;
-        match_workspace_root(att, app, dir, &norm).ok_or(REFUSED_MSG)?
+        match_workspace_root(att, app, &dir, &norm).ok_or(REFUSED_MSG)?
     } else {
         let clean = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim();
         if clean.is_empty() || is_raw_unc_href(clean) {
@@ -262,14 +284,14 @@ fn resolve_file_preview_path(att: &SessionAttachment, app: &App, raw_path: &str)
         }
         if opencode_kit::path::is_absolute(clean) {
             let norm = normalize_absolute(clean, win_rules).ok_or(REFUSED_MSG)?;
-            match_workspace_root(att, app, dir, &norm).ok_or(REFUSED_MSG)?
+            match_workspace_root(att, app, &dir, &norm).ok_or(REFUSED_MSG)?
         } else {
             let mut rel = String::with_capacity(clean.len());
             push_segments(&mut rel, clean).ok_or(REFUSED_MSG)?;
             if !preview_path_valid(&rel, win_rules) {
                 return Err(REFUSED_MSG);
             }
-            (dir.to_owned(), rel)
+            (dir, rel)
         }
     };
     // Defense in depth: never let a post-normalization HTML path enter the non-HTML Files path.
@@ -290,7 +312,7 @@ pub(super) fn request(att: &mut SessionAttachment, app: &mut App, raw_path: &str
         Err(msg) => return Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, msg),
     };
     let on_screen = is_on_screen_ready(app, att);
-    let case_insensitive = workspace_uses_windows(session_dir(att, app));
+    let case_insensitive = workspace_uses_windows(&session_dir(att, app));
     let effect = att.pending_previews.step(PreviewEvent::Requested {
         path: rel,
         on_screen,
