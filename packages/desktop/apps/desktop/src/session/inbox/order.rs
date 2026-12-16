@@ -422,14 +422,16 @@ impl App {
     /// before its SSE echo arrives does not re-close the restored tab) and queues matching open
     /// non-draft session tabs not already pending close through
     /// [`crate::tabs::strip_motion::close`] so the active page switches away and closed tabs
-    /// remain recoverable via recently closed (`⇧⌘T`). Returns `true` when navigation moved or a
-    /// tab was closed.
-    pub(crate) fn on_server_session_archived(&mut self, server: &ServerKey, id: &str, tx: &mut rune::Tx) -> bool {
+    /// remain recoverable via recently closed (`⇧⌘T`). Returns `(moved, closed)`: `moved` is
+    /// `true` only when navigation switched away from the archived session (matching
+    /// [`Self::on_server_inbox_removed`]), and `closed` is `true` when at least one matching
+    /// tab-strip tab was queued for close or closed (`false` in Inbox layout).
+    pub(crate) fn on_server_session_archived(&mut self, server: &ServerKey, id: &str, tx: &mut rune::Tx) -> (bool, bool) {
         if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
-            return self.on_server_inbox_removed(server, id, &[], true, tx);
+            return (self.on_server_inbox_removed(server, id, &[], true, tx), false);
         }
         if self.sidebar_inbox.moves.pending(server, id) {
-            return false;
+            return (false, false);
         }
         let uids: Vec<String> = self
             .tabs
@@ -438,12 +440,13 @@ impl App {
             .map(crate::tabs::Tab::uid)
             .collect();
         if uids.is_empty() {
-            return false;
+            return (false, false);
         }
+        let moved = self.current_tab_str().is_some_and(|cur| uids.iter().any(|u| u.as_str() == cur));
         for uid in &uids {
             crate::tabs::strip_motion::close(self, uid, tx);
         }
-        true
+        (moved, true)
     }
 
     /// Whether the inbox shows root session `id` of `server` on its Working shelf: Working is
