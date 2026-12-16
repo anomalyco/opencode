@@ -18,11 +18,31 @@ impl Switcher {
 
     /// Its copies of session `id` say `archived` now: an Unarchive made, or one refused.
     pub fn set_archived(&mut self, id: &str, archived: Option<i64>) {
-        for s in self.loaded.iter_mut().filter(|s| s.id == id) {
-            s.set_archived(OptTimestamp::from_option(archived));
-        }
+        self.set_loaded_archived(id, archived);
         for r in &mut self.remotes {
             r.set_archived(id, archived);
+        }
+    }
+
+    /// Its copies of session `id` on `server` say `archived` now: updates the matching remote when
+    /// present, else `loaded` (bumping `loaded_rev`) only when `server == active_server`.
+    pub fn set_archived_on(&mut self, active_server: &ServerKey, server: &ServerKey, id: &str, archived: Option<i64>) {
+        if let Some(r) = self.remotes.iter_mut().find(|r| r.server == *server) {
+            r.set_archived(id, archived);
+        } else if server == active_server {
+            self.set_loaded_archived(id, archived);
+        }
+    }
+
+    fn set_loaded_archived(&mut self, id: &str, archived: Option<i64>) {
+        let ts = OptTimestamp::from_option(archived);
+        let mut touched = false;
+        for s in self.loaded.iter_mut().filter(|s| s.id == id) {
+            s.set_archived(ts);
+            touched = true;
+        }
+        if touched {
+            self.loaded_rev = self.loaded_rev.wrapping_add(1);
         }
     }
 }
@@ -40,7 +60,8 @@ pub(crate) fn unarchive_row(host: &mut dyn SwitcherHost, server: &ServerKey, id:
 pub fn unarchive(host: &mut dyn SwitcherHost, server: &ServerKey, id: &str) -> bool {
     let sent = host.unarchive_row(server, id);
     if sent {
-        host.switcher_mut().set_archived(id, None);
+        let active = host.active_server();
+        host.switcher_mut().set_archived_on(&active, server, id, None);
     }
     sent
 }
@@ -57,12 +78,18 @@ pub(crate) fn unarchive_target(s: &dyn SwitcherHost, e: &Entry) -> Option<(Serve
     }
 }
 
-/// The server answered a restore of archived session `id` (or it timed out, `ok` false).
+/// The checked-out server answered a restore of archived session `id` (or it timed out, `ok` false).
 pub fn restore_replied(host: &mut dyn SwitcherHost, id: String, ok: bool, why: &str, tx: &mut Tx) {
-    let ours = matches!(&host.switcher().restore, Restore::Restoring { session, .. } if *session == id);
+    let server = host.active_server();
+    restore_replied_on(host, &server, id, ok, why, tx);
+}
+
+/// `server` answered a restore of archived session `id` (or it timed out, `ok` false).
+pub fn restore_replied_on(host: &mut dyn SwitcherHost, server: &ServerKey, id: String, ok: bool, why: &str, tx: &mut Tx) {
+    let ours = matches!(&host.switcher().restore, Restore::Restoring { server: s, session, .. } if *s == *server && *session == id);
     if !ours {
         let detached = match &host.switcher().restore {
-            Restore::Detached { session, .. } if *session == id => {
+            Restore::Detached { server: s, session, .. } if *s == *server && *session == id => {
                 match std::mem::take(&mut host.switcher_mut().restore) {
                     Restore::Detached { fallback, .. } => Some(fallback),
                     _ => None,
@@ -72,7 +99,7 @@ pub fn restore_replied(host: &mut dyn SwitcherHost, id: String, ok: bool, why: &
         };
         // Restored after the dialog stopped waiting: it shows as restored, and no tab opens.
         if ok {
-            listed_again(host, &id, detached);
+            listed_again(host, server, &id, detached);
         }
         return;
     }
@@ -87,27 +114,34 @@ pub fn restore_replied(host: &mut dyn SwitcherHost, id: String, ok: bool, why: &
         if why.is_empty()
             && let Some(fallback) = fallback
         {
-            host.switcher_mut().restore = Restore::Detached { session: id, fallback };
+            host.switcher_mut().restore = Restore::Detached { server: server.clone(), session: id, fallback };
         }
         let title = opencode_i18n::t!("common.requestFailed");
         host.toast_fail(title.to_owned(), (if why.is_empty() { title } else { why }).to_owned());
         return;
     }
-    listed_again(host, &id, fallback);
+    listed_again(host, server, &id, fallback);
     close(host, false);
-    host.open_inbox_session(&id, tx);
+    host.open_restored_session(server, &id, tx);
 }
 
-/// The server restored session `id`: the window lists it (from what the search found, if the
+/// `server` restored session `id`: the window lists it (from what the search found, if the
 /// window had never listed it), and the search's copies say so.
-fn listed_again(host: &mut dyn SwitcherHost, id: &str, fallback: Option<Box<SessionInfo>>) {
-    if host.session(id).is_none()
-        && let Some(s) = fallback
-            .map(|s| *s)
-            .or_else(|| host.switcher().loaded.iter().find(|s| s.id == id).cloned())
-    {
-        host.push_session(s);
+fn listed_again(host: &mut dyn SwitcherHost, server: &ServerKey, id: &str, fallback: Option<Box<SessionInfo>>) {
+    let active = host.active_server();
+    if *server == active {
+        if host.session(id).is_none()
+            && let Some(s) = fallback.map(|s| *s).or_else(|| {
+                let sw = host.switcher();
+                sw.remotes
+                    .iter()
+                    .find(|r| r.server == *server)
+                    .map_or_else(|| sw.loaded.iter().find(|s| s.id == id).cloned(), |r| r.session(id).cloned())
+            })
+        {
+            host.push_session(s);
+        }
+        host.unarchive_session_locally(id);
     }
-    host.unarchive_session_locally(id);
-    host.switcher_mut().set_archived(id, None);
+    host.switcher_mut().set_archived_on(&active, server, id, None);
 }

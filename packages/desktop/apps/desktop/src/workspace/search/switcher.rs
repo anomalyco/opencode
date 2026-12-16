@@ -217,6 +217,13 @@ pub(crate) fn is_search_open(s: &App) -> bool {
     palette || home
 }
 
+fn open_restored_here(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let active = crate::servers::runtime::active(s);
+    let uid = (*active == *server && (s.session(id).is_some() || s.inbox_archived().iter().any(|a| a.id == id)))
+        .then(|| crate::tabs::session_uid(active, id));
+    s.open_inbox_session(uid.as_deref().unwrap_or(id), tx);
+}
+
 impl SwitcherPalette for App {
     fn with_retained_palette<R>(&self, cx: &rune::Cx<Self>, f: impl FnOnce(&Pal) -> R) -> R {
         let p = crate::view::WindowPalette::sync_retained(self, cx);
@@ -403,6 +410,10 @@ impl SwitcherHost for App {
         self.write(opencode_kit::client::Write::Unarchive(id))
     }
 
+    fn unarchive_session_on(&mut self, server: &ServerKey, id: String) -> bool {
+        crate::servers::runtime::with_server(self, server, |s| s.write(opencode_kit::client::Write::Unarchive(id))).unwrap_or(false)
+    }
+
     fn unarchive_row(&mut self, server: &ServerKey, id: &str) -> bool {
         // A session the window never listed (the server found it, or another server's list has
         // it) is listed first, archived, so its move has somewhere to come back to.
@@ -562,6 +573,17 @@ impl SwitcherHost for App {
         ProjectSwitcherHost::auto_focus_composer(self, tx);
     }
 
+    fn open_restored_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        if *server == crate::servers::runtime::desired(self) && *server == *crate::servers::runtime::active(self) {
+            return open_restored_here(self, server, id, tx);
+        }
+        let (server, id) = (server.clone(), id.to_owned());
+        self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+            crate::servers::runtime::switch(s, &server);
+            open_restored_here(s, &server, &id, tx);
+        }));
+    }
+
     fn is_session_hidden(&self, server: &ServerKey, id: &str) -> bool {
         crate::session_menu::preferences::hidden(server, id)
     }
@@ -573,6 +595,10 @@ impl SwitcherHost for App {
     fn session_marks(&self, id: &str) -> SessionMarks {
         let m = self.marks(id);
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }
+    }
+
+    fn remote_session_marks(&self, server: &ServerKey, id: &str, remote: Option<&SessionInfo>) -> SessionMarks {
+        SessionMarks { attention: false, busy: self.checkout.snap_busy(server, id), unread: remote.is_some_and(SessionInfo::unread) }
     }
 
     fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
