@@ -138,6 +138,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
             let (preferred_mode, expand_mode, rev) = (*diff_mode, *expand_mode, *revision);
             let sr = touch_session(sessions, session_seq, session_id);
             let rebound = sr.bind_server(server_base);
+            let keep_multi = !rebound && is_multi_file(sr);
             let (diff_mode, expand_mode) = if !rebound && sr.payloads.is_full() {
                 (sr.diffs.mode(), sr.diffs.expand_mode())
             } else {
@@ -152,7 +153,10 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
                 let vcs_cached = cached_vcs(vcs_cache, server_base, &directory);
                 if let Some(cached) = cached_review(cache, server_base, &directory, session_id, mode) {
                     match scope {
-                        ReviewFetchScope::Full => sr.hydrate_from_cache(cached, vcs_cached, diff_mode, expand_mode, wrap),
+                        ReviewFetchScope::Full => {
+                            sr.hydrate_from_cache(cached, vcs_cached, diff_mode, expand_mode, wrap);
+                            if keep_multi { restore_multi_file(sr); }
+                        }
                         ReviewFetchScope::SummaryOnly => sr.hydrate_summary_from_cache(cached, vcs_cached),
                     }
                     hydrated = true;
@@ -183,11 +187,13 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
         let (files, meta, listed, cur_b, def_b, texts) = load_fixture_diffs(fixture, session_id, mode);
         {
             let sr = host.review_mut().sessions.entry(session_id.to_owned()).or_default();
+            let keep_multi = is_multi_file(sr);
             sr.branch_current = cur_b;
             sr.branch_default = def_b;
             sr.root_count = meta.len();
             let meta: Vec<Arc<_>> = meta.into_iter().map(Arc::new).collect();
             sr.land(files, meta, listed, diff_mode, expand_mode, wrap, false);
+            if keep_multi { restore_multi_file(sr); }
             for (path, text) in texts { sr.diffs.attach_file_text(&path, &text); }
             let _ = sr.load.landed(mode, rev, false);
         }
@@ -362,8 +368,13 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
                 opencode_code_view::prepared::drop_off_ui(prepared);
                 return (false, None);
             }
+            let keep_multi =
+                is_multi_file(sr) && super::matches_server(sr, &fetched.server_base);
             let existing = cache_key.as_ref().and_then(|k| cache.get(k));
             let applied = sr.apply_prepared(prepared, (fetched.mode, fetched.revision, no_git, cache_key.is_some(), skip_unchanged_cache), (branch_current, branch_default), (diff_mode, expand_mode, wrap), existing);
+            if keep_multi && applied.changed && applied.focus.is_none() {
+                restore_multi_file(sr);
+            }
             (applied, sr.meta.len())
         };
         if let Some(key) = cache_key {
@@ -407,13 +418,17 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
             let (preferred_mode, expand_mode) = (*diff_mode, *expand_mode);
             let sr = sessions.entry(sid.to_owned()).or_default();
             let rebound = sr.bind_server(&server_base);
+            let keep_multi = !rebound && is_multi_file(sr);
             let diff_mode = sr.effective_diff_mode(preferred_mode);
             if sr.mode != mode {
                 sr.mode = mode;
                 if let Some(cached) = cached_review(cache, &server_base, &directory, sid, mode) {
                     let vcs = cached_vcs(vcs_cache, &server_base, &directory);
                     match scope {
-                        ReviewFetchScope::Full => sr.hydrate_from_cache(cached, vcs, diff_mode, expand_mode, wrap),
+                        ReviewFetchScope::Full => {
+                            sr.hydrate_from_cache(cached, vcs, diff_mode, expand_mode, wrap);
+                            if keep_multi { restore_multi_file(sr); }
+                        }
                         ReviewFetchScope::SummaryOnly => sr.hydrate_summary_from_cache(cached, vcs),
                     }
                 } else if !rebound {
@@ -432,6 +447,16 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
     };
     if changed { host.on_review_changed(sid); }
     ensure_session_with_scope(host, sid, scope);
+}
+
+fn is_multi_file(sr: &SessionReview) -> bool {
+    sr.payloads.is_full() && sr.diffs.only().is_none() && !sr.diffs.files().is_empty()
+}
+
+fn restore_multi_file(sr: &mut SessionReview) {
+    if sr.payloads.is_full() && sr.diffs.only().is_some() {
+        sr.diffs.show_only(None);
+    }
 }
 
 fn touch_session<'a>(sessions: &'a mut HashMap<String, SessionReview>, seq: &mut u64, sid: &str) -> &'a mut SessionReview {

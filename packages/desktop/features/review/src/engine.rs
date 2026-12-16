@@ -61,6 +61,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    let mut pending_diff_action = None;
     if let Some(fetched) = host.review().diff_fetch.take() {
         let sid = fetched.session_id.clone();
         let (did_change, focus) = apply_fetched_diffs(host, fetched);
@@ -71,13 +72,12 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         if did_change || focus.is_some() {
             tx.instant();
             changed = true;
-        }
-        if let Some((path, anchor)) = focus {
-            focus_change(host, &sid, &path, anchor.as_ref(), tx);
-        } else if did_change {
-            request_missing_file_texts(host, &sid);
+            // Defer focus/expand file-text fetches until `file_fetch.take()` drains below so
+            // `Latest::request` cannot discard a pending or completed-but-untaken reply.
+            pending_diff_action = Some((sid, focus));
         }
     }
+    let mut drained_file_sid = None;
     if let Some(fetched) = host.review().file_fetch.take() {
         let same_server = host.live_server().is_some_and(|s| s.base == fetched.server_base);
         let clear_session =
@@ -86,7 +86,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             .review()
             .sessions
             .get(&fetched.session_id)
-            .is_some_and(|sr| sr.server_base == fetched.server_base);
+            .is_some_and(|sr| matches_server(sr, &fetched.server_base));
         if clear_session || matches_session {
             let same_dir = same_server
                 && host
@@ -101,16 +101,20 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             }
             let mut attached = false;
             let updated = review.sessions.get_mut(&fetched.session_id).is_some_and(|sr| {
-                if sr.server_base != fetched.server_base {
+                if !matches_server(sr, &fetched.server_base) {
                     return false;
                 }
                 tx.instant();
+                let was_missing = sr
+                    .diffs
+                    .file_index(&fetched.path)
+                    .is_some_and(|f| needs_file_text(sr, f));
+                let before = (sr.diffs.only().is_none()
+                    && sr.diffs.expand_mode() == ExpandMode::Expand)
+                    .then(|| count_missing_file_texts(sr));
                 // The ranges waiting on this file's text open as asked, or fold again without it.
                 match &content {
                     Some(text) => {
-                        let before = (sr.diffs.only().is_none()
-                            && sr.diffs.expand_mode() == ExpandMode::Expand)
-                            .then(|| count_missing_file_texts(sr));
                         if sr.diffs.attach_file_text(&fetched.path, text) {
                             attached = before.is_none_or(|n| count_missing_file_texts(sr) < n);
                         }
@@ -125,6 +129,13 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                         }
                     }
                 }
+                if !was_missing
+                    && same_dir
+                    && before.is_none_or(|n| count_missing_file_texts(sr) <= n)
+                    && sr.diffs.file_index(&fetched.path).is_none_or(|f| !needs_file_text(sr, f))
+                {
+                    attached = true;
+                }
                 sr.stamp += 1;
                 true
             });
@@ -135,6 +146,23 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             if attached {
                 request_missing_file_texts(host, &fetched.session_id);
             }
+        }
+        drained_file_sid = Some(fetched.session_id);
+    }
+    if let Some((sid, focus)) = pending_diff_action {
+        if let Some((path, anchor)) = focus {
+            focus_change(host, &sid, &path, anchor.as_ref(), tx);
+        } else if !host.review().file_fetch.is_busy() {
+            request_missing_file_texts(host, &sid);
+        }
+    }
+    if let Some(drained) = drained_file_sid
+        && !host.review().file_fetch.is_busy()
+    {
+        let active =
+            host.active_session_id().filter(|&id| id != drained.as_str()).map(str::to_owned);
+        if let Some(active) = active {
+            request_missing_file_texts(host, &active);
         }
     }
     if !host.review().waiting.is_empty() {
@@ -491,16 +519,24 @@ fn count_missing_file_texts(sr: &SessionReview) -> usize {
     missing_file_range(sr).filter(|&f| needs_file_text(sr, f)).count()
 }
 
+fn matches_server(sr: &SessionReview, server_base: &str) -> bool {
+    sr.server_base.is_empty() || sr.server_base == server_base
+}
+
 /// When `ExpandMode::Expand` is active on `session_id` and a shown file lacks whole-file text
 /// (and has expandable non-deleted, non-binary hunks with hidden/unknown context gaps), fetches it
 /// on demand from the session's matching live server.
 pub fn request_missing_file_texts(host: &mut dyn ReviewHost, session_id: &str) {
     let Some(srv) = host.live_server() else { return };
     let Some(dir) = host.session_directory(session_id).filter(|d| !d.is_empty()) else { return };
-    let missing = host.review().sessions.get(session_id).and_then(|sr| {
-        if sr.diffs.expand_mode() != ExpandMode::Expand
-            || (!sr.server_base.is_empty() && sr.server_base != srv.base)
-        {
+    let review = host.review();
+    if review.file_fetch.is_busy()
+        && review.file_fetch_session.as_deref() != Some(session_id)
+    {
+        return;
+    }
+    let missing = review.sessions.get(session_id).and_then(|sr| {
+        if sr.diffs.expand_mode() != ExpandMode::Expand || !matches_server(sr, &srv.base) {
             return None;
         }
         let files = sr.diffs.files();
@@ -523,7 +559,7 @@ pub fn request_file_text(host: &mut dyn ReviewHost, f: usize) {
         let path = sr.diffs.files().get(f)?.path().to_owned();
         let target = host
             .live_server()
-            .filter(|srv| sr.server_base.is_empty() || sr.server_base == srv.base)
+            .filter(|srv| matches_server(sr, &srv.base))
             .and_then(|srv| {
                 host.session_directory(&sid)
                     .filter(|d| !d.is_empty())
