@@ -527,6 +527,14 @@ pub fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
             drop(srv.terminal_remove(&pty_id));
             TerminalReply::Removed { pty_id }
         }
+        TerminalJob::RemoveSession { session } => {
+            if let Ok(terminals) = srv.terminal_list(&session) {
+                for terminal in terminals {
+                    drop(srv.terminal_remove(&terminal.id));
+                }
+            }
+            TerminalReply::SessionRemoved
+        }
         TerminalJob::List { ws, session, order, active } => calls::list_now(srv, ws, &session, order, active),
         TerminalJob::Create { ws, session, create, launch, after } => calls::create_now(srv, ws, &session, create, &launch, after),
     }
@@ -538,8 +546,13 @@ pub fn apply_reply(host: &mut dyn TerminalSurfaceHost, reply: TerminalReply, tx:
         TerminalReply::Renamed { ws, pty_id, attempt, result } => {
             rename::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
         }
-        TerminalReply::Removed { .. } => {}
+        TerminalReply::Removed { .. } | TerminalReply::SessionRemoved => {}
         TerminalReply::Listed { ws, order, active, result } => calls::listed(host, &ws, &order, active, result, tx),
         TerminalReply::Created { ws, plain, shell, after, result } => calls::created(host, &ws, plain, shell, after, result, tx),
     }
+}
+
+/// Ends every persistent terminal `session` owns on the checked-out server.
+pub fn release_session_terminals(host: &mut dyn TerminalSurfaceHost, session: &str) {
+    host.spawn_job(TerminalJob::RemoveSession { session: session.to_owned() });
 }

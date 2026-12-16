@@ -52,7 +52,7 @@ pub use retained::{OuterShellStamp, outer_shell_stamp};
 pub use ops::{
     active_terminal_workspace_key, adopt_terminal, apply_reply, close_terminal_tab,
     ensure_workspace_ready, execute_job, focus_terminal_surface, insert_stream_terminal,
-    live_terminals, new_terminal_in, open_terminal_for_session, select_adjacent_terminal_tab,
+    live_terminals, new_terminal_in, open_terminal_for_session, release_session_terminals, select_adjacent_terminal_tab,
     select_session_terminal, select_terminal_tab, server_id_str, start_terminal, terminal_dark,
     terminal_tab_mut, terminal_waker, terminal_workspace_key_for_session,
 };
@@ -137,6 +137,10 @@ pub enum TerminalJob {
     Remove {
         pty_id: String,
     },
+    /// Ends every persistent terminal `session` owns after its last tab leaves every window.
+    RemoveSession {
+        session: String,
+    },
     /// Lists `session`'s terminals (`GET /api/experimental/session/:id/terminal`) for workspace `ws`.
     List { ws: String, session: String, order: Vec<String>, active: Option<String> },
     /// Starts a terminal for `session` (`POST /api/experimental/session/:id/terminal`).
@@ -155,6 +159,7 @@ pub enum TerminalReply {
     Removed {
         pty_id: String,
     },
+    SessionRemoved,
     Listed { ws: String, order: Vec<String>, active: Option<String>, result: Result<Vec<PersistentPtyInfo>, String> },
     Created { ws: String, plain: bool, shell: Option<Option<String>>, after: calls::After, result: Result<PersistentPtyInfo, String> },
 }
