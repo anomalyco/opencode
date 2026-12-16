@@ -135,7 +135,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
             {
                 // A landed link check redraws its reply; a landed media check shows or drops a clip's tile.
                 let files = s.kernel.slots.untracked(&crate::files::FILES);
-                (files.reply_version(shown), files.reply_media_version(shown))
+                (files.reply_version(shown), files.reply_media_version(shown), crate::session::media::version(s, shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),
             running_shells_stamp(s, shown),

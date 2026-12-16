@@ -114,7 +114,12 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
     });
     host.set_last_project(last_project);
 
-    host.restore_mut().drafts = HashMap::new();
+    {
+        let r = host.restore_mut();
+        r.drafts = HashMap::new();
+        r.draft_owners.clear();
+        r.shown_server = None;
+    }
     // `restore_ui` resets `Written::default()` and calls `note_written` below, so skip
     // computing immediately-discarded draft digests on the pre-Frame-0 boot path.
     take_drafts(host, &doc.drafts, false);
@@ -340,6 +345,9 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
                     ran_codec = true;
                 }
                 r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
+                if let TabKey::Session { server, .. } = key && !draft.text.trim().is_empty() {
+                    r.draft_owners.insert(k.clone(), server.clone());
+                }
             }
             if draft.parked.worth_keeping(&draft.text) {
                 r.parked.insert(k.clone(), draft.parked);
@@ -474,7 +482,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
     let mut ran_codec = false;
     {
         let r = host.restore_mut();
-        let Restore { drafts, parked, edits, blobs, undo, written, shown, .. } = r;
+        let Restore { drafts, parked, edits, draft_owners, blobs, undo, written, shown, .. } = r;
         let shown = shown.as_deref();
         for (k, d) in drafts.iter_mut() {
             if shown != Some(k.as_str()) {
@@ -495,6 +503,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
         shrink_map_2x(drafts);
         shrink_map_2x(parked);
         shrink_map_2x(edits);
+        shrink_map_2x(draft_owners);
         shrink_map_2x(&mut written.borrow_mut().drafts);
     }
     if ran_codec {
@@ -548,8 +557,13 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
 /// Swaps the composer's draft when the route moves to another: its words, pills, attachments,
 /// context and quotes go with the draft they were made in. A story's composer is its own.
 pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
-    let key = draft_key(&host.route());
+    let route = host.route();
+    let key = draft_key(&route);
+    let next_server = route.server().cloned();
     if key == host.restore().shown || host.stage_active() {
+        if !host.stage_active() && host.restore().shown_server != next_server {
+            host.restore_mut().shown_server = next_server;
+        }
         return false;
     }
     // Before any draft showed, what a scene put in the composer is the page's draft.
@@ -559,7 +573,9 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
             || !host.attach_paths().is_empty()
             || host.quote_any())
     {
-        host.restore_mut().shown = key;
+        let r = host.restore_mut();
+        r.shown = key;
+        r.shown_server = next_server;
         return false;
     }
     let old_shown = host.restore().shown.clone();
@@ -570,15 +586,31 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     // The field itself (its undo history) waits for the draft to show again when non-empty.
     let edit = parked::snapshot_edit(host.composer());
     let (text, parked) = parked::take_composer_draft(host, old_shown.as_deref());
-    let old = host.restore_mut().shown.take();
+    let (old, old_server) = {
+        let r = host.restore_mut();
+        (r.shown.take(), r.shown_server.take())
+    };
     if let Some(old) = old {
+        let has_text = !text.trim().is_empty();
         parked::park_draft(host, old.clone(), text, parked);
+        if !old.starts_with("draft_") {
+            let r = host.restore_mut();
+            if has_text {
+                if let Some(srv) = old_server { r.draft_owners.insert(old.clone(), srv); }
+            } else {
+                r.draft_owners.remove(&old);
+            }
+        }
         parked::keep_edit(host, old, edit);
     }
     // Another draft replaces this one: no list or recalled prompt applies to it (`history.reset`).
     host.suggest_drop();
     parked::put_composer_draft(host, key.as_deref());
-    host.restore_mut().shown = key.clone();
+    {
+        let r = host.restore_mut();
+        r.shown = key.clone();
+        r.shown_server = next_server;
+    }
     if let Some(next) = key.as_deref() {
         host.resume_queue_edit(next);
         parked::deliver_parked_attachments(host, next);

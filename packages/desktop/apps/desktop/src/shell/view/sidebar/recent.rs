@@ -361,9 +361,11 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
             let collapsed = view.is_collapsed(&g.key);
             let count = (view.metadata && collapsible).then_some(g.rows.len());
             let mark = hidden_group_mark(s, &view, g);
+            let hidden_draft = collapsed
+                && g.rows.iter().any(|r| !is_selected_session(s, &r.item.id) && super::pins::session_has_draft(s, &here, &r.item.id, false));
             lines.push(RecentLine::Header {
                 key: g.key.clone(),
-                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark },
+                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark, hidden_draft },
             });
             let size = rows.len();
             for (i, info) in rows.iter().enumerate() {
@@ -459,6 +461,7 @@ fn session_row(
         .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, rune::Tracked::untracked(&s.recent_page).time(info), s.now_minute_ms()))
         .flatten();
     let active = is_selected_session(s, id);
+    let has_draft = super::pins::session_has_draft(s, here, id, active);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let raw_mark = status(s, id, false);
     let mark = status(s, id, muted);
@@ -475,6 +478,7 @@ fn session_row(
             active,
             marked,
             muted,
+            has_draft,
             raw_mark,
             mark,
             subtitle,
@@ -506,7 +510,7 @@ fn session_row(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (here.as_str(), vkey, id, &*info.title, project_key, subtitle.as_deref()),
             (pos, size, shortcut, active, marked, multi_selected),
-            (muted, raw_mark, mark, hide_avatars, show_hints, consolidated),
+            (muted, has_draft, raw_mark, mark, hide_avatars, show_hints, consolidated),
         )
             .hash(&mut h);
         h.finish()
@@ -528,6 +532,7 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
     let items = sessions.iter().enumerate().map(|(index, info)| {
         let target = Target::on(&here, &info.id, Spot::Row);
         let muted = preferences::muted(&here, &info.id);
+        let has_draft = super::pins::session_has_draft(s, &here, &info.id, selected.as_deref() == Some(info.id.as_str()));
         let raw_mark = status(s, &info.id, false);
         let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&here, &info.id, u)).map(|i| i + 1);
         let sel_key = format!("recent:{}", key(here.as_str(), &info.id));
@@ -537,12 +542,14 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
             .closable(false)
             .marked(s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target) || multi_selected)
             .avatar(crate::icons::tab_badge(s, p, s.project_for_session(info), &info.title, shortcut, show_hints));
-        if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
+        let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
+        let show_draft = has_draft && editing.is_none();
+        if let Some(field) = editing {
             item = item.editor(field);
         }
-        let (id, server, count) = (info.id.clone(), here.clone(), sessions.len());
+        let (id, server, count, pal) = (info.id.clone(), here.clone(), sessions.len(), *p);
         item.decorate(move |slot, _| {
-            let slot = if muted { super::pins::marked_slot(slot, super::pins::muted_mark(p), raw_mark) } else { slot };
+            let slot = super::pins::decorate_slot_marks(slot, &pal, muted, show_draft, raw_mark);
             let slot = if sel_mod { slot.press_on_down() } else { slot };
             slot.non_closable_tab::<App>().on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
                 if super::selection::handle_context_menu(s, &sel_key, press, tx) {

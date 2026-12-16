@@ -11,7 +11,7 @@ use rune::{Color, El, Image, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use super::bento::{Frame, Options as BentoOptions, layout_media_bento, media_bento_fits};
 use super::knobs::{Config, Placement};
 use super::parse::{
-    MediaTag, extract_line_groups, has_visible_markdown, inline_media_tag, reference_definitions,
+    MediaTag, reply_groups, has_visible_markdown, inline_media_tag, reference_definitions,
     split_ranges,
 };
 use super::turn::TurnMediaFiles;
@@ -496,6 +496,7 @@ pub(crate) fn render_gallery<S: TimelineHost>(
     if paths.is_empty() || !(width > 0.0) {
         return None;
     }
+    let width = width.min(s.reply_media_width());
     let store = s.media_store();
     let sid = (!session.is_empty())
         .then_some(session)
@@ -628,13 +629,14 @@ fn reply_markdown_inner(
     src: &str,
     cfg: &Config,
     skip: &[String],
+    indexed: Option<&[super::index::ReplyAsset]>,
     render_gal: &RenderGalleryFn<'_>,
     render_slice: &dyn Fn(Range<usize>, &str) -> El,
 ) -> Option<El> {
-    if !cfg.enabled || !src.contains('`') {
+    if !cfg.enabled {
         return None;
     }
-    let (groups, folders) = extract_line_groups(src, skip);
+    let (groups, folders) = reply_groups(src, skip, indexed);
     if groups.is_empty() {
         return None;
     }
@@ -710,13 +712,15 @@ pub(crate) fn reply_markdown<S: TimelineHost>(
     width: f32,
     render_slice: impl Fn(Range<usize>, &str) -> El,
 ) -> Option<El> {
+    let indexed = message.and_then(|id| s.reply_index(session).map(|index| index.message(id)));
+    let cfg = &Config { lookup: indexed.is_none() && cfg.lookup, ..*cfg };
     let render_gal =
         |gkey: &str, paths: &[String], mentioned: &[String], folders: &HashMap<String, String>| {
             render_gallery(
                 s, p, session, gkey, row_key, paths, mentioned, folders, cfg, width, true, message,
             )
         };
-    reply_markdown_inner(row_key, src, cfg, skip, &render_gal, &render_slice)
+    reply_markdown_inner(row_key, src, cfg, skip, indexed, &render_gal, &render_slice)
 }
 
 /// Renders the finished turn's summary media gallery above the turn footer
@@ -729,6 +733,7 @@ pub(crate) fn turn_gallery<S: TimelineHost>(
     cfg: &Config,
     width: f32,
 ) -> Option<El> {
+    let cfg = &Config { lookup: s.reply_index(session).is_none() && cfg.lookup, ..*cfg };
     let scope = format!("turn:{}", media.id);
     let gkey = format!("turn-media-{}", media.id);
     render_gallery(

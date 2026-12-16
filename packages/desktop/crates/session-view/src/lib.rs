@@ -374,13 +374,13 @@ pub trait TimelineHost: Sized + 'static {
     fn sources_enabled(&self) -> bool { self.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5 }
     fn reply_video_source(&self, _session: &str, _url: &str) -> Option<String> { None }
     fn load_reply_video(&mut self, _key: &media::ClipKey, _token: u64, _url: &str, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
-    /// The display path of each video or audio file a gallery names in reply inline code (its
-    /// path and folder hint), in order, once the host knows the file is there; `None` while it
-    /// checks or when the path names nothing. The call itself does no disk or network I/O.
+    /// Display paths for a gallery's clips in order, or `None` while checking or missing.
+    /// This read performs no disk or network I/O.
     fn reply_media_sources(&self, _session: &str, _files: &[(&str, Option<&str>)], _lookup: bool) -> Vec<Option<String>> { Vec::new() }
-    /// Changes whenever a [`TimelineHost::reply_media_sources`] answer may have, so rows with media
-    /// galleries build again.
+    /// Changes when a gallery's sources or available width change.
     fn reply_media_version(&self, _session: &str) -> u64 { 0 }
+    fn reply_media_width(&self) -> f32 { self.content_width() }
+    fn reply_index(&self, _session: &str) -> Option<&media::index::ReplyIndex> { None }
     /// Verifies and resolves a video or audio file strictly on an explicit user click on Play.
     fn load_reply_media(&mut self, _kind: media::ClipKind, _key: &media::ClipKey, _token: u64, _path: &str, _folder: Option<&str>, _lookup: bool, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
 

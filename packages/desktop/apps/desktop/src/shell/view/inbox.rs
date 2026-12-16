@@ -17,7 +17,6 @@ pub(super) use self::drafts::restore_stamp;
 use self::drafts::draft_card;
 use self::menu::{open_menu, open_working_menu};
 
-// ---------------------------------------------------------------------------------------------
 // Inbox: Desktop's Inbox layout in the sidebar (`shell/titlebar/inbox.tsx`): Drafts, Needs
 // attention, the pinned and the recent sessions and Archived in a scrolling list, and Working
 // on a shelf below it or in the list above Archived.
@@ -351,9 +350,9 @@ impl Line {
             },
             Line::Toggle(Group::Archived) => {
                 let open = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.archived_expanded;
-                toggle_header(s, p, Group::Archived, open, false, App::toggle_inbox_archived)
+                toggle_header(s, p, order, Group::Archived, open, false, App::toggle_inbox_archived)
             }
-            Line::Toggle(_) => working_header(s, p, s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.working_expanded),
+            Line::Toggle(_) => working_header(s, p, order, s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.working_expanded),
             Line::Card { g, at, pos, size } => {
                 let entry = { let _paused = rune::tracked::Paused::new(); s.inbox_entry_of(&order.rows[at].server, &order.rows[at].id) };
                 match entry {
@@ -429,7 +428,7 @@ fn working(s: &App, p: &Pal, order: &Order, inset: (f32, f32)) -> El {
         .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_working_menu(s, press, tx))
         // From 1pt into the sidebar to 1pt short of the panel, past the 8pt gutter (`--sidebar-divider-bleed`).
         .child(el().key("inbox-working-rule").pin(Some(1.0 - inset.0), Some(0.0), Some(1.0 - inset.1 - 8.0), None).h(1.0).fill(p.border_muted))
-        .child(working_header(s, p, open));
+        .child(working_header(s, p, order, open));
     if s.sidebar_inbox.height > 0.0 { shelf = shelf.max_h(s.sidebar_inbox.height * 0.4); }
     if !shown.is_empty() {
         let reduced_motion = *s.appearance_state.reduced_motion;
@@ -446,14 +445,14 @@ fn header(p: &Pal, id: &str, label: &str) -> El {
 }
 
 /// The Working header, on the shelf or in the list: its label shimmers while it's shut.
-fn working_header(s: &App, p: &Pal, open: bool) -> El {
-    toggle_header(s, p, Group::Working, open, !open, App::toggle_inbox_working)
+fn working_header(s: &App, p: &Pal, order: &Order, open: bool) -> El {
+    toggle_header(s, p, order, Group::Working, open, !open, App::toggle_inbox_working)
         .on_secondary_press(|s: &mut App, press: rune::PointerPress, tx: &mut Tx| open_working_menu(s, press, tx))
 }
 
 /// The header of a group that folds (`SectionHeader` with `onToggle`): a toggle whose chevron
 /// turns shut, and whose label shimmers when `shimmer`.
-fn toggle_header(s: &App, p: &Pal, g: Group, open: bool, shimmer: bool, on_toggle: fn(&mut App)) -> El {
+fn toggle_header(s: &App, p: &Pal, order: &Order, g: Group, open: bool, shimmer: bool, on_toggle: fn(&mut App)) -> El {
     let label = if shimmer {
         session_view::working::shimmer(s, p, group_label(g), HEADER)
     } else {
@@ -461,14 +460,15 @@ fn toggle_header(s: &App, p: &Pal, g: Group, open: bool, shimmer: bool, on_toggl
     };
     let chevron = icon(&ic::FILL_TRIANGLE_DOWN, 14.0).key("chevron").color(p.muted).group_color(p.text)
         .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl().motion(TURN);
-    row().key(format!("inbox-{}-header", group_id(g))).role("button").label_static(group_label(g)).expanded(open)
+    let button = row().key(format!("inbox-{}-header", group_id(g))).role("button").label_static(group_label(g)).expanded(open)
         .h(24.0).w_full().px(8.0).gap(6.0).center_y().radius(6.0).focus_inset(p).hover_group()
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if !tx.by_keys() { s.inbox_focus.note_pointer(); }
             tx.instant();
             on_toggle(s);
         })
-        .child(label).child(chevron)
+        .child(label).child(chevron);
+    drafts::folded_header(s, p, order, g, open, button)
 }
 
 /// A ghost-muted, full-width Button with its label at the start (`w-full justify-start px-2`).
@@ -542,6 +542,7 @@ fn card(
     let highlighted = selected || super::sidebar::selection::is_selected(s, &sel_press);
     let archived = info.is_archived();
     let pinned = pins::state(s).doc.is_pinned(&PinRef::new(e.server.clone(), info.id.clone()));
+    let has_draft = super::sidebar::pins::session_has_draft(s, e.server, &info.id, selected);
     let server_tag = crate::servers::runtime::tag(e.server);
     let min_ms = s.now_minute_ms();
     let live_age = e.status == InboxStatus::Working
@@ -564,7 +565,7 @@ fn card(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
             (e.worktree, e.branch, e.status, e.since, live_age, age_label.as_deref(), e.waiting(), archived),
-            (selected, highlighted, pinned, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
+            (selected, highlighted, pinned, has_draft, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
             (routed, switch_spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         )
             .hash(&mut h);
@@ -586,6 +587,7 @@ fn card(
             el().key("server").absolute(0.0, 0.0).size(16.0, 16.0).center().label(name.clone()).help(name).help_side(rune::Side::Right).child(icon(&SERVER, 16.0).color(p.icon_muted))
         });
         let mut end = row().key("end").gap(6.0).center_y();
+        if has_draft { end = end.child(super::sidebar::pins::draft_mark_right(p)); }
         match e.status {
             InboxStatus::Ready => {}
             InboxStatus::Queued(count) => {
@@ -651,6 +653,7 @@ fn card(
         if let Some((pos, size)) = pos_size {
             card = card.position_in_set(pos, size);
         }
+        if has_draft { card = card.description(super::sidebar::pins::inbox_draft_description(e.status)); }
         if let Some(reduced_motion) = shelf_reduced_motion {
             card = card.transition(super::tab_strip::place_change(reduced_motion));
         }

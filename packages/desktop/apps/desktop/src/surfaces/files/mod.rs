@@ -485,6 +485,29 @@ impl FilesHost for App {
             .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
             .map(|m| m.status)
     }
+
+    fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {
+        let update = match selection {
+            MarkdownSelection::Cleared => crate::quote::SelectionUpdate::Cleared,
+            MarkdownSelection::Dragging => crate::quote::SelectionUpdate::Dragging,
+            MarkdownSelection::Selected { text, truncated, backward, ident, marks } => {
+                crate::quote::SelectionUpdate::Selected { text, truncated, backward, ident, marks }
+            }
+        };
+        crate::quote::markdown_selection_changed(self, sid, path, scroll_key, update, tx);
+    }
+
+    fn can_quote_markdown_selection(&self, sid: &str, path: &str, selected: &str) -> bool {
+        crate::quote::QuoteHost::quote_session(self) == Some(sid)
+            && crate::quote::QuoteHost::markdown_quote_visible(self, sid, path)
+            && crate::quote::can_quote(self, selected)
+    }
+
+    fn quote_markdown_selection(&mut self, sid: &str, path: &str, selected: &str, tx: &mut Tx) {
+        if self.can_quote_markdown_selection(sid, path, selected) {
+            crate::quote::quote_selected_from(self, selected, crate::quote::file_source(path), false, None, tx);
+        }
+    }
 }
 
 /// Kernel feature registration for the Files panel engine.

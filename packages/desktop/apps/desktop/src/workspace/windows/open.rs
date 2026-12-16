@@ -180,9 +180,12 @@ impl App {
     fn plant(&mut self, seed: Seed) {
         *self.default_dir = seed.default_dir;
         *self.tabs = seed.tabs;
+        let owners: Vec<(String, opencode_kit::servers::ServerKey)> = self.tabs.iter().filter(|t| !t.is_draft()).map(|t| (t.id.clone(), t.server.clone())).collect();
         let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
         for (id, text) in seed.drafts {
-            r.set_draft_text(id, text);
+            let owner = owners.iter().find(|(tid, _)| tid == &id).map(|(_, srv)| srv.clone());
+            r.set_draft_text(id.clone(), text);
+            if let Some(srv) = owner { r.set_draft_owner(id, srv); }
         }
         r.parked.extend(seed.parked);
         for id in seed.shell {
