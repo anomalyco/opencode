@@ -353,8 +353,7 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
                 return false;
             }
             Rename::Arming { group, field } => {
-                let exists = store.doc.groups.iter().any(|g| g.id == *group);
-                if !surface_active(s) || !exists {
+                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
                     nav.rename_arm_deadline.set(None);
                     Some(RenamePoll::Cancel)
                 } else if field.focused {
@@ -367,9 +366,7 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
                             nav.rename_arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
                             Some(RenamePoll::Retry { first: true, wait: Duration::ZERO })
                         }
-                        Some(deadline)
-                            if !group_rendered(s, &store.doc, group) || now_inst >= deadline =>
-                        {
+                        Some(deadline) if now_inst >= deadline => {
                             nav.rename_arm_deadline.set(None);
                             Some(RenamePoll::Cancel)
                         }
