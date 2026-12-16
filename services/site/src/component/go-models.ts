@@ -62,6 +62,14 @@ export const goModels: GoModel[] = [
     featured: true,
   },
   {
+    id: "muse-ember-1.1",
+    name: "Muse Ember 1.1",
+    requests: 41200,
+    allowance: 60,
+    fresh: true,
+    regions: true,
+  },
+  {
     id: "muse-spark-1.3-contributor",
     name: "Muse Spark 1.3 Contributor",
     requests: 45300,
@@ -99,15 +107,6 @@ export const goModels: GoModel[] = [
     fresh: true,
     limitedTime: true,
   },
-  {
-    id: "muse-ember-1.1-free",
-    name: "Muse Ember 1.1 Free",
-    requests: Infinity,
-    allowance: Infinity,
-    fresh: true,
-    limitedTime: true,
-    regions: true,
-  },
 ].sort((a, b) => a.requests - b.requests)
 
 // Go Plus and Go Teams limits are published per model in the Console (packages/shared/src/domain/go-published-limits.ts).
@@ -138,12 +137,12 @@ const plusLimits: Record<string, [number, number]> = {
   "deepseek-v4.1-flash": [86670, 200],
   "longcat-2.5": [45600, 240],
   "mimo-v2.6-flash": [60200, 120],
+  "muse-ember-1.1": [164800, 240],
   "muse-spark-1.3-contributor": [90600, 120],
   "muse-spark-1.2-contributor": [90600, 120],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],
-  "muse-ember-1.1-free": [Infinity, Infinity],
 }
 
 const teamsLimits: Record<string, [number, number]> = {
@@ -173,12 +172,12 @@ const teamsLimits: Record<string, [number, number]> = {
   "deepseek-v4.1-flash": [45500, 105],
   "longcat-2.5": [12350, 65],
   "mimo-v2.6-flash": [32608, 65],
+  "muse-ember-1.1": [44633, 65],
   "muse-spark-1.3-contributor": [49075, 65],
   "muse-spark-1.2-contributor": [49075, 65],
   "beam-contributor": [Infinity, Infinity],
   "iceman-contributor-free": [Infinity, Infinity],
   "subq-savant-1.4-free": [Infinity, Infinity],
-  "muse-ember-1.1-free": [Infinity, Infinity],
 }
 
 // A bonus multiplies a model's usual allowance, which is shown crossed out beside the current limits.
