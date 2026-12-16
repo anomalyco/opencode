@@ -13,7 +13,7 @@ use opencode_kit::client::Server;
 use opencode_kit::integration::location_query;
 use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
-use rune::{Chord, Cx, El, Latest, TextEdit, Tx, Waker};
+use rune::{Chord, Cx, El, Latest, Mark, MarkRange, TextEdit, Tx, Waker};
 use session_view::palette::Pal;
 
 use crate::suggestions::machine::Popover;
@@ -211,12 +211,14 @@ pub struct Slash {
     fixture: Vec<Command>,
     /// Bounded server- and directory-scoped `/api/command` LRU cache.
     slots: HashMap<SlotKey, SlotEntry>,
+    /// Monotonic revision bumped on every mutation to `fixture` or `slots`.
+    slots_rev: u64,
     clock: Cell<u64>,
     seq: Seq,
     popover: PopoverState,
     fetch: Latest<(ServerKey, String, Attempt, Option<Vec<Command>>)>,
     fetch_gate: Cell<FetchGate>,
-    projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
+    projection: RefCell<Option<((u64, u64), Rc<[Item]>, opencode_search::SearchArena)>>,
 }
 
 /// The server command list for a consumer sharing the composer's prefetch.
@@ -249,39 +251,53 @@ impl Slash {
     /// True while a `/api/command` fetch is in flight or waiting to be taken.
     pub fn has_pending_fetch(&self) -> bool { self.fetch_gate.get() == FetchGate::InFlight }
 
+    fn bump_slots_rev(&mut self) {
+        self.slots_rev = self.slots_rev.wrapping_add(1);
+    }
+
     /// Loads offline/fixture commands (used when no live server is connected).
     pub fn load_fixture(&mut self, commands: Vec<Command>) {
         self.fixture = commands;
+        self.bump_slots_rev();
         *self.projection.get_mut() = None;
     }
 
     /// Marks `server`'s cached `/api/command` slot(s) stale when `command.updated` or
     /// `Incoming::Reconnected` arrives (`packages/client/src/solid/data.ts:1522-1540, 2541-2544`).
     pub fn invalidate(&mut self, server: &ServerKey, dir: Option<&str>) {
+        let mut mutated = false;
         match dir.filter(|d| !d.is_empty()) {
             Some(d) => {
                 if let Some(entry) = self.slots.get_mut(&(server, d) as &dyn SlotKeyRef) {
                     step_slot(&mut self.seq, &mut entry.state, SlotEvent::Invalidated);
+                    mutated = true;
                 }
             }
             None => {
                 for (k, entry) in &mut self.slots {
-                    if k.0 == *server { step_slot(&mut self.seq, &mut entry.state, SlotEvent::Invalidated); }
+                    if k.0 == *server {
+                        step_slot(&mut self.seq, &mut entry.state, SlotEvent::Invalidated);
+                        mutated = true;
+                    }
                 }
             }
         }
+        if mutated { self.bump_slots_rev(); }
     }
 
     pub fn has_server(&self, server: &ServerKey) -> bool { self.slots.keys().any(|k| k.0 == *server) }
 
     /// Drops all cached `/api/command` slots for `server` when its connection is removed or replaced.
     pub fn forget_server(&mut self, server: &ServerKey) {
+        let before = self.slots.len();
         self.slots.retain(|k, _| k.0 != *server);
         let _ = self.shrink_slots();
+        if self.slots.len() != before { self.bump_slots_rev(); }
         *self.projection.get_mut() = None;
     }
 
     fn evict_lru(&mut self, keep: &SlotKey) {
+        let mut evicted = false;
         while self.slots.len() > MAX_SLASH_LOCATIONS {
             let Some(victim) = self.slots.iter()
                 .filter(|(k, e)| *k != keep && !matches!(e.state, SlotState::Loading { .. }))
@@ -289,7 +305,9 @@ impl Slash {
                 .map(|(k, _)| k.clone())
             else { break };
             self.slots.remove(&victim);
+            evicted = true;
         }
+        if evicted { self.bump_slots_rev(); }
     }
 
     fn shrink_slots(&mut self) -> bool {
@@ -318,7 +336,10 @@ impl Slash {
         self.slots.retain(|k, e| keep_server(&k.0) && (matches!(e.state, SlotState::Loading { .. }) || keep_dir(&k.0, &k.1)));
         let removed = self.slots.len() != before;
         let shrunk = self.shrink_slots();
-        if removed { *self.projection.get_mut() = None; }
+        if removed {
+            self.bump_slots_rev();
+            *self.projection.get_mut() = None;
+        }
         removed || shrunk
     }
 
@@ -450,7 +471,8 @@ pub fn slash_list(host: &dyn SlashHost) -> Vec<Item> {
 
 fn ensure_projection(host: &dyn SlashHost) {
     let stamp = host.builtin_slash_stamp();
-    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|(last, _, _)| *last == stamp) {
+    let rev = host.slash().slots_rev;
+    if stamp != 0 && host.slash().projection.borrow().as_ref().is_some_and(|(last, _, _)| *last == (stamp, rev)) {
         return;
     }
     let list = slash_list(host);
@@ -466,7 +488,7 @@ fn ensure_projection(host: &dyn SlashHost) {
         arena.push(&row.name);
         arena.push(&row.title);
     }
-    *cache = Some((stamp, Rc::from(list), arena));
+    *cache = Some(((stamp, rev), Rc::from(list), arena));
 }
 
 fn matched_indices(query: &str, list: &[Item], arena: &opencode_search::SearchArena) -> Vec<usize> {
@@ -540,15 +562,31 @@ pub fn pick_command(host: &mut dyn SlashHost, id: &str, menu: bool, tx: &mut Tx)
         return;
     }
     let composer = host.slash_composer_mut();
-    let draft = composer.text.trim().to_owned();
-    let text = if menu && !draft.is_empty() {
-        format!("/{} {draft}", item.name)
-    } else {
-        format!("/{} ", item.name)
-    };
     let len = composer.text.len();
+    let trimmed_start = composer.text.trim_start();
+    let trim_start = len - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    let trim_end = trim_start + trimmed.len();
+    let prefix = format!("/{} ", item.name);
+    let (text, shifted_marks) = if menu && trim_start < trim_end {
+        let marks: Vec<MarkRange> = composer
+            .pills()
+            .filter(|(r, _)| r.start >= trim_start && r.end <= trim_end)
+            .map(|(r, id)| {
+                let start = prefix.len() + (r.start - trim_start);
+                let end = prefix.len() + (r.end - trim_start);
+                MarkRange::new(start..end, Mark::Pill(id.to_owned()))
+            })
+            .collect();
+        (format!("{prefix}{trimmed}"), marks)
+    } else {
+        (prefix, Vec::new())
+    };
     composer.set_selection(0, len);
     composer.insert(&text);
+    if !shifted_marks.is_empty() {
+        composer.set_marks(shifted_marks);
+    }
 }
 
 /// A sent `/name` naming an app command and no server one runs it, and the draft clears; a
@@ -610,7 +648,10 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
                 let matched = matches!(entry.state, SlotState::Loading { attempt: a, .. } if a == attempt);
                 step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Answered { attempt, result });
                 touch_slot(&slash.clock, entry);
-                if matched && updated { *slash.projection.get_mut() = None; }
+                if matched {
+                    slash.bump_slots_rev();
+                    if updated { *slash.projection.get_mut() = None; }
+                }
                 matched
             } else {
                 false
@@ -656,14 +697,19 @@ pub fn poll_commands(host: &mut dyn SlashHost, tx: &mut Tx) -> bool {
     let Some(server) = host.slash_live_server() else { return changed };
     let key = SlotKey(active_server.clone(), active_dir.clone());
     let slash = host.slash_mut();
+    let mut mutated = false;
     for (k, entry) in &mut slash.slots {
-        if *k != key { step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Superseded); }
+        if *k != key && matches!(entry.state, SlotState::Loading { .. }) {
+            step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Superseded);
+            mutated = true;
+        }
     }
     let inserted = !slash.slots.contains_key(&key);
     let tick = next_tick(&slash.clock);
     let entry = slash.slots.entry(key.clone()).or_default();
     entry.last_used.set(tick);
     let attempt = step_slot(&mut slash.seq, &mut entry.state, SlotEvent::Ensure { retry_failed: just_opened });
+    if inserted || attempt.is_some() || mutated { slash.bump_slots_rev(); }
     if inserted { slash.evict_lru(&key); }
     let Some(attempt) = attempt else { return changed };
     slash.step_gate(FetchGateEvent::Armed);
