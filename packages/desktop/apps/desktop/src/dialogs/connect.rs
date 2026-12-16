@@ -343,6 +343,8 @@ impl App {
                     }
                     if let Some(dir) = resync_mcp
                         && s.kernel.slots.get(&crate::mcp::MCP).open.as_ref().is_some_and(|o| o.server == target && o.dir == dir)
+                        && !matches!(s.launch.phase(target.as_str()), Some(crate::launch::Phase::Unlisted))
+                        && crate::servers::runtime::listed().iter().any(|l| l.key == target && !l.signed_out)
                     {
                         crate::mcp::sync_on(s, &target, &dir);
                     }
