@@ -84,8 +84,41 @@ enum CachedRoute {
     Other,
 }
 
+/// Untracked stamp covering every input that can change a collected session's inclusion,
+/// `hidden_at`, `request_since`, `activity`, or working/request `status` for `hide::prune_replied`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ReplyPruneStamp {
+    source: CellVer,
+    sessions: CellVer,
+    projects: CellVer,
+    running: CellVer,
+    requests: CellVer,
+    pending: CellVer,
+    inboxes: CellVer,
+    sidebar_inbox: CellVer,
+    recent_page: CellVer,
+    tabs: CellVer,
+    settings: CellVer,
+    checkout: CellVer,
+    project_closed: CellVer,
+    route: CellVer,
+    permission_sent: CellVer,
+    new_worktree: CellVer,
+    servers_ver: u64,
+    servers_runtime_ver: u64,
+    sidecar_stamp: u64,
+    parked_nav_stamp: u64,
+    plugin_servers_ver: u64,
+    home_store_ver: u64,
+    project_sandboxes_ver: u64,
+    prefs_gen: u64,
+    unread_gen: u64,
+    menus_unread_gen: u64,
+}
+
 pub(super) struct NavCached {
     stamp: NavCacheStamp,
+    sessions_structural: CellVer,
     settings: opencode_feature_settings::new_navigation::NavigationSettings,
     route: CachedRoute,
     input: Rc<view_model::ViewInput>,
@@ -107,7 +140,9 @@ pub struct NavState {
     pub expanded: model::Shared<HashMap<String, usize>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
-    pub last_auto_archive: f64,
+    pub(crate) last_auto_archive: std::cell::Cell<Option<f64>>,
+    pub(crate) reply_prune_stamp: std::cell::Cell<Option<ReplyPruneStamp>>,
+    pub(crate) rename_arm_deadline: std::cell::Cell<Option<rune::time::Instant>>,
     pub(crate) session_cache: std::cell::RefCell<source::SessionCache>,
     pub(crate) deferred_focus: std::cell::RefCell<DeferredFocus>,
     view_cache: std::cell::RefCell<Option<NavCached>>,
@@ -422,14 +457,59 @@ impl Feature<App> for NewNavigationFeature {
     }
 }
 
-fn tracked<T>(t: &rune::Tracked<T>) -> (u64, u64) {
-    let _ = &**t;
+#[inline]
+fn untracked_ver<T>(t: &rune::Tracked<T>) -> CellVer {
     (rune::Tracked::id(t), rune::Tracked::version(t))
 }
 
-fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> (u64, u64) {
-    let _ = s.kernel.slots.get(k);
+#[inline]
+fn slot_ver<T: 'static>(s: &App, k: &'static Slot<T>) -> CellVer {
     (s.kernel.slots.cell_id(k), s.kernel.slots.version(k))
+}
+
+fn tracked<T>(t: &rune::Tracked<T>) -> CellVer {
+    let _ = &**t;
+    untracked_ver(t)
+}
+
+fn slot<T: 'static>(s: &App, k: &'static Slot<T>) -> CellVer {
+    let _ = s.kernel.slots.get(k);
+    slot_ver(s, k)
+}
+
+pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
+    ReplyPruneStamp {
+        source: untracked_ver(&s.source),
+        sessions: crate::session_cost::sessions_structural_version(s),
+        projects: untracked_ver(&s.projects),
+        running: untracked_ver(&s.running),
+        requests: untracked_ver(&s.requests),
+        pending: untracked_ver(&s.pending),
+        inboxes: untracked_ver(&s.inboxes),
+        sidebar_inbox: untracked_ver(s.sidebar_inbox.state_tracked()),
+        recent_page: untracked_ver(&s.recent_page),
+        tabs: untracked_ver(&s.tabs),
+        settings: untracked_ver(&s.settings),
+        checkout: untracked_ver(s.checkout.tracked()),
+        project_closed: untracked_ver(&s.project_state.closed),
+        route: untracked_ver(&s.route),
+        permission_sent: slot_ver(s, &crate::permission::PERMISSION_SENT),
+        new_worktree: slot_ver(s, &crate::new_worktree::NEW_WORKTREE),
+        servers_ver: crate::servers::version(),
+        servers_runtime_ver: crate::servers::runtime::version(),
+        sidecar_stamp: crate::servers::runtime::sidecar_stamp(),
+        parked_nav_stamp: s.checkout.parked_nav_stamp(s),
+        plugin_servers_ver: crate::plugin_host::server_sources::version(),
+        home_store_ver: crate::projects::home::store_version(),
+        project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
+        prefs_gen: crate::session_menu::preferences::current_generation(),
+        unread_gen: crate::session_menu::unread::current_generation(),
+        menus_unread_gen: s
+            .kernel
+            .slots
+            .try_untracked(&crate::session_menu::MENUS)
+            .map_or(0, |m| m.unread_generation()),
+    }
 }
 
 fn active_cached_route(s: &App) -> CachedRoute {
@@ -527,20 +607,10 @@ fn can_fast_path_selection(
     true
 }
 
-/// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
-/// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
-/// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
-///
-/// `route`, `recent_page`, `RESTORE`, and live draft composer/attachment/quote state stay untracked
-/// here (active route selection is tracked by `list::view` while `NavCacheStamp.route` keys the
-/// cache; session/list and draft changes enter via `list_stamp::stamp`, `sidebar_sessions_stamp`,
-/// and `inbox::restore_stamp` / `inbox::drafts_restore_stamp`), and `s.plugins` is
-/// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
-pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListView>) {
-    let nav_state = state(s);
+fn read_cache_stamp(s: &App) -> NavCacheStamp {
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
-    let stamp = NavCacheStamp {
+    NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
             sessions: crate::view::sidebar::list_stamp::stamp(s, crate::tabs::actions::NavSurface::NewNavSessions),
@@ -551,14 +621,14 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             inboxes: tracked(&s.inboxes),
             sidebar_inbox: tracked(s.sidebar_inbox.state_tracked()),
             sidebar_inbox_branches: tracked(&s.sidebar_inbox.branches),
-            recent_page: (rune::Tracked::id(&s.recent_page), rune::Tracked::version(&s.recent_page)),
+            recent_page: untracked_ver(&s.recent_page),
             tabs: tracked(&s.tabs),
             settings: tracked(&s.settings),
             checkout: tracked(s.checkout.tracked()),
             project_closed: tracked(&s.project_state.closed),
             new_nav: slot(s, &NEW_NAV),
             pins: slot(s, &crate::tabs::pins::PINS),
-            restore: (s.kernel.slots.cell_id(&crate::restore::RESTORE), s.kernel.slots.version(&crate::restore::RESTORE)),
+            restore: slot_ver(s, &crate::restore::RESTORE),
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
@@ -577,9 +647,43 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             now_min,
             locale: opencode_i18n::locale().id(),
         },
-        route: (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
+        route: untracked_ver(&s.route),
         settings_open,
-    };
+    }
+}
+
+/// Reuses `view_cache`'s `ViewInput` when its untracked stamp and `sessions_structural_version`
+/// still match (so intra-minute `info.updated` bumps folded by `list_stamp` cannot serve stale
+/// `activity` or `request_since`), otherwise collects a fresh `ViewInput` without subscribing.
+pub(crate) fn cached_or_collect_input(s: &App) -> Rc<view_model::ViewInput> {
+    let _paused = rune::tracked::Paused::new();
+    let has_cache = s.kernel.slots.untracked(&NEW_NAV).view_cache.borrow().is_some();
+    if has_cache {
+        let sessions_structural = crate::session_cost::sessions_structural_version(s);
+        let stamp = read_cache_stamp(s);
+        let cache = s.kernel.slots.untracked(&NEW_NAV).view_cache.borrow();
+        if let Some(prev) = cache.as_ref()
+            && prev.stamp == stamp
+            && prev.sessions_structural == sessions_structural
+        {
+            return Rc::clone(&prev.input);
+        }
+    }
+    Rc::new(view_model::collect_input(s))
+}
+
+/// Shared per-window cached `(ViewInput, ListView)` for `list::view` and `list::visible_uids`,
+/// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
+/// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
+///
+/// `route`, `recent_page`, `RESTORE`, and live draft composer/attachment/quote state stay untracked
+/// here (active route selection is tracked by `list::view` while `NavCacheStamp.route` keys the
+/// cache; session/list and draft changes enter via `list_stamp::stamp`, `sidebar_sessions_stamp`,
+/// and `inbox::restore_stamp` / `inbox::drafts_restore_stamp`), and `s.plugins` is
+/// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
+pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListView>) {
+    let nav_state = state(s);
+    let stamp = read_cache_stamp(s);
     {
         let cache = nav_state.view_cache.borrow();
         if let Some(prev) = cache.as_ref()
@@ -625,6 +729,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
     }
     // All tracked dependencies were touched above; pause tracking across `collect_input` so
     // cache-miss builds cannot subscribe `sidebar-list` to `s.recent_page` or `RESTORE`.
+    let sessions_structural = crate::session_cost::sessions_structural_version(s);
     let input = {
         let _paused = rune::tracked::Paused::new();
         Rc::new(view_model::collect_input(s))
@@ -636,6 +741,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             && prev.input.same_as(&input)
         {
             prev.stamp = stamp;
+            prev.sessions_structural = sessions_structural;
             prev.route = next_route;
             return (Rc::clone(&prev.input), Rc::clone(&prev.list));
         }
@@ -643,6 +749,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
     let list = Rc::new(view_model::project(&input, nav_settings));
     *nav_state.view_cache.borrow_mut() = Some(NavCached {
         stamp,
+        sessions_structural,
         settings: nav_settings.clone(),
         route: next_route,
         input: Rc::clone(&input),

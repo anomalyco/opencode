@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 pub use opencode_feature_tab_groups::model::{self, Color, Doc, Group, Kind, ManualGroup, Meta, Mode};
 pub use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent, TabGroupsState, drag};
 
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayKind, Slot};
 use rune::Tx;
 
 mod commands;
@@ -80,6 +80,7 @@ pub struct GroupLayout {
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
     seen_auto: RefCell<Option<(AutoStamp, opencode_kit::servers::ServerKey)>>,
     visible_servers: Cell<Option<(ServerStamp, usize)>>,
+    pub(crate) rename_arm_deadline: Cell<Option<rune::time::Instant>>,
 }
 
 pub static LAYOUT: Slot<GroupLayout> = Slot::new();
@@ -87,6 +88,8 @@ pub static LAYOUT: Slot<GroupLayout> = Slot::new();
 pub static BAND_FOCUS: Slot<u64> = Slot::new();
 
 const ROW: &str = "tabs.groups";
+const RENAME_ARM_TIMEOUT: Duration = Duration::from_millis(500);
+const RENAME_ARM_STEP: Duration = Duration::from_millis(16);
 
 pub struct TabGroupsFeature;
 
@@ -249,6 +252,7 @@ pub fn restore(s: &mut App) {
     l.seen_current_ver.set(Some(cur_ver));
     *l.seen_auto.borrow_mut() = None;
     l.visible_servers.set(None);
+    l.rename_arm_deadline.set(None);
 }
 
 fn save(s: &App) {
@@ -466,14 +470,85 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         layout(s).seen_tabs_ver.set(Some(rune::Tracked::version(&s.tabs)));
     }
 
-    let focused = match &untracked(s).rename {
-        Rename::Arming { field, .. } => Some(field.focused),
-        Rename::Editing { field, .. } if !field.focused => Some(false),
-        Rename::Editing { .. } | Rename::Idle => None,
+    enum RenamePoll {
+        Focused,
+        Retry { first: bool, wait: Duration },
+        Done,
+    }
+    let surface_shown = |s: &App| {
+        on(s)
+            && s.nav_surface() == crate::tabs::actions::NavSurface::TabGroups
+            && (*s.sidebar_open || s.peek_state().open())
+            && !s.settings_open()
+            && !s.window.is_settings()
+            && !s.kernel.overlays.has_kind(OverlayKind::Dialog)
     };
-    if let Some(focused) = focused {
-        rename_step(s, RenameEvent::Focused(focused), tx);
-        changed = true;
+    let rename_action = match &untracked(s).rename {
+        Rename::Idle => {
+            if layout(s).rename_arm_deadline.get().is_some() {
+                layout(s).rename_arm_deadline.set(None);
+            }
+            None
+        }
+        Rename::Arming { group, field } => {
+            let group_exists =
+                surface_shown(s) && groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group));
+            if !group_exists {
+                layout(s).rename_arm_deadline.set(None);
+                Some(RenamePoll::Done)
+            } else if field.focused {
+                Some(RenamePoll::Focused)
+            } else {
+                let arm_deadline = &layout(s).rename_arm_deadline;
+                let now_inst = rune::time::Instant::now();
+                match arm_deadline.get() {
+                    None => {
+                        arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
+                        Some(RenamePoll::Retry { first: true, wait: Duration::ZERO })
+                    }
+                    Some(deadline) if now_inst >= deadline => {
+                        arm_deadline.set(None);
+                        Some(RenamePoll::Done)
+                    }
+                    Some(deadline) => Some(RenamePoll::Retry {
+                        first: false,
+                        wait: deadline.saturating_duration_since(now_inst).min(RENAME_ARM_STEP),
+                    }),
+                }
+            }
+        }
+        Rename::Editing { group, field } => {
+            if layout(s).rename_arm_deadline.get().is_some() {
+                layout(s).rename_arm_deadline.set(None);
+            }
+            if !field.focused
+                || !surface_shown(s)
+                || !groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group))
+            {
+                Some(RenamePoll::Done)
+            } else {
+                None
+            }
+        }
+    };
+    match rename_action {
+        None => {}
+        Some(RenamePoll::Focused) => {
+            layout(s).rename_arm_deadline.set(None);
+            rename_step(s, RenameEvent::Focused(true), tx);
+            changed = true;
+        }
+        Some(RenamePoll::Retry { first, wait }) => {
+            if first {
+                tx.focus_when_shown("tab-group-name", false);
+            }
+            tx.wake_after(wait);
+        }
+        Some(RenamePoll::Done) => {
+            layout(s).rename_arm_deadline.set(None);
+            rename_step(s, RenameEvent::Done, tx);
+            changed = true;
+        }
     }
 
     let cur_ver = current_ver(s);
