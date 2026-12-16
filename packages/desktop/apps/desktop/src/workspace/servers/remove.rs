@@ -165,8 +165,10 @@ impl App {
             crate::servers::runtime::switch(self, &first.key());
         }
         self.forget_server_queues(key);
-        if rune::Tracked::untracked(&self.location).has_server(key) {
-            self.location.forget_server(key);
+        if rune::Tracked::untracked(&self.location).has_server(key)
+            && self.location.forget_server(key)
+        {
+            opencode_kernel::AppOverlays::on_overlay_closed(self, crate::view::move_recovery::OVERLAY_ID);
         }
         if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
             self.sidebar_inbox.branches.forget_server(key);
