@@ -139,8 +139,7 @@ export class Info extends Schema.Class<Info>("Config.Provider")({
     description: "ID of an entry in `identities` whose token is sent as `Authorization: Bearer <token>`.",
   }),
   discovery: Discovery.pipe(optional).annotate({
-    description:
-      "Discover the provider's models from its gateway's model list. Experimental: requires the `gateway_discovery` flag.",
+    description: "Discover the provider's models from its gateway's model list.",
   }),
   models: Schema.Record(Schema.String, ModelConfig).pipe(optional),
 }) {}

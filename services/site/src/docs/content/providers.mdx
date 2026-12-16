@@ -130,7 +130,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
-| `discovery` | Read the models from the gateway's model list. Experimental; see [Gateway model discovery](#gateway-model-discovery). |
+| `discovery` | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
 
 ## Endpoint
 
@@ -958,11 +958,6 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 
 ### Gateway model discovery
 
-<Callout type="warning">
-  Gateway model discovery is experimental and may change in any release. It's on in development builds; in releases,
-  turn it on with `"experimental": { "gateway_discovery": true }` or `OPENCODE_FLAGS=gateway_discovery`.
-</Callout>
-
 Instead of listing each model, a custom provider can read them from its gateway with `discovery`. `format` says what
 the gateway answers. Without `path`, the list is read next to the base URL, here
 `https://gateway.example.com/v1/models`:
@@ -970,7 +965,6 @@ the gateway answers. Without `path`, the list is read next to the base URL, here
 ```jsonc title="opencode.jsonc"
 {
   "$schema": "https://opencode.ai/config.json",
-  "experimental": { "gateway_discovery": true },
   "providers": {
     "company": {
       "package": "@opencode/ai/providers/openai-compatible",

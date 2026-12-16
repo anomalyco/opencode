@@ -8,7 +8,6 @@ import { App } from "../../app.js"
 import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
-import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
@@ -142,7 +141,6 @@ const decodeLiteLLMListed = Schema.decodeUnknownOption(
 export const GatewayDiscoveryPlugin = define({
   id: "opencode.provider.discovery",
   effect: Effect.fn(function* (ctx) {
-    if (!(yield* Flag.enabled("gateway_discovery"))) return
     const config = yield* Config.Service
     const bus = yield* Bus.Service
     const providers = yield* Provider.Service
