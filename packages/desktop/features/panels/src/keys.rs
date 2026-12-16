@@ -1,6 +1,6 @@
 //! Panel polling, IME forwarding, and side/dock region keyboard shortcuts.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -156,13 +156,13 @@ pub fn poll_panels_deferred(
             let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
                 panels
                     .iter()
-                    .any(|prov| needs_rekey_plugin(&st.tab_state.tabs, prov.plugin))
+                    .any(|prov| needs_rekey_plugin(&st.tab_state, prov.plugin))
             });
             if needs_rekey {
                 mutated_side = true;
                 if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
                     for prov in &panels {
-                        changed |= rekey_plugin(&mut st.tab_state.tabs, prov.plugin);
+                        changed |= rekey_plugin(&mut st.tab_state, prov.plugin);
                     }
                 }
             }
@@ -348,9 +348,13 @@ fn close_pane_active_tab(
         if host.side().menu.is_open() {
             host.side_mut().menu = SideMenu::Closed;
         }
+        let was_focused = host.side().focus.is_focused();
         let was_open = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
         release_pane_width_hold(host, pane);
         dismiss_side_new_tab(host, &nt.id);
+        if was_focused && !host.side().focus.is_focused() {
+            tx.return_focus("prompt", tx.focus_visible());
+        }
         let closed_region = was_open && if pane == SessionPane::Bottom { !bottom_open(host) } else { !side_open(host) };
         if closed_region {
             tx.animated();
@@ -576,33 +580,55 @@ fn is_transient_key(key: &str, panels: &[PanelRegistration]) -> bool {
         .any(|p| p.transient && key.strip_prefix(p.plugin).is_some_and(|r| r.starts_with(':')))
 }
 
-fn needs_rekey_plugin(tabs: &SessionTabs, plugin: &str) -> bool {
-    tabs.all.iter().any(|k| {
-        k.strip_prefix("plugin:")
-            .and_then(|r| r.strip_prefix(plugin))
-            .is_some_and(|r| r.starts_with('.'))
-    })
+fn is_legacy_plugin_key(key: &str, plugin: &str) -> bool {
+    key.strip_prefix("plugin:")
+        .and_then(|r| r.strip_prefix(plugin))
+        .is_some_and(|r| r.starts_with('.'))
+}
+
+fn needs_rekey_plugin(tab_state: &SessionTabState, plugin: &str) -> bool {
+    any_tab_key(tab_state, |k| is_legacy_plugin_key(k, plugin))
 }
 
 /// Moves plugin `plugin`'s tabs stored under the host's old `plugin` panel
 /// (`plugin:<plugin>.<panel>`, `plugin:<plugin>.<panel>/<instance>`) to its own namespace.
-fn rekey_plugin(tabs: &mut SessionTabs, plugin: &str) -> bool {
+fn rekey_plugin(tab_state: &mut SessionTabState, plugin: &str) -> bool {
+    if !needs_rekey_plugin(tab_state, plugin) {
+        return false;
+    }
     let old = format!("plugin:{plugin}.");
     let new_key = |k: &str| -> Option<String> {
         let rest = k.strip_prefix(&old)?;
         Some(panel_key(plugin, rest.split_once('/').map_or(rest, |(_, instance)| instance)))
     };
-    if !tabs.all.iter().any(|k| k.starts_with(&old)) {
-        return false;
-    }
-    for k in tabs.all.iter_mut().chain(tabs.active.iter_mut()).chain(tabs.selected.values_mut()) {
-        if let Some(n) = new_key(k) {
-            *k = n;
+    {
+        let tabs = &mut tab_state.tabs;
+        let pre_panes: Vec<SessionPane> =
+            tabs.all.iter().map(|k| session_tab_pane(tabs, k)).collect();
+        let mut seen: HashSet<String> = HashSet::with_capacity(tabs.all.len());
+        let mut next_all: Vec<String> = Vec::with_capacity(tabs.all.len());
+        let mut next_panes: HashMap<String, SessionPane> = HashMap::new();
+        for (old_key, pane) in std::mem::take(&mut tabs.all).into_iter().zip(pre_panes) {
+            let mapped = new_key(&old_key).unwrap_or(old_key);
+            if seen.insert(mapped.clone()) {
+                if pane != SessionPane::Side {
+                    next_panes.insert(mapped.clone(), pane);
+                }
+                next_all.push(mapped);
+            }
         }
+        tabs.all = next_all;
+        for k in tabs.active.iter_mut().chain(tabs.selected.values_mut()) {
+            if let Some(n) = new_key(k) {
+                *k = n;
+            }
+        }
+        tabs.panes = next_panes;
     }
-    tabs.panes = std::mem::take(&mut tabs.panes)
-        .into_iter()
-        .map(|(k, p)| (new_key(&k).unwrap_or(k), p))
-        .collect();
+    if let Some(preview) = &mut tab_state.preview
+        && let Some(n) = new_key(preview)
+    {
+        *preview = n;
+    }
     true
 }

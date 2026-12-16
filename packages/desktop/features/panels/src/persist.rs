@@ -1,14 +1,15 @@
 //! JSON persistence (`ui.json`) and the zero-allocation change stamp for `SideState`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use serde_json::{Value, json};
 
 use crate::{SESSION_PANES, SessionPane};
-use crate::state::{SessionSideState, SideState, Visibility};
+use crate::state::{SessionSideState, SideMenu, SideState, Visibility};
 use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_tab_pane};
+use crate::width::CompactDrag;
 
 const LEGACY_PERF_KEY: &str = "perf:main";
 
@@ -359,48 +360,109 @@ impl SideState {
     }
 
     /// Atomically rekeys all `old_key -> new_key` mappings in one simultaneous pass across
-    /// `all`, `active`, `selected`, `panes`, and `preview` in `session_id` so chained or swapped
-    /// restored browser tab IDs can never clobber each other.
+    /// `all`, `active`, `selected`, `panes`, `preview`, and transient tab references in
+    /// `session_id` so chained, swapped, or colliding restored tab IDs never clobber each other.
     pub fn rekey_session_tabs(&mut self, session_id: &str, map: &HashMap<String, String>) -> bool {
         if map.is_empty() {
             return false;
         }
-        let Some(st) = self.sessions.get_mut(session_id) else {
-            return false;
-        };
         let mut changed = false;
-        let tabs = &mut st.tab_state.tabs;
-        for k in tabs.all.iter_mut().chain(tabs.active.iter_mut()).chain(tabs.selected.values_mut()) {
-            if let Some(next) = map.get(k.as_str())
-                && next.as_str() != k.as_str()
+        if let Some(st) = self.sessions.get_mut(session_id) {
             {
-                *k = next.clone();
-                changed = true;
+                let tabs = &mut st.tab_state.tabs;
+                let pre_panes: Vec<SessionPane> =
+                    tabs.all.iter().map(|k| session_tab_pane(tabs, k)).collect();
+                let mut seen: HashSet<String> = HashSet::with_capacity(tabs.all.len());
+                let mut next_all: Vec<String> = Vec::with_capacity(tabs.all.len());
+                let mut next_panes: HashMap<String, SessionPane> = HashMap::new();
+                for (old_key, pane) in std::mem::take(&mut tabs.all).into_iter().zip(pre_panes) {
+                    let new_key = match map.get(old_key.as_str()) {
+                        Some(next) if next.as_str() != old_key.as_str() => {
+                            changed = true;
+                            next.clone()
+                        }
+                        _ => old_key,
+                    };
+                    if seen.insert(new_key.clone()) {
+                        if pane != SessionPane::Side {
+                            next_panes.insert(new_key.clone(), pane);
+                        }
+                        next_all.push(new_key);
+                    } else {
+                        changed = true;
+                    }
+                }
+                tabs.all = next_all;
+                for k in tabs.active.iter_mut().chain(tabs.selected.values_mut()) {
+                    changed |= rekey_if_changed(k, map);
+                }
+                if tabs.panes != next_panes {
+                    tabs.panes = next_panes;
+                    changed = true;
+                }
+            }
+            if let Some(preview) = &mut st.tab_state.preview {
+                changed |= rekey_if_changed(preview, map);
             }
         }
-        if tabs.panes.keys().any(|k| map.get(k.as_str()).is_some_and(|n| n.as_str() != k.as_str())) {
-            tabs.panes = std::mem::take(&mut tabs.panes)
+        for entry in &mut self.adding {
+            if entry.session_id == session_id
+                && let Some(over) = &mut entry.over
+            {
+                changed |= rekey_if_changed(over, map);
+            }
+        }
+        if self.compact.active.iter().any(|(sid, key)| {
+            sid == session_id
+                && map.get(key.as_str()).is_some_and(|next| next.as_str() != key.as_str())
+        }) {
+            self.compact.active = std::mem::take(&mut self.compact.active)
                 .into_iter()
-                .map(|(k, pane)| match map.get(k.as_str()) {
-                    Some(next) if next.as_str() != k.as_str() => {
-                        changed = true;
-                        (next.clone(), pane)
+                .map(|(sid, mut key)| {
+                    if sid == session_id {
+                        changed |= rekey_if_changed(&mut key, map);
                     }
-                    _ => (k, pane),
+                    (sid, key)
                 })
                 .collect();
         }
-        if let Some(preview) = &mut st.tab_state.preview
-            && let Some(next) = map.get(preview.as_str())
-            && next.as_str() != preview.as_str()
-        {
-            *preview = next.clone();
-            changed = true;
+        for drag in [&mut self.compact.bottom_drag, &mut self.compact.chat_drag] {
+            match drag {
+                CompactDrag::Armed { session_id: sid, panel_key }
+                | CompactDrag::Promoted { session_id: sid, panel_key }
+                    if sid.as_str() == session_id =>
+                {
+                    changed |= rekey_if_changed(panel_key, map);
+                }
+                _ => {}
+            }
+        }
+        if let SideMenu::Tab { key, .. } = &mut self.menu {
+            let resolved_matches = self
+                .resolved
+                .borrow()
+                .as_ref()
+                .and_then(|(_, _, r)| r.as_ref())
+                .is_some_and(|r| r.session_id == session_id);
+            if resolved_matches {
+                changed |= rekey_if_changed(key, map);
+            }
         }
         if changed {
             self.resolved.borrow_mut().take();
             self.tabs_stamp.set(None);
         }
         changed
+    }
+}
+
+fn rekey_if_changed(key: &mut String, map: &HashMap<String, String>) -> bool {
+    if let Some(next) = map.get(key.as_str())
+        && next.as_str() != key.as_str()
+    {
+        *key = next.clone();
+        true
+    } else {
+        false
     }
 }
