@@ -53,7 +53,7 @@
   "command.review.toggle": "Přepnout recenzi",
   "command.session.background": "Přesuňte se na pozadí",
   "command.session.branch.choose": "Vybrat základní větev",
-  "command.session.compact": "Kompaktní relace",
+  "command.session.compact": "Komprimovat relaci",
   "command.session.compact.description": "Shrňte relaci, abyste snížili velikost kontextu",
   "command.session.copyID": "Kopírovat ID relace",
   "command.session.delete": "Odstranit relaci",
