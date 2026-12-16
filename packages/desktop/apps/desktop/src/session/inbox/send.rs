@@ -316,24 +316,26 @@ impl App {
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture(self) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
-        // Whole-file comments and ranges touching removed diff lines omit `?start=&end=` so we
-        // don't send an unrelated working-tree slice; deletion-side comments only attach the
-        // file for a local server when it still exists on disk.
+        // Comments touching removed diff lines omit the file attachment on all targets (the
+        // prompt text carries the path and side, and the working-tree file lacks removed lines
+        // and may be large or deleted). Whole-file comments omit `?start=&end=` and skip missing
+        // local files.
         let directory = self.composer_directory();
         #[cfg(not(target_arch = "wasm32"))]
         let local = matches!(&*self.source, Source::Live { server, .. } if server.is_local());
-        let commented = quotes.iter().filter_map(|c| c.file()).filter_map(|f| match f.lines {
-            Some((a, b)) if !f.touches_deletions() => Some(crate::mentions::context_input(&directory, &f.path, a, b)),
-            _ => {
-                #[cfg(not(target_arch = "wasm32"))]
-                let attach = if local {
-                    std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file()
-                } else {
-                    !f.touches_deletions()
-                };
-                #[cfg(target_arch = "wasm32")]
-                let attach = !f.touches_deletions();
-                attach.then(|| crate::mentions::whole_file_input(&directory, &f.path))
+        let commented = quotes.iter().filter_map(|c| c.file()).filter_map(|f| {
+            if f.touches_deletions() {
+                return None;
+            }
+            match f.lines {
+                Some((a, b)) => Some(crate::mentions::context_input(&directory, &f.path, a, b)),
+                None => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if local && !std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file() {
+                        return None;
+                    }
+                    Some(crate::mentions::whole_file_input(&directory, &f.path))
+                }
             }
         });
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
