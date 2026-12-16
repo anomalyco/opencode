@@ -39,6 +39,8 @@ enum ResolutionEvent {
 
 impl Resolution {
     pub(crate) fn new(full: Image, fallback: Image) -> Self {
+        // Start the GPU upload as soon as decoding finishes, before swapping out the thumbnail.
+        full.warm();
         if full.is_ready() {
             if full.error().is_none() {
                 Self::Ready(full)
@@ -553,7 +555,7 @@ fn home_in_view<S: TimelineHost>(s: &S, cx: &Cx<S>) -> bool {
         cx.window_layout("attachments-scroll")
     } else {
         s.active_session_id()
-            .and_then(|id| cx.window_layout(&format!("scroll-{id}")))
+            .and_then(|id| cx.window_layout(&format!("timeline-stage-{id}")))
     };
     inner::rect_in_port(home, port)
 }
