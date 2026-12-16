@@ -317,9 +317,7 @@ pub trait TimelineHost: Sized + 'static {
         None
     }
 
-    fn fold_user_messages(&self) -> bool {
-        true
-    }
+    fn fold_user_messages(&self) -> bool { true }
     /// A sent prompt shows its quotes and comments inline in its bubble (`user_quotes`) in every
     /// build (`packages/session-ui/src/message/message-content.tsx`, `opencode#66823`).
     fn inline_quotes(&self) -> bool {
@@ -331,6 +329,8 @@ pub trait TimelineHost: Sized + 'static {
     fn transcript_media(&self) -> bool { false }
     fn sources_enabled(&self) -> bool { self.knobs().get(&crate::knobs::SOURCES_ENABLED) > 0.5 }
     fn reply_video_source(&self, _session: &str, _url: &str) -> Option<String> { None }
+    /// Borrow the playing timeline clip for the host's full-screen viewer.
+    fn fullscreen_reply_video(&mut self, _name: &str, _clip: std::rc::Rc<dyn AsRef<rune::Player>>, _tx: &mut Tx) {}
     fn load_reply_video(&mut self, _key: &media::ClipKey, _token: u64, _url: &str, _tx: &mut Tx) -> media::ReplyMediaLoad { media::ReplyMediaLoad::Failed }
     /// Display paths for a gallery's clips in order, or `None` while checking or missing.
     /// This read performs no disk or network I/O.
