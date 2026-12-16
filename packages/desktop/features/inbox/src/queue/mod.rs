@@ -246,7 +246,7 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
         text: prompt.display_text.clone().unwrap_or_else(|| prompt.text.clone()),
         delivery,
         files: files.clone(),
-        created: host.now_ms(),
+        created: i64::MAX,
     };
     let sent = Sent::new(session, &id, Entry::of(host.composer()), files, prompt.attachments.clone(), true).with_prompt(&prompt);
     let write = host.send_write(session, prompt);

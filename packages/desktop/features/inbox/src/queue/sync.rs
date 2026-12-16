@@ -156,7 +156,7 @@ pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Val
             text: e.text.clone(),
             delivery: Delivery::Steer,
             files: e.prompt.files.clone(),
-            created: host.now_ms(),
+            created: i64::MAX,
         });
     }
     let mut updated_pose_rev = None;

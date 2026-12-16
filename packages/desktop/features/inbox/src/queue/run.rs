@@ -569,7 +569,6 @@ fn optimistic_steer_edit(host: &mut dyn QueueHost, session: &str, e: &EditOp, re
     if !comments.is_empty() {
         opencode_kit::model::set_user_comments(id, comments);
     }
-    let created = host.now_ms();
     let rev = {
         let inbox = host.inboxes_mut().entry(session.to_owned()).or_default();
         if remove_original {
@@ -580,7 +579,7 @@ fn optimistic_steer_edit(host: &mut dyn QueueHost, session: &str, e: &EditOp, re
             text: e.text.clone(),
             delivery: Delivery::Steer,
             files: e.prompt.files.clone(),
-            created,
+            created: i64::MAX,
         });
         inbox.item_revision(id)
     };

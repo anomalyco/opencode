@@ -52,7 +52,8 @@ pub struct InboxItem {
     pub text: String,
     pub delivery: Delivery,
     pub files: Vec<Attachment>,
-    /// When the server admitted it (epoch ms), or 0 when unknown.
+    /// When the server admitted it (epoch ms), `i64::MAX` for a local optimistic item not yet
+    /// echoed by the server, or 0 when unknown.
     pub created: i64,
 }
 
