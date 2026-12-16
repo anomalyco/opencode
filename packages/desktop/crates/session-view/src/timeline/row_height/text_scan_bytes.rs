@@ -247,10 +247,9 @@ fn is_indented_fence_line(raw: &str) -> bool {
 const LANG_NONE: u8 = 0;
 const LANG_MATH: u8 = 1;
 const LANG_LATEX: u8 = 2;
-const LANG_TEX: u8 = 3;
-const LANG_ESCAPED: u8 = 4;
+const LANG_ESCAPED: u8 = 3;
 
-/// Strictly forward `O(delta)` line-prefix state for standalone `$` lines and `math`/`latex`/`tex`
+/// Strictly forward `O(delta)` line-prefix state for standalone `$` lines and `math`/`latex`
 /// (plus entity/backslash-escaped) fence openers. Fits inside `IncrementalCursor`'s padding.
 #[derive(Clone, Copy)]
 pub(super) enum LineState {
@@ -267,7 +266,7 @@ pub(super) enum LineState {
 
 #[inline]
 fn fence_lang_complete(kind: u8, pos: u8) -> bool {
-    matches!((kind, pos), (LANG_MATH, 4) | (LANG_LATEX, 5) | (LANG_TEX, 3) | (LANG_ESCAPED, _))
+    matches!((kind, pos), (LANG_MATH, 4) | (LANG_LATEX, 5) | (LANG_ESCAPED, _))
 }
 
 #[inline]
@@ -275,7 +274,6 @@ fn start_fence_lang(backtick: bool, b: u8) -> LineState {
     let (kind, pos) = match b {
         b'm' | b'M' => (LANG_MATH, 1),
         b'l' | b'L' => (LANG_LATEX, 1),
-        b't' | b'T' => (LANG_TEX, 1),
         b'&' | b'\\' => (LANG_ESCAPED, 1),
         _ => (LANG_NONE, 0),
     };
@@ -283,7 +281,7 @@ fn start_fence_lang(backtick: bool, b: u8) -> LineState {
 }
 
 /// Advances `state` strictly forward over `delta` (`O(delta)` worst case, never re-scanning an
-/// unfinished line). Completed standalone `$` lines and `math`/`latex`/`tex` fences latch into
+/// unfinished line). Completed standalone `$` lines and `math`/`latex` fences latch into
 /// `mono_flags`; trailing incomplete lines return `(trailing_dollar, trailing_math_fence)`.
 fn advance_display_line(
     delta: &str,
@@ -451,7 +449,6 @@ fn advance_display_line(
                         let next_kind = match kind {
                             LANG_MATH if pos < 4 && b.eq_ignore_ascii_case(&b"math"[pos as usize]) => LANG_MATH,
                             LANG_LATEX if pos < 5 && b.eq_ignore_ascii_case(&b"latex"[pos as usize]) => LANG_LATEX,
-                            LANG_TEX if pos < 3 && b.eq_ignore_ascii_case(&b"tex"[pos as usize]) => LANG_TEX,
                             LANG_ESCAPED => LANG_ESCAPED,
                             _ => LANG_NONE,
                         };

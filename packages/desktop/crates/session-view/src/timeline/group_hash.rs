@@ -566,11 +566,11 @@ fn has_math_fence(body: &str) -> bool {
     body.lines().any(|line| {
         let Some(info) = strip_fence_open(strip_container_prefix(line)) else { return false };
         let lang = info.trim_start_matches([' ', '\t']).split(|c: char| c.is_whitespace() || matches!(c, ',' | '{')).next().unwrap_or("");
-        lang.eq_ignore_ascii_case("math") || lang.eq_ignore_ascii_case("latex") || lang.eq_ignore_ascii_case("tex") || lang.contains(['&', '\\'])
+        lang.eq_ignore_ascii_case("math") || lang.eq_ignore_ascii_case("latex") || lang.contains(['&', '\\'])
     })
 }
 
-/// Conservative check for display math (`$$`, `\[`, standalone `$` line, or math/latex/tex fence).
+/// Conservative check for display math (`$$`, `\[`, standalone `$` line, or math/latex fence).
 pub(crate) fn may_display_math(body: &str, has_fence: bool) -> bool {
     body.contains("$$") || body.contains("\\[") || (has_fence && has_math_fence(body))
         || (body.contains('\n') && body.lines().any(|l| strip_container_prefix(l).trim_end() == "$"))
