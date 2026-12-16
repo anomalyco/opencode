@@ -419,7 +419,7 @@ fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) ->
 fn prepare_leader_section(s: &dyn SettingsHost, query: &str) -> Option<(Option<Chord>, String)> {
     let title = t!("rune.settings.shortcuts.leader.title");
     let description = t!("rune.settings.shortcuts.leader.description");
-    let off = t!("rune.settings.shortcuts.leader.off");
+    let unassigned = t!("settings.shortcuts.unassigned");
     let chord = s.settings().terminal_leader_key();
     let keys = chord.map(|c| label(&[c])).unwrap_or_default();
     if !query.is_empty() {
@@ -428,7 +428,8 @@ fn prepare_leader_section(s: &dyn SettingsHost, query: &str) -> Option<(Option<C
             || opencode_search::model_search::score(query, &["leader terminal prefix"]).is_some()
             || (!keys.is_empty()
                 && opencode_search::model_search::score(query, &[&keys]).is_some())
-            || (keys.is_empty() && opencode_search::model_search::score(query, &[off]).is_some());
+            || (keys.is_empty()
+                && opencode_search::model_search::score(query, &[unassigned]).is_some());
         if !matched {
             return None;
         }
@@ -485,7 +486,7 @@ fn leader_button_face(p: &Pal, chord: Option<Chord>, keys: &str, recording: bool
             true,
         )
     } else {
-        let w = t!("rune.settings.shortcuts.leader.off").to_owned();
+        let w = t!("settings.shortcuts.unassigned").to_owned();
         (w.clone(), text(w).font(UNASSIGNED).color(p.muted), false)
     };
     row()
@@ -513,7 +514,7 @@ fn leader_clear_face(p: &Pal) -> El {
     row()
         .key("shortcut-clear-terminal-leader-key")
         .role("button")
-        .label_static(t!("rune.settings.shortcuts.leader.clear"))
+        .label_static(t!("settings.shortcuts.unbind"))
         .h(24.0)
         .px(9.0)
         .center_y()
@@ -522,7 +523,7 @@ fn leader_clear_face(p: &Pal) -> El {
         .hover(p.danger_bg)
         .press(p.pressed)
         .child(
-            text(t!("rune.settings.shortcuts.leader.clear"))
+            text(t!("settings.shortcuts.unbind"))
                 .font(KEYS)
                 .color(p.danger),
         )

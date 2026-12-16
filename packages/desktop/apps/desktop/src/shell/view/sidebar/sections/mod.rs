@@ -78,6 +78,44 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         }
         None => preview_frame.is_some() && st.drag.hides_section(id),
     };
+    let live = s.kernel.slots.untracked(&LIVE);
+    let total_visible_tabs: usize = laid
+        .entries
+        .iter()
+        .map(|e| match e {
+            Entry::Tab(_) => 1,
+            Entry::Section(sec, tabs) if !sec.collapsed => tabs.len(),
+            Entry::Section(_, _) => 0,
+        })
+        .sum();
+    let band = (!st.drag.is_active()
+        && !preview_on
+        && !settling
+        && (laid.entries.len() > rune_kit::shell::BAND_PAST
+            || total_visible_tabs > rune_kit::shell::BAND_PAST))
+        .then(|| visible_band(live));
+    live.banded.set(band.is_some());
+    if band.is_some() {
+        let _ = s.kernel.slots.get(&sec::BAND_FOCUS);
+    }
+    let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
+    let previewed = band.and_then(|_| s.previewed_tab());
+    let focused_key = band.and_then(|_| live.focused_key.borrow().clone());
+    let (kept_tabs, kept_headers) = if band.is_some() {
+        compute_kept_focus_neighbors(s, &laid.entries, st, row_ctx.current_tab, focused_key.as_deref(), menus)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let keep_tab = |t: &crate::tabs::Tab, idx: usize| -> bool {
+        let uid = t.uid_str();
+        kept_tabs.contains(&idx)
+            || row_ctx.current_tab == Some(uid)
+            || focused_key.as_deref() == Some(uid)
+            || previewed == Some(uid)
+            || menus.on.as_ref().is_some_and(|m| m.id == t.id && m.server == t.server)
+            || menus.renaming().is_some_and(|r| r.id == t.id && r.server == t.server)
+            || st.drag.hides_tab(uid)
+    };
     let place = |uid: &str, over: bool| look::Place { over, hidden: tab_hidden(uid) };
     let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
         tx.live_only();
@@ -85,21 +123,68 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         live.rects.borrow_mut().insert("content".into(), r);
         live.content_scroll_y.set(live.scroll_pos.get().offset[1]);
     });
+    let flush_top = |items: El, run: &mut Option<(usize, f32)>| -> El {
+        match run.take() {
+            Some((from, h)) if h > 0.0 => items.child(band_spacer(format!("sec-gap-{from}"), h)),
+            _ => items,
+        }
+    };
     // What the last entry left below its own ground: a row's slot reaches `REACH` past it.
+    let entry_count = laid.entries.len();
+    let mut y = 0.0_f32;
     let mut below: Option<f32> = None;
+    let mut top_run: Option<(usize, f32)> = None;
     for (n, entry) in laid.entries.iter().enumerate() {
         match entry {
             Entry::Tab(i) => {
                 if let Some(t) = s.tabs.get(*i) {
-                    let uid = t.uid_str();
-                    items = items.child(row::tab_row(s, p, t, *i, &nav_order, row_ctx, place(uid, false)));
+                    let in_band = band.is_none_or(|(lo, hi)| y < hi && y + SLOT_H > lo);
+                    if in_band || n == 0 || n + 1 == entry_count || keep_tab(t, *i) {
+                        items = flush_top(items, &mut top_run);
+                        let uid = t.uid_str();
+                        items = items.child(row::tab_row(s, p, t, *i, &nav_order, row_ctx, place(uid, false)));
+                    } else {
+                        let (from, h) = top_run.unwrap_or((n, 0.0));
+                        top_run = Some((from, h + SLOT_H));
+                    }
+                    y += SLOT_H;
                 }
                 below = Some(REACH);
             }
             Entry::Section(section, tabs) => {
                 let above = style.above(below);
+                let trail = style.trail(section.collapsed);
+                let after = laid
+                    .entries
+                    .get(n + 1)
+                    .map_or(0.0, |next| style.after(matches!(next, Entry::Tab(_)), trail));
+                let valid_len = if section.collapsed {
+                    0
+                } else {
+                    tabs.iter().filter(|&&i| s.tabs.get(i).is_some()).count()
+                };
+                let block_top = y + above;
+                let block_h = HEAD_H + if section.collapsed { 0.0 } else { REACH + valid_len as f32 * SLOT_H };
+                let total_entry_h = above + block_h + after;
                 let hidden_sec = sec_hidden(&section.id);
                 let created = st.naming.is_created(&section.id);
+                let renaming_sec = st.naming.editing().is_some_and(|(id, _)| id == section.id);
+                let focused_sec = focused_key
+                    .as_deref()
+                    .and_then(|k| k.strip_prefix("head:"))
+                    .is_some_and(|id| id == section.id);
+                let in_band = band.is_none_or(|(lo, hi)| block_top < hi && block_top + block_h > lo);
+                let has_kept_tab = !section.collapsed
+                    && band.is_some()
+                    && tabs.iter().any(|&i| s.tabs.get(i).is_some_and(|t| keep_tab(t, i)));
+                if !in_band && n != 0 && n + 1 != entry_count && !kept_headers.contains(&n) && !hidden_sec && !created && !renaming_sec && !focused_sec && !has_kept_tab {
+                    let (from, h) = top_run.unwrap_or((n, 0.0));
+                    top_run = Some((from, h + total_entry_h));
+                    y += total_entry_h;
+                    below = Some(trail);
+                    continue;
+                }
+                items = flush_top(items, &mut top_run);
                 let mut block = col()
                     .key(format!("sec-block-{}", section.id))
                     .w_full()
@@ -109,29 +194,45 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     .transition(block_transition(*s.appearance_state.reduced_motion))
                     .child(header::header(s, p, section, tabs, hidden_sec));
                 if !section.collapsed {
-                    let rows = tabs.iter().filter_map(|&i| {
-                        let t = s.tabs.get(i)?;
-                        let uid = t.uid_str();
-                        Some(row::tab_row(s, p, t, i, &nav_order, row_ctx, place(uid, created)))
-                    });
+                    let mut rows_out: Vec<El> = Vec::new();
+                    let mut row_y = block_top + HEAD_H + REACH;
+                    let mut row_run: Option<(usize, f32)> = None;
+                    let flush_rows = |rows_out: &mut Vec<El>, run: &mut Option<(usize, f32)>| {
+                        if let Some((from, h)) = run.take()
+                            && h > 0.0
+                        {
+                            rows_out.push(band_spacer(format!("sec-rows-gap-{}-{from}", section.id), h));
+                        }
+                    };
+                    for (j, &i) in tabs.iter().enumerate() {
+                        let Some(t) = s.tabs.get(i) else { continue };
+                        let row_in_band = band.is_none_or(|(lo, hi)| row_y < hi && row_y + SLOT_H > lo);
+                        if row_in_band || keep_tab(t, i) {
+                            flush_rows(&mut rows_out, &mut row_run);
+                            let uid = t.uid_str();
+                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, place(uid, created)));
+                        } else {
+                            let (from, h) = row_run.unwrap_or((j, 0.0));
+                            row_run = Some((from, h + SLOT_H));
+                        }
+                        row_y += SLOT_H;
+                    }
+                    flush_rows(&mut rows_out, &mut row_run);
                     let group = col()
                         .key(format!("sec-rows-{}", section.id))
                         .w_full()
                         .pt(REACH)
-                        .children(rows)
+                        .children(rows_out)
                         .motion(GLIDE)
                         .transition(if created { rune::Transition::none() } else { fold(*s.appearance_state.reduced_motion) });
                     block = block.child(group);
                 }
-                let trail = style.trail(section.collapsed);
                 // Vertical spacing matches `model::measure` so overlay drag stays locked.
-                if let Some(next) = laid.entries.get(n + 1) {
-                    let after = style.after(matches!(next, Entry::Tab(_)), trail);
-                    if after > 0.0 {
-                        block = block.mb(after);
-                    }
+                if after > 0.0 {
+                    block = block.mb(after);
                 }
                 below = Some(trail);
+                y += total_entry_h;
                 block = if hidden_sec {
                     block.opacity(0.0).opacity_motion(Spring::NONE).offset(0.0, 0.0).offset_motion(rune::Anim::INSTANT).motion_intent(rune::MotionIntent::CUT)
                 } else {
@@ -141,6 +242,7 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             }
         }
     }
+    items = flush_top(items, &mut top_run);
     if let Some(shifts) = st.drag.shifts()
         && let Some(ey) = shifts.end_line
     {
@@ -169,7 +271,6 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
             tx.live_only();
             s.strip_laid_out(r);
         });
-    let live = s.kernel.slots.untracked(&LIVE);
     let scroll_pos = live.scroll_pos.clone();
     let [top_fade, bot_fade] = scroll_fades(std::rc::Rc::as_ptr(&scroll_pos).addr());
     let (top_cb, bot_cb) = (top_fade.clone(), bot_fade.clone());
@@ -231,6 +332,120 @@ pub(super) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         .child(top_scrim)
         .child(bot_scrim);
     col().key("sidebar-sections-list").w_full().grow(1.0).shrink().min_h(0.0).child(frame).children(picked.then(|| bar::bar(s, p)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FocusSlot {
+    Tab(usize),
+    Header(usize),
+}
+
+/// Computes the tab and section-header indices that must stay mounted across band boundaries so
+/// keyboard navigation (`Tab`, `Shift+Tab`, arrows) from any focused, active, first, last, or
+/// renaming logical entry never skips an intervening logical row.
+fn compute_kept_focus_neighbors(
+    s: &App,
+    entries: &[Entry],
+    st: &sec::SectionsState,
+    current_tab: Option<&str>,
+    focused_key: Option<&str>,
+    menus: &crate::session_menu::Menus,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut order = Vec::with_capacity(entries.len());
+    for (n, entry) in entries.iter().enumerate() {
+        match entry {
+            Entry::Tab(i) if s.tabs.get(*i).is_some() => order.push(FocusSlot::Tab(*i)),
+            Entry::Tab(_) => {}
+            Entry::Section(sec, tabs) => {
+                order.push(FocusSlot::Header(n));
+                if !sec.collapsed {
+                    for &i in tabs {
+                        if s.tabs.get(i).is_some() {
+                            order.push(FocusSlot::Tab(i));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if order.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let last = order.len() - 1;
+    let (mut kept_tabs, mut kept_headers) = (Vec::new(), Vec::new());
+    let mut keep_neighbors = |pos: usize| {
+        for p in [pos.saturating_sub(1), pos, (pos + 1).min(last)] {
+            match order[p] {
+                FocusSlot::Tab(idx) if !kept_tabs.contains(&idx) => kept_tabs.push(idx),
+                FocusSlot::Header(n) if !kept_headers.contains(&n) => kept_headers.push(n),
+                _ => {}
+            }
+        }
+    };
+    keep_neighbors(0);
+    keep_neighbors(last);
+    let focused_head = focused_key.and_then(|k| k.strip_prefix("head:"));
+    for (pos, slot) in order.iter().enumerate() {
+        let anchor = match *slot {
+            FocusSlot::Header(n) => matches!(
+                &entries[n],
+                Entry::Section(sec, _)
+                    if focused_head == Some(sec.id.as_str())
+                        || st.naming.editing().is_some_and(|(id, _)| id == sec.id)
+                        || st.naming.is_created(&sec.id)
+            ),
+            FocusSlot::Tab(idx) => s.tabs.get(idx).is_some_and(|t| {
+                let uid = t.uid_str();
+                focused_key == Some(uid)
+                    || current_tab == Some(uid)
+                    || menus.on.as_ref().is_some_and(|m| m.id == t.id && m.server == t.server)
+                    || menus.renaming().is_some_and(|r| r.id == t.id && r.server == t.server)
+            }),
+        };
+        if anchor {
+            keep_neighbors(pos);
+        }
+    }
+    (kept_tabs, kept_headers)
+}
+
+/// Quantized visible Y span `[lo, hi)` in `sec::ITEMS_KEY` points (`6 * SLOT_H` step and
+/// overscan), subscribed via `window_layout_with` so scrolling inside a step skips view
+/// rebuilds while crossing a step boundary shifts the mounted window.
+fn visible_band(live: &sec::Live) -> (f32, f32) {
+    const STEP: f32 = SLOT_H * 6.0;
+    const OVERSCAN: f32 = SLOT_H * 6.0;
+    const FALLBACK_VP: f32 = 1200.0;
+    let vp_top = rune::memo::window_layout_with(sec::SCROLL_KEY, |r| r[1].round() as i32);
+    let band = match vp_top {
+        Some(top) => {
+            let top_f = top as f32;
+            rune::memo::window_layout_with(sec::ITEMS_KEY, move |r| {
+                let scroll_y = (top_f - r[1]).max(0.0);
+                (scroll_y / STEP).floor() as i32
+            })
+            .unwrap_or_else(|| (live.scroll_pos.get().offset[1].max(0.0) / STEP).floor() as i32)
+        }
+        None => (live.scroll_pos.get().offset[1].max(0.0) / STEP).floor() as i32,
+    };
+    let vp_h = rune::memo::layout_with(sec::SCROLL_KEY, |r| (r[3] / STEP).ceil() as i32)
+        .map(|steps| steps.max(1) as f32 * STEP)
+        .unwrap_or_else(|| {
+            let h = live.scroll_rect.get()[3];
+            if h > 0.0 { h } else { FALLBACK_VP }
+        });
+    let band_start = (band.max(0) as f32) * STEP;
+    ((band_start - OVERSCAN).max(0.0), band_start + STEP + vp_h + OVERSCAN)
+}
+
+fn band_spacer(key: String, h: f32) -> El {
+    el().key(key)
+        .w_full()
+        .h(h)
+        .motion(Spring::NONE)
+        .transition(rune::Transition::none())
+        .motion_intent(rune::MotionIntent::CUT)
+        .a11y_hidden()
 }
 
 /// Height fraction (`0.0..=1.0`) matching `ScrollFade::feather`'s partial-scroll height ramp;

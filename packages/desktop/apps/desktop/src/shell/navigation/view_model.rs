@@ -1,6 +1,7 @@
 //! Pure projection engine for New navigation's Sessions list
 //! (`packages/app/src/shell/navigation/view.ts`, `opencode#67793`).
 
+mod dates;
 mod family;
 mod sections;
 
@@ -14,6 +15,7 @@ use super::groups::nav_key_in;
 pub use super::model::*;
 pub use super::source::collect_input;
 
+use dates::{date_sectioner, date_windows};
 use family::{family_requests, resolve_ancestors};
 use sections::finish;
 pub use sections::show_window_days;
@@ -418,6 +420,17 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
                 specs.push(Spec::sessions(id, SectionKind::Group, Some(SectionHeading::Server { name }), build_entries(list, &cmp_recent)));
             }
         }
+        GroupBy::Date => {
+            let section_of = date_sectioner(input.now, opencode_i18n::date::week_start());
+            let mut lists: [Vec<usize>; 6] = Default::default();
+            for idx in ungrouped_sessions {
+                lists[section_of(input.sessions[idx].activity) as usize].push(idx);
+            }
+            for (date, list) in DateSection::ALL.into_iter().zip(lists) {
+                let heading = Some(SectionHeading::Date(date));
+                specs.push(Spec::sessions(format!("date:{}", date.id()), SectionKind::Group, heading, build_entries(list, &cmp_recent)));
+            }
+        }
     }
 
     specs.push(Spec::sessions("archived", SectionKind::Archived, Some(SectionHeading::Archived), archived_entries));
@@ -439,6 +452,10 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         })
     };
 
+    let is_forced = |idx: usize, s: &NavSession| {
+        selected_key == Some(s.key.as_ref()) || requests.contains_key(&idx) || status_of(idx, s) == Status::Working
+    };
+    let dates = date_windows(&specs, input, settings, &is_forced);
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Content { Empty, Older, InWindow }
     let mut finished = Vec::with_capacity(specs.len());
@@ -447,7 +464,14 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
         if empty && !matches!(item.heading, Some(SectionHeading::Group(_) | SectionHeading::Project { shelf: Some(_), .. })) {
             continue;
         }
-        let (section, in_window) = finish(item, input, settings, &requests, &status_of, &make_session_row);
+        // A date section outside Show's window lists only what must show, and drops out when that's nothing.
+        // Check `in_window` rather than rendered rows: a collapsed section keeps only the selected row, so
+        // a hidden forced row leaves `rows` empty while its header and hidden mark must stay visible.
+        let date = dates.get(&item.id).copied();
+        let (section, in_window) = finish(item, input, settings, date, &requests, &status_of, &make_session_row);
+        if date.is_some_and(|d| !d.open) && !in_window {
+            continue;
+        }
         let content = if empty { Content::Empty } else if in_window { Content::InWindow } else { Content::Older };
         finished.push((section, content));
     }

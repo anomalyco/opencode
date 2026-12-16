@@ -172,7 +172,8 @@ opencode auth login https://ai.company.example
 ### السلوك
 
 - لا تُطبّق الإعدادات إلا أثناء تسجيل دخول المطوّر. يزيلها `opencode auth logout https://ai.company.example`،
-  وتعود عند أول جلب ناجح بعد تسجيل الدخول مجددًا.
+  وتعود عند أول جلب ناجح بعد تسجيل الدخول مجددًا. ومن دون طرفية تفاعلية، مرّر أيضًا تسمية الحساب أو معرّف بيانات
+  الاعتماد من `opencode auth list`.
 - يجلب OpenCode الإعداد البعيد بعد كل تسجيل دخول، ثم يجلب البيان والإعداد البعيد مجددًا كل 10 دقائق تقريبًا.
 - إذا فشل التحديث، تبقى آخر إعدادات حلّها OpenCode سارية.
 - إذا تعذّر الوصول إلى البيان، يستخدم OpenCode آخر بيان جلبه، حتى بعد إعادة التشغيل.
@@ -281,6 +282,9 @@ opencode auth login https://ai.company.example
 قدّمه مثل أي إعداد آخر: في ملف إعدادات النظام أو باستخدام MDM (راجع [النشر](#deploy))، أو في `config`
 ضمن بيانك (راجع [تقديم الإعدادات من نطاقك](#serve-config-from-your-domain)).
 
+لا يحتاج Azure وVertex إلى هوية؛ راجع [Azure](/providers#azure) و[Vertex](/providers#vertex). ويظل بإمكانك
+تسمية هوية فيهما.
+
 ### تسجيل الدخول
 
 - في `/connect`، لا يقدّم كل مزوّد يستخدم الهوية إلا **Sign in with Acme SSO**. ويقدّم خادم MCP البعيد الذي
@@ -335,6 +339,7 @@ opencode auth login https://ai.company.example
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -640,12 +645,15 @@ loopback، لكنها لن تمنع بدء النفق عند إعادة التش
 
 ## الإصدارات
 
-| الإجراء                                                                        | يتطلب         |
-| ------------------------------------------------------------------------------ | ------------- |
-| `integration.connect` و`integration.use` و`mcp.use` و`skill.use` و`plugin.use` | 2.2.3         |
-| `websearch.use`                                                                | 2.2.6         |
-| `tool.use` للمتصفح المضمّن                                                     | 2.4.0         |
-| `experimental.tool.auto` و`experimental.permission.save`                       | 2.4.4         |
-| `experimental.server.pair`                                                     | الإصدار القادم |
+| الميزة                                                                                                                 | يتطلب          |
+| ---------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `integration.connect` و`integration.use` و`mcp.use` و`skill.use` و`plugin.use`                                         | 2.2.3          |
+| `websearch.use`                                                                                                        | 2.2.6          |
+| `tool.use` للمتصفح المضمّن                                                                                             | 2.4.0          |
+| `experimental.tool.auto` و`experimental.permission.save`                                                               | 2.4.4          |
+| `experimental.server.pair`                                                                                             | 2.4.6          |
+| [تسجيل الدخول عبر الشركة](#company-sign-in) مع `identities`                                                            | الإصدار القادم |
+| [LiteLLM](#litellm) و[Kong AI Gateway](#kong-ai-gateway)                                                               | الإصدار القادم |
+| [Portkey](/providers#portkey) و[Bifrost](/providers#bifrost)، عند تفعيل `experimental.portkey` و`experimental.bifrost` | الإصدار القادم |
 
-يتجاهل العملاء الأقدم هذه العبارات.
+يتجاهل العملاء الأقدم هذه العبارات والإعدادات.

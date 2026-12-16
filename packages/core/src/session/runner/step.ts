@@ -22,7 +22,7 @@ import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
-  Completed: { readonly needsContinuation: boolean }
+  Completed: { readonly needsContinuation: boolean; readonly cache?: { started: number; ttl?: string } }
   Retry: {
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
@@ -432,7 +432,10 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        return Outcome.Completed({ needsContinuation })
+        return Outcome.Completed({
+          needsContinuation,
+          cache: { started, ttl: SessionUsage.cacheTTL(record.finish?.usage, metadataKey) },
+        })
       }),
     )
   }, Effect.scoped)

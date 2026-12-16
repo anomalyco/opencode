@@ -77,6 +77,15 @@ impl App {
                         || (ty == "session.inbox.delivery.changed" && e.data["delivery"] == kind))
             };
             let (queue_open, steer_open) = (delivery_open("queue"), delivery_open("steer"));
+            // Undo can reach the stream before the HTTP receipt. Only this
+            // window knows if the row was on screen. When delivery shares
+            // the commit, leave all departing ink to the flight.
+            if let Some(rev) = e.done.queue_cancel_rev
+                && self.inboxes.get(id).is_some_and(|i| i.revision() == rev)
+                && !matches!(self.kernel.slots.untracked(&TAIL_CHANGE), TailChange::Live { from: Some(_), .. })
+            {
+                crate::queue::dismiss_row(self, id, Some(tx));
+            }
             // A delivered steer's Pending fades as its prompt lands.
             let animate = smooth
                 && (queue_open
@@ -103,6 +112,7 @@ impl App {
                 && crate::queue::QueueHost::queue_flights(self, id)
                 && self.timeline_fx.ends.can_launch_prompt(id)
                 && let Some(face) = &e.done.queued_face
+                && !crate::queue::QueueHost::queue_ops(self).get(id).is_some_and(|q| q.removing(&face.id))
             {
                 let key = crate::queue::row_key_id(
                     crate::queue::QueueHost::queue_ops(self).get(id),
@@ -208,6 +218,12 @@ impl App {
     ) -> bool {
         let (ty, data, done) = (e.ty.as_ref(), e.data.as_ref(), &e.done);
         let sid = e.session_id.as_ref();
+        if matches!(ty, "session.asset.removed" | "session.revert.staged" | "session.revert.cleared"
+            | "session.revert.committed" | "session.moved" | "session.deleted")
+            || (matches!(ty, "session.asset.added" | "session.asset.updated") && data["asset"]["source"] == "reply")
+        {
+            crate::session::media::invalidate(self, Some(sid));
+        }
         if let Some(raw) = e.raw_progress.as_deref() {
             if self.wants_tool_progress_meta()
                 && let Some(full) = raw.materialize_data(sid)

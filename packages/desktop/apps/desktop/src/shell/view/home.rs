@@ -86,28 +86,12 @@ const PROJECTS_W: f32 = 256.0;
 const GRID_GAP: f32 = 32.0;
 const SESSIONS_MAX: f32 = 720.0;
 
-/// Quantizes `window` to the only values `home` observes: `Tier::of(w)` breakpoints (`MD`/`LG`)
-/// and `search::panel`'s `max_h` clamp (`min(320, 0.4 * h)`, saturated at `800 pt`).
-pub(super) fn quantize_window([w, h]: [f32; 2]) -> [f32; 2] {
-    let qw = if !w.is_finite() || w <= 0.0 {
-        0.0
-    } else if w >= LG {
-        LG
-    } else if w >= MD {
-        MD
-    } else {
-        1.0
-    };
-    let qh = if !h.is_finite() || h <= 0.0 { 0.0 } else { h.min(800.0) };
-    [qw, qh]
-}
-
-/// Untracked inputs shared between `home-region` and its nested `home-grid` region.
-pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
+fn shared_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     (
         super::shell_region_stamp(p),
+        (crate::start_location::no_project(s), s.settings.start_in, crate::start_location::server_directory(s)),
         (super::project_servers_stamp(), crate::projects::home::store_version(), s.session_search.version()),
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::HomeMain),
         ["home-projects-scroll", "home-projects-menu-scroll", "home-search-list", "browse-projects-scroll"]
@@ -117,20 +101,30 @@ pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     h.finish()
 }
 
-/// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
-pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
-    let local_disabled = s.live() && crate::servers::local_server_disabled();
-    if local_disabled && crate::servers::registry::visible(s).is_empty() {
+/// Keep connection recovery available when an empty window cannot start a session.
+pub(crate) fn connection_required(s: &App) -> bool {
+    crate::launch::offline(s)
+        || (s.live() && crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty())
+}
+
+pub(super) fn connection(s: &App, p: &Pal) -> El {
+    if !connection_required(s) {
+        return el();
+    }
+    if crate::servers::local_server_disabled() && crate::servers::registry::visible(s).is_empty() {
         return no_servers_connected_home(p);
     }
-    if s.project_navigation() { return browse::landing(s, p); }
-    // One server that didn't answer shows the setup card, unless it answered HTTP 401 (`Signed out`);
-    // with several servers, Home lists them. Skip for a disabled sidecar while switching to a remote.
-    let sidecar_auth = crate::servers::health::is_unauthorized(&opencode_kit::servers::ServerKey::sidecar());
-    let switching_from_disabled_local = local_disabled && crate::servers::runtime::active(s).is_sidecar();
-    if crate::launch::offline(s) && !servers::grouped(s) && !sidecar_auth && !switching_from_disabled_local {
-        return no_server_home(s, p);
+    if servers::grouped(s) {
+        return col().w_full().grow(1.0).center().child(col().w_full().max_w(460.0).child(servers::groups(s, p, false, 460.0)));
     }
+    no_server_home(s, p)
+}
+
+/// Legacy Home layout used by the component stories.
+#[cfg_attr(not(feature = "stories"), allow(dead_code))]
+pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
+    if connection_required(s) { return connection(s, p); }
+    if s.project_navigation() { return browse::landing(s, p); }
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
     let window_w = if window[0] > 0.0 { window[0] } else { panel + s.sidebar_shown_w() + 16.0 };
     let window_h = if window[1] > 0.0 { window[1] } else { 800.0 };
@@ -214,7 +208,7 @@ fn gutter_end(panel: f32, grid_max: f32, pad: f32) -> f32 {
 /// `HomeSessionsView`: the sticky search header, then the sessions grouped by day.
 fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Tier, scoped: bool, width: f32, window_h: f32) -> El {
     let show_project = selected.is_none();
-    let can_create = selected.is_some() || !s.used_projects().is_empty();
+    let can_create = selected.is_some() || !s.used_projects().is_empty() || crate::start_location::no_project(s);
     let open = s.kernel.slots.get(&crate::restore::RESTORE).inbox.home_automations;
     let groups = s.home_groups(selected);
     let nav_ids = std::rc::Rc::new(groups.iter().flat_map(|g| g.shown_ids(open).map(str::to_owned)).collect::<Vec<_>>());
@@ -294,8 +288,10 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
             let query = s.search.text.trim();
             list = list.child(text(t!("home.sessions.search.noResults", query = query)).key("home-search-empty").font(UI).color(p.muted).px(8.0).pt(24.0));
         }
-    } else if count == 0 && !waiting && !project_loading {
-        list = list.child(empty(p, can_create));
+    } else if count == 0 && !waiting {
+        // A scoped history read shouldn't unmount New session or flash a blank column
+        // between two empty projects. Don't claim a populated server has no results yet.
+        list = list.child(empty(p, can_create, project_loading && !s.sessions.is_empty()));
     }
     // The focused server's list phase (`load-machine.ts`): placeholder rows while it connects, a
     // notice while it can't be reached, signs us out or is too old, or its list failed.
@@ -361,14 +357,16 @@ fn new_session_button(p: &Pal) -> El {
 /// and, when a session can start, a neutral New session button. Official's `home-sessions-list`
 /// carries `-mr-3` while `HomeSessionsEmpty` uses `px-6` without the non-empty list's `pr-3`,
 /// shifting its centre +6 pt (`pl(36.0).pr(24.0)`).
-fn empty(p: &Pal, can_create: bool) -> El {
+fn empty(p: &Pal, can_create: bool, loading: bool) -> El {
+    let caption = |el: El| if loading { el.opacity(0.0).a11y_hidden() } else { el };
     let mut e = col().key("home-empty").w_full().pl(36.0).pr(24.0).pt(52.0).gap(16.0).items_center()
-        .child(text(t!("home.sessions.empty")).font(UI_MED).color(p.text))
-        .child(text(t!("home.sessions.empty.description")).font(UI.lh(20.0)).color(p.muted).mb(4.0));
+        .child(caption(text(t!("home.sessions.empty")).font(UI_MED).color(p.text)))
+        .child(caption(text(t!("home.sessions.empty.description")).font(UI.lh(20.0)).color(p.muted).mb(4.0)));
     if can_create {
         e = e.child(
             new_session_row(p, "home-empty-new", 11.0, p.text, p.text, UI_MED.lh(20.0))
-                .fill(p.q.neutral).box_shadow(Pal::ring_out(p.q.neutral_ring)).shadow(1.0, 1.5, p.q.neutral_shadow),
+                .fill(p.q.neutral)
+                .elevate(opencode_ui::toast::neutral_lift(p)),
         );
     }
     e

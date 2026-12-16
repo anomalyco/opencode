@@ -50,6 +50,12 @@ pub struct Live {
     pub last_auto_scroll_at: Cell<Option<f64>>,
     pub scroll_rect: RuneLive<[f32; 4]>,
     pub scroll_pos: Rc<Cell<ScrollPos>>,
+    /// Untracked key of the focused tab (`uid`) or header (`head:{id}`) so viewport banding
+    /// keeps the keyboard-focused row and its immediate logical neighbors mounted.
+    pub focused_key: RefCell<Option<String>>,
+    /// Whether `sections::list` is currently viewport-banded (so focus changes only bump
+    /// `BAND_FOCUS` and trigger neighbor-window rebuilds when banding is active).
+    pub banded: Cell<bool>,
 }
 
 impl Default for Live {
@@ -60,11 +66,15 @@ impl Default for Live {
             last_auto_scroll_at: Cell::new(None),
             scroll_rect: RuneLive::new([0.0; 4]),
             scroll_pos: Rc::new(Cell::new(ScrollPos::default())),
+            focused_key: RefCell::new(None),
+            banded: Cell::new(false),
         }
     }
 }
 
 pub static LIVE: Slot<Live> = Slot::new();
+/// Revision counter bumped on focus changes only while `sections::list` is viewport-banded.
+pub static BAND_FOCUS: Slot<u64> = Slot::new();
 
 const ROW: &str = "sidebar.sections";
 pub const OVERLAY_ID: &str = "sidebar.sections";
@@ -85,6 +95,7 @@ impl Feature<App> for SidebarSectionsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&SECTIONS);
         builder.register_slot(&LIVE);
+        builder.register_slot(&BAND_FOCUS);
         builder.schedule(crate::tick::stage::REACT_SHELL, "sidebar-sections.poll", poll);
         // ⌘G gathers the selection before Find reads it as Find next (Find closed); the floating
         // drag preview draws in `SURFACE_POPOVER` (default key band `LOW`) above the sidebar's
@@ -131,6 +142,40 @@ impl Feature<App> for SidebarSectionsFeature {
                 clear_selection(s);
             },
         ));
+    }
+}
+
+/// Tracks focus inside `sections::list` so viewport banding keeps the focused item and its
+/// immediate logical neighbors mounted and scrolls keyboard focus into view.
+pub fn on_band_focus(s: &mut App, key: &str, anchor: &str, focused: bool, tx: &mut Tx) {
+    let live = s.kernel.slots.untracked(&LIVE);
+    let changed = {
+        let mut slot = live.focused_key.borrow_mut();
+        if focused {
+            if slot.as_deref() != Some(key) {
+                *slot = Some(key.to_owned());
+                true
+            } else {
+                false
+            }
+        } else if slot.as_deref() == Some(key) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    };
+    let banded = live.banded.get();
+    let scrolled = focused && banded && tx.focus_visible();
+    if scrolled {
+        tx.scroll_into_view_in(SCROLL_KEY, anchor.to_owned());
+    }
+    if changed && banded {
+        let rev = s.kernel.slots.get_mut(&BAND_FOCUS);
+        *rev = rev.wrapping_add(1);
+        tx.instant();
+    } else if !scrolled {
+        tx.live_only();
     }
 }
 

@@ -14,9 +14,10 @@ use crate::style::UI;
 
 /// The open picker over everything: the model dialog, or a menu over a scrim that closes it.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    // A narrow window picks from drawers (`composer.tsx:192`, `editor.tsx:1126`); a project
+    // Narrow viewports use drawers for composer pickers and touch composers open the agent
+    // picker in a drawer (`composer.tsx:192`, `editor.tsx:1126`, `opencode#62332`); a project
     // keeps its menu.
-    if crate::style::narrow() && s.pickers().open().is_some_and(|k| k != Kind::Project) {
+    if s.pickers().open().is_some_and(|k| s.picker_uses_drawer(k)) {
         let win_h = rune::memo::layout_with("zoom", |r| r[3]).unwrap_or(800.0);
         return super::drawer::layer(s, p, win_h);
     }
@@ -326,7 +327,7 @@ pub fn model_label_w(
 }
 
 #[inline(never)]
-fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
+fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, button: El) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
     let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
     if kind != Kind::Model {
@@ -336,8 +337,8 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
     // Official wraps toolbar pickers in `<Tooltip placement="top">` with their shortcut keycaps,
-    // inactive while the menu is open or in narrow mobile drawers (`editor.tsx:498-524,1158-1166`).
-    if !open_here && !(crate::style::narrow() && kind != Kind::Project) {
+    // inactive while the menu is open or in narrow/touch drawers (`editor.tsx:498-524,1158-1166`).
+    if !open_here && !uses_drawer {
         button = button.help(kind.choose_label()).help_above();
         if let Some(bind) = match kind {
             Kind::Agent => Some(opencode_ui::keymap::Bind::Agent),
@@ -356,7 +357,7 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
 /// list on a press.
 fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
     let open_here = s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, open_here, button)
+    let button = wrap_button_face(p, kind, open_here, s.picker_uses_drawer(kind), button)
         .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.
@@ -512,8 +513,51 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     effort_trigger_wrap(button, shown)
 }
 
+/// Invalidation key for `picker_menu_width`. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, sanitized display scale, and readability stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickerWidthKey {
+    kind: u8,
+    len: usize,
+    labels_hash: u64,
+    locale: &'static str,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+    readability: u16,
+}
+
 #[inline(never)]
 fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
+    if kind == Kind::Project {
+        return 240.0;
+    }
+    use std::cell::Cell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    thread_local! {
+        static CACHE: Cell<Option<(PickerWidthKey, f32)>> = const { Cell::new(None) };
+    }
+    let mut h = DefaultHasher::new();
+    for item in items {
+        item.label.hash(&mut h);
+    }
+    let scale = crate::scroller::device_scale();
+    let key = PickerWidthKey {
+        kind: kind as u8,
+        len: items.len(),
+        labels_hash: h.finish(),
+        locale: opencode_i18n::locale().id(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+        readability: opencode_ui::readability::stamp(),
+    };
+    if let Some((cached_key, width)) = CACHE.get()
+        && cached_key == key
+    {
+        return width;
+    }
     // The widest option with `gap` before its check, the row's padding and the surface's inset.
     let hug = |gap: f32| {
         let label = items
@@ -522,14 +566,16 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
-    match kind {
+    let width = match kind {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
-    }
+    };
+    CACHE.set(Some((key, width)));
+    width
 }
 
 #[inline(never)]

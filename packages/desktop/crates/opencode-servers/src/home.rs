@@ -35,11 +35,27 @@ impl Selection {
     }
 }
 
+/// Whether a project's secondary checkout/worktree inventory has been loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Inventory {
+    /// Worktree inventory has not loaded yet; an unmatched directory may still belong here.
+    Pending,
+    /// Worktree inventory is loaded, or the project cannot have secondary checkouts.
+    #[default]
+    Loaded,
+    /// Worktree inventory listing failed; skipped during pending-probe traversal without retrying.
+    Failed,
+}
+
 /// A used project (`HomeProjectItem`, `:6-9`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Project {
     pub id: String,
     pub worktree: String,
+    /// Known secondary checkouts (linked worktrees or additional clones) of this project.
+    pub directories: Vec<String>,
+    /// Whether `directories` reflects the server's loaded worktree inventory.
+    pub inventory: Inventory,
 }
 
 /// A server Home lists (`HomeServerSnapshot`, `:11-18`).
@@ -74,6 +90,7 @@ pub enum Worktrees {
     Idle,
     Listing { attempt: Attempt, server: ServerKey, project_id: String },
     Listed { server: ServerKey, project_id: String },
+    Failed { server: ServerKey, project_id: String },
 }
 
 /// A project add whose result selects the project, unless the user selects something first.
@@ -97,7 +114,10 @@ pub struct Base {
 /// `HomeSelectionState` (`:50-70`):
 /// - `Hydrating`: the layout or a server source hasn't loaded. Home shows the stored server when
 ///   listed, else the first, and writes nothing; a selection made meanwhile is `user`, which wins.
-/// - `Verifying`: the server is listed; the directory waits for its projects to be kept or cleared.
+/// - `Verifying`: the server is listed; the directory waits for its projects and any pending
+///   worktree inventory to be kept or cleared. Once all candidates settle without a match, Home
+///   drops to `Ready` with no project (leaving storage untouched if any candidate failed so a
+///   later sync or restart can still recover it).
 /// - `Ready`: the server and its optional used project are checked against the loaded state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum State {
@@ -122,6 +142,7 @@ pub enum Event {
     ProjectAdd { server: ServerKey, directories: Vec<String> },
     ProjectAdded { attempt: Attempt, project: Option<Project> },
     WorktreesListed { attempt: Attempt },
+    WorktreesFailed { attempt: Attempt },
     Disposed,
 }
 
@@ -157,6 +178,19 @@ impl State {
         }
     }
 
+    /// Attempt of an in-flight worktree listing for `(server, project_id)`, if any.
+    pub fn listing_attempt(&self, server: &ServerKey, project_id: &str) -> Option<Attempt> {
+        match &self.base()?.worktrees {
+            Worktrees::Listing { attempt, server: s, project_id: p } if s == server && p == project_id => Some(*attempt),
+            _ => None,
+        }
+    }
+
+    /// Whether the current selection is still awaiting hydration or project/worktree verification.
+    pub fn is_pending_verification(&self) -> bool {
+        matches!(self, State::Hydrating { .. } | State::Verifying { .. })
+    }
+
     /// What Home shows as selected: always a listed server while there is one, and a used
     /// project's own path (`selectHomeSelection`, `:166-183`).
     pub fn selection(&self) -> Selection {
@@ -170,7 +204,7 @@ impl State {
                     return base.servers.first().map(|s| Selection::server(s.key.clone())).unwrap_or_default();
                 };
                 let Some(dir) = &target.directory else { return Selection::server(entry.key.clone()) };
-                Selection { server: Some(entry.key.clone()), directory: Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree.clone())) }
+                Selection { server: Some(entry.key.clone()), directory: Some(find_project(entry, dir).map_or_else(|| dir.clone(), |p| p.worktree)) }
             }
         }
     }
@@ -211,7 +245,21 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
                     }
                     Effects::none()
                 }
-                Some(project) => choose(state, Selection { server: Some(adding.server), directory: Some(project.worktree) }),
+                Some(project) => {
+                    if !project.worktree.is_empty()
+                        && let Some(base) = state.base_mut()
+                        && let Some(entry) = base.servers.iter_mut().find(|s| s.key == adding.server)
+                        && find_project(entry, &project.worktree).is_none()
+                        && let Some(existing) = entry
+                            .used_projects
+                            .iter_mut()
+                            .chain(entry.all_projects.iter_mut())
+                            .find(|p| p.id == project.id && p.id != "global")
+                    {
+                        existing.directories.push(project.worktree.clone());
+                    }
+                    choose(state, Selection { server: Some(adding.server), directory: Some(project.worktree) })
+                }
             }
         }
         Event::WorktreesListed { attempt } => {
@@ -223,6 +271,29 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             let (server, project_id) = (server.clone(), project_id.clone());
             base.worktrees = Worktrees::Listed { server: server.clone(), project_id: project_id.clone() };
             Effects::one(Effect::WorktreesRefresh { server, project_id })
+        }
+        Event::WorktreesFailed { attempt } => {
+            let Some(base) = state.base_mut() else { return Effects::none() };
+            let Worktrees::Listing { attempt: a, server, project_id } = &base.worktrees else { return Effects::none() };
+            if *a != attempt {
+                return Effects::none();
+            }
+            let (server, project_id) = (server.clone(), project_id.clone());
+            base.worktrees = Worktrees::Failed { server: server.clone(), project_id: project_id.clone() };
+            if let Some(entry) = base.servers.iter_mut().find(|s| s.key == server) {
+                for p in entry.used_projects.iter_mut().chain(entry.all_projects.iter_mut()) {
+                    if p.id == project_id && p.inventory == Inventory::Pending {
+                        p.inventory = Inventory::Failed;
+                    }
+                }
+            }
+            if let State::Verifying { base, server: vs, directory } = &*state
+                && *vs == server
+            {
+                let (base, target) = (base.clone(), Selection { server: Some(vs.clone()), directory: Some(directory.clone()) });
+                return place(state, base, target);
+            }
+            Effects::none()
         }
     }
 }
@@ -250,7 +321,18 @@ fn synced(state: &mut State, env: Env) -> Effects<Effect> {
         adding: if external { None } else { base.adding.clone() },
         ..base.clone()
     };
-    let target = if external { next.stored.clone() } else { state.selection() };
+    let target = if external {
+        next.stored.clone()
+    } else if let State::Ready { server, project: None, .. } = &*state
+        && next.stored.server.as_ref() == Some(server)
+        && next.stored.directory.is_some()
+    {
+        // Re-check a directory kept in storage after a failed worktree listing so a later sync
+        // recovers it once the missing inventory loads (or clears it once all candidates succeed).
+        next.stored.clone()
+    } else {
+        state.selection()
+    };
     place(state, next, target)
 }
 
@@ -274,12 +356,20 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         return finish(state, next, Effects::none());
     };
     let entry = base.servers.iter().find(|s| Some(&s.key) == target.server.as_ref());
-    let (server, verify, project) = match (entry, &target.directory) {
+    let (server, verify, project, keep_stored) = match (entry, &target.directory) {
         // The selected server is gone: its directory was its own, so only the first is kept.
-        (None, _) => (first.key.clone(), None, None),
-        (Some(e), None) => (e.key.clone(), None, None),
-        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None),
-        (Some(e), Some(dir)) => (e.key.clone(), None, find_project(e, dir).cloned()),
+        (None, _) => (first.key.clone(), None, None, false),
+        (Some(e), None) => (e.key.clone(), None, None, false),
+        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None, false),
+        (Some(e), Some(dir)) => match find_project(e, dir) {
+            Some(found) => (e.key.clone(), None, Some(found), false),
+            // Keep an unresolved directory provisional while any candidate project still has
+            // pending worktree inventory. Once every candidate has settled without matching, drop
+            // to Ready with no project selected so one failing project cannot wedge Home in
+            // Verifying; if any candidate failed, leave storage intact for a later sync or restart.
+            None if next_pending_worktree(e).is_some() => (e.key.clone(), Some(dir.clone()), None, false),
+            None => (e.key.clone(), None, None, has_failed_worktree(e)),
+        },
     };
     let mut next = match verify {
         Some(directory) => State::Verifying { base, server, directory },
@@ -287,7 +377,7 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
     };
     let persisted = next.selection();
     let Some(b) = next.base_mut() else { return Effects::none() };
-    if persisted == b.stored {
+    if persisted == b.stored || (keep_stored && b.stored == target) {
         return finish(state, next, Effects::none());
     }
     b.stored = persisted.clone();
@@ -301,7 +391,12 @@ fn finish(state: &mut State, mut next: State, mut fx: Effects<Effect>) -> Effect
     if let Some(base) = next.base_mut() {
         let kept = match (&target, &base.worktrees) {
             (Some(_), Worktrees::Idle) => false,
-            (Some((server, id)), Worktrees::Listing { server: s, project_id: p, .. } | Worktrees::Listed { server: s, project_id: p }) => s == server && p == id,
+            (
+                Some((server, id)),
+                Worktrees::Listing { server: s, project_id: p, .. }
+                | Worktrees::Listed { server: s, project_id: p }
+                | Worktrees::Failed { server: s, project_id: p },
+            ) => s == server && p == id,
             (None, w) => *w == Worktrees::Idle,
         };
         if !kept {
@@ -320,12 +415,37 @@ fn finish(state: &mut State, mut next: State, mut fx: Effects<Effect>) -> Effect
     fx
 }
 
-/// `worktreeTarget` (`:278-288`).
+/// `worktreeTarget` (`:278-288`). While verifying an unresolved directory after projects are
+/// ready, yields the next project whose worktree inventory is still [`Inventory::Pending`] so the
+/// inventory request needed to confirm or clear a persisted secondary checkout still fires.
 fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
     let current = state.selection();
     let entry = state.base()?.servers.iter().find(|s| Some(&s.key) == current.server.as_ref())?;
     let dir = current.directory.as_ref().filter(|_| entry.connected)?;
-    Some((entry.key.clone(), find_project(entry, dir)?.id.clone()))
+    if let Some(project) = find_project(entry, dir) {
+        return Some((entry.key.clone(), project.id));
+    }
+    if matches!(state, State::Verifying { .. }) && entry.projects_ready {
+        return next_pending_worktree(entry).map(|id| (entry.key.clone(), id.to_owned()));
+    }
+    None
+}
+
+fn next_pending_worktree(server: &ServerSnapshot) -> Option<&str> {
+    server
+        .used_projects
+        .iter()
+        .chain(server.all_projects.iter())
+        .find(|p| p.inventory == Inventory::Pending)
+        .map(|p| p.id.as_str())
+}
+
+fn has_failed_worktree(server: &ServerSnapshot) -> bool {
+    server
+        .used_projects
+        .iter()
+        .chain(server.all_projects.iter())
+        .any(|p| p.inventory == Inventory::Failed)
 }
 
 /// `findProject` (`:333-337`): matched by `sameDirectory` (`packages/util/src/path.ts:60-72`).
@@ -334,13 +454,21 @@ fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
 /// `used_projects` first and falls back to `all_projects` so a known server project outside
 /// `usedProjectIDs` stays selected instead of being silently cleared (which caused New session
 /// to open in the wrong folder).
-fn find_project<'a>(server: &'a ServerSnapshot, directory: &str) -> Option<&'a Project> {
+fn find_project(server: &ServerSnapshot, directory: &str) -> Option<Project> {
     let key = same_directory_key(directory);
-    server
-        .used_projects
-        .iter()
-        .chain(server.all_projects.iter())
-        .find(|p| same_directory_key(&p.worktree) == key)
+    let projects = || server.used_projects.iter().chain(server.all_projects.iter());
+    if let Some(p) = projects().find(|p| same_directory_key(&p.worktree) == key) {
+        return Some(p.clone());
+    }
+    projects().find_map(|p| {
+        let matched_dir = p.directories.iter().find(|d| same_directory_key(d) == key)?;
+        Some(Project {
+            id: p.id.clone(),
+            worktree: matched_dir.clone(),
+            directories: p.directories.clone(),
+            inventory: p.inventory,
+        })
+    })
 }
 
 /// `comparablePath` (`packages/util/src/path.ts:51-57`): forward slashes for Windows paths, no

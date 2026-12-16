@@ -404,6 +404,8 @@
   "rune.textRendering.windfoil": "Windfoil, grosor de macOS",
   "rune.textRendering.windfoilChromium": "Windfoil, grosor de Chromium",
   "rune.textRendering.windfoilRgb": "Windfoil subpíxel RGB (tipo ClearType)",
+  "rune.tips.mobile.description": "Accede a OpenCode en tu móvil desde cualquier lugar del mundo.",
+  "rune.tips.mobile.title": "Continúa en tu móvil",
   "rune.toast.renameFailed": "No se pudo cambiar el nombre de la sesión",
   "rune.toast.renameNoAnswer": "El servidor no confirmó el nuevo título a tiempo, así que volvió el último título que aceptó. Vuelve a intentarlo en un momento.",
   "rune.tool.failed": "{{tool}} falló",

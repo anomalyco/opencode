@@ -72,7 +72,7 @@ fn lift(p: &Pal, b: El) -> El {
     // ring + top lit edge that otherwise double up against the custom inner rim above.
     let [far, near, _, _] = p.floating;
     let b = if p.dark { b.border_gradient(0.5, Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.06)) } else { b.box_shadow(Pal::ring_in(p.border)) };
-    b.box_shadow(near).box_shadow(far)
+    b.box_shadow(far).box_shadow(near)
 }
 
 /// The Group bar at the sidebar's foot.

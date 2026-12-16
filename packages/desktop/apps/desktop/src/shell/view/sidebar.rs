@@ -50,7 +50,7 @@ const PEEK_FADE: Spring = Spring::new(0.15, 0.0);
 /// How far a closed panel's contents dim at the end of the flight.
 pub(super) const FADE_FLOOR: f32 = 0.5;
 
-/// Home, Search sessions and New session (`data-titlebar-tab-action`): 28pt rows, `px-2 gap-2`,
+/// Sidebar navigation actions (`data-titlebar-tab-action`): 28pt rows, `px-2 gap-2`,
 /// faint until hovered or pressed, their keys as keycap chips at the row's end on hover or
 /// keyboard focus (`titlebar.tsx` SidebarAction, `recently-closed-tabs-menu.tsx`).
 pub(super) fn action_row(p: &Pal, key: &str, glyph: &'static Icon, label: &str, keys: Vec<String>, pressed: bool) -> El {
@@ -187,24 +187,20 @@ pub(crate) fn sidebar(s: &App, p: &Pal) -> El {
             .box_shadow(Shadow { color: tint(p.floating[2].color), ..p.floating[2] });
     }
     // Out of sight it's out of reach: no Tab stops past the window's edge and nothing in
-    // `A11yTree` once settled (matching Desktop's `guardClosingFocus`). On a docked close
-    // (`away && !peek_shown`), apply `.inert()` immediately on Frame 0 so keyboard focus, Tab stops,
-    // and pointer hits clear at once, while deferring `.a11y_hidden()` until `SIDEBAR_SPRING`
-    // settles so Frame 0 avoids a synchronous Windows UIA `StructureChanged` subtree teardown.
-    // A leaving peek (`away && peek_shown`) is still visibly sliding out over the panel, so keep
-    // pointer shielding intact and apply only `.a11y_hidden()` rather than `.inert()`.
+    // `A11yTree` (matching Desktop's `guardClosingFocus`). On a docked close (`away && !peek_shown`),
+    // apply `.inert().a11y_hidden()` together on Frame 0 so `sidebar-inner` prunes at a single root
+    // node instead of flipping `inert` across every descendant node. A leaving peek
+    // (`away && peek_shown`) is still visibly sliding out over the panel, so keep pointer shielding
+    // intact and apply only `.a11y_hidden()` rather than `.inert()`.
     // `contents_region` stays mounted inside `sidebar-inner` while closed so Rune preserves
     // sidebar scrollers' `ScrollState` across close/reopen, `SIDEBAR_SPRING` close slides never
     // clip, and hover-peek slides out the single cached layer without remounting rows.
     if away {
-        if !peek_shown {
-            inner = inner.inert();
-            if !s.sidebar_a11y_deferred() {
-                inner = inner.a11y_hidden();
-            }
+        inner = if !peek_shown {
+            inner.inert().a11y_hidden()
         } else {
-            inner = inner.a11y_hidden();
-        }
+            inner.a11y_hidden()
+        };
     }
     let aside = dock::width(s, aside, w, open);
     if open && dragging {
@@ -313,6 +309,7 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
         crate::plugin_host::ui::tooltip::slot_version_any(s, &["slot:sidebar.header:", "slot:sidebar.section:", "slot:sidebar.footer:", "titlebar:"]),
         crate::keymap::overrides::version(),
         sidebar_sessions_stamp(s),
+        s.browser_heard_stamp(),
         super::inbox::restore_stamp(s),
         (
             crate::servers::runtime::servers_semantic_digest(),
@@ -324,11 +321,8 @@ pub(super) fn region_inputs(s: &App, p: &Pal) -> impl std::hash::Hash {
             opencode_kit::model::project_sandboxes_version(),
         ),
         // Action-row active states read untracked so `sidebar-contents` avoids a direct `&*s.route`
-        // subscription across Session A -> Session B switches while still updating on Home/Automations.
-        (
-            matches!(rune::Tracked::untracked(&s.route), Route::Home),
-            matches!(rune::Tracked::untracked(&s.route), Route::Automations),
-        ),
+        // subscription across Session A -> Session B switches while still updating on Automations.
+        matches!(rune::Tracked::untracked(&s.route), Route::Automations),
         // Native gutters are measured after layout, outside Tracked state. A list must
         // rebuild once when its scrollbar appears/disappears, even if its rows are unchanged.
         ["tab-groups-scroll", "customize-scroll", "recent-scroll", "consolidated-scroll",
@@ -345,30 +339,27 @@ fn contents_region(s: &App, p: &Pal, top: f32, peek_shown: bool) -> El {
 }
 
 /// What the sidebar holds, `w` wide from `top` down: the header line where the traffic lights
-/// share it, Home, Search sessions and New session, then the tabs (or the inbox).
+/// share it, navigation actions, then the tabs (or the inbox).
 fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash::Hash) -> El {
     let chrome = chrome();
     let show_actions = s.nav_surface() != crate::tabs::actions::NavSurface::NewNavSessions;
     let actions_el = show_actions.then(|| {
         let settings_open = s.settings_open();
         let route = rune::Tracked::untracked(&s.route);
-        let home = *route == Route::Home && !settings_open;
         let automations_open = *route == Route::Automations && !settings_open;
-        let nav_proto = s.settings.navigation_prototype();
-        let proj_nav = s.project_navigation();
         let actions_inputs = (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
             crate::keymap::overrides::version(),
-            (home, automations_open, settings_open, nav_proto, proj_nav),
+            (automations_open, settings_open),
         );
         rune::region_with("sidebar-actions", actions_inputs, || {
             col()
                 .key("sidebar-actions")
                 .w_full()
                 .gap(3.0)
-                .children(actions(p, home, automations_open, settings_open, nav_proto, proj_nav))
+                .children(actions(p, automations_open, settings_open))
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
@@ -446,58 +437,25 @@ fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
-/// Home, Search sessions and New session; Customize trades Home for Settings at the end;
-/// Consolidated lists New session, Sessions and Settings (`titlebar.tsx`, #64668).
-fn actions(p: &Pal, home: bool, automations_open: bool, settings_open: bool, nav_proto: bool, proj_nav: bool) -> Vec<El> {
-    let new = || action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
+fn actions(p: &Pal, automations_open: bool, settings_open: bool) -> Vec<El> {
+    let new = action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
         .on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx))
         .on_secondary_press(|s: &mut App, press, tx| crate::recently_closed::open(s, press, tx));
-    let home_row = || {
-        let label = if nav_proto { t!("sidebar.sessions") } else { t!("home.title") };
-        action_row(p, "home", &pinned_area::SESSIONS_STACK, label, crate::keymap::Bind::Home.keycaps(), home)
-            .matched(super::titlebar::NAV_HOME).matched_crop().motion(GLIDE)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.toggle_home(tx);
-            })
-    };
-    let search = || {
-        action_row(p, "search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), crate::keymap::Bind::SessionSearch.keycaps(), false)
-            .matched(super::titlebar::NAV_SEARCH).matched_crop().motion(GLIDE)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                s.close_settings();
-                s.open_session_search(tx)
-            })
-    };
-    let settings = || {
-        action_row(p, "sidebar-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), crate::keymap::Bind::Settings.keycaps(), settings_open)
-            .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx))
-    };
+    let search = action_row(p, "search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), crate::keymap::Bind::SessionSearch.keycaps(), false)
+        .matched(super::titlebar::NAV_SEARCH).matched_crop().motion(GLIDE)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            s.close_settings();
+            s.open_session_search(tx)
+        });
+    let settings = action_row(p, "sidebar-settings", &ic::SETTINGS_GEAR, t!("sidebar.settings"), crate::keymap::Bind::Settings.keycaps(), settings_open)
+        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx));
     // No active count on the Automations sidebar item (`packages/app/src/shell/titlebar/titlebar.tsx:535`, `opencode#67187`).
-    let automations = || {
-        action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
-            .matched(super::titlebar::NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
-            .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
-    };
-    let mut out = Vec::with_capacity(4);
-    if nav_proto {
-        out.push(new());
-        out.push(home_row());
-        out.push(automations());
-        out.push(settings());
-    } else if proj_nav {
-        out.push(new());
-        out.push(search());
-        out.push(automations());
-        out.push(settings());
-    } else {
-        out.push(home_row());
-        out.push(search());
-        out.push(automations());
-        out.push(new());
-    }
-    out
+    let automations = action_row(p, "vertical-tabs-automations", &crate::automations::CLOCK, t!("automations.title"), vec![], automations_open)
+        .matched(super::titlebar::NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
+        .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx));
+    vec![new, search, automations, settings]
 }
 
 /// The sidebar's list: shares `App::nav_surface` with `App::nav_order` so rendered order and

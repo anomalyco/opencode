@@ -192,6 +192,7 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
         | RowContent::Compaction { .. }
         | RowContent::CompactionQueued(_)
         | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_)
         | RowContent::TurnText { .. }
         | RowContent::TurnFooter { .. } => 0,
     };

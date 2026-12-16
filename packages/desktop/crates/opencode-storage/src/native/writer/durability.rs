@@ -575,7 +575,7 @@ impl Writer {
         }
         // The WAL back to empty after any `user_version` update: the next launch reads the record raw.
         self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).ok();
-        eprintln!("opencode-storage: {} {} pages of {page} B into {REPAGE_TO} B pages in {} us", if done.is_ok() { "rewrote" } else { "couldn't rewrite" }, pages, t.elapsed().as_micros());
+        { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-storage: {} {} pages of {page} B into {REPAGE_TO} B pages in {} us", if done.is_ok() { "rewrote" } else { "couldn't rewrite" }, pages, t.elapsed().as_micros()).ok(); }
     }
 
     /// The kill-safe tier (`Storage::commit_soon`): once the queue is drained, the state,
@@ -675,7 +675,7 @@ impl Writer {
         rune_core::marks::mark("storage.reservation.synced");
         match synced {
             Ok(()) => self.reservation = Reservation::Durable,
-            Err(e) => eprintln!("opencode-storage: couldn't sync the draft journal's reservation ({e}); the next synced checkpoint does"),
+            Err(e) => { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-storage: couldn't sync the draft journal's reservation ({e}); the next synced checkpoint does").ok(); }
         }
         slow("syncing the draft journal's reservation", t);
     }
@@ -703,7 +703,7 @@ impl Writer {
                     let next = draft_gc::step(&mut self.seq, &mut self.gc, event);
                     self.gc_effects(next);
                 }
-                DraftGcEffect::ReportError(e) => eprintln!("opencode-storage: blob sweep failed: {e}"),
+                DraftGcEffect::ReportError(e) => { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-storage: blob sweep failed: {e}").ok(); }
             }
         }
     }

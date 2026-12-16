@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Voleu enganxar {{count}} línies al terminal?",
   "rune.terminal.paste.titleOne": "Voleu enganxar caràcters de control al terminal?",
   "rune.textRendering.default.mac": "Per defecte (amb antialiàsing)",
+  "rune.tips.mobile.description": "Accedeix a OpenCode des del mòbil des de qualsevol lloc del món.",
+  "rune.tips.mobile.title": "Continua al mòbil",
   "rune.toast.renameFailed": "No s'ha pogut canviar el nom de la sessió",
   "rune.toast.renameNoAnswer": "El servidor no ha confirmat el títol nou a temps, així que ha tornat l'últim títol que va acceptar. Torneu-ho a provar d'aquí a un moment.",
   "rune.tool.failed": "{{tool}} ha fallat",

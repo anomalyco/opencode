@@ -35,6 +35,8 @@ pub enum Incoming {
     Inbox { session: String, since: u64, result: Result<Vec<Value>, WireError> },
     /// Every worktree, and those of them OpenCode made (`managed`).
     Worktrees { project: String, directories: Vec<String>, managed: Vec<String> },
+    /// `Request::Worktrees` failed for `project`.
+    WorktreesFailed { project: String, error: WireError },
     Branches { directory: String, search: String, generation: u64, result: Result<Vec<String>, WireError> },
     InterruptAcknowledged { session: String, attempt: u32, interrupted: bool },
     WorktreeCreated { project: String },

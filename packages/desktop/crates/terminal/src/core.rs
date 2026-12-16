@@ -80,6 +80,8 @@ pub struct VtCore {
     pub(crate) written: u64,
     /// True when `row_cache`, `title`, or `pwd` changed since `worker_cache_bytes` was last synced.
     pub(crate) cache_bytes_dirty: bool,
+    /// True when the previous VT chunk ended with `ESC` (`0x1b`) so a split RIS (`\x1bc`) is caught.
+    pending_esc: bool,
 }
 
 impl VtCore {
@@ -124,6 +126,7 @@ impl VtCore {
             scrollback_max_bytes: max_bytes,
             written: 0,
             cache_bytes_dirty: false,
+            pending_esc: false,
         };
         core.apply_theme_colors(&theme);
         Ok(core)
@@ -210,11 +213,32 @@ impl VtCore {
     }
 
     #[inline]
+    fn contains_ris(&mut self, bytes: &[u8]) -> bool {
+        let mut found = self.pending_esc && bytes.first() == Some(&b'c');
+        let mut rest = bytes;
+        while !found && let Some(pos) = memchr::memchr(0x1b, rest) {
+            let next = pos + 1;
+            let Some(&b) = rest.get(next) else { break };
+            if b == b'c' {
+                found = true;
+                break;
+            }
+            rest = &rest[next..];
+        }
+        self.pending_esc = bytes.last() == Some(&0x1b);
+        found
+    }
+
+    #[inline]
     fn feed_vt(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
         }
+        let ris = self.contains_ris(bytes);
         self.term.vt_write(bytes);
+        if ris {
+            self.mouse.reset();
+        }
         self.snapshot_dirty = SnapshotDirty::Dirty;
         let cb = self.cb_mut();
         let title_dirty = std::mem::take(&mut cb.title_dirty);
@@ -274,6 +298,7 @@ impl VtCore {
             self.term.set_scrollback_max_bytes(new_max);
         }
         self.term.resize(cols, rows, cw, ch);
+        self.mouse.reset();
         self.snapshot_dirty = SnapshotDirty::Dirty;
         self.row_cache.clear();
         self.row_lru.clear();

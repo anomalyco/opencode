@@ -47,7 +47,7 @@ fn drafts_strip(s: &App, p: &Pal, drafts: &[&crate::tabs::Tab], consolidated: bo
         let uid = tab.uid();
         let active_tab = selected == Some(uid.as_str());
         let shortcut = nav_order.iter().take(9).position(|u| u == &uid).map(|i| i + 1);
-        let title = crate::tabs::draft_title(s.draft_text(&tab.id).as_deref());
+        let title = crate::tabs::draft_title(crate::view::inbox::draft_text_untracked(s, &tab.id));
         let sel_key = ["tab:", uid.as_str()].concat();
         let multi_selected = sel_on && selection::is_selected(s, &sel_key);
         let mut item = TabItem::new(uid.clone(), title).closable(true).marked(multi_selected);

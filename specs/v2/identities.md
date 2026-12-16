@@ -20,7 +20,7 @@ An **identity** is a named way for opencode to get such a token. Providers and M
 
 ## Non-Goals
 
-- Gateway features beyond auth. Model discovery, team names and other extras stay in gateway plugins, such as the LiteLLM provider.
+- Gateway features beyond auth. Team names and other extras stay in gateway plugins, such as the LiteLLM provider. Model discovery is covered by [Gateway model discovery](./gateway-model-discovery.md).
 - Running an identity provider or registering clients in it. IT does that once.
 - Gateway-side claim mapping. If a gateway needs custom claims (Portkey needs organisation and workspace claims, for example), IT adds them in the identity provider.
 - Replacing provider-specific sign-ins such as ChatGPT or "Sign in with LiteLLM". Those keep working; an identity is for the company's own login.
@@ -161,14 +161,16 @@ The person still signs in once. opencode uses the refresh token from that sign-i
 Gateway plugins add what a gateway offers beyond auth, using the identity's token:
 
 - LiteLLM: model discovery from `/v1/model/info`, team names.
-- Kong and other OpenAI-compatible gateways: model discovery from `/v1/models`, if generic discovery lands.
+- Kong: model discovery from the route's `/models`, for a gateway set up to list them.
+- Portkey and Bifrost: model discovery from `/v1/models`.
 
 A plugin reads the token through the provider's identity, so it works the same whether the person signed in with OIDC, a command or a key.
 
 ## Rollout
 
 - Built behind the `identities` flag, then shipped without it together with the LiteLLM provider, after an end-to-end check with Okta and LiteLLM Enterprise's JWT auth.
-- Kong and Portkey can use identities, but stay behind their own `kong` and `portkey` flags.
+- Kong shipped without a flag, after the same check with Okta and Kong Konnect's AI Gateway.
+- Portkey and Bifrost can use identities, but stay behind their own `portkey` and `bifrost` flags.
 
 ## Implementation Status
 

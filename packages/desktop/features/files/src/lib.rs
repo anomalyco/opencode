@@ -46,8 +46,8 @@ pub use code_paths::{
     CodePaths, PathCheck, check_code_paths, open_code_path, open_file_picker, reply_code_links,
 };
 pub use host::{
-    FilesHost, FilesJob, FilesKeyMatch, FilesReply, MenuPick, OpenInCurrent, OpenInMenuOption,
-    ResolvedCodeLink,
+    FilesHost, FilesJob, FilesKeyMatch, FilesReply, MarkdownSelection, MenuPick, OpenInCurrent,
+    OpenInMenuOption, ResolvedCodeLink,
 };
 pub use links::{Link, ReplyFileClick, click_reply_link, link_directory, open_link, open_reply_link};
 pub use markdown::{

@@ -9,12 +9,12 @@
 use std::collections::BTreeMap;
 
 use opencode_kit::model::{
-    JobInfo, JobStatus, JobTracker, JobTrackerEffect, JobTrackerEvent, Message, Part, ToolStatus, is_job_event,
-    parse_job_updated,
+    JobInfo, JobKind, JobProgress, JobStatus, JobTracker, JobTrackerEffect, JobTrackerEvent, Message, Part, ToolStatus,
+    is_job_event, parse_job_updated,
 };
 use serde_json::Value;
 
-use crate::activity::{Event as ActivityEvent, ScriptEndStatus, ScriptPhase};
+use crate::activity::{Event as ActivityEvent, MediaCount, ScriptEndStatus, ScriptPhase};
 use crate::shells::{JobListReply, SubagentJob, SubagentRequest};
 use crate::{SubagentsHost, ancestors};
 
@@ -192,6 +192,62 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
     out
 }
 
+/// What a running media job makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKind {
+    Image,
+    Video,
+}
+
+/// A running image or video generation of the open session, for the activity list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Media {
+    /// Its job's id.
+    pub id: String,
+    pub kind: MediaKind,
+    /// The output file's name.
+    pub file: String,
+    /// The model, when the job names one (image jobs do).
+    pub model: Option<String>,
+    /// The share done ("42%") when the job reports one, else the step it names.
+    pub progress: Option<String>,
+    pub started: i64,
+}
+
+/// The open session's running image and video generations, oldest first. These jobs can
+/// outlive the Code Mode script that started them.
+pub fn media(host: &dyn SubagentsHost, id: &str) -> Vec<Media> {
+    let mut out: Vec<Media> = running(host)
+        .filter(|j| j.session_id == id)
+        .filter_map(|j| {
+            let (kind, path, model) = match &j.kind {
+                JobKind::Image { path, model } => (MediaKind::Image, path, (!model.is_empty()).then(|| model.clone())),
+                JobKind::Video { path } => (MediaKind::Video, path, None),
+                _ => return None,
+            };
+            // The path may come from another machine, so either separator ends the directory.
+            let file = path.rsplit(['/', '\\']).next().filter(|name| !name.is_empty()).unwrap_or(path).to_owned();
+            Some(Media { id: j.id.clone(), kind, file, model, progress: j.progress.as_ref().and_then(progress_label), started: j.time.started })
+        })
+        .collect();
+    out.sort_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));
+    out
+}
+
+/// How many of `media` are images and how many videos, for the capsule's count.
+pub fn media_count(media: &[Media]) -> MediaCount {
+    let images = media.iter().filter(|m| m.kind == MediaKind::Image).count();
+    MediaCount { images, videos: media.len() - images }
+}
+
+fn progress_label(progress: &JobProgress) -> Option<String> {
+    let Some(done) = progress.progress else { return progress.message.clone().or_else(|| progress.phase.clone()) };
+    let share = match progress.total {
+        Some(total) if total > 0.0 => done / total,
+        _ => done,
+    };
+    Some(format!("{}%", (share.clamp(0.0, 1.0) * 100.0).round() as i64))
+}
 const MAX_SCRIPT_PREVIEW_BYTES: usize = 8192;
 
 /// Materializes the initiating `execute` call's `code` for background script `job_id` on demand

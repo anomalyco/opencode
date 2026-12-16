@@ -177,7 +177,18 @@ pub(super) fn format_counts(has_preview: bool, quotes: usize, files: usize) -> S
 pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: bool) -> El {
     let rows = shown_rows(host, session);
     let ops = host.queue_ops().get(session);
-    host.queue_reveals().retain_session_rows(session, &rows, ops);
+    let reveals = host.queue_reveals();
+    let revision = host.inboxes().get(session).map(|i| i.revision());
+    let dismissed = reveals.closing(session, revision, &rows);
+    reveals.retain_session_rows(session, &rows, ops);
+    // Override the departing child only on the commit that removes it. The
+    // shell owns the final tray; on earlier removals the list owns its slots.
+    let retire = |parent: El| {
+        if !dismissed || host.reduced_motion() { return parent; }
+        parent.child_exit(rune::Transition::opacity().combined(rune::Transition::offset(0., -1.5)))
+            .child_exit_motion(rune::Spring::new(0.19, 0.0))
+            .child_exit_opacity_motion(rune::Curve::tween(0.105, rune::Easing::EASE_OUT))
+    };
     // Keep the hairline on the shrinking edge. Removing the shadow outright lets
     // an unrelated commit cut it off. Fade only the surface, never a flying row.
     let fade = if host.reduced_motion() || !rows.is_empty() {
@@ -192,7 +203,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
         .inert().a11y_hidden();
     let shell = col().key("queue").w_full().max_w(opencode_ui::style::dock_w()).radius(10.0).clip_soft(0.0).child(surface);
     if rows.is_empty() {
-        return shell.h(0.0);
+        return retire(shell).h(0.0);
     }
     let n = rows.len();
     let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
@@ -250,7 +261,7 @@ pub fn panel<H: QueueHost + 'static>(host: &H, p: &Pal, session: &str, busy: boo
     let viewport = col().key("queue-scroll").w_full().h(list_h)
         .scroll(rune::ScrollSpec { stick_bottom: false });
     let viewport = if fits(n) { viewport } else { viewport.clip_fade_linear(0.0, 8.0, 0.0, 12.0) };
-    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(list)))
+    shell.role("list").label_static(opencode_i18n::t!("rune.queue.label")).mb(-TUCK).child(tray.child(viewport.child(retire(list))))
 }
 
 /// Like [`alternate_hint`], evaluating width thresholds inside `rune::memo::layout_with`.

@@ -180,9 +180,12 @@ impl App {
     fn plant(&mut self, seed: Seed) {
         *self.default_dir = seed.default_dir;
         *self.tabs = seed.tabs;
+        let owners: Vec<(String, opencode_kit::servers::ServerKey)> = self.tabs.iter().filter(|t| !t.is_draft()).map(|t| (t.id.clone(), t.server.clone())).collect();
         let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
         for (id, text) in seed.drafts {
-            r.set_draft_text(id, text);
+            let owner = owners.iter().find(|(tid, _)| tid == &id).map(|(_, srv)| srv.clone());
+            r.set_draft_text(id.clone(), text);
+            if let Some(srv) = owner { r.set_draft_owner(id, srv); }
         }
         r.parked.extend(seed.parked);
         for id in seed.shell {
@@ -632,7 +635,7 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             crate::diag_capture::on_frame_drawn(rt);
             crate::view::tab_preview::on_frame_drawn(&rt.state);
         })
-        // Back on screen (the Dock icon, the Window menu): no longer the hidden last window.
+        // Back on screen via the Dock, system tray, or another activation.
         .on_focus(|s, focused, tx| {
             if !focused {
                 crate::popup::dismiss_rune_fallback(s, tx);
@@ -644,25 +647,16 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             super::set_focused(&s.window.id, focused);
             if focused {
                 if was_hidden {
-                    if crate::plugin_host::services::app_meta::step_visibility(
-                        s,
-                        crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(false),
-                    ) {
-                        crate::plugin_host::bump();
-                    }
-                    crate::plugin_host::aux_windows::show_all(s);
-                    crate::incoming::on_hidden(s, false, Some(tx));
+                    s.on_window_shown(Some(tx));
                 }
                 s.taskbar_focused();
                 crate::notifications::seen_routed(s);
             }
             crate::incoming::on_focus(s, focused, tx);
         })
-        // On non-macOS, closing the last window quits the app: hold the first quit once to tell
-        // the user that the background service keeps running (`opencode#66499`).
         .on_close_request(|s, tx| {
             #[cfg(not(target_arch = "wasm32"))]
-            if !s.window.is_settings() && !cfg!(target_os = "macos") && !s.other_windows() && crate::background_notice::holds_quit(s, tx) {
+            if !s.window.is_settings() && !cfg!(target_os = "macos") && !s.other_windows() && s.defer_last_close(tx) {
                 return rune::CloseResponse::Defer;
             }
             rune::CloseResponse::Close

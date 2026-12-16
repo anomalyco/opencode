@@ -16,7 +16,7 @@ use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{HOVER_FADE, INSTANT, UI, UI_MED, UI_SMALL};
-use rune::{Direction, El, Icon, ScrollSpec, Shadow, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{Direction, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
 use rune_theme_opencode::icons as ic;
@@ -403,7 +403,7 @@ fn toggle_all_button_shell(p: &Pal, empty_open: bool, touch: bool) -> El {
         .min_w(0.0)
         .radius(4.0)
         .fill(p.q.neutral)
-        .elevate(neutral_ring(p))
+        .elevate(opencode_ui::toast::neutral_lift(p))
         .focus_default(p)
         .hover(p.hover)
         .press(p.pressed)
@@ -430,13 +430,6 @@ fn header_shell(p: &Pal, has: bool, adds: u32, dels: u32, scope: El, toggle: Opt
         .child(side(row().key("title").shrink().min_w(0.0).child(scope)))
         .children(has.then(|| counts(p, adds, dels)))
         .child(side(row().w_full().min_w(0.0).justify_end().children(toggle)))
-}
-
-/// `button-v2` neutral's ring and drop (`--v2-elevation-button`'s two shadows).
-fn neutral_ring(p: &Pal) -> [Shadow; 4] {
-    let ring = Shadow { spread: 0.5, color: p.q.neutral_ring, ..Shadow::default() };
-    let drop = Shadow { y: 1.0, blur: 2.0, color: p.q.neutral_shadow, ..Shadow::default() };
-    [ring, drop, Shadow::default(), Shadow::default()]
 }
 
 /// `DiffChanges` standard: `+N` and `-M`, 8 apart, in the diff's colours.

@@ -24,7 +24,6 @@ pub(super) fn position(proj: &Projection, id: &str) -> PromptPosition {
 
 struct MemoPromptFold {
     fold: crate::fold::Fold,
-    clearance: u32,
     flags: [bool; 6],
     quotes_spring: (u64, Option<[u32; 2]>),
 }
@@ -80,7 +79,6 @@ fn memo_prompt_fold_with<S: TimelineHost>(
     (
         MemoPromptFold {
             fold: crate::fold::Fold { viewport, past },
-            clearance: if fold_user && (open || shutting) { crate::jump::prompt_clearance(s, session).to_bits() } else { 0 },
             flags: [past, fold_user, prompt_present, open, shutting, ctx.springing],
             quotes_spring: (quotes, fold_spring),
         },
@@ -178,8 +176,8 @@ impl RowSpec {
             text,
             ([above, below, ctx.smooth_timeline, ctx.assistive], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits(), pf.clearance],
-            (s.user_status_version(id), md_aux),
+            [pf.fold.viewport.to_bits(), top.to_bits()],
+            (s.user_status_version(id), md_aux, parts::footer_stamp(s, t, id)),
             (turn, more),
         );
         let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_USER, ver);
@@ -228,7 +226,7 @@ impl RowSpec {
             position,
             ([above, below, ctx.smooth_timeline], pf.flags),
             pf.quotes_spring,
-            [pf.fold.viewport.to_bits(), top.to_bits(), pf.clearance],
+            [pf.fold.viewport.to_bits(), top.to_bits()],
             ((position != PromptPosition::PendingTail).then(|| s.user_status_version(id)), md_aux),
         );
         Some(self.memo_row(p, shell, stamp_cache::TAG_PENDING, ver, || {

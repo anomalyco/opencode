@@ -9,7 +9,7 @@ use opencode_ui::popup::{self, Item, Menu};
 use rune::{El, Tx, el, icon, row, spacer, text};
 use rune_theme_opencode::icons as ic;
 
-use super::super::view_model::{HiddenMark, Section, SectionHeading, StatusBucket};
+use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
 use super::super::{groups, state_mut};
 use super::SECTION_HEAD;
 use crate::App;
@@ -21,11 +21,23 @@ fn section_title(heading: &SectionHeading) -> String {
         SectionHeading::Status(StatusBucket::Attention) => t!("navigation.section.attention").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
         SectionHeading::Status(StatusBucket::Recent) => t!("navigation.section.recent").to_owned(),
+        SectionHeading::Date(date) => date_title(*date).to_owned(),
         SectionHeading::Project { name, .. } if name.is_empty() => t!("navigation.section.noProject").to_owned(),
         SectionHeading::Project { name, .. } | SectionHeading::Server { name } => name.clone(),
         SectionHeading::Group(g) => g.name.clone(),
         SectionHeading::Running => t!("navigation.section.running").to_owned(),
         SectionHeading::Archived => t!("navigation.section.archived").to_owned(),
+    }
+}
+
+fn date_title(date: DateSection) -> &'static str {
+    match date {
+        DateSection::Today => t!("navigation.section.date.today"),
+        DateSection::Yesterday => t!("navigation.section.date.yesterday"),
+        DateSection::Week => t!("navigation.section.date.week"),
+        DateSection::LastWeek => t!("navigation.section.date.lastWeek"),
+        DateSection::Month => t!("navigation.section.date.month"),
+        DateSection::Older => t!("navigation.section.date.older"),
     }
 }
 
@@ -63,11 +75,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let has_marks = !sec.unread.is_empty() || !sec.read.is_empty();
-    let has_context = matches!(heading, SectionHeading::Group(_) | SectionHeading::Project { project_id: Some(_), .. }) || has_marks;
+    let projectless = matches!(heading, SectionHeading::Project { project_id: None, .. }) && crate::start_location::no_project(s);
+    let has_context = projectless || matches!(heading, SectionHeading::Group(_) | SectionHeading::Project { project_id: Some(_), .. }) || has_marks;
     let menu_server = has_context.then(|| match heading {
         SectionHeading::Project { server: Some(srv), project_id: Some(_), .. } => srv.clone(),
         _ => crate::servers::runtime::active(s).clone(),
     });
+    let hidden_draft = sec.collapsed
+        && sec.hidden_sessions.iter().any(|(srv, id)| crate::view::sidebar::pins::session_has_draft(s, srv, id, false));
     let hdr_ver = {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
@@ -79,8 +94,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             opencode_i18n::locale().id(),
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
-            (sec.id.as_str(), sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
-            proj_key,
+            (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8), hidden_draft),
+            (proj_key, projectless),
             menu_server.as_ref().map(ServerKey::as_str),
         )
             .hash(&mut h);
@@ -99,6 +114,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             SectionHeading::Group(g) => (4u8, g.id.as_str(), g.name.as_str(), g.color).hash(&mut h),
             SectionHeading::Running => 5u8.hash(&mut h),
             SectionHeading::Archived => 6u8.hash(&mut h),
+            SectionHeading::Date(d) => (7u8, d.id()).hash(&mut h),
         }
         sec.unread.len().hash(&mut h);
         for (srv, id) in sec.unread.iter() {
@@ -120,6 +136,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
             SectionHeading::Project { project_id: Some(_), name, .. } => {
                 Some(el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, proj.as_ref(), name)))
             }
+            SectionHeading::Project { project_id: None, .. } if projectless => {
+                Some(el().key("no-project-icon").size(16.0, 16.0).center().child(icon(&ic::FOLDER, 14.0).color(p.icon_muted)))
+            }
             SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
             _ => None,
         };
@@ -136,15 +155,18 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         let title_el = if has_leading { title_el.ml(4.0) } else { title_el };
         let mut hdr = row()
             .key(hdr_key.clone())
-            .role("button")
+            .label(label.clone())
             .w_full()
             .h(24.0)
             .px(8.0)
             .gap(4.0)
             .center_y()
-            .radius(4.0)
-            .hover(p.hover)
-            .focus_inset(p);
+            .radius(4.0);
+        // A header that can't fold (Group by Date's Today) is only its name (`SectionHeader`'s
+        // fallback, `list.tsx`, `opencode#69418`).
+        if sec.collapsible {
+            hdr = hdr.role("button").hover(p.hover).focus_inset(p);
+        }
         if let SectionHeading::Project { shelf: Some(link), .. } = heading {
             let running = plural!("navigation.running", link.count);
             let target = format!("nav-row-{}", link.first_uid);
@@ -162,18 +184,24 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 .child(text(running).font(SECTION_HEAD).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
         } else {
-            hdr = hdr.label(label).expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                let c = &mut state_mut(s).collapsed;
-                if !c.remove(&sec_id) {
-                    c.insert(sec_id.clone());
-                }
-            });
+            if sec.collapsible {
+                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
+                    tx.instant();
+                    let c = &mut state_mut(s).collapsed;
+                    if !c.remove(&sec_id) {
+                        c.insert(sec_id.clone());
+                    }
+                });
+            }
+            if hidden_draft {
+                hdr = hdr.description_static(t!("rune.sidebar.unsentDraft"));
+            }
             hdr = if tray {
                 hdr
                     .child(title_el)
                     .children(tray_label.is_some().then(|| session_view::style::activity_ring_sized(p, 12.0).ml(4.0)))
                     .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .child(
                         icon(&ic::CHEVRON_DOWN, 12.0)
                             .color(p.icon_muted)
@@ -183,13 +211,14 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 hdr
                     .children(leading)
                     .child(title_el)
-                    .child(
+                    .children(sec.collapsible.then(|| {
                         icon(&ic::FILL_TRIANGLE_DOWN, 12.0)
                             .color(p.icon_muted)
                             .icon_rotation(if sec.collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 })
-                            .mirror_in_rtl(),
-                    )
+                            .mirror_in_rtl()
+                    }))
                     .child(spacer())
+                    .children(hidden_draft.then(|| crate::view::sidebar::pins::draft_mark(p)))
                     .children(hidden_mark)
             };
         }
@@ -211,6 +240,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                 let mut menu = if let Some(gid) = &group_id {
                     has_base = true;
                     groups::group_options_menu(s, gid).unwrap_or_else(|| Menu::new(t!("navigation.group.options")))
+                } else if projectless {
+                    has_base = true;
+                    Menu::new(t!("navigation.section.noProject")).item(Item::new("new", t!("command.session.new")))
                 } else if project_id.is_some() {
                     has_base = true;
                     Menu::new(t!("common.moreOptions"))
@@ -241,6 +273,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
                         return;
                     }
                     match picked {
+                        "new" => s.start_scratch(crate::start_location::Scratch::New, tx),
                         "edit" => {
                             if let Some(id) = &pid {
                                 s.open_project_settings(&srv, id, tx);

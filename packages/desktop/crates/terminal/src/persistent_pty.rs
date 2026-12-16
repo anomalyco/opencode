@@ -19,6 +19,7 @@ use std::net::TcpStream;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 use rune_core::time::Instant;
 
 use opencode_kit::client::Server;
@@ -43,7 +44,7 @@ use crate::pty::{
     COALESCE_BUDGET, COALESCE_MAX_BYTES, DirtyKind, Screen, SessionStatus, SharedState,
     TerminalConfig, WorkerCmd, apply_worker_cmd, build_core,
 };
-use crate::types::VtEvent;
+use crate::types::{MouseInput, MouseKind, VtEvent};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
@@ -56,6 +57,10 @@ pub(crate) mod web;
 /// Desktop opens its terminals with a blinking bar (`cursorStyle: "bar"`); a program's own
 /// DECSCUSR in the checkpoint or stream still wins.
 const DEFAULT_CURSOR: &[u8] = b"\x1b[5 q";
+
+/// Minimum spacing between outbound mouse motion reports (~60 Hz) so high-rate pointer streams
+/// cannot flood the PTY or TUI event loop while still flushing the resting cell on timer wake.
+const MOUSE_MOVE_INTERVAL: Duration = Duration::from_millis(16);
 
 /// Ctrl+Break as win32-input-mode records (`CSI Vk;Sc;Uc;Kd;Cs;Rc _`): Ctrl down, `VK_CANCEL` on the
 /// Pause key's scan code (extended) down and up, Ctrl up. A Windows pseudoconsole takes them and
@@ -332,6 +337,10 @@ struct Worker<'a> {
     console: bool,
     /// A frame (input, a pong) is queued in the socket: wait for room to send it.
     unflushed: bool,
+    /// Latest pointer move held until [`Self::next_move_at`] elapses or a non-move command arrives.
+    paced_move: Option<MouseInput>,
+    /// Earliest instant the next mouse motion report may be encoded and sent.
+    next_move_at: Option<Instant>,
 }
 
 impl<'a> Worker<'a> {
@@ -359,6 +368,8 @@ impl<'a> Worker<'a> {
             // A terminal on a Windows server is a pseudoconsole (opencode-pty asks for win32 input).
             console: opencode_kit::path::windows(&snapshot.info.cwd),
             unflushed: false,
+            paced_move: None,
+            next_move_at: None,
         })
     }
 
@@ -371,13 +382,58 @@ impl<'a> Worker<'a> {
         }
     }
 
+    fn encode_mouse_into(&mut self, mouse: MouseInput, now: Instant, input_buf: &mut Vec<u8>) -> bool {
+        let encoded = self.screen.core.encode_mouse(mouse);
+        if encoded.is_empty() {
+            return false;
+        }
+        self.screen.note_user_input(now);
+        input_buf.extend_from_slice(&encoded);
+        true
+    }
+
+    fn flush_paced_move(&mut self, now: Instant, input_buf: &mut Vec<u8>) {
+        if let Some(mouse) = self.paced_move.take()
+            && self.encode_mouse_into(mouse, now, input_buf)
+        {
+            self.next_move_at = Some(now + MOUSE_MOVE_INTERVAL);
+        }
+    }
+
+    fn handle_mouse_move(&mut self, mouse: MouseInput, now: Instant, input_buf: &mut Vec<u8>) {
+        if self.next_move_at.is_none_or(|due| now >= due) {
+            if let Some(prev) = self.paced_move.take()
+                && prev.button != mouse.button
+            {
+                let _ = self.encode_mouse_into(prev, now, input_buf);
+            }
+            if self.encode_mouse_into(mouse, now, input_buf) {
+                self.next_move_at = Some(now + MOUSE_MOVE_INTERVAL);
+            }
+        } else {
+            if let Some(prev) = self.paced_move
+                && prev.button != mouse.button
+            {
+                self.paced_move = None;
+                let _ = self.encode_mouse_into(prev, now, input_buf);
+            }
+            self.paced_move = Some(mouse);
+        }
+    }
+
     /// Takes every command, then the socket's output up to the coalescing budget.
     fn step(&mut self, cmd_rx: &Receiver<WorkerCmd>, ws: &mut impl Link) -> Flow {
         let mut dirty = DirtyKind::None;
         let mut events = Vec::new();
+        let mut input_buf = Vec::new();
         let mut show = Vec::new();
         let now = Instant::now();
         let mut pending: Option<WorkerCmd> = None;
+        let flush_input = |buf: &mut Vec<u8>, events: &mut Vec<Event>| {
+            if !buf.is_empty() {
+                events.push(Event::Input(std::mem::take(buf)));
+            }
+        };
         loop {
             let next_cmd = match pending.take() {
                 Some(cmd) => Ok(cmd),
@@ -385,63 +441,78 @@ impl<'a> Worker<'a> {
             };
             match next_cmd {
                 Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => return Flow::End(None),
-                Ok(WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px }) => {
-                    events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
-                    let mut drained = false;
-                    loop {
-                        match cmd_rx.try_recv() {
-                            Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
-                                return Flow::End(None);
+                Ok(WorkerCmd::MouseMove(seq)) => {
+                    if let Some(mouse) = self.shared.take_pending_mouse_move(seq) {
+                        self.handle_mouse_move(mouse, now, &mut input_buf);
+                    }
+                }
+                Ok(WorkerCmd::Mouse(mouse)) if mouse.kind == MouseKind::Move => {
+                    self.handle_mouse_move(mouse, now, &mut input_buf);
+                }
+                Ok(cmd) => {
+                    self.flush_paced_move(now, &mut input_buf);
+                    match cmd {
+                        WorkerCmd::Resize { cols, rows, mut cell_w_px, mut cell_h_px } => {
+                            flush_input(&mut input_buf, &mut events);
+                            events.extend(self.sizing.sampled((cols.max(1), rows.max(1)), now).map(Event::SizeChanged));
+                            let mut drained = false;
+                            loop {
+                                match cmd_rx.try_recv() {
+                                    Ok(WorkerCmd::Shutdown) | Err(TryRecvError::Disconnected) => {
+                                        return Flow::End(None);
+                                    }
+                                    Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
+                                        cell_w_px = cw;
+                                        cell_h_px = ch;
+                                        events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
+                                    }
+                                    Ok(other) => {
+                                        pending = Some(other);
+                                        break;
+                                    }
+                                    Err(TryRecvError::Empty) => {
+                                        drained = true;
+                                        break;
+                                    }
+                                }
                             }
-                            Ok(WorkerCmd::Resize { cols: c, rows: r, cell_w_px: cw, cell_h_px: ch }) => {
-                                cell_w_px = cw;
-                                cell_h_px = ch;
-                                events.extend(self.sizing.sampled((c.max(1), r.max(1)), now).map(Event::SizeChanged));
-                            }
-                            Ok(other) => {
-                                pending = Some(other);
-                                break;
-                            }
-                            Err(TryRecvError::Empty) => {
-                                drained = true;
+                            self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
+                            let size = self.grid.size;
+                            self.grid.resize(&mut self.screen.core, size);
+                            dirty.mark_immediate();
+                            if drained {
                                 break;
                             }
                         }
-                    }
-                    self.grid.cell_px = (cell_w_px.max(1), cell_h_px.max(1));
-                    let size = self.grid.size;
-                    self.grid.resize(&mut self.screen.core, size);
-                    dirty.mark_immediate();
-                    if drained {
-                        break;
-                    }
-                }
-                Ok(WorkerCmd::SetTheme(theme)) => {
-                    self.screen.core.set_theme(theme);
-                    let _ = self.screen.core.take_pty_writes();
-                    dirty.mark_immediate();
-                }
-                Ok(WorkerCmd::Interact) => {
-                    self.screen.note_user_input(now);
-                    events.push(Event::Interacted);
-                }
-                Ok(WorkerCmd::Break) if self.console => {
-                    self.screen.note_user_input(now);
-                    events.push(Event::Input(CTRL_BREAK.to_vec()));
-                }
-                Ok(WorkerCmd::Show(reply)) => show.push(reply),
-                Ok(cmd) => {
-                    let mut input = Vec::new();
-                    if !apply_worker_cmd(cmd, &mut self.screen, self.shared, &mut input, &mut dirty) {
-                        return Flow::End(None);
-                    }
-                    if !input.is_empty() {
-                        events.push(Event::Input(input));
+                        WorkerCmd::SetTheme(theme) => {
+                            self.screen.core.set_theme(theme);
+                            let _ = self.screen.core.take_pty_writes();
+                            dirty.mark_immediate();
+                        }
+                        WorkerCmd::Interact => {
+                            flush_input(&mut input_buf, &mut events);
+                            self.screen.note_user_input(now);
+                            events.push(Event::Interacted);
+                        }
+                        WorkerCmd::Break if self.console => {
+                            self.screen.note_user_input(now);
+                            input_buf.extend_from_slice(CTRL_BREAK);
+                        }
+                        WorkerCmd::Show(reply) => show.push(reply),
+                        other => {
+                            if !apply_worker_cmd(other, &mut self.screen, self.shared, &mut input_buf, &mut dirty) {
+                                return Flow::End(None);
+                            }
+                        }
                     }
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
+        if self.paced_move.is_some() && self.next_move_at.is_none_or(|due| now >= due) {
+            self.flush_paced_move(now, &mut input_buf);
+        }
+        flush_input(&mut input_buf, &mut events);
         events.extend(self.sizing.due(now).map(Event::SizeChanged));
         for event in events {
             let effects = self.conn.step(event);
@@ -531,11 +602,15 @@ impl<'a> Worker<'a> {
             Some(std::time::Duration::ZERO)
         } else {
             self.screen.tick_idle(self.shared);
-            [self.screen.deadline(), self.sizing.deadline()]
-                .into_iter()
-                .flatten()
-                .min()
-                .map(|at| at.saturating_duration_since(Instant::now()))
+            [
+                self.screen.deadline(),
+                self.sizing.deadline(),
+                self.paced_move.as_ref().and(self.next_move_at),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(Instant::now()))
         };
         Flow::Wait(timeout)
     }
@@ -550,6 +625,7 @@ impl<'a> Worker<'a> {
                     if reset {
                         core.feed(b"\x1bc");
                         core.feed(DEFAULT_CURSOR);
+                        core.mouse.reset();
                     }
                     if let Some(checkpoint) = checkpoint {
                         core.feed(&checkpoint);

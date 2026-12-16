@@ -464,8 +464,9 @@ map_visitor!('de, WirePromotionObj, WirePromotionObj(None), |map| {
 });
 
 #[derive(Default)]
-struct WireExperimental { speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>> }
+struct WireExperimental { default_variant: Option<String>, speed: Option<Option<ModelSpeed>>, promotion: Option<Option<ModelPromotion>> }
 map_fields!('de, WireExperimental, |map, out| {
+    "defaultVariant" => out.default_variant = map.next_value::<Atom<'de>>()?.into_string(),
     "speed" => out.speed = map.next_value::<WireSpeedObj>()?.0,
     "promotion" => out.promotion = map.next_value::<WirePromotionObj>()?.0,
 });
@@ -480,6 +481,7 @@ struct WireModel {
     disabled: bool,
     deprecated: bool,
     variants: Vec<String>,
+    default_variant: Option<String>,
     released: Option<f64>,
     capabilities: WireCapabilities,
     package: Option<String>,
@@ -523,6 +525,7 @@ impl<'de> de::DeserializeSeed<'de> for WireModelSeed {
                         "limit" => m.context_limit = map.next_value::<WireLimit>()?.0,
                         "experimental" => {
                             let exp = map.next_value::<WireExperimental>()?;
+                            m.default_variant = exp.default_variant;
                             m.exp_speed = exp.speed;
                             m.exp_promotion = exp.promotion;
                         }
@@ -624,6 +627,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                         let variants = Model::intern_variants(&mut variant_pool, entry.variants);
                         let model = Model::new(provider, id, group, name)
                             .with_variants(variants)
+                            .with_default_variant(entry.default_variant.as_deref())
                             .with_free(provider == "opencode" && entry.cost.array_input_free)
                             .with_latest(latest)
                             .with_released(entry.released.map_or(0, |r| r as i64))
@@ -649,6 +653,7 @@ impl<'de> Visitor<'de> for ModelsVisitor<'_> {
                     let variants = Model::intern_variants(&mut variant_pool, entry.variants);
                     let model = Model::new(provider, id, group, entry.name.as_deref().unwrap_or(""))
                         .with_variants(variants)
+                        .with_default_variant(entry.default_variant.as_deref())
                         .with_released(entry.released.map_or(0, |r| r as i64))
                         .with_inputs(entry.capabilities.inputs)
                         .with_audio_package(entry.package.as_deref())

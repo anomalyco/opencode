@@ -116,6 +116,8 @@ pub struct Done {
     pub inbox_notice: bool,
     /// The delivered item occupied the queue, not a Pending row in the transcript.
     pub queued_delivery: bool,
+    /// Revision immediately after cancelling a queued row, before later events in this batch.
+    pub queue_cancel_rev: Option<u64>,
     /// The timeline row and face a queued delivery mounts (`u-{id}`/`u-{id}/bubble`, or
     /// `ui-{id}`/`ui-{id}/attachments` for files alone), read while the inbox still held the
     /// item so the flight and the tray's room hand off to the row that actually mounts.
@@ -308,7 +310,9 @@ impl App {
             };
             let waiting = |i: &opencode_kit::model::Inbox, id: &str| i.waiting_notices().any(|n| n.id == id) || i.compaction.as_deref() == Some(id);
             let delivered = |of: fn(&opencode_kit::model::Inbox, &str) -> bool| ty == "session.inbox.delivered" && in_inbox(&self.inboxes, of);
-            done.queued_delivery = delivered(|i, id| i.queued().any(|item| item.id == id));
+            let queued = |i: &opencode_kit::model::Inbox, id: &str| i.queued().any(|item| item.id == id);
+            done.queued_delivery = delivered(queued);
+            let cancelled = ty == "session.inbox.cancelled" && in_inbox(&self.inboxes, queued);
             if done.queued_delivery && let Some(id) = data["inboxID"].as_str() {
                 let item = self.inboxes.get(sid).and_then(|i| i.items.iter().find(|i| i.id == id));
                 done.queued_face = item.and_then(crate::queue::delivered_ends);
@@ -317,6 +321,9 @@ impl App {
             let compaction_delivery = delivered(|i, id| i.compaction.as_deref() == Some(id));
             let had_waiting = in_inbox(&self.inboxes, waiting);
             done.inbox = self.apply_inbox(ty, data, sid);
+            if cancelled && done.inbox {
+                done.queue_cancel_rev = self.inboxes.get(sid).map(|i| i.revision());
+            }
             done.inbox_notice = done.inbox && (had_waiting || in_inbox(&self.inboxes, waiting));
             self.prune_empty_inbox(sid);
             if done.steer_delivery || done.queued_delivery || compaction_delivery {

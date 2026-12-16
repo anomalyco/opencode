@@ -4,6 +4,8 @@
 //! nested JSON payloads via [`Redactor::redact_json`] (catching `content`, `text`, `prompt`,
 //! `body`, nested secrets, and double-escaped home paths), and re-escapes cleanly.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::{
@@ -170,11 +172,190 @@ fn redact_logfmt_value(redactor: &Redactor, key: &str, unescaped: &str) -> Strin
         return placeholder.to_owned();
     }
 
+    if matches!(last, "args" | "argv")
+        && let Some(scrubbed) = try_redact_argv_json(redactor, unescaped)
+    {
+        return scrubbed;
+    }
+
     if let Some(scrubbed) = try_redact_embedded_json(redactor, unescaped) {
         return scrubbed;
     }
 
     redactor.redact_str(unescaped)
+}
+
+#[derive(Clone, Copy)]
+enum ArgvState {
+    Normal,
+    NextCommand,
+    NextPosixC,
+    NextRedacted,
+    RestCommand,
+}
+
+enum ArgvEffect {
+    KeepFlag,
+    Replace(Cow<'static, str>),
+    RedactText,
+}
+
+/// Parses a JSON-encoded `args`/`argv` array string and scrubs shell-command and free-text/auth
+/// CLI flag payloads in place before serializing it back to JSON.
+pub(super) fn try_redact_argv_json(redactor: &Redactor, text: &str) -> Option<String> {
+    if text.len() > MAX_INLINE_JSON_BYTES {
+        return None;
+    }
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('[') && trimmed.ends_with(']')) {
+        return None;
+    }
+    let Ok(Value::Array(mut items)) = serde_json::from_str::<Value>(trimmed) else {
+        return None;
+    };
+    redact_argv_array(redactor, &mut items);
+    serde_json::to_string(&Value::Array(items)).ok()
+}
+
+/// Scrubs shell-command, inline-eval, and free-text/auth payloads inside an `args`/`argv` JSON
+/// array while running [`Redactor::redact_str`] on every remaining string element.
+pub(super) fn redact_argv_array(redactor: &Redactor, items: &mut [Value]) {
+    let mut state = ArgvState::Normal;
+    for item in items {
+        match item {
+            Value::String(s) => match step_argv_state(&mut state, s) {
+                ArgvEffect::KeepFlag => {}
+                ArgvEffect::Replace(replacement) => *s = replacement.into_owned(),
+                ArgvEffect::RedactText => {
+                    let cleaned = redactor.redact_str(s);
+                    if cleaned != *s {
+                        *s = cleaned;
+                    }
+                }
+            },
+            other => match state {
+                ArgvState::Normal => redactor.redact_json(other),
+                ArgvState::NextCommand | ArgvState::NextPosixC => {
+                    *other = Value::String("<REDACTED_COMMAND>".to_owned());
+                    state = ArgvState::Normal;
+                }
+                ArgvState::NextRedacted => {
+                    *other = Value::String("<REDACTED>".to_owned());
+                    state = ArgvState::Normal;
+                }
+                ArgvState::RestCommand => {
+                    *other = Value::String("<REDACTED_COMMAND>".to_owned());
+                }
+            },
+        }
+    }
+}
+
+fn step_argv_state(state: &mut ArgvState, token: &str) -> ArgvEffect {
+    const PWSH_FLAGS: &[&str] = &["--command", "-encodedcommand", "-command", "-enc", "-ec"];
+    const EVAL_INLINE_FLAGS: &[&str] = &["--eval", "--print"];
+    const SECRET_INLINE_FLAGS: &[&str] = &[
+        "--message",
+        "--body",
+        "--title",
+        "--notes",
+        "--prompt",
+        "--system-prompt",
+        "--append-system-prompt",
+        "--header",
+        "--user",
+        "--data",
+        "--data-raw",
+        "--data-binary",
+    ];
+
+    match *state {
+        ArgvState::RestCommand => return ArgvEffect::Replace(Cow::Borrowed("<REDACTED_COMMAND>")),
+        ArgvState::NextCommand => {
+            *state = ArgvState::Normal;
+            return ArgvEffect::Replace(Cow::Borrowed("<REDACTED_COMMAND>"));
+        }
+        ArgvState::NextPosixC => {
+            *state = ArgvState::Normal;
+            return if is_benign_git_config_scalar(token) {
+                ArgvEffect::RedactText
+            } else {
+                ArgvEffect::Replace(Cow::Borrowed("<REDACTED_COMMAND>"))
+            };
+        }
+        ArgvState::NextRedacted => {
+            *state = ArgvState::Normal;
+            return ArgvEffect::Replace(Cow::Borrowed("<REDACTED>"));
+        }
+        ArgvState::Normal => {}
+    }
+
+    if token.eq_ignore_ascii_case("/c") || token.eq_ignore_ascii_case("/k") {
+        *state = ArgvState::RestCommand;
+        return ArgvEffect::KeepFlag;
+    }
+    if PWSH_FLAGS.iter().any(|f| token.eq_ignore_ascii_case(f)) {
+        *state = ArgvState::NextCommand;
+        return ArgvEffect::KeepFlag;
+    }
+    if let Some(replaced) = redact_inline_switch_ci(token, PWSH_FLAGS, "<REDACTED_COMMAND>") {
+        return ArgvEffect::Replace(Cow::Owned(replaced));
+    }
+    if token == "-c" {
+        *state = ArgvState::NextPosixC;
+        return ArgvEffect::KeepFlag;
+    }
+    if matches!(token, "-lc" | "-ic" | "-ilc" | "-lic" | "-xc" | "-e" | "--eval" | "--print") {
+        *state = ArgvState::NextCommand;
+        return ArgvEffect::KeepFlag;
+    }
+    if let Some(replaced) = redact_inline_eq(token, EVAL_INLINE_FLAGS, "<REDACTED_COMMAND>") {
+        return ArgvEffect::Replace(Cow::Owned(replaced));
+    }
+    if matches!(token, "-m" | "-H" | "-u" | "-d") || SECRET_INLINE_FLAGS.contains(&token) {
+        *state = ArgvState::NextRedacted;
+        return ArgvEffect::KeepFlag;
+    }
+    if let Some(replaced) = redact_inline_eq(token, SECRET_INLINE_FLAGS, "<REDACTED>") {
+        return ArgvEffect::Replace(Cow::Owned(replaced));
+    }
+    ArgvEffect::RedactText
+}
+
+fn redact_inline_switch_ci(token: &str, flags: &[&str], placeholder: &str) -> Option<String> {
+    let bytes = token.as_bytes();
+    for &flag in flags {
+        let fb = flag.as_bytes();
+        if bytes.len() > fb.len()
+            && bytes[..fb.len()].eq_ignore_ascii_case(fb)
+            && matches!(bytes[fb.len()], b':' | b'=')
+        {
+            return Some(format!("{}{placeholder}", &token[..=fb.len()]));
+        }
+    }
+    None
+}
+
+fn redact_inline_eq(token: &str, flags: &[&str], placeholder: &str) -> Option<String> {
+    for &flag in flags {
+        if let Some(rest) = token.strip_prefix(flag)
+            && rest.starts_with('=')
+        {
+            return Some(format!("{flag}={placeholder}"));
+        }
+    }
+    None
+}
+
+fn is_benign_git_config_scalar(token: &str) -> bool {
+    let Some((key, val)) = token.split_once('=') else {
+        return false;
+    };
+    let ok = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    (1..=32).contains(&key.len())
+        && (1..=16).contains(&val.len())
+        && key.bytes().all(ok)
+        && val.bytes().all(ok)
 }
 
 fn try_redact_embedded_json(redactor: &Redactor, text: &str) -> Option<String> {

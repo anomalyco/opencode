@@ -54,6 +54,7 @@ pub enum Bind {
     Sidebar,
     SideToggle,
     OpenProject,
+    NoProject,
     SelectProject,
     ZoomIn,
     ZoomOut,
@@ -193,13 +194,14 @@ fn table() -> Vec<Binding> {
         row(Settings, "settings.open", key!("command.settings.open"), General, on("mod+comma")),
         row(SettingsWindow, "settings.openWindow", key!("command.settings.openWindow"), General, on("mod+shift+comma")),
         // `titlebar.tsx`: Windows and Linux keep Ctrl+B for Move to background.
-        row(Home, "home.toggle", key!("home.title"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
+        row(Home, "home.toggle", key!("command.session.search"), General, on("mod+b").on(Windows, "alt+home").on(Linux, "alt+home")),
         row(Sidebar, "sidebar.toggle", key!("command.sidebar.toggle"), General, on("mod+shift+b")),
         // ⌥⌘B is Ctrl+Alt+B off macOS, the Browser's launcher; there only `review.toggle`'s chord.
         row(SideToggle, "review.toggle", key!("command.review.toggle"), Session, on("mod+alt+b, mod+shift+r").on(Windows, "mod+shift+r").on(Linux, "mod+shift+r")),
         // ⌘O opens Quick Open; Open project keeps it inside the project dialog and picker, where
         // Desktop registers `project.open` while its location dialog is mounted.
         scoped(OpenProject, "project.open", key!("command.project.open"), General, view(base::Bind::OpenProject)),
+        hidden(NoProject, "project.none", key!("navigation.section.noProject"), General, on("mod+alt+n")),
         row(SelectProject, "project.select", key!("session.new.project.search"), General, on("mod+shift+o")),
         // The app menu's View items: Desktop's Settings has no row for them.
         unlisted(ZoomIn, "view.zoomIn", key!("desktop.menu.zoomIn"), General, view(base::Bind::ZoomIn)),
@@ -386,7 +388,8 @@ pub fn hits<'a>(ev: &'a KeyEvent, tx: &'a Tx) -> impl Iterator<Item = Bind> + 'a
 }
 
 impl Bind {
-    const TABS: [Bind; 9] = [Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4, Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9];
+    /// Numbered navigation chords, also used to pick projects while the picker has focus.
+    pub const TABS: [Bind; 9] = [Bind::Tab1, Bind::Tab2, Bind::Tab3, Bind::Tab4, Bind::Tab5, Bind::Tab6, Bind::Tab7, Bind::Tab8, Bind::Tab9];
 
     pub fn binding(self) -> &'static Binding {
         &TABLE[self as usize]

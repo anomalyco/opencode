@@ -5,8 +5,34 @@
 use opencode_kit::servers::ServerKey;
 
 impl crate::App {
+    /// Home is still the persisted fallback for an empty window. Resolve it after
+    /// restore and first-launch onboarding have had a chance to choose a tab.
+    pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
+        if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
+            || self.opening.is_some() || crate::launch::waiting(self)
+            || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
+        {
+            return false;
+        }
+        if let Some(tab) = self.tabs.iter().rev().find(|t| self.tab_visible(t)) {
+            self.select_tab(&tab.uid(), tx);
+            return true;
+        }
+        if crate::view::home::connection_required(self) {
+            return false;
+        }
+        if self.default_dir.is_empty() && let Some(dir) = crate::start_location::server_directory(self) {
+            *self.default_dir = dir.to_owned();
+        }
+        self.new_draft_tab(tx);
+        if crate::auto_focus_composer(tx) {
+            self.composer.focused = true;
+        }
+        true
+    }
+
     /// Desktop's `shell/project-navigation.ts` (#64727): Customize's side tabs, with retired
-    /// Projects gone and Consolidated keeping Home. All navigation entry points use the same
+    /// Projects gone. All navigation entry points use the same
     /// predicate, including when the vertical sidebar is collapsed.
     pub(crate) fn project_navigation(&self) -> bool {
         let width = self.layout.narrow.width();
@@ -32,6 +58,7 @@ impl crate::App {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Route {
+    /// Empty window, including restored legacy Home routes and server setup.
     #[default]
     Home,
     /// Automations screen (`/automations`, opencode#66393).

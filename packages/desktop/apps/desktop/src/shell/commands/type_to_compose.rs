@@ -297,8 +297,7 @@ impl App {
             && self.kernel.slots.get(&crate::rewind::REWIND).menu.is_none()
             && !self.popup.is_open()
             && !self.project_state.home_menu_open
-            && !self.kernel.slots.get(&crate::subagents::SHELLS).activity.is_open()
-            && !*self.kernel.slots.get(&crate::todos::TODO_OPEN)
+            && crate::pill_menu::current(self) == crate::pill_menu::PillMenu::Closed
             && !self.kernel.slots.get(&crate::connect::CONNECT).is_modal_open()
             && self.kernel.slots.get(&crate::mcp::MCP).open.is_none()
             && !self.plugins.dialog_open()
@@ -312,7 +311,7 @@ impl App {
     /// Whether the active route renders the composer instead of a server/session cover panel or
     /// subagent status bar.
     pub(crate) fn composer_mounted(&self) -> bool {
-        if !self.has_composer() {
+        if !self.has_composer() || crate::location_missing::replaces_composer(self) {
             return false;
         }
         match &*self.route {

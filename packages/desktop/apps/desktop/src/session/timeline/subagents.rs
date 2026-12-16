@@ -312,8 +312,8 @@ impl SubagentsHost for App {
         self.open(id, tx);
     }
 
-    fn on_activity_toggled(&mut self, _open: bool) {
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+    fn on_activity_open_changed(&mut self, open: bool) {
+        crate::pill_menu::set(self, crate::pill_menu::PillMenu::Activity, open);
     }
 
     fn spawn_shell_request(&mut self, job: SubagentJob) {

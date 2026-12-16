@@ -319,6 +319,7 @@ pub trait ComposerHost: TimelineHost {
     fn composer_toolbar_trailing(&self, _p: &Pal, _scope: &str) -> Vec<El> {
         Vec::new()
     }
+    fn composer_before_editor(&self, _p: &Pal) -> Option<El> { None }
     fn composer_below_toolbar(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).

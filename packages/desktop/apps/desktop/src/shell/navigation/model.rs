@@ -261,10 +261,38 @@ pub enum StatusBucket {
     Recent,
 }
 
+/// Group by Date's sections: calendar days by last activity, from local midnight, with the week
+/// starting where the system's region says. Empty ones don't show (`DATE_SECTIONS`, `opencode#69418`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DateSection {
+    Today,
+    Yesterday,
+    Week,
+    LastWeek,
+    Month,
+    Older,
+}
+
+impl DateSection {
+    pub const ALL: [Self; 6] = [Self::Today, Self::Yesterday, Self::Week, Self::LastWeek, Self::Month, Self::Older];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Yesterday => "yesterday",
+            Self::Week => "week",
+            Self::LastWeek => "lastWeek",
+            Self::Month => "month",
+            Self::Older => "older",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum SectionHeading {
     Pinned,
     Status(StatusBucket),
+    Date(DateSection),
     Project { server: Option<ServerKey>, project_id: Option<String>, name: String, shelf: Option<RunningLink> },
     Server { name: String },
     Group(NavGroup),
@@ -455,10 +483,14 @@ pub struct Section {
     pub vmore_key: String,
     pub kind: SectionKind,
     pub heading: Option<SectionHeading>,
+    /// Whether its header folds it: every headed section but Group by Date's Today.
+    pub collapsible: bool,
     pub collapsed: bool,
     pub rows: Vec<Row>,
     pub more: usize,
     pub hidden_mark: Option<HiddenMark>,
+    /// All sessions hidden while this section is collapsed (any status: Idle/Unread/Failed/Working/Approval/Question).
+    pub hidden_sessions: Rc<[(ServerKey, SharedStr)]>,
     /// Every session the section holds, shown or not, by read state (`opencode#69404`).
     pub unread: Rc<[(ServerKey, SharedStr)]>,
     pub read: Rc<[(ServerKey, SharedStr)]>,

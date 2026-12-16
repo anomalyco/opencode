@@ -8,7 +8,7 @@ use opencode_kit::model::{ToolPayload, ToolStatus, Transcript};
 use rune::El;
 
 use super::super::super::group_hash::{self, extra_after_for, steps_from_locs};
-use super::super::super::{GroupLocs, Projection, RowSpec, TurnRow, TurnRowKind, footer_text};
+use super::super::super::{GroupLocs, Projection, RowSpec, TurnRow, TurnRowKind};
 use super::super::stream_key;
 use super::TurnSpan;
 use super::hash::{fold_span_inner, steps_through_last, with_calls_output_after};
@@ -30,7 +30,7 @@ type BuildCallsFn<'a> = dyn Fn(
         &HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
     ) -> El
     + 'a;
-type BuildTextFn<'a> = dyn Fn(usize, usize, &str, bool, bool) -> El + 'a;
+type BuildTextFn<'a> = dyn Fn(usize, usize, &str, bool) -> El + 'a;
 
 struct UnmemoHooks<'a> {
     expanded: &'a dyn Fn() -> &'a Disclosures,
@@ -210,7 +210,7 @@ fn build_turn_unmemoized_inner(
             ..
         }) => {
             let mi = start + msg;
-            body.with_str(|b| (hooks.build_text)(mi, *part, b, *live, footer_text(t, mi, *part)))
+            body.with_str(|b| (hooks.build_text)(mi, *part, b, *live))
         }
         _ => (hooks.build_block)(&blocks, start..end, turn_live, flat_exec),
     }
@@ -336,8 +336,8 @@ pub(super) fn build_turn_unmemoized<S: TimelineHost>(
             },
             session_revert: &|| s.session_revert(&t.session),
             session_stopped: &|| s.is_session_stopped(&t.session),
-            build_text: &|mi, part, b, live, footer| {
-                spec.text_row(s, p, t, mi, part, b, fade, live, pt, footer, None)
+            build_text: &|mi, part, b, live| {
+                spec.text_row(s, p, t, mi, part, b, fade, live, pt, proj, None)
             },
             build_block: &|blocks, range, turn_live, flat_exec| {
                 spec.wrap_block(

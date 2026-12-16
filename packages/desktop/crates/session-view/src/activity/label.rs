@@ -346,7 +346,11 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         if rule.layout == Layout::Event {
             continue;
         }
-        if script_steps && rule.name == "execute" {
+        if rule.name == "shell" && !sum.from_execute() && !rules::shell_started(t.status, sum) {
+            continue;
+        }
+        // A flattened error describes the calls alongside it, not an extra command.
+        if (script_steps || sum.script_error) && rule.name == "execute" {
             if counts.record_script_summary(sum) {
                 non_fallback_calls = true;
             } else {

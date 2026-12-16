@@ -10,6 +10,7 @@ pub mod layout_editor;
 pub mod list;
 pub mod migrate;
 pub mod model;
+pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
 pub mod source;
@@ -53,7 +54,7 @@ struct NavInputStamp {
     permission_sent: CellVer,
     menus: CellVer,
     new_worktree: CellVer,
-    draft_composer: Option<[CellVer; 3]>,
+    draft_stamp: u64,
     servers_ver: u64,
     servers_runtime_ver: u64,
     servers_health_ver: u64,
@@ -63,6 +64,7 @@ struct NavInputStamp {
     home_store_ver: u64,
     project_sandboxes_ver: u64,
     prefs_gen: u64,
+    heard: u64,
     unread_gen: u64,
     now_min: i64,
     locale: &'static str,
@@ -221,6 +223,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
         .saturating_add(sec.vhdr_key.capacity())
         .saturating_add(sec.vmore_key.capacity())
         .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
+        .saturating_add(section_keys_rc_bytes(&sec.hidden_sessions, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.read, seen_bytes));
     if let Some(h) = &sec.heading {
@@ -234,6 +237,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
             model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
             model::SectionHeading::Pinned
             | model::SectionHeading::Status(_)
+            | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
             | model::SectionHeading::Archived => 0,
         });
@@ -375,6 +379,8 @@ impl Feature<App> for NewNavigationFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&NEW_NAV);
+        builder.register_slot(&pin_drag::PIN_DRAG);
+        builder.register_slot(&pin_drag::PIN_LIVE);
         builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
@@ -410,6 +416,7 @@ impl Feature<App> for NewNavigationFeature {
                 }
             }
             changed |= groups::poll_rename(s, tx);
+            changed |= pin_drag::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }
@@ -524,22 +531,15 @@ fn can_fast_path_selection(
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
 ///
-/// `route`, `recent_page`, and `RESTORE` stay untracked here (active route selection is tracked by
-/// `list::view` while `NavCacheStamp.route` keys the cache; session/list changes enter via
-/// `list_stamp::stamp`, `sidebar_sessions_stamp`, and `inbox::restore_stamp`), and `s.plugins` is
+/// `route`, `recent_page`, `RESTORE`, and live draft composer/attachment/quote state stay untracked
+/// here (active route selection is tracked by `list::view` while `NavCacheStamp.route` keys the
+/// cache; session/list and draft changes enter via `list_stamp::stamp`, `sidebar_sessions_stamp`,
+/// and `inbox::restore_stamp` / `inbox::drafts_restore_stamp`), and `s.plugins` is
 /// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
 pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListView>) {
     let nav_state = state(s);
-    let restore_ref = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
-    let shown_draft = matches!(rune::Tracked::untracked(&s.route), crate::Route::Draft(_))
-        || restore_ref.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
-    let draft_composer = shown_draft.then(|| [
-        tracked(&s.composer),
-        tracked(s.composer_ext.attach.queue_tracked()),
-        slot(s, &crate::quote::QUOTE),
-    ]);
     let stamp = NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
@@ -562,7 +562,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-            draft_composer,
+            draft_stamp: crate::view::inbox::drafts_restore_stamp(s),
             servers_ver: crate::servers::version(),
             servers_runtime_ver: crate::servers::runtime::version(),
             servers_health_ver: crate::servers::health::version(),
@@ -572,6 +572,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             home_store_ver: crate::projects::home::store_version(),
             project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
             prefs_gen: crate::session_menu::preferences::current_generation(),
+            heard: s.browser_heard_stamp(),
             unread_gen: crate::session_menu::unread::current_generation(),
             now_min,
             locale: opencode_i18n::locale().id(),

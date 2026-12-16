@@ -26,9 +26,11 @@ export function PromptFooter(props: {
   const counts = createMemo(() =>
     props.sessionID
       ? busyCounts({ data: props.context.data, sessionID: props.sessionID, location: props.context.location })
-      : { scripts: 0, subagents: 0, shells: 0 },
+      : { scripts: 0, images: 0, videos: 0, subagents: 0, shells: 0 },
   )
   const scripts = createMemo(() => label(counts().scripts, "script"))
+  const images = createMemo(() => label(counts().images, "image"))
+  const videos = createMemo(() => label(counts().videos, "video"))
   const subagents = createMemo(() => label(counts().subagents, "subagent"))
   const shells = createMemo(() => label(counts().shells, "shell"))
   const status = createMemo(() => {
@@ -46,7 +48,9 @@ export function PromptFooter(props: {
       cost > 0 ? money.format(cost) : undefined,
     ].filter((item): item is string => Boolean(item))
   })
-  const live = createMemo(() => [scripts(), subagents(), shells()].filter((item): item is string => Boolean(item)))
+  const live = createMemo(() =>
+    [scripts(), images(), videos(), subagents(), shells()].filter((item): item is string => Boolean(item)),
+  )
   const goal = createGoal(props.context, () => props.sessionID)
   // Prompt hints read as disabled while the session does not own input, e.g. while a side panel is focused.
   const interactive = useInteractivity()

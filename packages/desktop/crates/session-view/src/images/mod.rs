@@ -57,6 +57,7 @@ pub struct MediaStore {
     pub(crate) media_ui: crate::media::UiState,
     /// The image open in the viewer (decoded at full resolution on demand).
     pub viewing: Option<Viewing>,
+    pub(crate) header_fade: rune::Tracked<viewer::HeaderFade>,
     /// The open image's zoom and pan.
     pub zoom: rune_kit::ImageZoom,
     pub waker: Option<Waker>,
@@ -75,7 +76,7 @@ impl Default for MediaStore {
         let media = Media::default();
         let markdown = Rc::new(markdown::MdStore::default());
         let slot = StoreSlot::new(media.state.clone(), markdown.clone());
-        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
+        Self { videos: Default::default(), audio: Default::default(), media_ui: Default::default(), viewing: None, header_fade: Default::default(), zoom: Default::default(), waker: None, cache: RefCell::default(), upgrades: cache::Upgrades::default(), media, markdown, slot }
     }
 }
 
@@ -321,11 +322,13 @@ impl MediaStore {
                 })
             };
             if let Some((img, decoded)) = hit {
+                self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
                 if decoded { self.evict_pixels(PIXEL_BUDGET, Pin::Ref(hash)); }
                 return Some(img);
             }
             let finish_ref = |img: Image, size: Option<[u32; 2]>, bytes: Arc<[u8]>, thumb: Thumb| {
                 let shown = thumb.shown(&img);
+                self.upgrades.watch(|| TileKey::Ref(hash.clone()), &img);
                 self.slot.refs.borrow_mut().insert(hash.to_owned(), RefSlot::Decoded { image: img, bytes, size, thumb, last_used: now, last_frame: cur_frame });
                 if let Some(size) = size {
                     let mut sizes = self.slot.ref_sizes.borrow_mut();
@@ -367,13 +370,17 @@ impl MediaStore {
         {
             entry.last_used = now;
             entry.last_frame = cur_frame;
-            return Some(entry.prepared.thumb.shown(&entry.prepared.image));
+            let shown = entry.prepared.thumb.shown(&entry.prepared.image);
+            self.upgrades.watch(|| TileKey::Inline(key), &entry.prepared.image);
+            return Some(shown);
         }
         let cache = self.image_cache();
         let mut p = PreparedImage::with_size(&cache, a.bytes.clone(), &a.mime, dimensions(&a.bytes), max_pt, scale, display);
         let mut images = self.slot.images.borrow_mut();
         if let Some(old) = images.get(&key).map(|e| &e.prepared) {
             self.upgrades.request(|| TileKey::Inline(key), &mut p.image, &mut p.thumb, &old.image, &old.thumb);
+        } else {
+            self.upgrades.watch(|| TileKey::Inline(key), &p.image);
         }
         if images.len() >= 4 {
             images.retain(|_, e| Arc::strong_count(&e.prepared.bytes) > e.prepared.self_byte_refs());
@@ -466,6 +473,7 @@ pub fn markdown_pictures<S: TimelineHost>(p: &Pal, md: rune_kit::Markdown, m: ma
     let (images, favicons) = (m.clone(), m.store.clone());
     let seen = RefCell::new(HashMap::<String, usize>::new());
     md.images(move |src| images.store.read_image(images.directory.as_deref(), src).ok().flatten())
+        .missing_image(rune_kit::markdown::MissingImage::AltText)
         .link_favicon_key(favicons.favicon_key())
         .link_favicon(move |url| favicons.favicon(url))
         .image_frame(move |img, f| {
@@ -525,6 +533,7 @@ pub(crate) enum TileState {
 
 pub(crate) fn classify_tile(store: &MediaStore, f: &Attachment, max_pt: f32) -> TileState {
     match store.image_sized(f, max_pt) {
+        Some(img) if !img.is_ready() => TileState::Loading,
         Some(img) if img.error().is_none() => TileState::Ready(img),
         None if store.fetched(f) == Some(Fetched::Loading) => TileState::Loading,
         _ if f.is_image() && f.unavailable().is_none() => TileState::Failed,
@@ -612,8 +621,8 @@ pub fn gallery<S: TimelineHost>(s: &S, p: &Pal, key: &str, files: &[Attachment],
                 let held = el().key(format!("{k}-held")).size(w, h).absolute(x, y);
                 // The tile crops to its slot rather than letterboxing inside it.
                 let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
-                // `[data-slot="tool-result-image"] { cursor: zoom-in }` (`message-part.css:772,799`).
-                opens(s, thumb, held, Strip::new(key, strip.clone(), i), img, message).cursor(rune::Cursor::ZoomIn)
+                // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
+                opens(s, thumb, held, Strip::new(key, strip.clone(), i), img, message)
             }
             TileState::Loading => bordered(tile.absolute(x, y), false),
             TileState::Failed | TileState::Unavailable => {

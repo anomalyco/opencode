@@ -62,6 +62,7 @@ pub fn filtered_files_view<H: FilesHost + 'static>(
         .pb(12.0)
         .growth(GrowthSpec::default())
         .role("listbox")
+        .label_static(opencode_i18n::t!("rune.files.tree"))
         .virtual_rows_key_with(
             count,
             LIST_ROW_H,

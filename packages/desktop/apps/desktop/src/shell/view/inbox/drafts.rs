@@ -4,6 +4,27 @@
 use super::*;
 use crate::popup::{self, Item, Menu};
 
+/// Working and Archived keep the selected row visible even when folded.
+pub(super) fn folded_header(s: &App, p: &Pal, order: &Order, group: Group, open: bool, header: El) -> El {
+    if open {
+        return header;
+    }
+    let visible = match group {
+        Group::Working => order.selected_working,
+        Group::Archived => order.selected_archived,
+        _ => return header,
+    };
+    let hidden_draft = order.groups[group as usize].clone().any(|i| {
+        let item = &order.rows[i];
+        Some(i) != visible && super::super::sidebar::pins::session_has_draft(s, &item.server, &item.id, false)
+    });
+    if hidden_draft {
+        header.description_static(t!("rune.sidebar.unsentDraft")).child(super::super::sidebar::pins::draft_mark_right(p))
+    } else {
+        header
+    }
+}
+
 fn composer_holds_untracked(s: &App, r: &crate::restore::Restore, key: &str) -> bool {
     r.shown.as_deref().map_or_else(
         || matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } | Route::Draft(id) if id == key),
@@ -26,16 +47,24 @@ fn draft_has_content_untracked(s: &App, key: &str) -> bool {
 }
 
 fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
-    if composer_holds_untracked(s, r, id)
+    let held = composer_holds_untracked(s, r, id);
+    if held
         && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).edit_any(id)
     {
         return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
     }
-    if r.shown.as_deref() == Some(id) {
+    if held {
         Some(rune::Tracked::untracked(&s.composer).text.as_str()).filter(|t| !t.trim().is_empty())
     } else {
         r.draft_first_line(id)
     }
+}
+
+/// Untracked preview text for `id`: the live composer (or active queue-edit stash) whenever the
+/// composer holds `id` (including frame-0 unhydrated `Route::Draft`), else the parked draft's
+/// first non-empty line. Shared with `drafts_restore_stamp`, `draft_card`, and navigation.
+pub(crate) fn draft_text_untracked<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), id)
 }
 
 fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
@@ -51,28 +80,52 @@ fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
 /// with zero allocations: hashes Inbox disclosures/cutoffs plus draft-tab presence and first-line
 /// titles so unrelated `restore.persist` writes never invalidate sidebar regions.
 pub(in super::super) fn restore_stamp(s: &App) -> u64 {
+    if !s.shows_sidebar() { return 0; }
+    drafts_restore_stamp(s)
+}
+
+/// Inner untracked `RESTORE` and live-draft stamp without the `shows_sidebar()` guard, shared
+/// with sidebar caches queried even while the sidebar is hidden or narrow.
+pub(crate) fn drafts_restore_stamp(s: &App) -> u64 {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
-    type Key = ((u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), (u64, u64), u8);
+    type Key = ([(u64, u64); 7], u64, u8);
     thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
-    if !s.shows_sidebar() { return 0; }
-    let is_inbox = s.nav_surface() == crate::tabs::actions::NavSurface::Inbox;
-    let slots = &s.kernel.slots;
+    let (is_inbox, settings_open, slots) = (s.nav_surface() == crate::tabs::actions::NavSurface::Inbox, s.settings_open(), &s.kernel.slots);
+    let r = slots.untracked(&crate::restore::RESTORE);
+    let parked_ver = r.parked_drafts_version();
+    let read_live = settings_open
+        || matches!(rune::Tracked::untracked(&s.route), Route::Draft(_))
+        || r.shown.as_deref().is_some_and(|sh| sh.starts_with("draft_"));
+    let live = if read_live {
+        [
+            (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
+            (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
+            (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
+            (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
+        ]
+    } else {
+        [(0, 0); 4]
+    };
     let key: Key = (
-        (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
-        (rune::Tracked::id(&s.composer), rune::Tracked::version(&s.composer)),
-        (rune::Tracked::id(s.composer_ext.attach.queue_tracked()), rune::Tracked::version(s.composer_ext.attach.queue_tracked())),
-        (slots.cell_id(&crate::quote::QUOTE), slots.version(&crate::quote::QUOTE)),
-        (slots.cell_id(&crate::queue::QUEUE_OPS), slots.version(&crate::queue::QUEUE_OPS)),
-        (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
-        (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
-        u8::from(is_inbox),
+        [
+            (slots.cell_id(&crate::restore::RESTORE), slots.version(&crate::restore::RESTORE)),
+            live[0], live[1], live[2], live[3],
+            (rune::Tracked::id(&s.tabs), rune::Tracked::version(&s.tabs)),
+            (rune::Tracked::id(&s.route), rune::Tracked::version(&s.route)),
+        ],
+        parked_ver,
+        u8::from(is_inbox) | (u8::from(settings_open) << 1),
     );
     if let Some(hit) = CACHE.with_borrow_mut(|e| { let i = e.iter().position(|(k, _)| *k == key)?; let v = e.remove(i)?; e.push_back(v); Some(v.1) }) {
         return hit;
     }
-    let (mut h, r) = (DefaultHasher::new(), slots.untracked(&crate::restore::RESTORE));
+    let mut h = DefaultHasher::new();
+    let shown_session_draft = settings_open
+        && r.shown.as_deref().is_some_and(|sh| !sh.starts_with("draft_"))
+        && !rune::Tracked::untracked(&s.composer).text.trim().is_empty();
+    (parked_ver, settings_open, shown_session_draft).hash(&mut h);
     if is_inbox { (r.inbox, &r.inbox_server_cutoffs).hash(&mut h); }
     for t in rune::Tracked::untracked(&s.tabs).iter().filter(|t| t.is_draft()) {
         (t.id.as_str(), draft_has_content_untracked(s, &t.id)).hash(&mut h);
@@ -102,7 +155,7 @@ pub(super) fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
-    let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
+    let title = crate::tabs::draft_title(draft_text_untracked(s, &tab.id));
     let _ = &*s.appearance_state.icons;
     let project_key = project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())

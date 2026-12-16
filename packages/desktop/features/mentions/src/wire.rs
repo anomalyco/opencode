@@ -32,6 +32,16 @@ pub fn context_input(directory: &str, path: &str, start: u32, end: u32) -> FileI
     }
 }
 
+/// A whole file sent as context without a line range (`file://<path>`).
+pub fn whole_file_input(directory: &str, path: &str) -> FileInput {
+    FileInput {
+        uri: format!("file://{}", encode_path(&absolute(directory, path))),
+        name: filename(path).to_owned(),
+        mime: Some("text/plain".into()),
+        ..Default::default()
+    }
+}
+
 /// What a prompt sends for its pills.
 #[derive(Debug, Default, PartialEq)]
 pub struct Wire {
@@ -158,7 +168,7 @@ fn wire_resolved_inner(
             // as plain text in `text` (`packages/app/src/composer/request.ts:126-154`); log any
             // unrecognized pill kind here so a malformed/unprefixed pill never vanishes silently.
             other => {
-                eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
+                opencode_kernel::diag_eprintln!("opencode-mentions: unrecognized mention pill kind {other:?} (id={id:?}, text={shown:?}); sent as plain text");
             }
         }
         at = range.end;

@@ -158,9 +158,17 @@ pub(crate) struct UsageInputs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CachedAt { Found(usize), Empty, Compacted(usize) }
 
+/// Resolved context usage lookup, distinguishing a post-compaction window from an empty one.
+#[derive(Clone, Copy)]
+pub(crate) enum UsageLookup<'a> { Measured(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens), Compacted, Empty }
+
 impl CachedAt {
-    fn found(self) -> Option<usize> {
-        match self { Self::Found(at) => Some(at), Self::Empty | Self::Compacted(_) => None }
+    fn resolve(self, t: &opencode_kit::model::Transcript) -> UsageLookup<'_> {
+        match self {
+            Self::Found(i) => session_view::usage::at(t, i).map_or(UsageLookup::Empty, |(a, k)| UsageLookup::Measured(a, k)),
+            Self::Compacted(_) => UsageLookup::Compacted,
+            Self::Empty => UsageLookup::Empty,
+        }
     }
 }
 
@@ -193,7 +201,17 @@ pub(crate) fn last_usage_for<'a>(
     info: &'a opencode_kit::model::SessionInfo,
     t: Option<&'a opencode_kit::model::Transcript>,
 ) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
-    let t = t?;
+    if let UsageLookup::Measured(a, k) = usage_lookup_for(app, info, t) { Some((a, k)) } else { None }
+}
+
+/// Session `info`'s step whose tokens fill the context window (`session_view::usage`),
+/// or whether a completed compaction cleared the window without a newer measured reply.
+pub(crate) fn usage_lookup_for<'a>(
+    app: &'a App,
+    info: &'a opencode_kit::model::SessionInfo,
+    t: Option<&'a opencode_kit::model::Transcript>,
+) -> UsageLookup<'a> {
+    let Some(t) = t else { return UsageLookup::Empty };
     let id = info.id.as_str();
     let server = crate::servers::runtime::active(app);
     let transcripts = Stamp(rune::Tracked::id(&app.transcripts), app.own_transcript_version(id));
@@ -203,7 +221,7 @@ pub(crate) fn last_usage_for<'a>(
     if let Some((_, cached)) = last_usage.borrow().get(id).filter(|(k, _)| {
         &k.server == server && k.transcripts == transcripts && k.window == window && k.revert.as_deref() == revert
     }) {
-        return session_view::usage::at(t, cached.found()?);
+        return cached.resolve(t);
     }
     let held = |m: &str| app.holds(id, m);
     let mut cache = last_usage.borrow_mut();
@@ -237,7 +255,7 @@ pub(crate) fn last_usage_for<'a>(
         next
     };
     drop(cache);
-    session_view::usage::at(t, cached.found()?)
+    cached.resolve(t)
 }
 
 /// Session `info`'s project ID as Desktop's `MountedSession.project` resolves it
@@ -362,12 +380,16 @@ fn messages_version_for(
 ) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     info.revert().hash(&mut h);
+    let usage_state: u8 = if last.is_some() { 2 } else { u8::from(matches!(usage_lookup_for(app, info, t), UsageLookup::Compacted)) };
+    usage_state.hash(&mut h);
     if let Some(t) = t {
         t.total_message_count().hash(&mut h);
         if let Some(m) = t.messages.last() {
             m.id().hash(&mut h);
-            if let opencode_kit::model::Message::Assistant(a) = m {
-                a.completed.hash(&mut h);
+            match m {
+                opencode_kit::model::Message::Assistant(a) => a.completed.hash(&mut h),
+                opencode_kit::model::Message::Compaction(c) => std::mem::discriminant(&c.status).hash(&mut h),
+                _ => {}
             }
         }
         if let Some((a, k)) = last {

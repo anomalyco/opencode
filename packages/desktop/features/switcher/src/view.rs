@@ -143,7 +143,7 @@ pub fn dialog<H: SwitcherPalette>(s: &H, p: &Pal, w: f32, max_h: f32) -> El {
     // `MenuScroll`: the thumb shows while the list scrolls (`search-list.tsx:311`).
     let scroll = opencode_ui::scroller::scroller("switcher-scroll")
         .bar(opencode_ui::scroller::Bar::MenuScroll)
-        .build::<H>(p, scroll_box(host, scroll_h), results);
+        .build::<H>(p, scroll_box(host, scroll_h, placeholder), results);
     let card = dlg::CompactCard { dialog: "switcher", label: placeholder, search: "switcher-search", divider: "switcher-divider" };
     dlg::compact_dialog_card(p, card, [w, header + scroll_h], search, None, scroll).modal(true, |s: &mut H| crate::close(s, true))
 }
@@ -276,12 +276,13 @@ fn finish_results(s: &dyn SwitcherHost, p: &Pal, mut results: El, is_empty: bool
     (results, content_h)
 }
 
-fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32) -> El {
+fn scroll_box(s: &dyn SwitcherHost, scroll_h: f32, label: &'static str) -> El {
     // `search-list.css:63-92`, `search-list.tsx:141-163`: rows fade out over 24 past the
     // bottom edge and under the stuck section header, each linear, at full strength
     // once 15 are hidden.
     col()
         .role("listbox")
+        .label_static(label)
         .w_full()
         .h(scroll_h)
         .scroll_fade(rune::ScrollFade::strength(24.0).linear().below_sticky())

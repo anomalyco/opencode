@@ -48,6 +48,9 @@ impl App {
     }
 
     pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
+        if crate::location_missing::replaces_composer(self) {
+            return;
+        }
         let alternate = mode == SubmitMode::Alternate;
         if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && attachments::stage_incompatible_audio(self) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
@@ -271,6 +274,22 @@ impl App {
         // prompts when no available model is selected so the composer stays intact and no empty
         // session starts.
         if command.is_none() && matches!(*self.source, Source::Live { .. }) && self.fixture_run.stage.is_none() {
+            if matches!(*self.route, Route::Draft(_)) && !self.draft_dir().is_empty() {
+                use crate::connect::picker_reads::{DraftChoices, ensure_active};
+                use crate::connect::{ConnectHost, PickerList};
+                // A deliberate send can recover a failed cold read. A held send only
+                // re-enters here once both lists are ready, never on another failure.
+                ensure_active(self, &[PickerList::Models, PickerList::Agents], true, tx);
+                match self.picker_reads().draft_choices(self.draft_dir()) {
+                    DraftChoices::Ready => {}
+                    DraftChoices::Loading if clear_draft => return self.hold_for_catalog(mode, tx),
+                    DraftChoices::Unavailable => return crate::submit::choices_failed(self),
+                    DraftChoices::Loading => {
+                        crate::status_toast::say(self, opencode_i18n::t!("common.loading"), opencode_i18n::t!("provider.connect.console.modelsLoading"));
+                        return;
+                    }
+                }
+            }
             let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
             let loaded = self.composer_ext.pickers.models_loaded();
             if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
@@ -300,10 +319,27 @@ impl App {
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture(self) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
+        // Comments touching removed diff lines omit the file attachment on all targets (the
+        // prompt text carries the path and side, and the working-tree file lacks removed lines
+        // and may be large or deleted). Whole-file comments omit `?start=&end=` and skip missing
+        // local files.
         let directory = self.composer_directory();
-        let commented = quotes.iter().filter_map(|c| c.file()).map(|f| {
-            let (a, b) = f.lines.unwrap_or((0, 0));
-            crate::mentions::context_input(&directory, &f.path, a, b)
+        #[cfg(not(target_arch = "wasm32"))]
+        let local = matches!(&*self.source, Source::Live { server, .. } if server.is_local());
+        let commented = quotes.iter().filter_map(|c| c.file()).filter_map(|f| {
+            if f.touches_deletions() {
+                return None;
+            }
+            match f.lines {
+                Some((a, b)) => Some(crate::mentions::context_input(&directory, &f.path, a, b)),
+                None => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if local && !std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file() {
+                        return None;
+                    }
+                    Some(crate::mentions::whole_file_input(&directory, &f.path))
+                }
+            }
         });
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
         let text = match &command {

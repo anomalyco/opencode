@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Líma {{count}} línur í útstöðina?",
   "rune.terminal.paste.titleOne": "Líma stýristafi í útstöðina?",
   "rune.textRendering.default.mac": "Sjálfgefið (jaðarjöfnun)",
+  "rune.tips.mobile.description": "Notaðu OpenCode í símanum hvar sem þú ert í heiminum.",
+  "rune.tips.mobile.title": "Haltu áfram í símanum",
   "rune.toast.renameFailed": "Ekki tókst að endurnefna lotuna",
   "rune.toast.renameNoAnswer": "Netþjónninn staðfesti ekki nýja titilinn í tæka tíð, svo titillinn sem hann samþykkti síðast er kominn aftur. Reyndu aftur eftir smástund.",
   "rune.tool.failed": "{{tool}} mistókst",

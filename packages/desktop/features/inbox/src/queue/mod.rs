@@ -337,11 +337,26 @@ pub fn queue_pending(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut
     transfer::flush(host, tx);
 }
 
+/// The row is leaving this window without a flight. Keep the exit on the
+/// exact tray that replaced it, even if the same view is built twice.
+pub fn dismiss_row(host: &dyn QueueHost, session: &str, tx: Option<&mut Tx>) {
+    if !host.tray_flights(session) { return; }
+    let Some(inbox) = host.inboxes().get(session) else { return };
+    host.queue_reveals().dismiss(session, inbox.revision(), rows(host, session));
+    if let Some(tx) = tx { tx.animated(); }
+}
+
 /// Removes a queued prompt.
 pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) {
     let queued = host.inboxes().get(session).is_some_and(|i| i.queued().any(|i| i.id == id));
-    let id = id.to_owned();
-    queue_op(host, session, if queued { Operation::Remove { id } } else { Operation::Delete { id } });
+    if queued {
+        queue_op(host, session, Operation::Remove { id: id.to_owned() });
+        if host.queue_ops().get(session).is_some_and(|q| q.removing(id)) {
+            dismiss_row(host, session, Some(tx));
+        }
+    } else {
+        queue_op(host, session, Operation::Delete { id: id.to_owned() });
+    }
     transfer::flush(host, tx);
 }
 
@@ -411,7 +426,7 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
 }
 
 /// `Incoming::Settled` for a queue change of `session`.
-pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, result: Result<(), Option<WireError>>, tx: Option<&mut Tx>) {
+pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, result: Result<(), Option<WireError>>, mut tx: Option<&mut Tx>) {
     let (attempt, now) = (Attempt(attempt), host.clock());
     let Some((a, active)) = host.queue_ops().get(session).and_then(|q| q.running()).map(|(a, o)| (a, o.clone())) else { return };
     if a != attempt {
@@ -431,8 +446,10 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
             Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } => {
                 if let Some(inbox) = host.inboxes_mut().get_mut(session) {
                     let at = inbox.queued().position(|i| i.id == *id).unwrap_or(0);
-                    let item = inbox.items.iter().find(|i| i.id == *id).cloned();
-                    inbox.remove(id);
+                    let item = inbox.remove(id);
+                    if item.as_ref().is_some_and(|i| i.delivery == Delivery::Queue) && matches!(active, Operation::Undo { .. }) {
+                        dismiss_row(host, session, tx.as_deref_mut());
+                    }
                     if let (Some(item), false) = (item, matches!(active, Operation::Undo { .. })) {
                         let files = model::user_files(&item.id);
                         let files = if files.is_empty() { item.files } else { files.to_vec() };

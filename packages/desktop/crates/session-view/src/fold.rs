@@ -7,7 +7,7 @@
 //! prompt whose top is scrolled above the timeline holds the toggle where it was pressed instead.
 //!
 //! Opened, Show less never scrolls out under the composer: while the prompt runs on below the
-//! timeline its toggle holds just above the activity row (`jump::prompt_clearance`), on a band of the
+//! timeline its toggle holds above the fade and any floating controls, on a band of the
 //! bubble's colour, and lands back on the bubble's own bottom edge as that scrolls up to it.
 
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -556,6 +556,27 @@ fn fade_scrim<S: TimelineHost>(
     }
 }
 
+/// Shared with the floating controls. Opposite translations cancel in normal
+/// flow. Rune clamps a sticky box *before* its own offset, so only the pinned
+/// edge moves, by exactly the room the controls are taking.
+#[derive(Clone)]
+pub(crate) struct Footer {
+    down: rune::Live<[f32; 2]>,
+    up: rune::Live<[f32; 2]>,
+}
+
+impl Footer {
+    pub(crate) fn new() -> Self {
+        Self { down: rune::Live::new([0.0; 2]), up: rune::Live::new([0.0; 2]) }
+    }
+
+    pub(crate) fn sync(&self, clearance: f32, quiet: bool) {
+        for (live, dy) in [(&self.down, clearance), (&self.up, -clearance)] {
+            if quiet { live.snap([0.0, dy]); } else { live.set([0.0, dy]); }
+        }
+    }
+}
+
 /// A prompt's words and whether they have a toggle (past [`OVER`] lines).
 /// `quotes`: the bubble holds quote cards. `surface`: the bubble's composited opaque background.
 #[allow(clippy::too_many_arguments)]
@@ -616,18 +637,25 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
         .wheel_passes_below()
         .child(backing(surface).key("fold-backing").pin(Some(0.0), Some(-OVERLAP), Some(0.0), Some(0.0)))
         .child(toggle::<S>(p, id, open, fold.past));
+    let mut body = col();
     if open || shutting {
-        let inset = crate::jump::prompt_clearance(s, session);
+        let footer = crate::jump::footer(s, session);
+        let slide = rune::Spring::new(0.12, 0.0);
+        body = body.live_offset(footer.down.smooth(slide));
+        clip = clip.live_offset(footer.up.smooth(slide));
+        band = band.live_offset(footer.up.smooth(slide));
         // One sticky transform: the skirt starts at the band's bottom even on the very
         // first point of travel. Only the veil fades; the mask must stay opaque.
+        let cover = crate::jump::prompt_cover();
         let skirt = backing(surface)
             .key("fold-skirt")
-            .pin(Some(0.0), None, Some(0.0), Some(-inset))
-            .h(inset)
+            .pin(Some(0.0), None, Some(0.0), Some(-cover))
+            .h(cover)
             .stuck_reveal(0.001);
         // The shrinking fold fade travels past the backing as soon as the band pins.
         // Cover just the cut on that first point; let the wider veil ease in as before.
-        band = band.sticky_bottom(inset)
+        // Measure from the hit target; its bottom padding can sit in the fade.
+        band = band.sticky_bottom(-bottom_pad)
             .child(veil(surface, VEIL, 0.0).key("fold-veil").stuck_reveal(SETTLE))
             .child(veil(surface, 6.0, OVERLAP).key("fold-edge").stuck_reveal(1.0))
             .child(skirt);
@@ -635,7 +663,7 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, shown: &st
     // Clip exactly at the toggle's natural bottom, before any separate quote cards.
     // While shutting, the growth row clips at its presented height (the layout box
     // is already eight lines tall and would cut off the riding band).
-    let body = col().child(clip).child(band);
+    let body = col().child(body.child(clip).child(band));
     (if shutting { body } else { body.clip_y() }, true)
 }
 
@@ -707,5 +735,30 @@ pub fn flip<S: TimelineHost>(s: &mut S, id: &str, past: bool, tx: &mut Tx) {
         // Opening at the timeline's end holds the prompt's top too: its start stays where the
         // reader pressed while its words grow below it.
         crate::disclosure::anchor_grow(s, tx, true, &row, &header);
+    } else if crate::disclosure::is_shutting(s, &k) {
+        // The sticky veil can unpin in one frame. Pass its coverage to the
+        // moving fade even on a reversal, before the last line can flash.
+        let height = std::rc::Rc::new(std::cell::Cell::new(0.0));
+        let previous = height.clone();
+        tx.read_presented(format!("{row}/bubble/fold/fold-fade"), move |_: &mut S, drawn, tx| {
+            if let Some((rect, _)) = drawn { previous.set(rect[3]); }
+            tx.live_only();
+        });
+        let veil = format!("{row}/bubble/fold-band/fold-veil");
+        tx.read_presented(veil, move |s: &mut S, drawn, tx| {
+            tx.live_only();
+            let Some((_, opacity)) = drawn else { return };
+            // A partial pin must never shorten a fade still opening.
+            if opacity * FADE <= height.get() || !crate::disclosure::is_shutting(s, &k) { return; }
+            let mask = s.expanded().fold_mask(&k, true);
+            mask.snap(opacity);
+            if opacity < 1.0 {
+                // Start at the partial pin, then let the usual spring finish.
+                tx.read_presented(row, move |s: &mut S, _, tx| {
+                    tx.live_only();
+                    if crate::disclosure::is_shutting(s, &k) { mask.set(1.0); }
+                });
+            }
+        });
     }
 }

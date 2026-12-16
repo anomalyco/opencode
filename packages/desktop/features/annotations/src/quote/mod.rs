@@ -23,10 +23,36 @@ pub mod machine;
 pub mod place;
 
 pub use editor::{FollowUp, SendResult, send_result};
+pub use machine::Origin;
 use machine::Ident;
 
 pub use bar::{bar_with, toolbar};
 pub use host::QuoteHost;
+
+/// Update emitted by a watched selectable-text surface (timeline or rendered Markdown file).
+pub enum SelectionUpdate<'a> {
+    Cleared,
+    Dragging,
+    Selected {
+        text: std::borrow::Cow<'a, str>,
+        truncated: bool,
+        backward: bool,
+        ident: Ident,
+        marks: Vec<rune::TextMark>,
+    },
+}
+
+/// Source metadata (`label`, `icon`, `subject`) for a quote taken from a workspace file.
+pub fn file_source(path: &str) -> serde_json::Value {
+    let clean: std::borrow::Cow<'_, str> = if path.as_bytes().iter().any(|&b| b == b'\r' || b == b'\n') {
+        std::borrow::Cow::Owned(path.replace(['\r', '\n'], " "))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    };
+    let name = opencode_kit::path::basename(&clean);
+    let label = if name.is_empty() { clean.as_ref() } else { name };
+    opencode_kit::quote::source(label, "file", &clean)
+}
 
 /// The quotes waiting in the composer, the comment editor, and the toolbar's machine.
 #[derive(Default)]
@@ -72,11 +98,13 @@ impl Pending {
     }
 }
 
-/// A timeline selection as heard.
+/// A watched selection (timeline or rendered Markdown file) as heard.
 #[derive(Clone)]
 struct Heard {
     session: String,
+    origin: Origin,
     text: String,
+    truncated: bool,
     backward: bool,
     ident: Ident,
     /// The selected bytes of each text, to light once quoted.
@@ -94,7 +122,11 @@ impl Quotes {
                 .saturating_mul(size_of::<(String, std::ops::Range<usize>)>())
                 .saturating_add(id.iter().fold(0usize, |a, (p, _)| a.saturating_add(p.capacity())))
         };
-        let marks_b = |m: &[rune::TextMark]| m.len().saturating_mul(size_of::<rune::TextMark>());
+        let marks_b = |m: &[rune::TextMark]| {
+            m.len()
+                .saturating_mul(size_of::<rune::TextMark>())
+                .saturating_add(m.iter().fold(0usize, |a, t| a.saturating_add(t.path().len()).saturating_add(t.text().len())))
+        };
         let anchor_b = |a: &comment::Anchor| {
             let bounds_b = match &a.bounds {
                 comment::Bounds::Timeline(s) | comment::Bounds::Element(s) => s.capacity(),
@@ -166,20 +198,36 @@ impl Quotes {
                     .saturating_add(opt_cap(prompt));
             }
         }
-        match &self.toolbar.phase {
-            machine::Phase::Idle => {}
-            machine::Phase::Shown(o) => {
-                total = total
-                    .saturating_add(o.session.capacity())
-                    .saturating_add(o.text.capacity());
+        let origin_b = |o: &Origin| match o {
+            Origin::Timeline => 0,
+            Origin::MarkdownFile { path, scroll_key } => path.capacity().saturating_add(scroll_key.capacity()),
+        };
+        let offer_b = |o: &machine::Offer| {
+            size_of::<machine::Offer>()
+                .saturating_add(o.session.capacity())
+                .saturating_add(origin_b(&o.origin))
+                .saturating_add(o.text.capacity())
+        };
+        match &self.toolbar {
+            machine::Toolbar::Idle => {}
+            machine::Toolbar::Pressing(o) => total = total.saturating_add(origin_b(o)),
+            machine::Toolbar::Settling { origin, prior, .. } => {
+                let prior_b = match prior {
+                    machine::Prior::None => 0,
+                    machine::Prior::Shown(o) => offer_b(o),
+                    machine::Prior::Dismissed(id) => ident_b(id),
+                };
+                total = total.saturating_add(origin_b(origin)).saturating_add(prior_b);
             }
-            machine::Phase::Dismissed(id) => {
-                total = total.saturating_add(ident_b(id));
+            machine::Toolbar::Shown(o) => total = total.saturating_add(offer_b(o)),
+            machine::Toolbar::Dismissed { origin, ident } => {
+                total = total.saturating_add(origin_b(origin)).saturating_add(ident_b(ident));
             }
         }
         if let Some(h) = &self.selection {
             total = total
                 .saturating_add(h.session.capacity())
+                .saturating_add(origin_b(&h.origin))
                 .saturating_add(h.text.capacity())
                 .saturating_add(ident_b(&h.ident))
                 .saturating_add(marks_b(&h.source));
@@ -203,10 +251,7 @@ impl Quotes {
     }
 
     fn offer(&self) -> Option<&machine::Offer> {
-        match &self.toolbar.phase {
-            machine::Phase::Shown(offer) => Some(offer),
-            _ => None,
-        }
+        self.toolbar.offer()
     }
 
     fn step(&mut self, event: machine::Event<'_>, tx: &mut Tx) {
@@ -300,52 +345,136 @@ pub fn setup(host: &mut dyn QuoteHost, waker: Waker) {
     host.quotes_mut().set_waker(waker);
 }
 
+fn owns_selection(q: &Quotes, origin: &Origin) -> bool {
+    q.toolbar.owner() == Some(origin) || q.selection.as_ref().is_some_and(|h| &h.origin == origin)
+}
+
+fn origin_valid(host: &dyn QuoteHost, session: &str, origin: &Origin) -> bool {
+    host.quote_session() == Some(session)
+        && match origin {
+            Origin::Timeline => true,
+            Origin::MarkdownFile { path, .. } => host.markdown_quote_visible(session, path),
+        }
+}
+
+fn reset_watched(host: &mut dyn QuoteHost, tx: &mut Tx) {
+    let q = host.quotes_mut();
+    q.selection = None;
+    *q.placed.borrow_mut() = None;
+    q.step(machine::Event::Reset, tx);
+}
+
+fn valid_session(host: &dyn QuoteHost, filter: Option<&str>, origin: &Origin) -> Option<String> {
+    host.quote_session().filter(|sid| filter.is_none_or(|s| s == *sid) && origin_valid(host, sid, origin)).map(str::to_owned)
+}
+
+fn selection_changed_for(host: &mut dyn QuoteHost, filter: Option<&str>, origin: Origin, update: SelectionUpdate<'_>, tx: &mut Tx) {
+    let now = tx.clock();
+    if matches!(update, SelectionUpdate::Cleared) {
+        if !owns_selection(host.quotes(), &origin) { tx.live_only(); return; }
+        let q = host.quotes_mut();
+        q.selection = None;
+        *q.placed.borrow_mut() = None;
+        return q.step(machine::Event::Cleared, tx);
+    }
+    let Some(session) = valid_session(host, filter, &origin) else {
+        if owns_selection(host.quotes(), &origin) { reset_watched(host, tx); } else { tx.live_only(); }
+        return;
+    };
+    let q = host.quotes_mut();
+    match update {
+        SelectionUpdate::Dragging => {
+            if !q.offered() && !q.toolbar.is_dismissed() { tx.live_only(); }
+            q.selection = None;
+            *q.placed.borrow_mut() = None;
+            q.step(machine::Event::Dragging(origin), tx);
+        }
+        SelectionUpdate::Selected { text, truncated, backward, ident, marks } => {
+            // Virtualized scrolling can re-fire `on_selection_change` for an unchanged logical
+            // range when rows mount or unmount; keep any Escape dismissal and avoid re-settling
+            // when unchanged, while reconciling refreshed payloads (and re-settling from `Idle`).
+            if let Some(prev) = q.selection.as_mut()
+                && prev.session == session
+                && prev.origin == origin
+                && prev.ident == ident
+                && prev.backward == backward
+                && !matches!(q.toolbar, machine::Toolbar::Pressing(_))
+            {
+                prev.source = marks;
+                let changed = prev.truncated != truncated || prev.text.as_str() != &*text;
+                if !changed {
+                    tx.live_only();
+                    return;
+                }
+                prev.text = text.into_owned();
+                prev.truncated = truncated;
+                if let Some(offer) = q.toolbar.offer_mut() {
+                    let (qt, qt_trunc) = quote_text(&prev.text);
+                    let offer_trunc = truncated || qt_trunc;
+                    if qt.is_empty() && !offer_trunc {
+                        q.step(machine::Event::Reset, tx);
+                    } else {
+                        offer.text = qt;
+                        offer.truncated = offer_trunc;
+                    }
+                    return;
+                }
+                if q.toolbar.is_dismissed() || matches!(q.toolbar, machine::Toolbar::Settling { .. }) {
+                    return;
+                }
+                *q.placed.borrow_mut() = None;
+                q.step(machine::Event::Changed { origin, now }, tx);
+                return;
+            }
+            *q.placed.borrow_mut() = None;
+            q.selection = Some(Heard { session, origin: origin.clone(), text: text.into_owned(), truncated, backward, ident, source: marks });
+            q.step(machine::Event::Changed { origin, now }, tx);
+        }
+        SelectionUpdate::Cleared => {}
+    }
+}
+
 /// The timeline's `on_selection_change`: a new selection waits to settle; a cleared one closes
 /// the toolbar at once, and so does a press making one.
 pub fn selection_changed(host: &mut dyn QuoteHost, change: &SelectionChange, tx: &mut Tx) {
-    let now = tx.clock();
-    let Some(sel) = change.selection() else {
-        let q = host.quotes();
-        if q.toolbar == machine::Toolbar::default() && q.selection.is_none() {
-            tx.live_only();
-            return;
-        }
-        let q = host.quotes_mut();
-        q.selection = None;
-        return q.step(machine::Event::Changed { cleared: true, dragging: false, now }, tx);
+    let update = match change.selection() {
+        None => SelectionUpdate::Cleared,
+        Some(_) if change.dragging() => SelectionUpdate::Dragging,
+        Some(sel) => SelectionUpdate::Selected {
+            text: std::borrow::Cow::Borrowed(sel.text()),
+            truncated: sel.truncated(),
+            backward: sel.backward(),
+            ident: sel.texts().iter().filter(|t| t.is_selected()).map(|t| (t.path().to_owned(), t.range())).collect(),
+            marks: sel.texts().iter().filter(|t| t.is_selected()).map(|t| t.mark()).collect(),
+        },
     };
-    if change.dragging() {
-        let q = host.quotes_mut();
-        if !q.offered() && !matches!(q.toolbar.phase, machine::Phase::Dismissed(_)) {
-            tx.live_only();
-        }
-        q.selection = None;
-        return q.step(machine::Event::Changed { cleared: false, dragging: true, now }, tx);
-    }
-    let Some(session) = host.quote_session().map(str::to_owned) else {
-        let q = host.quotes_mut();
-        q.selection = None;
-        return q.step(machine::Event::Reset, tx);
-    };
-    let ident = sel.texts().iter().filter(|t| t.is_selected()).map(|t| (t.path().to_owned(), t.range())).collect();
-    let source = sel.texts().iter().filter(|t| t.is_selected()).map(|t| t.mark()).collect();
-    let q = host.quotes_mut();
-    q.selection = Some(Heard { session, text: sel.text().to_owned(), backward: sel.backward(), ident, source });
-    q.step(machine::Event::Changed { cleared: false, dragging: false, now }, tx);
+    selection_changed_for(host, None, Origin::Timeline, update, tx);
 }
 
-/// The app's poll: reads a selection once it has settled, and closes what the route leaves
+/// A rendered Markdown file's `on_selection_change`: shares timeline settle, toolbar, Escape
+/// dismissal, and comment-editor anchoring without interfering with other surfaces.
+pub fn markdown_selection_changed(host: &mut dyn QuoteHost, session: &str, path: &str, scroll_key: &str, update: SelectionUpdate<'_>, tx: &mut Tx) {
+    selection_changed_for(host, Some(session), Origin::MarkdownFile { path: path.to_owned(), scroll_key: scroll_key.to_owned() }, update, tx);
+}
+
+/// The app's poll: reads a selection once it has settled, and closes what the route or panel leaves
 /// behind.
 pub fn poll(host: &mut dyn QuoteHost, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // Every poll comes here: the session is compared in place, and copied only for a read.
-    let session = host.quotes().toolbar.settle.and_then(|_| host.quote_session().map(str::to_owned));
-    if host.quotes().offer().is_some_and(|o| Some(o.session.as_str()) != host.quote_session()) {
-        host.quotes_mut().step(machine::Event::Reset, tx);
+    let stale = {
+        let q = host.quotes();
+        q.offer().is_some_and(|o| !origin_valid(host, &o.session, &o.origin))
+            || q.selection.as_ref().is_some_and(|h| !origin_valid(host, &h.session, &h.origin))
+            || q.toolbar.owner().is_some_and(|o| host.quote_session().is_none_or(|sid| !origin_valid(host, sid, o)))
+    };
+    if stale {
+        reset_watched(host, tx);
         changed = true;
     }
     changed |= editor::poll(host, tx);
-    if host.quotes().toolbar.settle.is_some_and(|w| now + 1e-3 >= w.due) {
+    if host.quotes().toolbar.settle_due().is_some_and(|due| now + 1e-3 >= due) {
+        // Every poll comes here: the session is compared in place, and copied only for a read.
+        let session = host.quote_session().map(str::to_owned);
         let q = host.quotes_mut();
         let read = machine::step(&mut q.seq, &mut q.toolbar, machine::Event::Due { now });
         if read.into_iter().any(|e| e == machine::Effect::Read) {
@@ -361,9 +490,11 @@ fn read_selection(host: &mut dyn QuoteHost, session: Option<&str>, tx: &mut Tx) 
     let Some(heard) = host.quotes().selection.clone() else {
         return host.quotes_mut().step(machine::Event::Read { offer: None, ident: &Vec::new() }, tx);
     };
-    let (text, truncated) = quote_text(&heard.text);
-    let offer = (session == Some(heard.session.as_str()) && !text.is_empty())
-        .then(|| machine::Offer { session: heard.session.clone(), text, truncated, backward: heard.backward });
+    let (text, text_truncated) = quote_text(&heard.text);
+    let truncated = heard.truncated || text_truncated;
+    let valid = session == Some(heard.session.as_str()) && origin_valid(host, &heard.session, &heard.origin);
+    let offer = (valid && (!text.is_empty() || truncated))
+        .then(|| machine::Offer { session: heard.session.clone(), origin: heard.origin.clone(), text, truncated, backward: heard.backward });
     host.quotes_mut().step(machine::Event::Read { offer, ident: &heard.ident }, tx);
 }
 
@@ -421,9 +552,7 @@ pub fn marks(host: &dyn QuoteHost) -> Vec<rune::TextMark> {
 /// into the field typed in.
 pub fn typed(host: &mut dyn QuoteHost, tx: &mut Tx) {
     if host.quotes().offered() || host.quotes().selection.is_some() {
-        let q = host.quotes_mut();
-        q.selection = None;
-        q.step(machine::Event::Reset, tx);
+        reset_watched(host, tx);
         tx.clear_text_selection();
     }
 }
@@ -432,14 +561,56 @@ pub fn typed(host: &mut dyn QuoteHost, tx: &mut Tx) {
 /// opens where the toolbar stood; with Alt held it skips the comment and the prompt takes focus
 /// (`quote.tsx:343-395`).
 pub fn add(host: &mut dyn QuoteHost, comment: bool, tx: &mut Tx) {
-    let Some(text) = host.quotes().offer().filter(|o| !o.truncated).map(|o| o.text.clone()) else { return };
-    add_text(host, text, None, comment, None, tx);
+    let Some(offer) = host.quotes().offer().filter(|o| !o.truncated).cloned() else { return };
+    if !origin_valid(host, &offer.session, &offer.origin) {
+        return reset_watched(host, tx);
+    }
+    let from = match &offer.origin {
+        Origin::Timeline => None,
+        Origin::MarkdownFile { path, .. } => Some(file_source(path)),
+    };
+    add_text(host, offer.text, from, comment, QuoteTarget::Watched, tx);
+}
+
+fn exceeds_max_len(selected: &str) -> bool {
+    selected.len() > MAX_LEN && selected.char_indices().nth(MAX_LEN).is_some()
+}
+
+fn active_markdown_heard(host: &dyn QuoteHost) -> Option<(&str, &Heard)> {
+    let heard = host.quotes().selection.as_ref()?;
+    let Origin::MarkdownFile { path, .. } = &heard.origin else { return None };
+    origin_valid(host, &heard.session, &heard.origin).then_some((path.as_str(), heard))
+}
+
+/// Whether the active selection is a quotable rendered Markdown selection (`context.addSelection`).
+pub fn can_quote_active_markdown(host: &dyn QuoteHost) -> bool {
+    let Some((_, heard)) = active_markdown_heard(host) else { return false };
+    !heard.truncated && !exceeds_max_len(&heard.text) && !heard.text.trim().is_empty()
+}
+
+/// Quotes the active rendered Markdown selection into the composer (`context.addSelection`).
+/// Returns `true` when a rendered Markdown selection was quoted.
+pub fn quote_active_markdown(host: &mut dyn QuoteHost, tx: &mut Tx) -> bool {
+    let Some((path, heard)) = active_markdown_heard(host) else { return false };
+    if heard.truncated {
+        return false;
+    }
+    let path = path.to_owned();
+    let (text, truncated) = quote_text(&heard.text);
+    if truncated || text.is_empty() {
+        return false;
+    }
+    add_text(host, text, Some(file_source(&path)), false, QuoteTarget::Watched, tx);
+    true
 }
 
 /// The timeline's selection when it lies in message `message` (a selected text's path names
 /// it), for a right-click there to copy or quote.
 pub fn selected_in(host: &dyn QuoteHost, message: &str) -> Option<String> {
     let heard = host.quotes().selection.as_ref()?;
+    if heard.origin != Origin::Timeline {
+        return None;
+    }
     heard
         .ident
         .iter()
@@ -451,7 +622,7 @@ pub fn selected_in(host: &dyn QuoteHost, message: &str) -> Option<String> {
 /// Whether `selected` can go into the composer as a quote now: there's one to take it, and it
 /// isn't too long.
 pub fn can_quote(host: &dyn QuoteHost, selected: &str) -> bool {
-    host.quote_session().is_some() && !quote_text(selected).1
+    host.quote_session().is_some() && !exceeds_max_len(selected) && !selected.trim().is_empty()
 }
 
 /// `selected` becomes a quote in the composer, as the button's click makes one.
@@ -460,24 +631,24 @@ pub fn quote_selected(host: &mut dyn QuoteHost, selected: &str, tx: &mut Tx) {
     if host.quote_session().is_none() || truncated || text.is_empty() {
         return;
     }
-    add_text(host, text, None, false, None, tx);
+    add_text(host, text, None, false, QuoteTarget::Watched, tx);
 }
 
-/// [`quote_selected`] for text from outside the timeline, such as a terminal's output: the
-/// quote keeps `source` (`opencode_kit::quote::source`), which its card and the model name.
-/// With `comment` its comment editor opens, beside its source at `anchor` (`quote.tsx`'s
-/// anchor), else at the composer.
+/// [`quote_selected`] for text from outside the watched selection, such as a terminal's output or
+/// a context menu pick: the quote keeps `source` (`opencode_kit::quote::source`), which its card
+/// and the model name. With `comment` its comment editor opens, beside its source at `anchor`
+/// (`quote.tsx`'s anchor), else at the composer.
 pub fn quote_selected_from(host: &mut dyn QuoteHost, selected: &str, source: serde_json::Value, comment: bool, anchor: Option<comment::Anchor>, tx: &mut Tx) {
     let (text, truncated) = quote_text(selected);
     if host.quote_session().is_none() || truncated || text.is_empty() {
         return;
     }
-    add_text(host, text, Some(source), comment, anchor, tx);
+    add_text(host, text, Some(source), comment, QuoteTarget::External(anchor), tx);
 }
 
-fn add_text(host: &mut dyn QuoteHost, text: String, from: Option<serde_json::Value>, comment: bool, beside: Option<comment::Anchor>, tx: &mut Tx) {
-    // Only a quote from the timeline has words there to mark.
-    let outside = from.is_some();
+enum QuoteTarget { Watched, External(Option<comment::Anchor>) }
+
+fn add_text(host: &mut dyn QuoteHost, text: String, from: Option<serde_json::Value>, comment: bool, target: QuoteTarget, tx: &mut Tx) {
     let quote = Quote { text, comment: None, source: from };
     tx.clear_text_selection();
     // The card lands in the click, with nothing moving, as in Desktop.
@@ -485,11 +656,12 @@ fn add_text(host: &mut dyn QuoteHost, text: String, from: Option<serde_json::Val
     tx.follow_edge();
     let (key, anchor) = {
         let q = host.quotes_mut();
-        let source = q.selection.take().filter(|_| !outside).map(|h| h.source).unwrap_or_default();
+        let (source, anchor) = match target {
+            QuoteTarget::Watched => (q.selection.take().map(|h| h.source).unwrap_or_default(), comment.then(|| q.placed.borrow_mut().take()).flatten()),
+            QuoteTarget::External(beside) => { q.selection = None; *q.placed.borrow_mut() = None; (Vec::new(), beside.filter(|_| comment)) }
+        };
         q.step(machine::Event::Reset, tx);
-        let key = q.push_from(quote.into(), source);
-        let anchor = if outside { beside.filter(|_| comment) } else { comment.then(|| q.placed.borrow_mut().take()).flatten() };
-        (key, anchor)
+        (q.push_from(quote.into(), source), anchor)
     };
     if comment {
         editor::open(host, key, anchor);

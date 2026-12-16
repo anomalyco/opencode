@@ -8,7 +8,8 @@ use std::sync::Arc;
 use crate::core::{SnapshotDirty, VtCore};
 use crate::ffi::{
     GHOSTTY_CELL_WIDE_SPACER_HEAD, GHOSTTY_CELL_WIDE_SPACER_TAIL, GHOSTTY_CELL_WIDE_WIDE,
-    GHOSTTY_MODE_BRACKETED_PASTE, GHOSTTY_MODE_FOCUS_EVENT, GhosttyRenderStateColors,
+    GHOSTTY_MODE_ANY_MOUSE, GHOSTTY_MODE_BRACKETED_PASTE, GHOSTTY_MODE_FOCUS_EVENT,
+    GHOSTTY_MODE_SGR_PIXELS_MOUSE, GhosttyRenderStateColors,
 };
 use crate::ghostty::render::{RowView, StyleColor};
 use crate::grapheme::Grapheme;
@@ -305,6 +306,8 @@ impl VtCore {
             selection_alpha: self.theme.selection_alpha,
             alt_screen: term_meta.alt_screen,
             mouse_tracking: term_meta.mouse_tracking,
+            mouse_motion: self.mode_enabled(GHOSTTY_MODE_ANY_MOUSE),
+            mouse_sgr_pixels: self.mode_enabled(GHOSTTY_MODE_SGR_PIXELS_MOUSE),
             bracketed_paste: self.mode_enabled(GHOSTTY_MODE_BRACKETED_PASTE),
             focus_reporting: self.mode_enabled(GHOSTTY_MODE_FOCUS_EVENT),
             kitty_keyboard_flags: term_meta.kitty_flags,

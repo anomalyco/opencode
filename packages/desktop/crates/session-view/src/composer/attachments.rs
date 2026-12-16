@@ -327,11 +327,34 @@ pub fn push_unique(list: &mut Vec<Attachment>, a: Attachment) -> bool {
 
 /// A direct send has already appended its user message. A busy send or edited
 /// steer only exists in the inbox, even though it flies to the same bubble key.
-fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<bool> {
+fn transcript_prompt<S: crate::TimelineHost>(s: &S, session: &str, local: &str) -> Option<(bool, bool)> {
     s.with_transcript(session, |t| match t.messages.iter().rev().find(|m| matches!(m, Message::User { .. } | Message::Note { .. })) {
-        Some(Message::User { id, text }) if id == local => Some(!text.is_blank()),
+        Some(Message::User { id, text }) if id == local => Some((!text.is_blank(), t.messages.len() == 1)),
         _ => None,
     }).flatten()
+}
+
+/// The first prompt starts in the middle of the window. Start Working's wipe
+/// once the bubble has cleared the lane, not at the end of its spring tail.
+/// The launch still releases the gate if either element disappears.
+fn reveal_when_clear<S: crate::TimelineHost>(tx: &mut Tx, prompt: String) {
+    let bottom = std::rc::Rc::new(std::cell::Cell::new(None));
+    let drawn_bottom = bottom.clone();
+    tx.read_presented(format!("u-{prompt}/bubble"), move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        drawn_bottom.set(drawn.map(|([_, y, _, h], _)| y + h));
+    });
+    tx.read_presented(format!("tail-{prompt}/lane/status"), move |s: &mut S, drawn, tx| {
+        tx.live_only();
+        let fades = &s.working_state().fades;
+        if !fades.launched(&prompt) || fades.pending_gate.get() != 0.0 { return; }
+        let (Some(edge), Some(([_, top, _, _], _))) = (bottom.get(), drawn) else { return };
+        if edge + 4.0 <= top {
+            fades.pending_gate.set(1.0);
+        } else {
+            reveal_when_clear::<S>(tx, prompt);
+        }
+    });
 }
 
 pub(super) fn launch_prompt<S: crate::TimelineHost>(
@@ -342,7 +365,7 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     tx: &mut Tx,
 ) {
     let prompt = transcript_prompt(s, session, local);
-    let has_text = prompt.unwrap_or_else(|| s.inbox_for(session)
+    let has_text = prompt.map(|(text, _)| text).unwrap_or_else(|| s.inbox_for(session)
         .and_then(|i| i.items.iter().find(|i| i.id == local))
         .is_some_and(|i| !i.text.trim().is_empty()));
     let refs = opencode_kit::mention::user_path_attachments(local);
@@ -355,6 +378,14 @@ pub(super) fn launch_prompt<S: crate::TimelineHost>(
     // Pending owns its own presence fade. Only a real opening flight can hold Working.
     let gate = (prompt.is_some() && (has_bubble || !refs.is_empty() || files.iter().any(|f| !f.is_image())))
         .then(|| fades.launch(local));
+    if prompt == Some((true, true)) && refs.is_empty() && files.is_empty() && from == "prompt" {
+        // Read the first flight frame after the send has committed.
+        let prompt = local.to_owned();
+        tx.read_presented(from, move |_: &mut S, _, tx| {
+            tx.live_only();
+            reveal_when_clear::<S>(tx, prompt);
+        });
+    }
     let mut launch = |source: String, target: String| {
         if let Some(gate) = &gate {
             tx.launch_gated(source, target, gate.clone());

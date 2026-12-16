@@ -32,6 +32,8 @@ mod shown;
 pub mod store;
 pub mod taskbar;
 pub mod tear;
+#[cfg(windows)]
+mod tray;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
 
@@ -103,7 +105,7 @@ pub struct Window {
     /// How it starts its life: open, or a torn-out tab's window following the pointer.
     #[cfg(not(target_arch = "wasm32"))]
     pub life: life::Life,
-    /// The last window, hidden by Close Window on macOS while the app keeps running.
+    /// The last window, hidden in the macOS Dock or Windows system tray.
     pub hidden: bool,
     /// Its display scale before or outside `view` (from the opening display, `placement`, or web).
     pub scale: f32,

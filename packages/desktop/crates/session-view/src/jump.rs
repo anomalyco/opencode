@@ -111,6 +111,7 @@ struct Look {
     rise_out: Live<[f32; 2]>,
     lane_lift: Live<[f32; 2]>,
     centre_lift: Live<[f32; 2]>,
+    footer: crate::fold::Footer,
     moved: std::rc::Rc<std::cell::Cell<Moved>>,
     lifts: std::rc::Rc<std::cell::Cell<(LiftSlot, LiftSlot)>>,
 }
@@ -134,6 +135,7 @@ impl Look {
             rise_out: Live::new([0.0, if shown { 0.0 } else { rise }]),
             lane_lift: Live::new([0.0; 2]),
             centre_lift: Live::new([0.0; 2]),
+            footer: crate::fold::Footer::new(),
             moved: std::rc::Rc::new(std::cell::Cell::new(Moved { shown, rise, at: f64::NEG_INFINITY, by_in: false })),
             lifts: std::rc::Rc::new(std::cell::Cell::new((LiftSlot::Unmounted, LiftSlot::Unmounted))),
         }
@@ -373,11 +375,11 @@ pub fn settle<S: TimelineHost>(s: &S, tx: &mut Tx) {
     settle_held(tx, held(s).as_ref());
 }
 
-/// The open timeline's place a settle must keep: its session, its first row showing and where.
+/// The displayed timeline's place a settle must keep: its session, its first row showing and where.
 /// A place read again within a point of the one kept last is that one, so holding it twice puts
 /// it on the same pixel (the drawn rect it's read from is snapped to pixels; the offset isn't).
 pub fn held<S: TimelineHost>(s: &S) -> Option<(String, String, f32)> {
-    let id = s.active_session_id()?;
+    let id = s.displayed_session_id()?;
     let (row, at) = s.ends().place(id)?;
     let mut last = s.ends().held.borrow_mut();
     let at = match last.get(id) {
@@ -474,7 +476,6 @@ fn fit(pills_key: &str, style: styles::JumpStyle, required: impl FnOnce(f32, f32
 }
 
 /// `None` puts the button in the activity row; otherwise centre it at this lift.
-/// An open prompt clears that same position even while the button is fading.
 fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::JumpStyle, lift: f32) -> (Option<f32>, Fit) {
     let align = s.lane_align();
     let centre = s.knobs().get(&JUMP_PLACE) as usize == 1 || align == Align::End;
@@ -495,17 +496,16 @@ fn floating_fit<S: TimelineHost>(s: &S, pills_key: Option<&str>, style: styles::
     (offset, room)
 }
 
-pub(crate) fn prompt_clearance<S: TimelineHost>(s: &S, session: &str) -> f32 {
-    let style = styles::JumpStyle::from_knob(s.knobs().get(&JUMP_STYLE));
-    let lift = match styles::placement(style) {
-        styles::Placement::Floating { lift } => {
-            let pills = s.ends().recall.marks(session).has_activity_lane().then(|| format!("activity-pills-{session}"));
-            floating_fit(s, pills.as_deref(), style, lift).0.unwrap_or(GAP)
-        }
-        styles::Placement::ComposerRim { .. } => styles::TAB_DETACHED_LIFT + styles::TAB_H + 6.0,
-    };
-    (lift + chip_height()).max(fade(s, 0.0))
+/// Eager timelines build the prompt before the overlay; virtual rows can build it after.
+pub(crate) fn footer<S: TimelineHost>(s: &S, id: &str) -> crate::fold::Footer {
+    let ends = s.ends();
+    let mut looks = ends.looks.borrow_mut();
+    if let Some(look) = looks.get(id) { return look.footer.clone(); }
+    looks.entry(id.to_owned()).or_insert_with(|| Look::new(ends.is_far_untracked(id), rise(s))).footer.clone()
 }
+
+/// The opaque skirt must reach the composer even with stacked controls.
+pub(crate) fn prompt_cover() -> f32 { styles::crowded_lift() + chip_height() + 8.0 }
 
 /// Reserve `top` points above the scroll for the stationary session header,
 /// its 16 pt gradient (`session-identity-header.tsx:61-64`) and the scrollbar.
@@ -530,21 +530,18 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         );
     }
     scroll = scroll.scroll_bar_styled(crate::palette::scroll_bar(p).track_offset(top, 0.0).hover_target());
-    let top_mask = (top > 0.0).then(|| {
-        el().key("timeline-top-mask")
-            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .h(top)
-            .corners([10.0, 10.0, 0.0, 0.0])
-            .fill(p.bg_base)
-            .inert()
-            .a11y_hidden()
-    });
     // `session-identity-header.tsx:61-64`: 16 pt linear ramp below the header; suppressed only
     // when this session has an active or default-open sticky disclosure header.
-    let top_fade = (top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id)).then(|| {
+    const FADE_HEIGHT: f32 = 16.0;
+    let fade_top = top > 0.0 && !crate::timeline::pose::has_sticky_disclosure(s, id);
+    // A lifted image paints above the overlay. Let it inherit the ramp until it lands,
+    // then return to the fixed overlay so scrolling can reuse the retained layer.
+    let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
+    let top_fade = (fade_top && !landing).then(|| {
         el().key("timeline-top-fade")
+            .transition(rune::Transition::none())
             .pin(Some(10.0), Some(top), Some(10.0), None)
-            .h(16.0)
+            .h(FADE_HEIGHT)
             .linear_gradient(std::f32::consts::PI, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
             .inert()
             .a11y_hidden()
@@ -567,13 +564,17 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
             .inert()
             .a11y_hidden()
     });
+    // Matched images inherit the stage clip as they lift and land. Keep the scrollport
+    // full-height so its header spacer, scroll anchors and scrollbar stay in place.
     let stage = col()
         .key(format!("timeline-stage-{id}"))
         .w_full()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
-        .child(scroll);
+        .mt(top)
+        .clip_fade_linear(0.0, if landing { FADE_HEIGHT } else { 0.0 }, 0.0, 0.0)
+        .child(scroll.mt(-top));
     let fade = col()
         .key(format!("timeline-fade-{id}"))
         .grow(1.0)
@@ -583,7 +584,7 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(
         .fill(p.bg_base)
         .clip_soft(0.0);
     let fade = if top > 0.0 { fade.corners([10.0, 10.0, 0.0, 0.0]) } else { fade };
-    fade.child(stage).children(top_mask).children(top_fade).children(bottom_fade)
+    fade.child(stage).children(top_fade).children(bottom_fade)
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)
@@ -708,6 +709,21 @@ pub fn over_scroll_counted<S: TimelineHost>(s: &S, p: &Pal, id: &str, scroll_fad
     // changes; snap to the next measured position before the next entrance.
     let next_centre = was_centre.sync(&look.centre_lift, centre_dy.filter(|_| shown), quiet, room);
     look.lifts.set((next_lane, next_centre));
+
+    // Even while measuring, the controls occupy their current lift targets,
+    // not the provisional crowded fit. Rune snaps a live binding's first read.
+    let pills = if has_pills { GAP - look.lane_lift.get()[1] + chip_height() } else { 0.0 };
+    let jump = match styles::placement(style) {
+        _ if !shown => 0.0,
+        styles::Placement::ComposerRim { .. } =>
+            styles::TAB_H + if rim_attached { 0.0 } else { styles::TAB_DETACHED_LIFT },
+        _ if centre_dy.is_some() => styles::LIFT_DEFAULT - look.centre_lift.get()[1] + chip_height(),
+        _ => lane(true),
+    };
+    let controls = pills.max(jump);
+    // Resolve the first measured position in the same frame as the lift tracks.
+    let landing = room != Fit::Measuring && was_lane == LiftSlot::Unmounted;
+    look.footer.sync(fade(s, 0.0).max(if controls > 0.0 { controls + 8.0 } else { 0.0 }), quiet || landing);
 
     col()
         .key("timeline-area")

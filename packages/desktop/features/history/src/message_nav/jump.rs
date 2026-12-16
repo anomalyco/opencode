@@ -665,7 +665,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             .build(&kit(p))
             .key("jump-retry")
     });
-    let scroll = dlg::compact_listbox_scroll::<H>("jump-scroll", p, scroll_h, list);
+    let scroll = dlg::compact_listbox_scroll::<H>("jump-scroll", opencode_i18n::t!("dialog.jump.title"), p, scroll_h, list);
     let section = dlg::compact_section_bar(p, "jump-desc", note, retry);
     let card = dlg::CompactCard { dialog: "jump-dialog", label: opencode_i18n::t!("dialog.jump.title"), search: "jump-search", divider: "jump-divider" };
     let dialog = dlg::compact_dialog_card(p, card, [w, dlg::COMPACT_HEAD_H + dlg::COMPACT_SECTION_H + scroll_h], search, Some(section), scroll)

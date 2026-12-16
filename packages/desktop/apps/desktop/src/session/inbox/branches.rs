@@ -680,7 +680,12 @@ impl Branches {
                         opencode_kit::project::parse_vcs_bytes,
                     )
                     .map_err(|_| ())
-                    .map(|(branch, detached)| GitHead::from_vcs(branch, detached));
+                    .map(|(branch, detached)| match GitHead::from_vcs(branch, detached) {
+                        // A cold server can answer before the VCS plugin registers. Use the
+                        // same off-thread HEAD read as local Home rows until the SSE update.
+                        GitHead::None if server.is_local() => read_local_git_head(Path::new(&dir_spawn)),
+                        head => head,
+                    });
                 landed.lock().unwrap_or_else(|e| e.into_inner()).push((srv_spawn, dir_spawn, result));
                 if let Some(w) = wake {
                     w();

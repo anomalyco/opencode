@@ -20,7 +20,6 @@ rune-theme-opencode.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-wgpu = { version = "30", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ureq.workspace = true

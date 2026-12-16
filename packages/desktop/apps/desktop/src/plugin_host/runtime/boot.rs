@@ -45,7 +45,7 @@ pub fn boot_builtin(app: &mut App, id: &str) {
         }
     }
     stores::begin();
-    if let Some(found) = sources::builtins().into_iter().find(|f| f.manifest.id == id) {
+    if let Some(found) = sources::builtin_by_id(id) {
         adopt_one(app, found, None, None);
     }
 }

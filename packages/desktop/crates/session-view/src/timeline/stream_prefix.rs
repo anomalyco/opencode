@@ -65,7 +65,7 @@ pub(crate) fn stack_suffixed_key<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FenceOwner { TopLevel, List { min_indent: usize }, Quote { depth: usize } }
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MathGuard { None, Paren, Any }
+enum MathGuard { None, Any }
 
 /// Explicit CommonMark / GFM line-scanner state machine.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -323,7 +323,7 @@ impl Cursor {
         if line.contains("]:") { return None; }
         // Display math delimiters and CommonMark §4.6 HTML blocks fall back cleanly to single-pass.
         if line.contains("$$") || line.contains("\\[") || rest.trim_end_matches([' ', '\t']) == "$"
-            || (guard != MathGuard::None && line.contains("\\(")) || (guard == MathGuard::Any && line.as_bytes().contains(&b'$'))
+            || (guard == MathGuard::Any && (line.contains("\\(") || line.as_bytes().contains(&b'$')))
             || (indent <= 3 && starts_with_html_block(rest))
         { return None; }
 
@@ -527,7 +527,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
     let epoch = stream_key.filter(|k| k.len == src.len() && scan.is_some()).map(|k| k.epoch);
     let info = super::row_height::with_reply(epoch, src.len(), |reply| {
         if reply.single_line(src.len()) { return None; }
-        reply.split.find(src, if scan.is_none() { MathGuard::Paren } else { MathGuard::None })
+        reply.split.find(src, if scan.is_none() { MathGuard::Any } else { MathGuard::None })
     })?;
     if info.settled_hints.has_img && info.tail_hints.has_img { return None; }
     if info.settled_fences > 0 && (!S::code_block_actions(p, None, "").is_empty()
@@ -560,8 +560,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
         }
         if info.settled_fences > 0 {
             (crate::copied::stamp(s), s.wrap_code_blocks(), super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), row_key),
-                crate::genui::width(s).to_bits(), crate::genui::diagram_width(s).to_bits(), crate::diagram::shown_id(), s.diagrams().hidden_in(settled),
-                (rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation())).hash(&mut h);
+                rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();

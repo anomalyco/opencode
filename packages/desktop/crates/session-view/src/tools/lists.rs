@@ -15,7 +15,7 @@ const LINKS: usize = 10;
 /// Whether session `session`'s clamped timeline column is strictly narrower than `threshold`.
 /// Compares inside `layout_with` so row/tool memos invalidate only on the single pixel where
 /// overflow flips instead of on every 1 px drag step below `content_w + sides`.
-fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
+pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     s: &S,
     session: &str,
     map: impl Fn(f32) -> R + Copy + 'static,

@@ -39,6 +39,14 @@ impl ProjectSwitcherHost for App {
         App::project_worktrees(self, id, root)
     }
 
+    fn offers_scratch(&self) -> bool {
+        self.is_draft_route() && crate::start_location::no_project(self)
+    }
+
+    fn choose_scratch(&mut self, tx: &mut Tx) {
+        self.start_scratch(crate::start_location::Scratch::Pick, tx);
+    }
+
     fn is_draft_route(&self) -> bool {
         matches!(*self.route, Route::Draft(_))
     }
@@ -56,7 +64,10 @@ impl ProjectSwitcherHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
-        if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+        if self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && crate::auto_focus_composer(tx)
+        {
             self.composer.focused = true;
         }
     }
@@ -252,7 +263,11 @@ impl ProjectSwitcherHost for App {
     }
 
     fn after_project_switcher_close(&mut self, restore_composer: bool) {
-        if restore_composer && self.has_composer() && self.fixture_run.stage.is_none() {
+        if restore_composer
+            && self.has_composer()
+            && !crate::location_missing::replaces_composer(self)
+            && self.fixture_run.stage.is_none()
+        {
             self.composer.focused = true;
         }
     }

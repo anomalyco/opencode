@@ -10,7 +10,7 @@ use super::super::row_height::{
     FLAG_UI, FLAG_VIDEO, TextScan, reply_facts, text_scan, text_scan_prefix, text_scan_prose,
 };
 use super::super::stamp_cache::{self, CacheWrite, TimelineRowCtx};
-use super::super::{Projection, RowSpec, footer_text, markdown_view_top, parts, prompt_dir, reply_hover};
+use super::super::{Projection, RowContent, RowSpec, footer_text, markdown_view_top, parts, prompt_dir, reply_hover};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -23,6 +23,23 @@ pub(in crate::timeline) fn scan_may_have_ui(scan: TextScan, streaming: bool, bod
 }
 
 impl RowSpec {
+    /// Only the text immediately above the live status lane can use its gap.
+    /// An intervening tool can leave this as the last text in the transcript.
+    fn stream_room(&self, proj: &Projection) -> f32 {
+        // Pending prompts and a turn diff can sit below the status lane.
+        for i in (1..proj.len()).rev() {
+            match proj.get(i).map(|r| &r.content) {
+                Some(RowContent::TurnTail { detail, .. }) if detail.busy && proj.get(i - 1).is_some_and(|r| r.key == self.key) => {
+                    return (detail.tail + crate::working::LANE_TEXT_TOP) * 0.5;
+                }
+                Some(RowContent::Pending { .. } | RowContent::PendingFooter | RowContent::TurnDiff { .. }
+                    | RowContent::CompactionQueued(_) | RowContent::ForkOrigin(_) | RowContent::Gap { .. }) => continue,
+                _ => break,
+            }
+        }
+        0.0
+    }
+
     /// A reply's text part (part `part` of message `mi`), its words held back for Grow, then
     /// show (`line_reveal`). The text a turn's footer copies shares its tail's hover
     /// (`reply_hover`), the tail being a row of its own under it.
@@ -38,7 +55,7 @@ impl RowSpec {
         fade: f32,
         live: bool,
         pt: f32,
-        footer: bool,
+        proj: &Projection,
         scan: Option<TextScan>,
     ) -> El {
         let (message, full_len) = (t.messages[mi].id(), body.len());
@@ -47,7 +64,8 @@ impl RowSpec {
         let streaming = live || paced.is_some() || s.working_state().settling_row(&t.session, &self.key, message, part);
         let proof = streaming.then(|| t.text_append_proof(mi, part)).flatten();
         let body_scan = text_scan_prefix(scan, (shown_body.len() < full_len).then_some(proof).flatten(), shown_body, full_len);
-        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer, body_scan, proof, None)
+        let room = if streaming { self.stream_room(proj) } else { 0.0 };
+        self.text_row_shown(s, p, t, mi, part, shown_body, full_len, reveal, live, streaming, pt, footer_text(t, mi, part), room, body_scan, proof, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -65,6 +83,7 @@ impl RowSpec {
         streaming: bool,
         pt: f32,
         footer: bool,
+        room: f32,
         body_scan: Option<TextScan>,
         proof: Option<model::TextAppendProof>,
         resolved_chips: Option<Vec<crate::session_chips::ResolvedChip>>,
@@ -72,7 +91,7 @@ impl RowSpec {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
+        let media_skip = if !streaming && s.transcript_media() && (body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
@@ -94,6 +113,12 @@ impl RowSpec {
         // streaming height floor at the close, even before text.ended. The same live
         // tail GrowTrack keeps its velocity and the row's landing callback.
         let row = self.wrap_text(s, max_w, pl, streaming, landing, col().w_full().pt(if shown_body.trim().is_empty() { 0.0 } else { pt }).child(md_el));
+        // Cards and diagrams keep their own edge.
+        let row = if streaming && facts.trim > 0.0 && !facts.release_floor
+            && !s.reduced_motion() && !s.software_decorative_reduced()
+        {
+            row.adaptive_stream(room)
+        } else { row };
         // Keep md-tail and its reveal while the last ink lands, but tell the
         // growth track it has the final target. Otherwise it still paces the
         // last fraction of a line as if more text were coming.
@@ -156,6 +181,7 @@ impl RowSpec {
         super::hold_math_if(s, has_math);
         let math_gen = has_math.then(|| rune_kit::math::version(&self.key));
         let footer = ctx.last_text_part == Some((message, part));
+        let room = if streaming { self.stream_room(proj) } else { 0.0 };
         let pictures = (body_scan.has(FLAG_IMG) || body_scan.has(FLAG_LINK)).then(|| {
             let m = s.media_store();
             let directory = s.session_directory(&t.session);
@@ -173,13 +199,13 @@ impl RowSpec {
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
-        let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
+        let inline_media = (!streaming && s.transcript_media() && (body_scan.has(FLAG_TICK) || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming],
-            [pt.to_bits(), reveal.to_bits()],
+            [live, ui_on, claiming, footer],
+            [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
             body_scan.has(FLAG_FENCE).then(|| (body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))), body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))),
             line,
@@ -200,10 +226,10 @@ impl RowSpec {
             let shown_body = paced_slice.map_or(full.as_ref(), |n| &full[..n]);
             if has_math {
                 rune_kit::math::collect(&self.key, || {
-                    self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof, resolved_chips)
+                    self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, room, Some(body_scan), proof, resolved_chips)
                 })
             } else {
-                self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, Some(body_scan), proof, resolved_chips)
+                self.text_row_shown(s, p, t, message, part, shown_body, body.len(), reveal, live, streaming, pt, footer, room, Some(body_scan), proof, resolved_chips)
             }
         }))
     }
@@ -213,6 +239,7 @@ impl RowSpec {
         s: &S,
         p: &Pal,
         t: &Transcript,
+        proj: &Projection,
         fade: f32,
         (message, part, live, pt): (usize, usize, bool, f32),
     ) -> El {
@@ -220,7 +247,7 @@ impl RowSpec {
             Message::Assistant(a) => match &a.parts[part] {
                 Part::Text { text: body } => {
                     let scan = text_scan_prose(a.part_gen(part), t.text_append_proof(message, part), body, live);
-                    body.with_str(|b| self.text_row(s, p, t, message, part, b, fade, live, pt, footer_text(t, message, part), Some(scan)))
+                    body.with_str(|b| self.text_row(s, p, t, message, part, b, fade, live, pt, proj, Some(scan)))
                 }
                 _ => unreachable!(),
             },

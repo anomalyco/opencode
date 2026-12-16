@@ -49,7 +49,7 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Runs off-thread background work (such as serializing large undo histories).
     fn run_background(&self, job: Box<dyn FnOnce() + Send>) {
         if let Err(e) = rune::task::spawn_background("restore-worker", job) {
-            eprintln!("restore worker dropped: {e}");
+            opencode_kernel::diag_eprintln!("restore worker dropped: {e}");
         }
     }
 

@@ -101,9 +101,9 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Qwen3.8 Flash               | qwen3.8-flash               | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.6 Plus                | qwen3.6-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
 | Qwen3.5 Plus                | qwen3.5-plus                | `https://opencode.ai/inference/anthropic/v1/messages`                                       | `@ai-sdk/anthropic`         |
-| DeepSeek V4.1 Flash Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| DeepSeek V4.1 Flash Fast    | deepseek-v4.1-flash-fast    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| DeepSeek V4.1 Flash         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214 Ultra Fast | deepseek-v4.1-flash-ultra-fast | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214 Fast    | deepseek-v4.1-flash-fast    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214         | deepseek-v4.1-flash         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4 Pro             | deepseek-v4-pro             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M3                  | minimax-m3                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiniMax M2.7                | minimax-m2.7                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -128,6 +128,19 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Seedream 5.5                | seedream-5.5                | `https://opencode.ai/inference/openrouter/api/v1/images`                                    | `@openrouter/ai-sdk-provider` |
 | Grok Imagine Video 1.5      | grok-imagine-video-1.5      | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
 | Grok Imagine Video 1.5 Lite | grok-imagine-video-1.5-lite | `https://opencode.ai/inference/xai/v1/videos/generations`                                   | -                           |
+| GPT-Transcribe              | gpt-transcribe              | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Grok Voice Transcribe 2.0   | grok-voice-transcribe-2.0   | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Gemini Transcribe 1         | gemini-transcribe-1         | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Voxtral Mini Transcribe 3   | voxtral-mini-transcribe-3   | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Voxtral Small Transcribe 3  | voxtral-small-transcribe-3  | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Whisper 3 Large             | whisper-large-v3            | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Whisper Large v3 Turbo      | whisper-large-v3-turbo      | `https://opencode.ai/inference/openai/v1/audio/transcriptions`                              | `@ai-sdk/openai`            |
+| Grok Voice TTS 1.0          | grok-voice-tts-1.0          | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Sonic 3                     | sonic-3                     | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Kokoro 82M                  | kokoro-82m                  | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Gemini 3.8 Flash TTS        | gemini-3.8-flash-tts        | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Gemini 3.8 Flash Lite TTS   | gemini-3.8-flash-lite-tts   | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
+| Voxtral TTS 3               | voxtral-tts-3               | `https://opencode.ai/inference/openai/v1/audio/speech`                                      | `@ai-sdk/openai`            |
 | text-embedding-3-small      | text-embedding-3-small      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | text-embedding-3-large      | text-embedding-3-large      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Gemini Embedding 2          | gemini-embedding-2          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
@@ -144,7 +157,7 @@ translates. See [Base URLs](/console/harnesses#base-urls) for the full set.
 | Muse Ember 1.1 Free         | muse-ember-1.1-free         | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| DeepSeek V4.1 Flash Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -316,10 +329,50 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 Vectors from different models aren't comparable, so embed your documents and your queries with the same model. A
 [connected provider](/console/api/providers#endpoints) serves its own embedding models at `/embeddings`.
 
+### Transcription models
+
+`gpt-transcribe`, `grok-voice-transcribe-2.0`, `gemini-transcribe-1`, `voxtral-mini-transcribe-3`,
+`voxtral-small-transcribe-3`, `whisper-large-v3`, and `whisper-large-v3-turbo` turn audio into text. They aren't
+chat models, so they never appear in `/models`, and the free tier and Go don't include them. The models endpoint lists
+them with a `type` of `transcription`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -F model=gpt-transcribe \
+  -F file=@meeting.m4a
+```
+
+Most transcription models bill per minute of audio from the seconds the provider reports. `gemini-transcribe-1` bills
+input tokens and transcript output tokens instead. See the [Inference API](/console/api/inference#speech-to-text) for
+fields, streaming, and example responses.
+
+### Speech models
+
+`grok-voice-tts-1.0`, `sonic-3`, `kokoro-82m`, `gemini-3.8-flash-tts`, `gemini-3.8-flash-lite-tts`, and
+`voxtral-tts-3` turn text into speech. They aren't chat models, so they never appear in `/models`, and the free tier
+and Go don't include them. The models endpoint lists them with a `type` of `speech`.
+
+```bash
+curl -X POST "https://opencode.ai/inference/openai/v1/audio/speech" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-voice-tts-1.0",
+    "input": "Hello from Console",
+    "voice": "eve"
+  }' \
+  --output speech.mp3
+```
+
+Most speech models bill the characters of `input`. Gemini's bill input text tokens and audio output tokens instead. See
+the [Inference API](/console/api/inference#text-to-speech) for fields, voices, formats, and example responses.
+
 ## Pricing
 
-Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image and
-video models priced per second where noted.
+Console uses pay-as-you-go pricing. Below are the prices **per 1M tokens**, with image models priced per image, video
+models priced per second, transcription models priced per minute, and speech models priced per 1M characters or per
+token where noted.
 
 <div class="docs-table-scroll" role="region" aria-label="Console model pricing" tabIndex={0}>
 
@@ -329,7 +382,7 @@ video models priced per second where noted.
 | Muse Ember 1.1 Free                 | Free            | Free              | Free               | -            |
 | Tidepool Alpha Free                 | Free            | Free              | Free               | -            |
 | Iceman Free                         | Free            | Free              | Free               | -            |
-| DeepSeek V4.1 Flash Free            | Free            | Free              | Free               | -            |
+| DeepSeek V4.1 Flash 1214 Free            | Free            | Free              | Free               | -            |
 | Flint 1.1 Free                      | Free            | Free              | Free               | -            |
 | Hy4 flash Free                      | Free            | Free              | Free               | -            |
 | MiMo-V2.6-Flash Free                | Free            | Free              | Free               | -            |
@@ -358,9 +411,9 @@ video models priced per second where noted.
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
 | Qwen3.5 Plus                        | $0.20           | $1.20             | $0.02              | $0.25        |
-| DeepSeek V4.1 Flash Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
-| DeepSeek V4.1 Flash Fast            | $0.60           | $2.40             | $0.012             | -            |
-| DeepSeek V4.1 Flash (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
+| DeepSeek V4.1 Flash 1214 Ultra Fast      | $1.20           | $4.80             | $0.024             | -            |
+| DeepSeek V4.1 Flash 1214 Fast            | $0.60           | $2.40             | $0.012             | -            |
+| DeepSeek V4.1 Flash 1214 (60% off)       | ~~$0.30~~ $0.12 | ~~$1.20~~ $0.48   | ~~$0.006~~ $0.0024 | -            |
 | DeepSeek V4 Pro                     | $1.74           | $3.48             | $0.145             | -            |
 | Claude Fable 5.2                    | $8.00           | $40.00            | $0.20              | $10.00       |
 | Claude Fable 5.1                    | $10.00          | $50.00            | $0.25              | $12.50       |
@@ -442,9 +495,9 @@ video models priced per second where noted.
 
 **Gemini 3.8 Flash, Gemini 3.7 Flash, and Gemini 3.6 Flash:** The 50% discount applies through December 31, 2026.
 
-**DeepSeek V4.1 Flash Ultra Fast:** This ultra-fast version is temporary and only available for a limited time.
+**DeepSeek V4.1 Flash 1214 Ultra Fast:** This ultra-fast version is temporary and only available for a limited time.
 
-**DeepSeek V4.1 Flash Fast:** This fast version is temporary and only available for a limited time.
+**DeepSeek V4.1 Flash 1214 Fast:** This fast version is temporary and only available for a limited time.
 
 You may notice [low-cost models](/models), such as Haiku, Nano, or Flash, in your usage history. OpenCode uses these
 models to generate session titles.
@@ -484,6 +537,35 @@ asked for when you created the job, plus $0.01 for each input image. A job that 
 | Grok Imagine Video 1.5      | $0.08 / second | $0.14 / second | $0.25 / second | $0.01 / image |
 | Grok Imagine Video 1.5 Lite | $0.02 / second | $0.03 / second | $0.14 / second | $0.01 / image |
 
+### Transcription pricing
+
+Transcription models charge for the audio they transcribe, billed per minute from the seconds the provider reports.
+`gemini-transcribe-1` charges tokens instead.
+
+| Model                      | Price                       | Notes                                     |
+| -------------------------- | --------------------------- | ----------------------------------------- |
+| GPT-Transcribe             | $0.0045 / minute            | $0.27 per hour.                           |
+| Grok Voice Transcribe 2.0  | $0.0016667 / minute         | $0.10 per hour.                           |
+| Voxtral Mini Transcribe 3  | $0.0035 / minute            | $0.21 per hour.                           |
+| Voxtral Small Transcribe 3 | $0.004 / minute             | $0.24 per hour.                           |
+| Whisper 3 Large            | $0.00045 / minute           | $0.027 per hour.                          |
+| Whisper Large v3 Turbo     | $0.0002 / minute            | $0.012 per hour.                          |
+| Gemini Transcribe 1        | $1.25 / $7.50 per 1M tokens | Audio and text input / transcript output. |
+
+### Speech pricing
+
+Speech models charge for the characters of `input` (Unicode code points), shown **per 1M characters**, unless they are
+billed per token.
+
+| Model                     | Price                       | Notes                                                        |
+| ------------------------- | --------------------------- | ------------------------------------------------------------ |
+| Grok Voice TTS 1.0        | $15.00 / 1M characters      |                                                              |
+| Sonic 3                   | $65.00 / 1M characters      |                                                              |
+| Kokoro 82M                | $0.99 / 1M characters       |                                                              |
+| Voxtral TTS 3             | $13.00 / 1M characters      |                                                              |
+| Gemini 3.8 Flash TTS      | $0.50 / $9.00 per 1M tokens | Input text / audio output. Prices double on January 1, 2027. |
+| Gemini 3.8 Flash Lite TTS | $0.50 / $6.00 per 1M tokens | Input text / audio output. Prices double on January 1, 2027. |
+
 ### Embedding pricing
 
 Embedding models charge for input tokens only. Prices are **per 1M tokens**.
@@ -505,12 +587,12 @@ Embedding models charge for input tokens only. Prices are **per 1M tokens**.
 
 ### Free models
 
-- DeepSeek V4.1 Flash Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
+- DeepSeek V4.1 Flash 1214 Free is free on OpenCode for a limited time. Its provider follows a zero-retention policy and does not use your data for model training.
 - MiMo-V2.6-Flash Free is available on OpenCode for a limited time. The team is using this time to collect feedback.
 - Nemotron 3.5 Lightning Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Nemotron 3.5 Super VL Free is available on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Big Pickle is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
-- Muse Ember 1.1 Free is free on OpenCode for a limited time. It's only available in certain regions and has its own daily request limit.
+- Muse Ember 1.1 Free is free on OpenCode for a limited time. It's only available in certain regions.
 - Tidepool Alpha Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Iceman Free is a stealth model that's free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.
 - Flint 1.1 Free is free on OpenCode for a limited time. The team is using this time to collect feedback and improve the model.

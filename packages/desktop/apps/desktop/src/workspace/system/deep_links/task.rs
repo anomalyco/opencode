@@ -62,6 +62,9 @@ fn can_start_new_session(s: &App) -> bool {
     if s.project_navigation() {
         return crate::view::home::browse::can_start(s);
     }
+    if crate::projects::home::is_verifying(s) {
+        return false;
+    }
     s.home_selected().is_some()
         || s.last_used_project().is_some()
         || !s.projects.is_empty()

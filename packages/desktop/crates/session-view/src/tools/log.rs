@@ -261,7 +261,7 @@ pub fn visible<S: TimelineHost>(
 /// Let a folding command stretch its virtual list past the clip's trailing
 /// margin until the open section's width is available.
 pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
-    let show = move |p: &Pal, line: &str| {
+    render::<S>(p, raw, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
         } else {
@@ -276,7 +276,18 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
                 .wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
-    };
+    })
+}
+
+pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
+    render::<S>(p, raw, 20.0, move |p, line| {
+        let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);
+        readable(p, words).selection_style(picked).w_full().min_h(20.0)
+    }).w_full()
+}
+
+fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, &str) -> El + 'static) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
     if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
         return show(p, raw);

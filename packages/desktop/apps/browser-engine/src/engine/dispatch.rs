@@ -70,6 +70,14 @@ impl EngineManager {
                     let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
                 }
             }
+            HostMsg::SetAudioMuted { tab_id, muted } => {
+                if let Some(t) = self.tabs.get(&tab_id) {
+                    t.host.set_audio_muted(i32::from(muted));
+                    let mut s = t.snap.lock().unwrap();
+                    s.muted = t.host.is_audio_muted() != 0;
+                    let _ = self.out_tx.send(EngineMsg::TabUpdate { tab: s.clone() });
+                }
+            }
             // The pages' `prefers-color-scheme` follows the app's scheme, not the system's: the
             // context's Chrome colour scheme doesn't reach windowless pages, DevTools emulation does.
             HostMsg::SetColorScheme { dark } => {

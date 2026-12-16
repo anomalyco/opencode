@@ -613,6 +613,9 @@ fn session_json(x: &SessionInfo) -> Value {
     if let Some(message) = x.revert() {
         v["revert"] = json!({ "messageID": message });
     }
+    if let Some(src) = x.fork_source() {
+        v["fork"] = json!({ "sessionID": src });
+    }
     v
 }
 

@@ -63,6 +63,11 @@ pub enum Effect {
 }
 
 impl Moves {
+    /// Whether `session` on `server` has an archive or unarchive move still in flight.
+    pub(crate) fn pending(&self, server: &ServerKey, session: &str) -> bool {
+        self.0.iter().any(|m| m.server == *server && m.session == session)
+    }
+
     pub fn step(&mut self, event: Event<'_>) -> Option<Effect> {
         match event {
             Event::Sent { server, session, was } => {

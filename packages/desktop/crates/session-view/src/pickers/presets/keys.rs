@@ -313,14 +313,9 @@ pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         KeyAction::StepEffort(delta) => {
             let stepped = active_row(s).and_then(|row| {
-                let scale = effort_scale(row.model.variants.iter().map(String::as_str));
-                let next = step_effort(
-                    &scale,
-                    &row.model.variants,
-                    row.preset.variant.as_deref(),
-                    delta,
-                );
-                (next != row.preset.variant).then_some(next)
+                let scale = effort_scale(row.model.effort_levels());
+                let current = row.preset.variant.as_deref();
+                step_effort(&scale, current, delta).filter(|v| Some(v.as_str()) != current)
             });
             if let Some(next) = stepped {
                 set_effort(s, next, false);

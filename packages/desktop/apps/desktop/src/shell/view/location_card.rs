@@ -308,6 +308,9 @@ pub(super) fn open_card(s: &mut App, tx: &mut Tx) {
     let crate::Route::Session { id, .. } = &*s.route else { return };
     let Some(info) = s.session(id).cloned() else { return };
     let session_dir = s.queue.starts.directory(&info.id).unwrap_or(&info.directory).to_owned();
+    if opencode_kit::path::is_scratch(&session_dir) {
+        return show(s, &info, tx);
+    }
     // The changes row keeps the session's changes fresh while the card shows, and Move session
     // to lists the project's worktrees as they are now.
     if s.live() {
@@ -376,10 +379,11 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     let dir = s.queue.starts.directory(&info.id).unwrap_or(&info.directory).to_owned();
     let dir_key = branch_key(server, &dir);
     let project = s.project_for_session_in(info, &dir).cloned();
-    let name = project.as_ref().map_or_else(|| crate::view::project_or_dir(None, &dir), |p| p.name.clone());
+    let name = crate::view::project_or_dir(project.as_ref(), &dir);
     let sid = info.id.clone();
-    let git = project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id))
-        || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some());
+    let projectless = opencode_kit::path::is_scratch(&dir);
+    let git = !projectless && (project.as_ref().is_some_and(|p| opencode_kit::model::project_git(&p.id))
+        || s.location.branches.get(&dir_key).is_some_and(|e| e.branch.is_some()));
     let worktree = super::location::worktree_name(s, project.as_ref(), &dir);
     let child = info.parent.is_some();
 
@@ -390,6 +394,17 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     }
     menu = menu.item(head);
 
+    if projectless && !child {
+        let projects = crate::projects::unique_projects(s);
+        let mut targets = Menu::new(t!("plugin.details.move.menu")).min_width(200.0);
+        for project in &projects {
+            targets = targets.item(Item::new(format!("move-to:{}", project.directory), project.name.clone())
+                .icon(&ic::FOLDER).enabled(!s.busy(&sid)));
+        }
+        if !projects.is_empty() {
+            menu = menu.submenu_icon("move-project", t!("plugin.details.move.menu"), &ic::FOLDER, targets);
+        }
+    }
     if worktree.is_some() || git {
         let (glyph, label) = match &worktree {
             Some(w) => (&ic::OUTLINE_WORKTREE, w.clone()),
@@ -446,19 +461,22 @@ fn show(s: &mut App, info: &opencode_kit::model::SessionInfo, tx: &mut Tx) {
     if let Some((_, label)) = crate::open_in::current_non_finder(s) {
         folder = folder.item(Item::new("open-in", t!("plugin.file.open.ariaLabel", app = label)).icon(&ic::OUTLINE_ARROW_UP_RIGHT));
     }
-    menu = menu.submenu_path("path", dir.clone(), &ic::FOLDER, folder);
-    menu = menu.separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
+    if projectless {
+        menu = menu.submenu_icon("path", t!("desktop.dialog.files"), &ic::FOLDER, folder);
+    } else {
+        menu = menu.submenu_path("path", dir.clone(), &ic::FOLDER, folder)
+            .separator().item(Item::new("settings", t!("dialog.project.edit.title")).icon(&ic::SETTINGS_GEAR).enabled(project.is_some()));
+    }
 
     let project_id = project.as_ref().map(|p| p.id.clone());
     let root = project.as_ref().map(|p| p.directory.clone());
     popup::open_drawn(s, menu, TRIGGER, tx, move |s, picked, tx| match picked {
         Some("project") => {
             let server = crate::servers::runtime::active(s).clone();
-            if s.project_navigation() && let Some(proj) = project.as_ref() {
+            if let Some(proj) = project.as_ref() {
                 return super::home::browse::history(s, &server, proj, tx);
             }
-            crate::projects::home::show(s, &server, root.as_deref());
-            s.go_home(tx);
+            s.open_session_search(tx);
         }
         Some("copy-branch") => copied(s, branch.as_deref().unwrap_or_default(), tx),
         Some("open-terminal") => s.create_terminal_tab(None, tx),

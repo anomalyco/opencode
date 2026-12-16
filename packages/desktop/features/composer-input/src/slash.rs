@@ -219,7 +219,22 @@ pub struct Slash {
     projection: RefCell<Option<(u64, Rc<[Item]>, opencode_search::SearchArena)>>,
 }
 
+/// The server command list for a consumer sharing the composer's prefetch.
+pub enum CommandRead<'a> {
+    Pending,
+    Loaded(&'a [Command]),
+    Failed,
+}
+
 impl Slash {
+    pub fn command_read(&self, server: &ServerKey, dir: &str) -> CommandRead<'_> {
+        match self.slots.get(&(server, dir) as &dyn SlotKeyRef).map(|entry| &entry.state) {
+            Some(SlotState::Loaded { commands }) => CommandRead::Loaded(commands),
+            Some(SlotState::Failed { .. }) => CommandRead::Failed,
+            _ => CommandRead::Pending,
+        }
+    }
+
     fn step_gate(&self, event: FetchGateEvent) {
         let mut gate = self.fetch_gate.get();
         step_fetch_gate(&mut gate, event);
@@ -710,7 +725,9 @@ fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>
 /// in words at the end (`editor.tsx:1400-1402`: `keybind.join("+")`, muted).
 pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     s.slash_suggest().state.commands()?;
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx
+        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
+        .map_or(0.0, f32::from_bits);
     let (mut spec, rows, active, has_search) = prepare_commands_view(s, width, boundary(cx))?;
     // The commands menu searches in a field of its own, its placeholder the slash (`editor.tsx:201-211`).
     if has_search {

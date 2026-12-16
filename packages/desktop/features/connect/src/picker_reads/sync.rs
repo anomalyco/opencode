@@ -392,10 +392,11 @@ pub(crate) fn apply(host: &mut dyn ConnectHost, reply: PickerReadReply, tx: &mut
     };
     let payload = stored_opt.map(|s| (s, canon.as_deref()));
     let connected = host.server_connected();
+    let clock = host.clock();
     let now = Instant::now();
     let effects = step_catalog(
         host.picker_reads_mut().catalog_mut(list),
-        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now },
+        CatalogEvent::Reply { dir: slot, attempt: generation, read, payload, client_error, connected, now, clock },
     );
     let landed = match &effects {
         Effects::None => false,
