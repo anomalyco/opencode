@@ -416,6 +416,18 @@ impl<'a> StreamBufReader<'a> {
         }
         true
     }
+
+    fn consume_crlf(&mut self) -> bool {
+        while self.buf.len() < 2 {
+            match self.fill() {
+                Ok(0) | Err(_) => return false,
+                Ok(_) => {}
+            }
+        }
+        let first = self.buf.pop_front();
+        let second = self.buf.pop_front();
+        first == Some(b'\r') && second == Some(b'\n')
+    }
 }
 
 struct ParsedRespHead {
@@ -560,9 +572,15 @@ fn pump_chunked_response(reader: &mut StreamBufReader<'_>, client: &mut TcpStrea
             return false;
         };
         let hex = text.split(';').next().unwrap_or("").trim();
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
         let Ok(chunk_len) = u64::from_str_radix(hex, 16) else {
             return false;
         };
+        if chunk_len > u64::MAX - 2 {
+            return false;
+        }
         if client.write_all(&size_line).is_err() {
             return false;
         }
@@ -579,7 +597,10 @@ fn pump_chunked_response(reader: &mut StreamBufReader<'_>, client: &mut TcpStrea
                 }
             }
         }
-        if !reader.read_exact_to(chunk_len + 2, client) {
+        if !reader.read_exact_to(chunk_len, client)
+            || !reader.consume_crlf()
+            || client.write_all(b"\r\n").is_err()
+        {
             return false;
         }
     }
