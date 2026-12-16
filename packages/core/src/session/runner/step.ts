@@ -5,6 +5,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
 import { SessionError } from "@opencode/schema/session-error"
 import { Bus } from "../../bus.js"
+import { Credential } from "../../credential.js"
 import { Snapshot } from "../../snapshot.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -77,6 +78,7 @@ export const make = Effect.gen(function* () {
   const llm = yield* AI.Service
   const snapshots = yield* Snapshot.Service
   const toolOutput = yield* ToolOutput.Service
+  const credentials = yield* Credential.Service
 
   const attempt = Effect.fn("SessionStep.attempt")(function* (input: Input) {
     // The start snapshot only has to exist before local tools run, which cannot happen before Step.Started,
@@ -195,6 +197,8 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const stream = yield* restore(providerStream).pipe(Effect.exit)
         const streamFailure = Option.getOrUndefined(Exit.findErrorOption(stream))
+        if (streamFailure instanceof AIError)
+          yield* Credential.rejectIfUnauthorized(credentials, input.model, streamFailure)
         const streamDefect =
           Exit.isFailure(stream) && Cause.hasDies(stream.cause) ? Cause.squash(stream.cause) : undefined
         const streamInterrupted = Exit.hasInterrupts(stream)

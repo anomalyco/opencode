@@ -80,6 +80,9 @@ export const registerIntegrationPolicy = Effect.fn(function* (input: {
         activate: () => Effect.die("unused Credential.activate"),
         update: () => Effect.die("unused Credential.update"),
         remove: () => Effect.die("unused Credential.remove"),
+        markRejected: () => Effect.die("unused Credential.markRejected"),
+        rejectedAccess: () => Effect.die("unused Credential.rejectedAccess"),
+        clearRejected: () => Effect.die("unused Credential.clearRejected"),
       }),
     ),
     Effect.provideService(

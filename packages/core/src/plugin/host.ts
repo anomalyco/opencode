@@ -442,7 +442,6 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       connection: {
         active: (id) => integration.connection.active(Integration.ID.make(id)),
         resolve: (connection) => integration.connection.resolve(connectionInfo(connection)),
-        markRejected: (credentialID) => integration.connection.markRejected(Credential.ID.make(credentialID)),
         status: (input) =>
           integration.connection.status({
             integrationID: Integration.ID.make(input.integrationID),

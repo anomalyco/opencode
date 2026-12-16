@@ -468,7 +468,6 @@ describe("ModelResolver", () => {
           return Effect.undefined
         },
         resolve: () => Effect.die("unused"),
-        markRejected: () => Effect.die("unused"),
         key: () => Effect.die("unused"),
         external: () => Effect.die("unused"),
         activate: () => Effect.die("unused"),
@@ -537,7 +536,6 @@ describe("ModelResolver", () => {
         connection: {
           active,
           resolve: unused,
-          markRejected: unused,
           key: unused,
           external: unused,
           activate: unused,
@@ -2064,7 +2062,6 @@ describe("ModelResolver", () => {
             connection: {
               active: () => Effect.undefined,
               resolve: () => Effect.die("unused"),
-              markRejected: () => Effect.die("unused"),
               key: () => Effect.die("unused"),
               external: () => Effect.die("unused"),
               activate: () => Effect.die("unused"),

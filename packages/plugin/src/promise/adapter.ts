@@ -561,7 +561,6 @@ export function fromPromise(plugin: Plugin) {
             connection: {
               active: (id) => Effect.runPromiseWith(runtime)(host.integration.connection.active(id)),
               resolve: (connection) => Effect.runPromiseWith(runtime)(host.integration.connection.resolve(connection)),
-              markRejected: (credentialID) => run(host.integration.connection.markRejected(credentialID)),
               status: (input) => run(host.integration.connection.status(input)),
             },
           },

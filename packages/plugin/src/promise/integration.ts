@@ -106,8 +106,6 @@ export interface IntegrationDomain extends Omit<IntegrationApi, "wellknown"> {
   readonly connection: {
     readonly active: (integrationID: string) => Promise<ConnectionInfo | undefined>
     readonly resolve: (connection: ConnectionInfo) => Promise<Credential.Value | undefined>
-    /** Marks a rejected OAuth access token so the next resolution force-refreshes it once. */
-    readonly markRejected: (credentialID: string) => Promise<void>
     /** Reports a problem with a connection, such as a required sign-in; `undefined` clears it. */
     readonly status: (input: {
       readonly integrationID: string

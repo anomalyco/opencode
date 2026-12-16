@@ -1024,16 +1024,30 @@ describe("OpencodePlugin", () => {
           expect(state.refreshes).toBe(0)
           expect(state.configAuth).toEqual(["Bearer rejected-access"])
 
-          yield* hooks
-            .trigger("session", "http.response", {
-              sessionID: Session.ID.make("ses_console"),
-              agent: Agent.ID.make("build"),
-              model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
-              kind: "primary",
-              request: new Request("https://inference.example/v1/responses"),
-              response: Response.json({ error: { message: "Unauthorized" } }, { status: 401 }),
-            })
-            .pipe(inProcess(server))
+          const respond = (status: number, access = "rejected-access") =>
+            hooks
+              .trigger("session", "http.response", {
+                sessionID: Session.ID.make("ses_console"),
+                agent: Agent.ID.make("build"),
+                model: Model.Ref.make({ providerID: Provider.ID.opencode, id: Model.ID.make("model") }),
+                kind: "primary",
+                request: new Request("https://inference.example/v1/responses", {
+                  headers: { authorization: `Bearer ${access}` },
+                }),
+                response: Response.json({ error: { message: "Denied" } }, { status }),
+              })
+              .pipe(inProcess(server))
+
+          // Policy 403s are not evidence that the OAuth token is stale; repeated ones must not refresh it.
+          for (let index = 0; index < 5; index++) {
+            yield* TestClock.adjust("31 seconds")
+            yield* respond(403)
+            yield* drain
+          }
+          expect(state.refreshes).toBe(0)
+          expect((yield* credentials.get(connection.id))?.value).toMatchObject({ access: "rejected-access" })
+
+          yield* respond(401)
           yield* drain
           expect(state.refreshes).toBe(1)
           expect((yield* credentials.get(connection.id))?.value).toMatchObject({
@@ -1048,6 +1062,12 @@ describe("OpencodePlugin", () => {
               method: "oauth",
             }),
           ).toMatchObject({ access: "refreshed-access", refresh: "refreshed-refresh" })
+          expect(state.refreshes).toBe(1)
+
+          // A stale in-flight request carrying the old token must not mark the refreshed token rejected.
+          yield* TestClock.adjust("31 seconds")
+          yield* respond(401, "rejected-access")
+          yield* drain
           expect(state.refreshes).toBe(1)
         }),
       ({ server }) => Effect.promise(() => server.stop(true)),

@@ -38,6 +38,9 @@ const reference = Ref.make({ providerID: selected.providerID, id: selected.id })
 const providers = Layer.mock(Provider.Service, {
   get: () => Effect.undefined,
 })
+const credentials = Layer.mock(Credential.Service, {
+  markRejected: () => Effect.void,
+})
 const models = Layer.mock(Model.Service, {
   get: () => Effect.succeed(selected),
 })
@@ -46,7 +49,6 @@ const integrations = Layer.mock(Integration.Service, {
   connection: {
     active: () => Effect.undefined,
     resolve: () => Effect.die("unused"),
-    markRejected: () => Effect.die("unused"),
     key: () => Effect.die("unused"),
     external: () => Effect.die("unused"),
     activate: () => Effect.die("unused"),
@@ -83,7 +85,7 @@ const resolver = ModelResolver.layer.pipe(
 )
 const aiHttp = (http: Layer.Layer<HttpClient.HttpClient>) =>
   Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
-const generateDeps = Layer.mergeAll(App.layer(), models, aiHttp(FetchHttpClient.layer))
+const generateDeps = Layer.mergeAll(App.layer(), credentials, models, aiHttp(FetchHttpClient.layer))
 const it = testEffect(Generate.layer.pipe(Layer.provide(Layer.mergeAll(resolver, client, generateDeps))))
 const resolverIt = testEffect(resolver)
 const retryIt = testEffect(
@@ -271,7 +273,7 @@ testEffect(Layer.empty).effect("attributes each stateless completion without cre
       }
     }).pipe(
       Effect.provide(
-        Generate.layer.pipe(Layer.provide(Layer.mergeAll(App.layer(), resolver, native, models, aiHttp(http)))),
+        Generate.layer.pipe(Layer.provide(Layer.mergeAll(App.layer(), credentials, resolver, native, models, aiHttp(http)))),
       ),
     )
     expect(sessions).toHaveLength(2)
@@ -395,7 +397,6 @@ describe("image and decision generation", () => {
             metadata: { server: "https://console.example", orgID: "org_123", orgName: "Acme" },
           }),
         ),
-      markRejected: () => Effect.die("unused"),
       key: () => Effect.die("unused"),
       external: () => Effect.die("unused"),
       activate: () => Effect.die("unused"),
@@ -523,7 +524,14 @@ describe("image and decision generation", () => {
   const mediaIt = testEffect(
     Generate.layer.pipe(
       Layer.provide(
-        Layer.mergeAll(App.layer(), mediaResolver, AI.layer.pipe(Layer.provide(http)), mediaModels, aiHttp(http)),
+        Layer.mergeAll(
+          App.layer(),
+          credentials,
+          mediaResolver,
+          AI.layer.pipe(Layer.provide(http)),
+          mediaModels,
+          aiHttp(http),
+        ),
       ),
     ),
   )
@@ -946,7 +954,9 @@ describe("queued image retry safety", () => {
       Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
     )
     return Generate.layer.pipe(
-      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+      Layer.provide(
+        Layer.mergeAll(App.layer(), credentials, resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http)),
+      ),
     )
   }
 
@@ -1083,7 +1093,9 @@ describe("queued transcription retry safety", () => {
           Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
         )
     return Generate.layer.pipe(
-      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+      Layer.provide(
+        Layer.mergeAll(App.layer(), credentials, resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http)),
+      ),
     )
   }
   const audio = { data: Buffer.from(WAV).toString("base64"), mime: "audio/wav" }

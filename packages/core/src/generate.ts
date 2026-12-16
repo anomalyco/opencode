@@ -26,6 +26,7 @@ import { absurd, Context, Effect, Exit, Layer, Option, Result, Schema, Scope, Si
 import { HttpClient } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { App } from "./app.js"
+import { Credential } from "./credential.js"
 import { AIHttpClient, aiClient, aiHttpClient } from "./effect/app-node-platform.js"
 import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
@@ -164,6 +165,7 @@ export const layer = Layer.effect(
     const resolver = yield* ModelResolver.Service
     const models = yield* Model.Service
     const http = yield* AIHttpClient
+    const credentialService = yield* Credential.Service
 
     const runText = Effect.fn("Generate.text")(function* (input: TextInput) {
       const resolved = yield* resolver
@@ -182,6 +184,7 @@ export const layer = Layer.effect(
           }),
         )
         .pipe(
+          Effect.tapError((error) => Credential.rejectIfUnauthorized(credentialService, resolved, error)),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(resolved.ref, error)),
         )
@@ -516,5 +519,5 @@ function providerError(ref: Model.Ref, error: AIError) {
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [App.node, ModelResolver.node, Model.node, aiClient, aiHttpClient],
+  deps: [App.node, Credential.node, ModelResolver.node, Model.node, aiClient, aiHttpClient],
 })

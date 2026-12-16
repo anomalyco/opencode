@@ -3,6 +3,7 @@ import { ai, AI } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { EventTable } from "@opencode/core/event/sql"
@@ -52,10 +53,13 @@ const layers = (body: string) => {
     ),
   )
   return Layer.merge(
-    AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
-      Bus.node.replace(Bus.configured({ persist: true })),
-    ]),
-    AI.layer.pipe(Layer.provide(http)),
+    Layer.merge(
+      AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+        Bus.node.replace(Bus.configured({ persist: true })),
+      ]),
+      AI.layer.pipe(Layer.provide(http)),
+    ),
+    Layer.mock(Credential.Service, { markRejected: () => Effect.void }),
   )
 }
 

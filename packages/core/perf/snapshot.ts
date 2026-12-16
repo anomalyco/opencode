@@ -242,6 +242,7 @@ export async function session(snapshots: "on" | "off", ttft: number) {
   const { Money } = await import("@opencode/schema/money")
   const { Agent } = await import("../src/agent")
   const { Bus } = await import("../src/bus")
+  const { Credential } = await import("../src/credential")
   const { Database } = await import("../src/database/database")
   const { Project } = await import("../src/project")
   const { ProjectTable } = await import("../src/project/sql")
@@ -332,10 +333,13 @@ export async function session(snapshots: "on" | "off", ttft: number) {
       Effect.provide(layer),
       Effect.provide(
         Layer.merge(
-          AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
-            Bus.node.replace(Bus.configured({ persist: true })),
-          ]),
-          TestLLM.layer(),
+          Layer.merge(
+            AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+              Bus.node.replace(Bus.configured({ persist: true })),
+            ]),
+            TestLLM.layer(),
+          ),
+          Layer.mock(Credential.Service, { markRejected: () => Effect.void }),
         ),
       ),
       Effect.provide(Logger.layer([])),

@@ -127,6 +127,8 @@ export interface Resolved {
   readonly ref: Ref
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
   readonly credentialID?: Credential.ID
+  /** The OAuth access token the route authenticated with, alongside {@link credentialID}. */
+  readonly credentialAccess?: string
   /** Catalog capabilities used to shape requests before provider lowering. */
   readonly capabilities: Capabilities
   /** Catalog pricing in dollars per million tokens. */
@@ -628,11 +630,12 @@ export const layer = Layer.effect(
         provider,
         credential,
         credentialID: connection?.type === "credential" ? connection.id : undefined,
+        credentialAccess: credential?.type === "oauth" ? credential.access : undefined,
         runtimeInfo,
       }
     })
     const load = Effect.fn("ModelResolver.resolveModel")(function* (selected: Info, variant?: VariantID) {
-      const { provider, credential, credentialID, runtimeInfo } = yield* prepare(selected, variant)
+      const { provider, credential, credentialID, credentialAccess, runtimeInfo } = yield* prepare(selected, variant)
       // An enabled provider without a key is a keyless host: the package gets `apiKey: false` and builds no auth. AI SDK
       // packages read their own environment, so they keep their settings.
       const keyless =
@@ -654,6 +657,7 @@ export const layer = Layer.effect(
           ...(variant === undefined ? {} : { variant }),
         }),
         credentialID,
+        credentialAccess,
         capabilities: selected.capabilities,
         cost: selected.cost,
         limit: selected.limit,

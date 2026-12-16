@@ -117,7 +117,7 @@ for (const expires of [Number.MAX_SAFE_INTEGER, 0]) {
       })
       const connection = { type: "credential" as const, id: stored.id, label: stored.label, method: "oauth" as const }
       expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "old-access" })
-      yield* services.a.connection.markRejected(stored.id)
+      yield* services.credentials.markRejected(stored.id, "old-access")
       expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
       expect(calls).toBe(1)
       expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
@@ -125,6 +125,145 @@ for (const expires of [Number.MAX_SAFE_INTEGER, 0]) {
     }),
   )
 }
+
+it.effect("keeps a rejected marker when refresh fails so the next resolve retries", () =>
+  Effect.gen(function* () {
+    const services = yield* locations
+    const integrationID = Integration.ID.make("openai")
+    const methodID = Integration.MethodID.make("oauth")
+    let calls = 0
+    yield* services.a.transform((editor) =>
+      editor.method.update({
+        integrationID,
+        method: { id: methodID, type: "oauth", label: "OAuth" },
+        authorize: () => Effect.die("unused sign-in"),
+        refresh: (value) =>
+          Effect.gen(function* () {
+            calls++
+            if (calls === 1) return yield* Effect.fail(new Error("token endpoint unavailable"))
+            return Credential.OAuth.make({
+              ...value,
+              access: "new-access",
+              refresh: "new-refresh",
+              expires: Number.MAX_SAFE_INTEGER,
+            })
+          }),
+      }),
+    )
+    const stored = yield* services.credentials.create({
+      integrationID,
+      value: Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "old-access",
+        refresh: "old-refresh",
+        expires: Number.MAX_SAFE_INTEGER,
+      }),
+    })
+    const connection = { type: "credential" as const, id: stored.id, label: stored.label, method: "oauth" as const }
+    yield* services.credentials.markRejected(stored.id, "old-access")
+    expect(yield* services.a.connection.resolve(connection).pipe(Effect.flip)).toBeInstanceOf(
+      Integration.AuthorizationError,
+    )
+    expect(calls).toBe(1)
+    expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
+    expect(calls).toBe(2)
+  }),
+)
+
+it.effect("ignores a rejected marker for an older access token after rotation", () =>
+  Effect.gen(function* () {
+    const services = yield* locations
+    const integrationID = Integration.ID.make("openai")
+    const methodID = Integration.MethodID.make("oauth")
+    let calls = 0
+    yield* services.a.transform((editor) =>
+      editor.method.update({
+        integrationID,
+        method: { id: methodID, type: "oauth", label: "OAuth" },
+        authorize: () => Effect.die("unused sign-in"),
+        refresh: (value) =>
+          Effect.sync(() => {
+            calls++
+            return Credential.OAuth.make({
+              ...value,
+              access: "new-access",
+              refresh: "new-refresh",
+              expires: Number.MAX_SAFE_INTEGER,
+            })
+          }),
+      }),
+    )
+    const stored = yield* services.credentials.create({
+      integrationID,
+      value: Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "access-2",
+        refresh: "old-refresh",
+        expires: Number.MAX_SAFE_INTEGER,
+      }),
+    })
+    const connection = { type: "credential" as const, id: stored.id, label: stored.label, method: "oauth" as const }
+    yield* services.credentials.markRejected(stored.id, "access-1")
+    expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "access-2" })
+    expect(calls).toBe(0)
+    yield* services.credentials.markRejected(stored.id, "access-2")
+    expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new-access" })
+    expect(calls).toBe(1)
+  }),
+)
+
+it.effect("shares one concurrent forced refresh across Locations", () =>
+  Effect.gen(function* () {
+    const services = yield* locations
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const integrationID = Integration.ID.make("openai")
+    const methodID = Integration.MethodID.make("oauth")
+    let calls = 0
+    const registration = {
+      integrationID,
+      method: { id: methodID, type: "oauth" as const, label: "OAuth" },
+      authorize: () => Effect.die("unused sign-in"),
+      refresh: (value: Credential.OAuth) =>
+        Effect.gen(function* () {
+          calls++
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(release)
+          return Credential.OAuth.make({
+            ...value,
+            access: "new-access",
+            refresh: "new-refresh",
+            expires: Number.MAX_SAFE_INTEGER,
+          })
+        }),
+    }
+    yield* services.a.transform((editor) => editor.method.update(registration))
+    yield* services.b.transform((editor) => editor.method.update(registration))
+    const stored = yield* services.credentials.create({
+      integrationID,
+      value: Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "old-access",
+        refresh: "old-refresh",
+        expires: Number.MAX_SAFE_INTEGER,
+      }),
+    })
+    const connection = { type: "credential" as const, id: stored.id, label: stored.label, method: "oauth" as const }
+    yield* services.credentials.markRejected(stored.id, "old-access")
+    const first = yield* services.a.connection.resolve(connection).pipe(Effect.forkScoped)
+    yield* Deferred.await(entered)
+    const second = yield* services.b.connection.resolve(connection).pipe(Effect.forkScoped)
+    yield* Effect.yieldNow
+    expect(calls).toBe(1)
+    yield* Deferred.succeed(release, undefined)
+    expect(yield* Fiber.join(first)).toMatchObject({ access: "new-access" })
+    expect(yield* Fiber.join(second)).toMatchObject({ access: "new-access" })
+    expect(calls).toBe(1)
+  }),
+)
 
 it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
   Effect.gen(function* () {

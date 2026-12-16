@@ -5,6 +5,7 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
+import { Credential } from "../../credential.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { ServerHandoff } from "../../codemode/handoff-signal.js"
 import { Environment } from "../../environment/index.js"
@@ -595,6 +596,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Bus.node,
+    Credential.node,
     Environment.node,
     Flag.node,
     LocationLifecycle.node,

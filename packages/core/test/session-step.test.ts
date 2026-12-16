@@ -4,6 +4,7 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { EventTable } from "@opencode/core/event/sql"
@@ -32,10 +33,13 @@ import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(
   Layer.merge(
-    AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
-      Bus.node.replace(Bus.configured({ persist: true })),
-    ]),
-    TestLLM.layer(),
+    Layer.merge(
+      AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node, ToolOutput.node]), [
+        Bus.node.replace(Bus.configured({ persist: true })),
+      ]),
+      TestLLM.layer(),
+    ),
+    Layer.mock(Credential.Service, { markRejected: () => Effect.void }),
   ),
 )
 

@@ -201,6 +201,7 @@ export const OpencodePlugin = define<
   | HttpClient.HttpClient
   | Bus.Service
   | Config.Service
+  | Credential.Service
   | Flag.Service
   | InstructionDiscovery.Service
   | ProviderRefresh.Service
@@ -215,6 +216,7 @@ export const OpencodePlugin = define<
     // Every request here goes to the Console, which reads the User-Agent to tell which OpenCode a member runs
     // and whether it evaluates the policies it is being sent.
     const http = HttpClient.mapRequest(client, HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app)))
+    const credentials = yield* Credential.Service
     const config = yield* Config.Service
     const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
@@ -612,9 +614,14 @@ export const OpencodePlugin = define<
         return
       }
       if (event.response.status !== 401 && event.response.status !== 403) return
-      const connection = yield* ctx.integration.connection.active("opencode")
-      if (connection?.type === "credential" && connection.method === "oauth")
-        yield* ctx.integration.connection.markRejected(connection.id)
+      if (event.response.status === 401) {
+        const sentBearer = event.request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]
+        if (sentBearer !== undefined) {
+          const connection = yield* ctx.integration.connection.active("opencode")
+          if (connection?.type === "credential" && connection.method === "oauth")
+            yield* credentials.markRejected(Credential.ID.make(connection.id), sentBearer)
+        }
+      }
       yield* check(Duration.seconds(30))
       const status = reported
       if (!status) return

@@ -1,5 +1,6 @@
 export * as Credential from "./credential.js"
 
+import { AIError } from "@opencode/ai/effect"
 import { asc, desc, eq, type SQL } from "drizzle-orm"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
@@ -78,6 +79,12 @@ export interface Interface {
   readonly update: (id: ID, updates: Partial<Pick<Info, "label" | "value">>) => Effect.Effect<void>
   /** Removes a stored credential. */
   readonly remove: (id: ID) => Effect.Effect<void>
+  /** Marks an OAuth access token rejected by a provider so the next resolve refreshes it once. */
+  readonly markRejected: (id: ID, access: string) => Effect.Effect<void>
+  /** Returns the OAuth access token rejected for a credential, if any. */
+  readonly rejectedAccess: (id: ID) => Effect.Effect<string | undefined>
+  /** Clears the rejected OAuth access token marker for a credential. */
+  readonly clearRejected: (id: ID) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Credential") {}
@@ -90,6 +97,8 @@ const layer = Layer.effect(
     const flock = yield* EffectFlock.Service
     const scope = yield* Effect.scope
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
+    // Runtime-only: OAuth access tokens a provider rejected, refreshed before their recorded expiry on next resolve.
+    const rejected = new Map<ID, string>()
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
@@ -350,9 +359,34 @@ const layer = Layer.effect(
             { global: true },
           )
       }),
+      markRejected: Effect.fn("Credential.markRejected")((id, access) =>
+        Effect.sync(() => {
+          rejected.set(id, access)
+        }),
+      ),
+      rejectedAccess: Effect.fn("Credential.rejectedAccess")((id) => Effect.sync(() => rejected.get(id))),
+      clearRejected: Effect.fn("Credential.clearRejected")((id) =>
+        Effect.sync(() => {
+          rejected.delete(id)
+        }),
+      ),
     })
     return service
   }),
 )
+
+/** Marks the OAuth token behind a model call rejected when the provider answered 401 or 403. */
+export const rejectIfUnauthorized = (
+  credentials: Interface,
+  target: { readonly credentialID?: ID; readonly credentialAccess?: string },
+  error: unknown,
+): Effect.Effect<void> => {
+  if (target.credentialID === undefined || target.credentialAccess === undefined) return Effect.void
+  if (!(error instanceof AIError)) return Effect.void
+  const reason = error.reason
+  if (reason._tag !== "Authentication") return Effect.void
+  if (reason.http?.status !== 401 && reason.http?.status !== 403) return Effect.void
+  return credentials.markRejected(target.credentialID, target.credentialAccess)
+}
 
 export const node = makeGlobalNode({ service: Service, layer, deps: [Database.node, Bus.node, EffectFlock.node] })

@@ -6,6 +6,7 @@ import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
+import { Credential } from "../credential.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { TextBoundary } from "@opencode/util/text-boundary"
@@ -53,6 +54,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const llm = yield* AI.Service
+    const credentials = yield* Credential.Service
     const context = yield* SessionContext.Service
     const store = yield* SessionStore.Service
     const db = (yield* Database.Service).db
@@ -111,10 +113,14 @@ export const layer = Layer.effect(
           }
           return Effect.void
         }),
-        Effect.catchTag("AI.Error", () =>
-          Effect.sync(() => {
-            failed = true
-          }),
+        Effect.catchTag("AI.Error", (error) =>
+          Credential.rejectIfUnauthorized(credentials, input.model, error).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                failed = true
+              }),
+            ),
+          ),
         ),
         Effect.onInterrupt(() => recordUsage.pipe(Effect.asVoid)),
       )
@@ -200,5 +206,5 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Bus.node, aiClient, SessionContext.node, SessionStore.node, Database.node],
+  deps: [Bus.node, Credential.node, aiClient, SessionContext.node, SessionStore.node, Database.node],
 })

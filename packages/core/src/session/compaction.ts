@@ -30,6 +30,7 @@ import {
 } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
+import { Credential } from "../credential.js"
 import { Database } from "../database/database.js"
 import { aiClient } from "../effect/app-node-platform.js"
 import { Flag } from "../flag.js"
@@ -291,6 +292,7 @@ export const layer = Layer.effect(
     const flags = yield* Flag.Service
     const jobs = yield* Job.Service
     const llm = yield* AI.Service
+    const credentials = yield* Credential.Service
     const catalog = yield* Model.Service
     const models = yield* SessionRunnerModel.Service
     const db = (yield* Database.Service).db
@@ -1006,6 +1008,7 @@ export const layer = Layer.effect(
             )
           },
         ),
+        Effect.tapError((error) => Credential.rejectIfUnauthorized(credentials, context.model, error)),
       )
     }
 
@@ -1143,6 +1146,7 @@ export const node = makeLocationNode({
   deps: [
     Agent.node,
     Bus.node,
+    Credential.node,
     Database.node,
     Flag.node,
     Job.node,
