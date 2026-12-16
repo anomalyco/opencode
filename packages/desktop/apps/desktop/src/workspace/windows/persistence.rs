@@ -251,6 +251,7 @@ mod native {
         pub(crate) fn window_closed(&mut self) {
             super::super::persist_poll::flush_deferred(self, None);
             let id = rune::Tracked::untracked(&self.window).id.clone();
+            super::super::clear_opening(&id);
             if id.is_empty() {
                 self.run_placement_save(PlacementSaveEvent::Close, None);
                 return;
@@ -285,7 +286,8 @@ mod native {
                 self.run_placement_save(PlacementSaveEvent::Close, None);
                 return;
             }
-            let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()));
+            let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()))
+                && !super::super::has_other_pending_saved(&id);
             // A window closed while others stay is kept, to open again (`reopen`).
             if !last && !rune::quitting() {
                 // Where it was: as it closed, or (closed minimized) as it last settled.

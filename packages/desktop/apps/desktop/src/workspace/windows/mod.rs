@@ -264,6 +264,12 @@ fn step_pre_reg(state: Option<PreReg>, event: PreRegEvent) -> (Option<PreReg>, P
     }
 }
 
+/// Saved main windows whose open has been scheduled (launch window-0, `open_rest`, or `open::open`)
+/// before `on_created` calls [`register`]. Lock order with `open::REST` is strictly `REST -> OPENING`;
+/// neither lock is ever held across `PRE_REG`, `OPEN`, or `store::save_ids`.
+#[cfg(not(target_arch = "wasm32"))]
+static OPENING: std::sync::Mutex<Vec<(String, Option<WindowHandle>)>> = std::sync::Mutex::new(Vec::new());
+
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     /// Every open window, in the order they opened (the UI thread's, which all windows share),
@@ -273,6 +279,101 @@ thread_local! {
     static PRE_REG: RefCell<Vec<(String, PreReg)>> = const { RefCell::new(Vec::new()) };
     /// Counts windows coming to the front.
     static FOCUSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Records saved window `id` as opening before `register` runs (touches only `OPENING`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn note_opening(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    let mut opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, slot)) = opening.iter_mut().find(|(k, _)| k == id) {
+        if slot.as_ref().is_some_and(WindowHandle::is_closed) {
+            *slot = None;
+        }
+    } else {
+        opening.push((id.to_owned(), None));
+    }
+}
+
+/// Attaches the live `WindowHandle` for an in-flight saved window, clearing it if already closed or open.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn attach_opening_handle(id: &str, handle: WindowHandle) {
+    if id.is_empty() {
+        return;
+    }
+    let already_open = OPEN.with(|o| o.borrow().iter().any(|w| w.id == id));
+    if handle.is_closed() || already_open {
+        clear_opening(id);
+        return;
+    }
+    let mut opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, slot)) = opening.iter_mut().find(|(k, _)| k == id) {
+        *slot = Some(handle);
+    }
+}
+
+/// Removes `id` from `OPENING` once it registers or closes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn clear_opening(id: &str) {
+    if id.is_empty() {
+        return;
+    }
+    OPENING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(k, _)| k != id);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn opening_ids() -> Vec<String> {
+    let mut opening = OPENING.lock().unwrap_or_else(|e| e.into_inner());
+    opening.retain(|(_, h)| !h.as_ref().is_some_and(WindowHandle::is_closed));
+    opening.iter().map(|(id, _)| id.clone()).collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn push_unique(out: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
+    for id in ids {
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+}
+
+/// Live saved windows not yet registered in `OPEN`: in-flight `OPENING`, promoted torn
+/// `PreReg::PendingKept`, and deferred launch windows still queued in `open::REST`.
+#[cfg(not(target_arch = "wasm32"))]
+fn pending_saved_ids() -> Vec<String> {
+    // Snapshot `REST` before `OPENING` so a `REST -> OPENING` handoff is never missed, without
+    // holding both locks or crossing into `PRE_REG`/`OPEN`.
+    let rest = open::rest_ids();
+    let mut out = opening_ids();
+    let kept: Vec<String> = PRE_REG.with(|p| {
+        p.borrow().iter().filter(|(_, st)| *st == PreReg::PendingKept).map(|(id, _)| id.clone()).collect()
+    });
+    push_unique(&mut out, kept);
+    push_unique(&mut out, rest);
+    out
+}
+
+/// Whether any pending saved window other than `exclude_id` is opening, promoted, or deferred.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn has_other_pending_saved(exclude_id: &str) -> bool {
+    pending_saved_ids().iter().any(|id| id != exclude_id)
+}
+
+/// Union of registered `OPEN`, non-`Closed` `PRE_REG`, live `OPENING`, and deferred `open::REST` ids.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn active_or_pending_ids() -> Vec<String> {
+    let rest = open::rest_ids();
+    let opening = opening_ids();
+    let mut out: Vec<String> = OPEN.with(|o| o.borrow().iter().map(|w| w.id.clone()).collect());
+    let pre_reg: Vec<String> = PRE_REG.with(|p| {
+        p.borrow().iter().filter(|(_, st)| *st != PreReg::Closed).map(|(id, _)| id.clone()).collect()
+    });
+    push_unique(&mut out, pre_reg);
+    push_unique(&mut out, opening);
+    push_unique(&mut out, rest);
+    out
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -310,6 +411,7 @@ fn step_pre_reg_id(id: &str, event: PreRegEvent) -> PreRegEffect {
 /// Window `id` is on screen: other windows can reach it from now on.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn register(id: &str, handle: WindowHandle, app: AppHandle<App>, mut life: life::Life) {
+    clear_opening(id);
     let promoted = step_pre_reg_id(id, PreRegEvent::Registered { life }) == PreRegEffect::PromoteOnRegister;
     if promoted {
         life = life::Life::Open;
@@ -446,7 +548,13 @@ pub(super) fn keep_torn(id: &str, handle: &WindowHandle) -> bool {
             step_pre_reg_id(id, PreRegEvent::ClearPending);
             false
         }
-        None => step_pre_reg_id(id, PreRegEvent::Promote { handle_closed: false }) == PreRegEffect::AcceptPending,
+        None => {
+            let accepted = step_pre_reg_id(id, PreRegEvent::Promote { handle_closed: false }) == PreRegEffect::AcceptPending;
+            if accepted {
+                store::save_ids(&saved_ids());
+            }
+            accepted
+        }
     }
 }
 
@@ -454,6 +562,7 @@ pub(super) fn keep_torn(id: &str, handle: &WindowHandle) -> bool {
 /// late `keep_torn` rejects it and unconditionally forgetting its storage rows.
 #[cfg(not(target_arch = "wasm32"))]
 fn close_torn(id: &str) {
+    clear_opening(id);
     let effect = life(id, life::LifeEvent::Closing { keep: false });
     life(id, life::LifeEvent::Closed);
     step_pre_reg_id(id, PreRegEvent::Closed);
@@ -503,7 +612,10 @@ pub fn life(id: &str, event: life::LifeEvent) -> life::LifeEffect {
 /// quit follows).
 #[cfg(not(target_arch = "wasm32"))]
 fn saved_ids() -> Vec<String> {
-    OPEN.with(|o| o.borrow().iter().filter(|w| w.life.listed()).map(|w| w.id.clone()).collect())
+    let pending = pending_saved_ids();
+    let mut ids: Vec<String> = OPEN.with(|o| o.borrow().iter().filter(|w| w.life.listed()).map(|w| w.id.clone()).collect());
+    push_unique(&mut ids, pending);
+    ids
 }
 
 /// Number of currently open main host windows (`App:HostWindowCount`).
@@ -516,7 +628,12 @@ pub fn host_window_count() -> usize {
 /// Number of currently open main host windows (`App:HostWindowCount`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn host_window_count() -> usize {
-    OPEN.with(|o| o.borrow().iter().filter(|w| w.life.saved()).count())
+    let pending = pending_saved_ids();
+    OPEN.with(|o| {
+        let o = o.borrow();
+        o.iter().filter(|w| w.life.saved()).count()
+            + pending.iter().filter(|id| !o.iter().any(|w| w.id.as_str() == id.as_str())).count()
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

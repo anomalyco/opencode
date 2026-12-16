@@ -52,6 +52,7 @@ impl App {
         {
             let id = &rune::Tracked::untracked(&self.window).id;
             OPEN.with(|o| o.borrow().iter().any(|w| w.id != *id && w.life.saved()))
+                || super::has_other_pending_saved(id)
         }
     }
 
@@ -183,6 +184,25 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let id = self.window.id.clone();
+            if self.window.is_settings() {
+                let lead = super::focused_main().filter(|(lead_id, _, _)| lead_id != &id);
+                let lead_id = lead.as_ref().map(|(lead_id, _, _)| lead_id.as_str());
+                let others: Vec<_> = OPEN.with(|o| {
+                    o.borrow()
+                        .iter()
+                        .filter(|w| w.id != id && w.life.saved() && Some(w.id.as_str()) != lead_id)
+                        .map(|w| w.app.clone())
+                        .collect()
+                });
+                for app in others {
+                    app.close();
+                }
+                if let Some((_, _, lead_app)) = lead {
+                    lead_app.update(|w, tx| w.close_window(tx));
+                }
+                tx.close_window();
+                return;
+            }
             let others: Vec<_> = OPEN.with(|o| o.borrow().iter().filter(|w| w.id != id && (w.life.saved() || w.life.is_settings())).map(|w| w.app.clone()).collect());
             for app in others {
                 app.close();
