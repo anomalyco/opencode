@@ -1,8 +1,8 @@
 // What's New after an update (`whats-new-machine.ts`, `whats-new.tsx`): at startup an unchanged
-// version shows nothing; the first run, disabled release notes, and dev builds only remember the
-// version (preserving any prior changelog tag); otherwise the changelog's desktop highlights since
-// the version (or changelog tag) seen last load from `opencode.ai/changelog.json`. It only moves
-// forward, so results match on the phase.
+// version shows nothing; the first run, disabled release notes, and local/PR builds only remember
+// the version (preserving any prior changelog tag); production builds load desktop highlights from
+// `opencode.ai/changelog.json`, while `dev` channel builds (`0.0.0-dev-<run>`) load desktop
+// highlights from `opencode.ai/update/api/dev/desktop/opencode` (aggregating skipped dev builds).
 
 const whatsnew = {};
 
@@ -10,6 +10,7 @@ const whatsnew = {};
 whatsnew.TIMEOUT = 15;
 
 whatsnew.CHANGELOG_URL = "https://opencode.ai/changelog.json";
+whatsnew.DEV_FEED_URL = "https://opencode.ai/update/api/dev/desktop/opencode";
 
 const DONE = Object.freeze({ status: "done" });
 
@@ -27,6 +28,23 @@ whatsnew.isDevVersion = function (version) {
     return /(?:^|[-.~+])(dev|alpha|canary|nightly)(?:$|[-.~+0-9])/.test(lower);
 };
 
+// Comparable `[run, attempt]` for published dev builds (`0.0.0-dev-<run>[.<attempt>]`), else `null`.
+whatsnew.devRun = function (version) {
+    const v = normalize(version);
+    if (!v) {
+        return null;
+    }
+    const match = /^0\.0\.0-dev-(\d+)(?:\.(\d+))?$/.exec(v);
+    if (!match) {
+        return null;
+    }
+    return [Number(match[1]), match[2] ? Number(match[2]) : 1];
+};
+
+whatsnew.isDevChannelBuild = function (channel, version) {
+    return channel === "dev" && whatsnew.devRun(version) !== null;
+};
+
 whatsnew.init = function (input) {
     const version = trimmedString(input.version);
     const previousVersion = trimmedString(input.previousVersion);
@@ -34,12 +52,22 @@ whatsnew.init = function (input) {
     if (!version || previousVersion === version) {
         return [DONE, []];
     }
-    if (!previousVersion || !input.enabled || input.channel === "dev" || whatsnew.isDevVersion(version)) {
+    const devBuild = whatsnew.isDevChannelBuild(input.channel, version);
+    if (!previousVersion || !input.enabled || (!devBuild && (input.channel === "dev" || whatsnew.isDevVersion(version)))) {
         return [DONE, [{ type: "mark-seen", version, tag: previousTag }]];
     }
     return [
         { status: "loading", version, previousTag },
-        [{ type: "load", previousVersion, previousTag, version, timeout: whatsnew.TIMEOUT }],
+        [
+            {
+                type: "load",
+                source: devBuild ? "dev" : "latest",
+                previousVersion,
+                previousTag,
+                version,
+                timeout: whatsnew.TIMEOUT,
+            },
+        ],
     ];
 };
 
@@ -298,6 +326,99 @@ whatsnew.resolve = function (changelog, current, previous, previousTag) {
     }
     const latestTag = list[start].tag || text(previousTag);
     return { highlights: out, tag: latestTag, published: true };
+};
+
+function devHighlights(items) {
+    if (!Array.isArray(items)) {
+        return [];
+    }
+    const out = [];
+    for (const item of items) {
+        if (item === null || typeof item !== "object") {
+            continue;
+        }
+        const title = plainText(item.title);
+        const description = plainText(item.description) || plainText(item.body);
+        if (title && description) {
+            out.push({ title, description, media: null });
+        }
+    }
+    return out;
+}
+
+// Desktop highlights across `0.0.0-dev-<run>` builds from `current` back to `previous`, at most 5,
+// read from `opencode.ai/update/api/dev/desktop/opencode` (`metadata.highlights` + `metadata.history`).
+// Preserves `previousTag` so any saved stable tag remains intact. If `current` aged past the rolling
+// 8-build history window (feed.version > current), returns `published: true` with empty highlights
+// so the version marks seen once instead of re-fetching on every launch.
+whatsnew.resolveDev = function (feed, current, previous, previousTag) {
+    const curRun = whatsnew.devRun(current);
+    if (!curRun) {
+        return { highlights: [], tag: text(previousTag), published: true };
+    }
+    if (
+        feed === null ||
+        typeof feed !== "object" ||
+        text(feed.channel) !== "dev" ||
+        text(feed.name) !== "desktop" ||
+        typeof feed.version !== "string" ||
+        feed.metadata === null ||
+        typeof feed.metadata !== "object"
+    ) {
+        return { highlights: [], tag: text(previousTag), published: false };
+    }
+    const list = [{ version: text(feed.version), highlights: devHighlights(feed.metadata.highlights) }];
+    const history = Array.isArray(feed.metadata.history) ? feed.metadata.history : [];
+    for (const entry of history) {
+        if (entry !== null && typeof entry === "object" && text(entry.version)) {
+            list.push({ version: text(entry.version), highlights: devHighlights(entry.highlights) });
+        }
+    }
+    const now = normalize(current);
+    const before = normalize(previous);
+    let start = -1;
+    for (let i = 0; i < list.length; i++) {
+        if (now && normalize(list[i].version) === now) {
+            start = i;
+            break;
+        }
+    }
+    if (start === -1) {
+        // Distinguish a stale cached feed (feed.version older than current -> retry next launch)
+        // from a build that genuinely aged past the 8-build history window (-> mark seen once).
+        const topRun = whatsnew.devRun(feed.version);
+        const stale = !topRun || topRun[0] < curRun[0] || (topRun[0] === curRun[0] && topRun[1] < curRun[1]);
+        return { highlights: [], tag: text(previousTag), published: !stale };
+    }
+    let finish = -1;
+    for (let i = 0; i < list.length; i++) {
+        if (before && normalize(list[i].version) === before) {
+            finish = i <= start ? start : i;
+            break;
+        }
+    }
+    if (finish === -1) {
+        const prevRun = whatsnew.devRun(previous);
+        if (!prevRun) {
+            finish = start + 1;
+        } else if (prevRun[0] > curRun[0] || (prevRun[0] === curRun[0] && prevRun[1] >= curRun[1])) {
+            finish = start;
+        } else {
+            finish = list.length;
+        }
+    }
+    const seen = new Set();
+    const out = [];
+    for (let i = start; i < finish; i++) {
+        for (const h of list[i].highlights) {
+            const key = `${h.title}\n${h.description}`;
+            if (!seen.has(key) && out.length < 5) {
+                seen.add(key);
+                out.push(h);
+            }
+        }
+    }
+    return { highlights: out, tag: text(previousTag), published: true };
 };
 
 whatsnew.highlights = function (changelog, current, previous, previousTag) {

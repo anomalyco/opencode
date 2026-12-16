@@ -224,6 +224,43 @@ jobs:
           name: models-catalog
           path: ${{ runner.temp }}/models-catalog
 
+  # Generates fail-open Desktop What's New highlights on dev/pr outside the release environment
+  # (GitHub-hosted runner, sparse checkout, no tools, no release secrets). Stable releases use changelog.json.
+  release-notes:
+    needs: [plan, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan.outputs.channel != 'latest' && needs.plan-engines.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env: *env
+    outputs:
+      digest: ${{ steps.upload.outputs.digest }}
+    steps:
+      - name: Check out release notes script
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            /.github/release/
+            /packages/script/src/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+          no-cache: true
+      - name: Generate dev desktop highlights
+        env:
+          OPENCODE_API_KEY: ${{ github.ref == 'refs/heads/dev' && needs.plan.outputs.channel == 'dev' && secrets.OPENCODE_API_KEY || '' }}
+        run: bun packages/script/src/dev-highlights.ts --outdir "$RUNNER_TEMP/release-notes"
+      - id: upload
+        uses: ./.github/release/upload
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/release-notes
+
   # Stages the Windows helper executables (rg.exe, opencode-pty.exe) so sign-windows-helpers can
   # Authenticode-sign them before build-cli and build-node embed them inside opencode.exe.
   build-windows-helpers:
@@ -1345,8 +1382,8 @@ jobs:
           fi
 
   publish-desktop:
-    needs: [plan, plan-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, desktop-deltas, publish-cli, publish-engines]
-    if: ${{ !cancelled() && !failure() && needs.publish-cli.result == 'success' && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || needs.publish-engines.result == 'success') }}
+    needs: [plan, plan-engines, release-notes, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, desktop-deltas, publish-cli, publish-engines]
+    if: ${{ !cancelled() && !failure() && (needs.plan.outputs.channel == 'latest' || needs.release-notes.result == 'success') && needs.publish-cli.result == 'success' && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || needs.publish-engines.result == 'success') }}
     concurrency:
       group: release-desktop-${{ needs.plan.outputs.dry_run == 'true' && format('dry-run-{0}', github.run_id) || needs.plan.outputs.channel }}
       cancel-in-progress: false
@@ -1361,7 +1398,7 @@ jobs:
       - name: Download verified desktop artifacts
         uses: ./.github/release/download
         with:
-          pattern: "{sign-desktop-macos-*,sign-desktop-windows-zst-*,sign-desktop-windows-zip,sign-desktop-windows,build-desktop-linux-*,desktop-deltas}"
+          pattern: ${{ needs.plan.outputs.channel != 'latest' && '{sign-desktop-macos-*,sign-desktop-windows-zst-*,sign-desktop-windows-zip,sign-desktop-windows,build-desktop-linux-*,desktop-deltas,release-notes}' || '{sign-desktop-macos-*,sign-desktop-windows-zst-*,sign-desktop-windows-zip,sign-desktop-windows,build-desktop-linux-*,desktop-deltas}' }}
           digests: >-
             sign-desktop-macos-arm64=${{ needs.sign-desktop-macos.outputs.digest_arm64 }}
             sign-desktop-macos-x64=${{ needs.sign-desktop-macos.outputs.digest_x64 }}
@@ -1372,6 +1409,7 @@ jobs:
             build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
             desktop-deltas=${{ needs.desktop-deltas.outputs.digest }}
+            ${{ needs.plan.outputs.channel != 'latest' && format('release-notes={0}', needs.release-notes.outputs.digest) || '' }}
           require-digests: "true"
       - *configure-release-role
       - *cloudflare-token
