@@ -105,6 +105,46 @@ describe("SessionExecution lifecycle", () => {
     expect(SessionExecution.terminal(interrupted, "user")).toEqual({ type: "interrupted", reason: "user" })
   })
 
+  it.effect("keeps an undelivered user prompt's restart wake through a terminal", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_terminal_user_wake")
+      yield* seedSessions(database, [sessionID], { time_suspended: 1 })
+      yield* seedInbox(database, sessionID, ["steer"])
+      const user = yield* database.db.select().from(SessionInboxTable).get().pipe(Effect.orDie)
+      const notice = SessionMessage.ID.create()
+      yield* database.db
+        .insert(SessionInboxTable)
+        .values({
+          id: notice,
+          session_id: sessionID,
+          type: "synthetic",
+          payload: { text: "notice" },
+          delivery: "steer",
+          enqueued_seq: 2,
+          wake_on_restart: true,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      yield* database.db.update(SessionInboxTable).set({ wake_on_restart: true }).where(eq(SessionInboxTable.id, user!.id)).run().pipe(Effect.orDie)
+
+      // A turn that failed before promotion releases its claim through the terminal's sequence.
+      yield* store.release(sessionID, 10)
+
+      const wakes = yield* database.db
+        .select({ type: SessionInboxTable.type, wake: SessionInboxTable.wake_on_restart })
+        .from(SessionInboxTable)
+        .orderBy(SessionInboxTable.enqueued_seq)
+        .all()
+        .pipe(Effect.orDie)
+      expect(wakes).toEqual([
+        { type: "user", wake: true },
+        { type: "synthetic", wake: false },
+      ])
+    }),
+  )
+
   it.effect("resumes a directly driven child after execution teardown", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

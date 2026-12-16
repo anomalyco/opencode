@@ -1,6 +1,6 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, inArray, lte, or } from "drizzle-orm"
+import { and, asc, eq, inArray, lte, ne, or } from "drizzle-orm"
 import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -32,6 +32,11 @@ import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
 
+/**
+ * Retires restart wakes. With `throughSeq` (a terminal), user prompts keep their wake: one still
+ * pending was never delivered, so a turn that failed before promoting it must not strand it.
+ * Without it (a user's stop), every wake is retired.
+ */
 export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, throughSeq?: number) =>
   db
     .update(SessionInboxTable)
@@ -40,7 +45,24 @@ export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, th
       and(
         eq(SessionInboxTable.session_id, sessionID),
         eq(SessionInboxTable.wake_on_restart, true),
-        throughSeq === undefined ? undefined : lte(SessionInboxTable.enqueued_seq, throughSeq),
+        throughSeq === undefined
+          ? undefined
+          : and(lte(SessionInboxTable.enqueued_seq, throughSeq), ne(SessionInboxTable.type, "user")),
+      ),
+    )
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
+
+/** Keeps an admitted user prompt a restart wake candidate until promotion or cancellation consumes its row. */
+export const markUserWake = (db: DatabaseService, sessionID: SessionSchema.ID, id: SessionMessage.ID) =>
+  db
+    .update(SessionInboxTable)
+    .set({ wake_on_restart: true })
+    .where(
+      and(
+        eq(SessionInboxTable.id, id),
+        eq(SessionInboxTable.session_id, sessionID),
+        eq(SessionInboxTable.type, "user"),
       ),
     )
     .run()
