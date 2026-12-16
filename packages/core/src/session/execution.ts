@@ -273,13 +273,12 @@ export const layer = Layer.effect(
         }).pipe((effect) => logLifecycle(sessionID, effect)),
       drain: (sessionID, force, promotable, continued) =>
         Effect.gen(function* () {
+          const at: SessionRunner.Position = continued
+            ? { _tag: "Continue", step: 1 }
+            : { _tag: "Fresh", forced: force }
           const reach = SessionInbox.reachOf(promotable)
-          const before = yield* SessionInbox.boundary(db, sessionID, reach)
-          const exit = yield* drain(
-            sessionID,
-            continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force },
-            promotable,
-          ).pipe(Effect.exit)
+          const before = yield* SessionInbox.boundary(db, sessionID, SessionRunner.reach(at, true, promotable))
+          const exit = yield* drain(sessionID, at, promotable).pipe(Effect.exit)
           if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
             // A failed drain that consumed work can leave a control item or a queued prompt behind
             // with no ring of its own, so settlement would end the busy period and strand it. Ring

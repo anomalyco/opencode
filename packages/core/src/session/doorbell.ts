@@ -112,14 +112,16 @@ export const abandon = (db: DatabaseService, sessionIDs: ReadonlyArray<SessionSc
         .run()
         .pipe(Effect.orDie, Effect.asVoid)
 
-/** Unclaimed Sessions whose doorbell rings audibly. */
-export const listRinging = (db: DatabaseService) =>
-  db
+/** Unclaimed Sessions whose doorbell is set, optionally including ones muted by a staged revert. */
+export const listRinging = (db: DatabaseService, options?: { readonly includeMuted?: boolean }) => {
+  const ringing = and(isNotNull(SessionTable.doorbell), isNull(SessionTable.time_suspended))
+  return db
     .select({ id: SessionTable.id })
     .from(SessionTable)
-    .where(and(isNotNull(SessionTable.doorbell), isNull(SessionTable.time_suspended), isNull(SessionTable.revert)))
+    .where(options?.includeMuted ? ringing : and(ringing, isNull(SessionTable.revert)))
     .all()
     .pipe(
       Effect.orDie,
       Effect.map((rows) => rows.map((row) => row.id)),
     )
+}

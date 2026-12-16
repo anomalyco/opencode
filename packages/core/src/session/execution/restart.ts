@@ -1086,6 +1086,20 @@ export const layer = (options?: Options) =>
         resumeSuspendedSessions: Effect.gen(function* () {
           const active = yield* execution.active
           const allPending = yield* jobs.pendingBackground
+          // Cancelled unsettled subagent children stop for good: their claim and doorbell are abandoned
+          // below, so their unsettled calls must not be recovered or settled as live work first.
+          const cancelledSubagents = new Set(
+            allPending.flatMap((background) => {
+              if (
+                background.status !== "cancelled" ||
+                background.recovery.kind !== "subagent" ||
+                background.error !== undefined
+              )
+                return []
+              const childID = background.recovery.childSessionID
+              return active.has(childID) ? [] : [childID]
+            }),
+          )
           // Dead Code Mode workers (closed or orphaned unclosed workers with no surviving script) and their
           // descendants: drop their orphaned jobs, stop any daemon shells they left running, release their claims,
           // and persist `closed: true` on orphaned workers.
@@ -1222,7 +1236,7 @@ export const layer = (options?: Options) =>
             )
           const recoverCodeModeSession = (sessionIDs: Iterable<SessionSchema.ID>) =>
             Effect.forEach(
-              sessionIDs,
+              [...sessionIDs].filter((sessionID) => !cancelledSubagents.has(sessionID)),
               (sessionID) =>
                 recoverCodeModeCalls(sessionID, notices, pendingIDs).pipe(
                   Effect.tap((scripts) => Effect.sync(() => scripts.forEach(collectScript))),
@@ -1274,7 +1288,7 @@ export const layer = (options?: Options) =>
             // A durable agent() child never writes a JobTable row for itself. A crash between its
             // admission or report acknowledgment and claim leaves it ringing without a claim, so
             // its doorbell is the only row naming it in the dead sweep.
-            for (const sessionID of yield* SessionDoorbell.listRinging(db)) {
+            for (const sessionID of yield* SessionDoorbell.listRinging(db, { includeMuted: true })) {
               if (keptAgentIDs.has(sessionID) || candidate.has(sessionID)) continue
               const session = yield* store.get(sessionID)
               if (session) candidate.set(sessionID, session)
@@ -1286,8 +1300,10 @@ export const layer = (options?: Options) =>
                 adopted.push(session)
                 continue
               }
+              if (CodeModeAgents.sessionMarker(session.id, session.metadata) !== undefined) continue
               // A non-marker SubagentTool descendant under a kept agent() child belongs to that child's live
-              // tree: adopt it too so the dead-worker sweep does not stop its work.
+              // tree: adopt it too so the dead-worker sweep does not stop its work. Never walk across
+              // another Code Mode boundary: a dead worker or an unresumed agent() child owns nothing live.
               let current = session.parentID
               const seen = new Set<SessionSchema.ID>()
               while (current !== undefined && !seen.has(current)) {
@@ -1298,6 +1314,11 @@ export const layer = (options?: Options) =>
                   adopted.push(session)
                   break
                 }
+                if (
+                  CodeModeAgents.sessionMarker(parent.id, parent.metadata) !== undefined &&
+                  !CodeModeAgents.isOpenWorker(parent.id)
+                )
+                  break
                 current = parent.parentID
               }
             }
@@ -1347,6 +1368,17 @@ export const layer = (options?: Options) =>
             if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
             if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
               yield* SessionDoorbell.abandon(db, [recovery.childSessionID])
+              suspended.delete(recovery.childSessionID)
+            }
+          }
+          if (cancelledSubagents.size > 0) {
+            for (let index = resumableScripts.length - 1; index >= 0; index--) {
+              const script = resumableScripts[index]!
+              if (!cancelledSubagents.has(script.sessionID)) continue
+              resumableScripts.splice(index, 1)
+              liveCodeModeJobs.delete(script.background.id)
+              resumedRunSessions.delete(script.background.id)
+              protectedCodeModeCalls.delete(script.sessionID)
             }
           }
           for (const childID of children) {
@@ -1507,7 +1539,7 @@ export const layer = (options?: Options) =>
               ) {
                 suspended.delete(sessionID)
                 unaccounted.delete(sessionID)
-                if (!keptAgentChild(session)) yield* store.release(sessionID)
+                if (!keptAgentChild(session)) yield* SessionDoorbell.abandon(db, [sessionID])
                 return false
               }
               const resume = yield* prepareResume(sessionID)

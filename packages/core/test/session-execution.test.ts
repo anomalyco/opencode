@@ -3690,4 +3690,51 @@ describe("SessionExecution failed drain settlement", () => {
       expect(yield* doorbell(database, quietID)).toBeNull()
     }),
   )
+
+  it.effect("re-arms a queued prompt when a continued restart drain fails before between-turns", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_failed_continued_queue")
+      yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), doorbell: "input" })
+      yield* seedInbox(database, sessionID, ["queue"])
+      const failure = new AIError({
+        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
+      })
+      const drains: Array<{
+        readonly at: SessionRunner.Position["_tag"] | undefined
+        readonly promotable?: SessionInbox.Promotable
+        readonly promoted: number | undefined
+      }> = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, (input) =>
+        Effect.gen(function* () {
+          if (input.at?._tag === "Continue") {
+            drains.push({ at: input.at._tag, promotable: input.promotable, promoted: 0 })
+            return yield* Effect.fail(failure)
+          }
+          const promoted = yield* inbox.promote(sessionID, input.promotable ?? "input")
+          drains.push({ at: input.at?._tag, promotable: input.promotable, promoted })
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.resume(sessionID, { continued: true }).pipe(Effect.ignore)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(drains).toEqual([
+        { at: "Continue", promotable: "input", promoted: 0 },
+        { at: "Fresh", promotable: "input", promoted: 1 },
+      ])
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* claims(database)).toEqual({ [sessionID]: false })
+      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      expect(
+        (yield* store.messages({ sessionID, order: "asc" })).some(
+          (message) => message.type === "user" && message.text === "queued prompt",
+        ),
+      ).toBe(true)
+    }),
+  )
 })
