@@ -127,7 +127,9 @@ export const baseTranscript = (input: {
       SystemPart.make(
         input.agent.system
           ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
+          : SessionSystemPrompt.make(
+              input.model.capabilities.tools ? input.tools.definitions.map((tool) => tool.name) : [],
+            ),
       ),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
@@ -466,10 +468,13 @@ export const layer = Layer.effect(
       const session = input.session
       const model = input.model
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
-      const tools = input.tools ?? {
-        definitions: [],
-        execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
-      }
+      const tools =
+        model.capabilities.tools && input.tools !== undefined
+          ? input.tools
+          : {
+              definitions: [],
+              execute: () => new Tool.Error({ message: "Tools are not available for this request" }),
+            }
       // Remember which tool each definition object came from. Hooks rename a tool by moving
       // its definition to a new key, so after the hook we find the tool by object identity.
       // Definitions are shared across steps and sessions, and hooks may edit schemas in place,
@@ -552,7 +557,7 @@ export const layer = Layer.effect(
           mediaLimits?.bounds(session.id, model),
         ),
         tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        toolChoice: model.capabilities.tools ? input.toolChoice : undefined,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
