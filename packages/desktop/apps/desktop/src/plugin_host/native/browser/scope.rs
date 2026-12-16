@@ -149,7 +149,10 @@ impl TabScope {
             return Err(tab_refusal(id, "does not belong to an open session."));
         };
         let allowed = match &self.tool_sid {
-            Some(caller) => caller.as_deref() == Some(owner),
+            Some(target) => {
+                target.as_deref() == Some(owner)
+                    || self.tool_caller.as_ref().and_then(Option::as_deref) == Some(owner)
+            }
             None => {
                 if !mutate && self.is_builtin_browser {
                     true
@@ -173,10 +176,14 @@ impl TabScope {
             return None;
         }
         match &self.tool_sid {
-            Some(Some(caller)) => match requested {
-                Some(req) if req != caller => None,
-                _ => Some(caller.clone()),
-            },
+            Some(Some(target)) => {
+                let caller = self.tool_caller.as_ref().and_then(Option::as_deref);
+                match requested {
+                    None => Some(target.clone()),
+                    Some(req) if req == target.as_str() || Some(req) == caller => Some(target.clone()),
+                    Some(_) => None,
+                }
+            }
             Some(None) => None,
             None if self.is_builtin_browser => requested
                 .map(str::to_owned)

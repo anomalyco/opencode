@@ -53,15 +53,19 @@ pub fn on_open_picker(app: &mut App, sid: &str, background: bool) {
     ws.narrow = ws.narrow.step(crate::files::narrow::NarrowFilesEvent::AllFiles);
 }
 
-fn capture_tool_scope(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
+type ToolScope = (Option<Option<String>>, Vec<String>, Option<Option<String>>);
+
+fn capture_tool_scope(ctx: &HostCtx<'_>) -> ToolScope {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        super::super::commands::current_tool_scope(ctx)
+        let (tool_sid, in_flight) = super::super::commands::current_tool_scope(ctx);
+        let (tool_caller, _) = super::super::commands::current_tool_caller(ctx);
+        (tool_sid, in_flight, tool_caller)
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
-        (None, Vec::new())
+        (None, Vec::new(), None)
     }
 }
 
@@ -71,8 +75,22 @@ fn resolve_confined_session_path(
     sid: &str,
     raw_path: &str,
     tool_sid: &Option<Option<String>>,
-) -> JsResult<(String, String)> {
-    let dir = app.session(sid).map(|i| i.directory.clone()).unwrap_or_default();
+    tool_caller: &Option<Option<String>>,
+) -> JsResult<(String, String, String)> {
+    let effective_sid = match tool_sid {
+        Some(Some(target)) => {
+            let caller = tool_caller.as_ref().and_then(Option::as_deref);
+            if sid != target.as_str() && Some(sid) != caller {
+                return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
+            }
+            target.as_str()
+        }
+        Some(None) => {
+            return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
+        }
+        None => sid,
+    };
+    let dir = app.session(effective_sid).map(|i| i.directory.clone()).unwrap_or_default();
     let Some(path) = crate::tool_open::relative(raw_path, &dir) else {
         return Err(JsError::runtime(format!("{what}: path '{raw_path}' is outside the session folder")));
     };
@@ -83,12 +101,7 @@ fn resolve_confined_session_path(
             return Err(JsError::runtime(format!("{what}: path '{path}' is outside the session folder")));
         }
     }
-    if let Some(caller_sid) = tool_sid.as_ref()
-        && caller_sid.as_deref() != Some(sid)
-    {
-        return Err(JsError::runtime(format!("{what} cannot target another session inside a tool call.")));
-    }
-    Ok((dir, path))
+    Ok((effective_sid.to_owned(), dir, path))
 }
 
 /// Contract-bound body of `Workspace.OpenFile(sessionId, path, options?)`.
@@ -100,7 +113,7 @@ pub(crate) fn open_file_spec(
 ) -> JsResult<()> {
     let o = options.unwrap_or_default();
     let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
-    let (tool_sid, in_flight) = capture_tool_scope(ctx);
+    let (tool_sid, in_flight, tool_caller) = capture_tool_scope(ctx);
     let lines = o.start_line.map(|a| {
         let a = a.max(1) as u32;
         (a, o.end_line.map_or(a, |b| (b.max(1) as u32).max(a)))
@@ -108,7 +121,7 @@ pub(crate) fn open_file_spec(
     let preview = o.preview == Some(true);
     with_app("Workspace.OpenFile", |app| {
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
-        let (dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &tool_sid)?;
+        let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &tool_sid, &tool_caller)?;
         let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_plugin(id));
         let in_tool = tool_sid.is_some() || (!is_builtin && !in_flight.is_empty());
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
@@ -334,9 +347,9 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
         let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
-        let (tool_sid, _) = capture_tool_scope(ctx);
+        let (tool_sid, _, tool_caller) = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
-            let (_, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &tool_sid)?;
+            let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &tool_sid, &tool_caller)?;
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                 let is_builtin = caller.as_deref().is_some_and(|id| s.plugins.is_builtin_plugin(id));
                 if !is_builtin && tool_sid.is_none() && s.active_session_id() != Some(sid.as_str()) {

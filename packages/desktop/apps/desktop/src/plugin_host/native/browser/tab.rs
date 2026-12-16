@@ -328,8 +328,9 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
         let scope = scope::TabScope::capture(ctx);
         later(ctx, id, "BrowserTab:Show", move |s, id, tx| {
             let Some(sid) = scope.target_session(s, o.session_id.as_deref()) else { return };
+            let owner = s.browser_tab_session(id).map(str::to_owned).unwrap_or(sid);
             s.show_pane_tab(tx, |s| {
-                s.register_existing_browser_tab_for_session(&sid, id, o.background != Some(true));
+                s.register_existing_browser_tab_for_session(&owner, id, o.background != Some(true));
                 s.workspace_panes.browser.host.focus_tab(id);
             });
         })?;

@@ -217,8 +217,8 @@ const COMMAND_JS: &str = r#"return (function(declined) {
 /// Runs an MCP tool's `call` (sync or async Promise-returning) and answers the call with what it
 /// returns, resolves to, or throws/rejects with, tracking the active and in-flight session scopes.
 const TOOL_JS: &str = r#"return (function(enter, leaveSync, finish) {
-  return function(f, id, args, context, callerId) {
-    const target = (context && typeof context === "object" && typeof context.sessionId === "string") ? context.sessionId : null;
+  return function(f, id, args, context, targetId, callerId) {
+    const target = (typeof targetId === "string") ? targetId : null;
     const caller = (typeof callerId === "string") ? callerId : target;
     enter(id, target, caller);
     let res;
@@ -570,7 +570,7 @@ fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)
     contribs.mcp_tools.iter().map(|c| (c.spec.name.clone(), c.spec.description.clone(), serde_json::Value::Object(c.spec.input_schema.clone().into_iter().collect()))).collect()
 }
 
-/// Runs plugin MCP tool `call.name` for the call of session `session` (in `directory`) as a task,
+/// Runs plugin MCP tool `call.name` routed to session `session` (in `directory`) as a task,
 /// which answers the call when it returns or resolves, then carries out what it asked for.
 /// Hands the call back when no plugin has the tool.
 pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx: &mut Tx) -> Option<McpCall> {
@@ -586,12 +586,20 @@ pub fn mcp_call(app: &mut App, call: McpCall, session: &str, directory: &str, tx
     };
     let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
-    let context = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
+    let context = map([
+        ("sessionId", Data::String(caller.clone())),
+        ("directory", Data::String(directory.to_owned())),
+        ("targetSessionId", Data::String(session.to_owned())),
+    ]);
     let id = app.plugins.next_mcp_call.get() + 1;
     app.plugins.next_mcp_call.set(id);
     app.plugins.mcp_calls.borrow_mut().insert(id, (call, rune::time::Instant::now() + TOOL_TIMEOUT));
     let spawn_res = cx::enter(app, || {
-        script.spawn_fn_with(&wrap, move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(&caller)], Some(&mut *tx))
+        script.spawn_fn_with(
+            &wrap,
+            move |ctx| vec![f.val(ctx), Val::num(id as f64), input.to_val(ctx), context.to_val(ctx), ctx.new_str(session), ctx.new_str(&caller)],
+            Some(&mut *tx),
+        )
     });
     if let Err(e) = spawn_res
         && let Some((call, _)) = app.plugins.mcp_calls.borrow_mut().remove(&id)
