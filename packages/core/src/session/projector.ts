@@ -29,6 +29,7 @@ import { Worktree } from "@opencode/schema/worktree"
 import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
+import { subagentRollup } from "./info.js"
 import { SessionHistory } from "./history.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
@@ -113,30 +114,76 @@ const publishSessionUsage = Effect.fn("SessionProjector.publishUsage")(function*
   bus: Bus.Interface,
   sessionID: SessionSchema.ID,
 ) {
-  const row = yield* db
-    .select({
-      cost: SessionTable.cost,
-      input: SessionTable.tokens_input,
-      output: SessionTable.tokens_output,
-      reasoning: SessionTable.tokens_reasoning,
-      cacheRead: SessionTable.tokens_cache_read,
-      cacheWrite: SessionTable.tokens_cache_write,
-    })
-    .from(SessionTable)
-    .where(eq(SessionTable.id, sessionID))
-    .get()
-    .pipe(Effect.orDie)
-  if (!row) return
-  yield* bus.publish(SessionEvent.UsageUpdated, {
-    sessionID,
-    cost: Money.USD.make(row.cost),
-    tokens: {
+  const seen = new Set<SessionSchema.ID>()
+  const chain: Array<{
+    id: SessionSchema.ID
+    cost: number
+    input: number
+    output: number
+    reasoning: number
+    cacheRead: number
+    cacheWrite: number
+  }> = []
+  let current: SessionSchema.ID | undefined = sessionID
+  while (current !== undefined && !seen.has(current)) {
+    const target: SessionSchema.ID = current
+    seen.add(target)
+    const row:
+      | {
+          parentID: SessionSchema.ID | null
+          cost: number
+          input: number
+          output: number
+          reasoning: number
+          cacheRead: number
+          cacheWrite: number
+        }
+      | undefined = yield* db
+      .select({
+        parentID: SessionTable.parent_id,
+        cost: SessionTable.cost,
+        input: SessionTable.tokens_input,
+        output: SessionTable.tokens_output,
+        reasoning: SessionTable.tokens_reasoning,
+        cacheRead: SessionTable.tokens_cache_read,
+        cacheWrite: SessionTable.tokens_cache_write,
+      })
+      .from(SessionTable)
+      .where(eq(SessionTable.id, target))
+      .get()
+      .pipe(Effect.orDie)
+    if (!row) break
+    chain.push({
+      id: target,
+      cost: row.cost,
       input: row.input,
       output: row.output,
       reasoning: row.reasoning,
-      cache: { read: row.cacheRead, write: row.cacheWrite },
-    },
-  })
+      cacheRead: row.cacheRead,
+      cacheWrite: row.cacheWrite,
+    })
+    current = row.parentID ?? undefined
+  }
+  if (chain.length === 0) return
+  // Compute recursive rollups for all affected ancestors in a single batched CTE.
+  const rollups = yield* subagentRollup(
+    db,
+    chain.map((entry) => entry.id),
+  )
+  for (const entry of chain) {
+    const subagents = rollups.get(entry.id)
+    yield* bus.publish(SessionEvent.UsageUpdated, {
+      sessionID: entry.id,
+      cost: Money.USD.make(entry.cost),
+      tokens: {
+        input: entry.input,
+        output: entry.output,
+        reasoning: entry.reasoning,
+        cache: { read: entry.cacheRead, write: entry.cacheWrite },
+      },
+      experimental: subagents ? { subagents } : undefined,
+    })
+  }
 })
 
 const projectFork = Effect.fn("SessionProjector.projectFork")(function* (
@@ -990,25 +1037,36 @@ const layer = Layer.effectDiscard(
     )
     yield* Effect.forEach(
       SessionEvent.DurableDefinitions,
-      (definition) => bus.project(definition, (event) => projectSession(db, repl, event)),
+      (definition) => bus.project(definition, (event) => projectSession(db, bus, repl, event)),
       { discard: true },
     )
-    yield* bus.subscribe([SessionEvent.Step.Ended, SessionEvent.Step.Failed, SessionEvent.UsageRecorded]).pipe(
-      Stream.runForEach((event) => {
-        if (
-          event.type === SessionEvent.Step.Failed.type &&
-          (event.data.cost === undefined || event.data.tokens === undefined)
-        )
-          return Effect.void
-        return publishSessionUsage(db, bus, event.data.sessionID)
-      }),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    yield* bus
+      .subscribe([
+        SessionEvent.Step.Ended,
+        SessionEvent.Step.Failed,
+        SessionEvent.UsageRecorded,
+        SessionEvent.Created,
+      ])
+      .pipe(
+        Stream.runForEach((event) => {
+          if (event.type === SessionEvent.Created.type) {
+            return event.data.parentID ? publishSessionUsage(db, bus, event.data.parentID) : Effect.void
+          }
+          if (
+            event.type === SessionEvent.Step.Failed.type &&
+            (event.data.cost === undefined || event.data.tokens === undefined)
+          )
+            return Effect.void
+          return publishSessionUsage(db, bus, event.data.sessionID)
+        }),
+        Effect.forkScoped({ startImmediately: true }),
+      )
   }),
 )
 
 function projectSession(
   db: DatabaseService,
+  bus: Bus.Interface,
   repl: CodeModeRepl.Interface,
   event: SessionEvent.DurableEvent,
 ): Effect.Effect<void> {
@@ -1053,9 +1111,16 @@ function projectSession(
       })
     case SessionEvent.Deleted.type:
       return Effect.gen(function* () {
+        const existing = yield* db
+          .select({ parentID: SessionTable.parent_id })
+          .from(SessionTable)
+          .where(eq(SessionTable.id, event.data.sessionID))
+          .get()
+          .pipe(Effect.orDie)
         yield* SessionBlob.releaseSession(db, event.data.sessionID)
         yield* repl.releaseSession(db, event.data.sessionID)
         yield* db.delete(SessionTable).where(eq(SessionTable.id, event.data.sessionID)).run().pipe(Effect.orDie)
+        if (existing?.parentID) yield* publishSessionUsage(db, bus, existing.parentID)
       })
     case SessionEvent.AgentSelected.type:
       return Effect.gen(function* () {

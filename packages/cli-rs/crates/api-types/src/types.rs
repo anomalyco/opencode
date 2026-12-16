@@ -702,6 +702,20 @@ pub struct TokenUsageInfo {
     pub cache: TokenUsageInfoCache,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionSubagentUsage {
+    pub count: i64,
+    #[serde(serialize_with = "crate::ser::number")]
+    pub cost: MoneyUSD,
+    pub tokens: TokenUsageInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInfoExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents: Option<SessionSubagentUsage>,
+}
+
 literal_enum! {
 SessionInfoOutcome {
     Succeeded => "succeeded",
@@ -778,6 +792,8 @@ pub struct SessionInfo {
     #[serde(serialize_with = "crate::ser::number")]
     pub cost: MoneyUSD,
     pub tokens: TokenUsageInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionInfoExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<SessionInfoOutcome>,
     pub time: SessionInfoTime,
@@ -8781,6 +8797,8 @@ pub struct SessionUsageUpdatedData {
     #[serde(serialize_with = "crate::ser::number")]
     pub cost: MoneyUSD,
     pub tokens: TokenUsageInfo,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<SessionInfoExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

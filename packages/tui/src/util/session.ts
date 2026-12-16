@@ -1,5 +1,6 @@
 import type { JobInfo, ModelInfo, SessionMessageInfo } from "@opencode/client"
 import { lastAssistantWithUsage } from "@opencode/client/solid"
+import { SessionTurn } from "@opencode/util/session-turn"
 import { Locale } from "./locale"
 
 type SessionNode = {
@@ -54,9 +55,24 @@ export function contextUsage(
     last.tokens.input + last.tokens.output + last.tokens.reasoning + last.tokens.cache.read + last.tokens.cache.write
   if (tokens <= 0) return
   const model = models?.find((model) => model.providerID === last.model.providerID && model.id === last.model.id)
+  const promptTokens =
+    Math.max(0, last.tokens.input) + Math.max(0, last.tokens.cache.read) + Math.max(0, last.tokens.cache.write)
+  const hasCacheSupport =
+    last.tokens.cache.read > 0 ||
+    last.tokens.cache.write > 0 ||
+    messages.some(
+      (message) =>
+        message.type === "assistant" && ((message.tokens?.cache.read ?? 0) > 0 || (message.tokens?.cache.write ?? 0) > 0),
+    ) ||
+    Boolean(model?.cost?.some((tier) => tier.cache.read > 0 || tier.cache.write > 0))
+  const cacheHitPercent = hasCacheSupport ? SessionTurn.cacheHitPercent(last.tokens) : undefined
   return {
     tokens,
     percent: model?.limit.context ? Math.round((tokens / model.limit.context) * 100) : undefined,
+    promptTokens,
+    cacheRead: Math.max(0, last.tokens.cache.read),
+    cacheHitPercent,
+    coldStart: hasCacheSupport && promptTokens > 0 && last.tokens.cache.read <= 0,
   }
 }
 

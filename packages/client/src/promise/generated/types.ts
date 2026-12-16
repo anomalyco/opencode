@@ -621,6 +621,8 @@ export type SessionMessageCompactionRunning = {
 
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
+export type SessionSubagentUsage = { count: number; cost: MoneyUSD; tokens: TokenUsageInfo }
+
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
 
 export type FileSystemEntry = { path: RelativePath; type: "file" | "directory" }
@@ -2180,7 +2182,12 @@ export type SessionUsageUpdated = {
   metadata?: { [x: string]: any }
   type: "session.usage.updated"
   location?: LocationRef
-  data: { sessionID: SessionID; cost: MoneyUSD; tokens: TokenUsageInfo }
+  data: {
+    sessionID: SessionID
+    cost: MoneyUSD
+    tokens: TokenUsageInfo
+    experimental?: { subagents?: SessionSubagentUsage }
+  }
 }
 
 export type SessionTextDelta = {
@@ -2911,6 +2918,7 @@ export type SessionInfo = {
   model?: ModelRef
   cost: MoneyUSD
   tokens: TokenUsageInfo
+  experimental?: { subagents?: SessionSubagentUsage }
   outcome?: "succeeded" | "failed" | "interrupted"
   time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
   title?: string
@@ -4598,6 +4606,18 @@ export type ExperimentalSessionImportInput = {
       readonly output: number
       readonly reasoning: number
       readonly cache: { readonly read: number; readonly write: number }
+    }
+    readonly experimental?: {
+      readonly subagents?: {
+        readonly count: number
+        readonly cost: number
+        readonly tokens: {
+          readonly input: number
+          readonly output: number
+          readonly reasoning: number
+          readonly cache: { readonly read: number; readonly write: number }
+        }
+      }
     }
     readonly outcome?: "succeeded" | "failed" | "interrupted"
     readonly time: {

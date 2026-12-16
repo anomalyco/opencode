@@ -510,7 +510,12 @@ export const layer = Layer.effect(
         precomputed.delete(sessionID)
       }
       // After a model switch nothing is cached for the new model yet; wait until its first response has written it.
-      if (anchor.model.id !== context.model.ref.id || anchor.model.variant !== context.model.ref.variant) return
+      if (
+        anchor.model.providerID !== context.model.ref.providerID ||
+        anchor.model.id !== context.model.ref.id ||
+        anchor.model.variant !== context.model.ref.variant
+      )
+        return
       // The same once the latest response is older than the cache lifetime, as when the user comes back from a
       // break: the summary would write the whole prefix again, at the same time as the next request.
       const expires =
@@ -952,20 +957,21 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
+      type FoldState = Streamed & { readonly settled?: boolean }
       return llm.stream(request, prepared.options).pipe(
         Stream.provideContext(prepared.context ?? Context.empty()),
         Stream.runFoldEffect(
-          (): Streamed => ({ text: "" }),
-          (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
+          (): FoldState => ({ text: "" }),
+          (streamed, event): Effect.Effect<FoldState, AIError | Failure> => {
             if (event.type === "text-delta") {
               const next = { ...streamed, text: streamed.text + event.text }
               if (background) return Effect.succeed(next)
               return bus.publish(SessionEvent.Compaction.Delta, { sessionID, text: event.text }).pipe(Effect.as(next))
             }
 
-            if (event.type !== "finish") return Effect.succeed(streamed)
+            if (event.type !== "finish" || streamed.settled) return Effect.succeed(streamed)
             return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
-              Effect.andThen((): Effect.Effect<Streamed, AIError | Failure> => {
+              Effect.andThen((): Effect.Effect<FoldState, AIError | Failure> => {
                 switch (event.reason) {
                   case "unknown":
                     return Effect.fail(

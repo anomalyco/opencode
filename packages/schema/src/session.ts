@@ -28,6 +28,9 @@ export { Revert }
 export const ForkBoundary = SessionFork.Boundary
 export type ForkBoundary = SessionFork.Boundary
 
+export const SubagentUsage = SessionEvent.SubagentUsage
+export type SubagentUsage = SessionEvent.SubagentUsage
+
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
   id: ID,
@@ -41,6 +44,10 @@ export const Info = Schema.Struct({
   model: Model.Ref.pipe(optional),
   cost: Money.USD,
   tokens: TokenUsage.Info,
+  experimental: Schema.Struct({
+    /** Experimental: rolled-up token usage and USD cost across all descendant subagent sessions. */
+    subagents: SubagentUsage.pipe(optional),
+  }).pipe(optional),
   /** Outcome of the last completed execution, recorded at `time.idle`. Absent until a run reaches a terminal transition. */
   outcome: Schema.Literals(["succeeded", "failed", "interrupted"]).pipe(optional),
   time: Schema.Struct({

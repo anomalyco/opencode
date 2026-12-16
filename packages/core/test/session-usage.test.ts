@@ -118,3 +118,16 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
   })
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
 })
+
+test("derives fresh input tokens from inputTokens when nonCachedInputTokens is omitted", () => {
+  const recorded = SessionUsage.record(
+    new Usage({ inputTokens: 1000, cacheReadInputTokens: 900, cacheWriteInputTokens: 50, outputTokens: 20 }),
+    costs,
+  )
+  expect(recorded.tokens).toEqual({
+    input: 50,
+    output: 20,
+    reasoning: 0,
+    cache: { read: 900, write: 50 },
+  })
+})

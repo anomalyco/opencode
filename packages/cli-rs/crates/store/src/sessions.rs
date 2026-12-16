@@ -443,7 +443,13 @@ impl State {
     pub fn cost(&self, id: &(impl AsRef<str> + ?Sized)) -> f64 {
         let Some(session) = self.sessions.get(id.as_ref()) else { return 0.0 };
         let Some(info) = &session.info else { return 0.0 };
-        if info.parent_id.is_some() || session.family.is_empty() {
+        if info.parent_id.is_some() {
+            return info.cost;
+        }
+        if let Some(subagents) = info.experimental.as_ref().and_then(|e| e.subagents.as_ref()) {
+            return info.cost + subagents.cost;
+        }
+        if session.family.is_empty() {
             return info.cost;
         }
         session.family.iter().map(|member| self.session(member).map_or(0.0, |info| info.cost)).sum()
@@ -694,6 +700,7 @@ impl State {
         self.edit_info(&data.session_id, |info| {
             info.cost = data.cost;
             info.tokens = data.tokens.clone();
+            info.experimental = data.experimental.clone();
         });
     }
 

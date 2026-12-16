@@ -26,15 +26,23 @@ export function cacheTTL(usage: Usage | undefined, key: string) {
 const finite = (value: number) => (Number.isFinite(value) ? value : 0)
 const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
 
-export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
-  input: safe(usage?.nonCachedInputTokens),
-  output: safe(usage && Usage.visibleOutputTokens(usage)),
-  reasoning: safe(usage?.reasoningTokens),
-  cache: {
-    read: safe(usage?.cacheReadInputTokens),
-    write: safe(usage?.cacheWriteInputTokens),
-  },
-})
+export const tokens = (usage: Usage | undefined): TokenUsage.Info => {
+  const cacheRead = safe(usage?.cacheReadInputTokens)
+  const cacheWrite = safe(usage?.cacheWriteInputTokens)
+  const input =
+    usage?.nonCachedInputTokens !== undefined
+      ? safe(usage.nonCachedInputTokens)
+      : Math.max(0, safe(usage?.inputTokens) - cacheRead - cacheWrite)
+  return {
+    input,
+    output: safe(usage && Usage.visibleOutputTokens(usage)),
+    reasoning: safe(usage?.reasoningTokens),
+    cache: {
+      read: cacheRead,
+      write: cacheWrite,
+    },
+  }
+}
 
 // Catalog pricing is the fallback for endpoints that don't report what they charged (`Usage.cost`).
 export function calculateCost(costs: Model.Info["cost"], usage: TokenUsage.Info, contextTokens?: number) {

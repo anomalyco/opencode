@@ -714,6 +714,46 @@ export function createData(config: CreateDataInput) {
     return [...page.data, ...(await listChildren({ cursor: page.cursor.next, limit: CHILD_PAGE }))]
   }
 
+  let usageEpoch = 0
+  const latestUsageAt = new Map<
+    string,
+    {
+      epoch: number
+      cost: SessionInfo["cost"]
+      tokens: SessionInfo["tokens"]
+      experimental: SessionInfo["experimental"]
+    }
+  >()
+
+  // Recursively list descendant subagents with bounded concurrency and per-parent error isolation
+  // so a failed nested page never prevents opening a valid root session.
+  async function listDescendants(rootID: string): Promise<SessionInfo[]> {
+    const CONCURRENCY = 4
+    const seen = new Set<string>([rootID])
+    const all: SessionInfo[] = []
+    let frontier = [rootID]
+    while (frontier.length > 0) {
+      const next: string[] = []
+      for (let i = 0; i < frontier.length; i += CONCURRENCY) {
+        const batchIDs = frontier.slice(i, i + CONCURRENCY)
+        const settled = await Promise.allSettled(
+          batchIDs.map((parentID) => listChildren({ parentID, order: "desc", limit: CHILD_PAGE })),
+        )
+        for (const outcome of settled) {
+          if (outcome.status !== "fulfilled") continue
+          for (const child of outcome.value) {
+            if (seen.has(child.id)) continue
+            seen.add(child.id)
+            all.push(child)
+            if ((child.experimental?.subagents?.count ?? 0) > 0) next.push(child.id)
+          }
+        }
+      }
+      frontier = next
+    }
+    return all
+  }
+
   // Walk parentID upward through loaded session info to the family root. When a
   // parent's info is missing, that missing ID is the furthest-known ancestor and
   // is returned so orphan subtrees group under it until the parent arrives. A
@@ -940,13 +980,21 @@ export function createData(config: CreateDataInput) {
       case "session.deleted":
         markDeleted(event.data.sessionID)
         return
-      case "session.usage.updated":
+      case "session.usage.updated": {
+        latestUsageAt.set(event.data.sessionID, {
+          epoch: ++usageEpoch,
+          cost: event.data.cost,
+          tokens: event.data.tokens,
+          experimental: event.data.experimental,
+        })
         if (store.session.info[event.data.sessionID])
           setStore("session", "info", event.data.sessionID, {
             cost: event.data.cost,
             tokens: event.data.tokens,
+            experimental: event.data.experimental,
           })
         return
+      }
       case "session.agent.selected": {
         const previous = store.session.info[event.data.sessionID]?.agent
         if (store.session.info[event.data.sessionID])
@@ -1836,14 +1884,42 @@ export function createData(config: CreateDataInput) {
           for (const id of new Set([root, sessionID, ...(store.session.family[root] ?? [])])) evictSession(id)
         })
       },
+      ownCost(sessionID: string) {
+        return store.session.info[sessionID]?.cost ?? 0
+      },
+      subagentCost(sessionID: string) {
+        const session = store.session.info[sessionID]
+        if (!session) return 0
+        // Prefer the authoritative server-computed recursive descendant rollup when present.
+        if (session.experimental?.subagents !== undefined) return session.experimental.subagents.cost
+        const root = resolveRoot(sessionID)
+        const members = store.session.family[root] ?? []
+        if (members.length <= 1) return 0
+        if (!session.parentID)
+          return members.reduce((total, id) => (id === sessionID ? total : total + (store.session.info[id]?.cost ?? 0)), 0)
+        // Walk descendants under this child session from loaded family info.
+        let total = 0
+        const queue = [sessionID]
+        const seen = new Set(queue)
+        while (queue.length > 0) {
+          const parent = queue.shift()!
+          for (const id of members) {
+            if (seen.has(id)) continue
+            const info = store.session.info[id]
+            if (info?.parentID === parent) {
+              seen.add(id)
+              total += info.cost
+              queue.push(id)
+            }
+          }
+        }
+        return total
+      },
       cost(sessionID: string) {
         const session = store.session.info[sessionID]
         if (!session) return 0
         if (session.parentID) return session.cost
-        return (store.session.family[sessionID] ?? [sessionID]).reduce(
-          (total, id) => total + (store.session.info[id]?.cost ?? 0),
-          0,
-        )
+        return session.cost + this.subagentCost(sessionID)
       },
       status(sessionID: string) {
         return store.session.active[sessionID] ?? "idle"
@@ -2115,25 +2191,43 @@ export function createData(config: CreateDataInput) {
       sync(sessionID: string, options?: { children?: boolean }) {
         return sync.run(options?.children ? `session.family:${sessionID}` : `session:${sessionID}`, async () => {
           const started = deletionEpoch
-          const [info, children] = await Promise.all([
-            api().session.get({ sessionID }).catch(evictMissing),
-            options?.children ? listChildren({ parentID: sessionID, order: "desc", limit: CHILD_PAGE }) : [],
-          ])
-          const sessions = [info, ...children].filter((session) => (deletedAt.get(session.id) ?? 0) <= started)
-          batch(() => {
-            setStore(
-              "session",
-              "info",
-              produce((draft) => {
-                for (const session of sessions) draft[session.id] = session
-              }),
-            )
-            for (const session of sessions) {
-              clearDeleted(session.id)
-              sync.complete(`session:${session.id}`)
-              registerSession(session.id)
+          const usageStarted = usageEpoch
+          const mergeLiveUsage = (session: SessionInfo): SessionInfo => {
+            const live = latestUsageAt.get(session.id)
+            if (!live || live.epoch <= usageStarted) return session
+            return {
+              ...session,
+              cost: live.cost,
+              tokens: live.tokens,
+              experimental: live.experimental,
             }
-          })
+          }
+          const commitSessions = (list: SessionInfo[]) => {
+            const valid = list.filter((session) => (deletedAt.get(session.id) ?? 0) <= started)
+            if (valid.length === 0) return
+            batch(() => {
+              setStore(
+                "session",
+                "info",
+                produce((draft) => {
+                  for (const session of valid) draft[session.id] = mergeLiveUsage(session)
+                }),
+              )
+              for (const session of valid) {
+                clearDeleted(session.id)
+                sync.complete(`session:${session.id}`)
+                registerSession(session.id)
+              }
+            })
+          }
+          // Commit the root session as soon as it returns so slow/failing descendant pages never block opening it.
+          const childrenPromise = options?.children ? listDescendants(sessionID).catch(() => [] as SessionInfo[]) : undefined
+          const info = await api().session.get({ sessionID }).catch(evictMissing)
+          commitSessions([info])
+          if (childrenPromise) {
+            const children = await childrenPromise
+            commitSessions(children)
+          }
         })
       },
       invalidate(sessionID: string) {

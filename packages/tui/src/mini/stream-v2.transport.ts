@@ -1,3 +1,4 @@
+import * as SessionTurn from "@opencode/util/session-turn"
 import type {
   EventSubscribeOutput,
   FormInfo,
@@ -163,6 +164,10 @@ type State = {
   admitted: Set<string>
   stepModel: RunInput["model"]
   activeCompaction?: string
+  sessionCost?: number
+  subagentCost?: number
+  fallbackCost?: number
+  lastUsage?: { tokens: number; percent?: number; cacheHitPercent?: number }
 }
 
 export function formatUnknownError(error: unknown): string {
@@ -1389,6 +1394,27 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       syncBlockers()
       return
     }
+    if (event.type === "session.usage.updated") {
+      if (event.data.sessionID !== input.sessionID) return
+      const totalCost = event.data.cost + (event.data.experimental?.subagents?.cost ?? 0)
+      const subagentCost = event.data.experimental?.subagents?.cost ?? 0
+      state.sessionCost = totalCost > 0 ? totalCost : undefined
+      state.subagentCost = subagentCost > 0 ? subagentCost : undefined
+      if (state.lastUsage || state.sessionCost) {
+        write([], {
+          usage: {
+            tokens: state.lastUsage?.tokens ?? 0,
+            ...(state.lastUsage?.percent !== undefined ? { percent: state.lastUsage.percent } : {}),
+            ...(state.lastUsage?.cacheHitPercent !== undefined
+              ? { cacheHitPercent: state.lastUsage.cacheHitPercent }
+              : {}),
+            ...(state.sessionCost !== undefined ? { cost: state.sessionCost } : {}),
+            ...(state.subagentCost !== undefined ? { subagentCost: state.subagentCost } : {}),
+          },
+        })
+      }
+      return
+    }
     if (event.type === "session.step.ended") {
       const total =
         event.data.tokens.input +
@@ -1396,16 +1422,33 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         event.data.tokens.reasoning +
         event.data.tokens.cache.read +
         event.data.tokens.cache.write
+      const cacheHitPercent =
+        event.data.tokens.cache.read > 0 ? SessionTurn.cacheHitPercent(event.data.tokens) : undefined
       const limit = state.stepModel ? input.contextLimit?.(state.stepModel) : undefined
       state.stepModel = undefined
       if (!showTools()) flushQuietText(event.data.assistantMessageID)
+      const stepUsage =
+        total > 0
+          ? {
+              tokens: total,
+              percent: limit ? Math.round((total / limit) * 100) : undefined,
+              cacheHitPercent,
+            }
+          : undefined
+      if (stepUsage) state.lastUsage = stepUsage
+      if (event.data.cost > 0) state.fallbackCost = (state.fallbackCost ?? 0) + event.data.cost
+      const nextCost =
+        state.sessionCost !== undefined ? state.sessionCost + event.data.cost : state.fallbackCost
+      if (!stepUsage) state.lastUsage = undefined
       write([], {
         usage:
-          total > 0 || event.data.cost
+          stepUsage || (nextCost !== undefined && nextCost > 0)
             ? {
-                tokens: total,
-                percent: limit ? Math.round((total / limit) * 100) : undefined,
-                cost: event.data.cost || undefined,
+                tokens: stepUsage?.tokens ?? 0,
+                ...(stepUsage?.percent !== undefined ? { percent: stepUsage.percent } : {}),
+                ...(stepUsage?.cacheHitPercent !== undefined ? { cacheHitPercent: stepUsage.cacheHitPercent } : {}),
+                ...(nextCost !== undefined && nextCost > 0 ? { cost: nextCost } : {}),
+                ...(state.subagentCost !== undefined ? { subagentCost: state.subagentCost } : {}),
               }
             : undefined,
       })

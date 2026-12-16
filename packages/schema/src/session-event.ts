@@ -169,12 +169,23 @@ export const UsageRecorded = Event.durable({
 })
 export type UsageRecorded = typeof UsageRecorded.Type
 
+export interface SubagentUsage extends Schema.Schema.Type<typeof SubagentUsage> {}
+export const SubagentUsage = Schema.Struct({
+  count: NonNegativeInt,
+  cost: Money.USD,
+  tokens: TokenUsage.Info,
+}).annotate({ identifier: "Session.SubagentUsage" })
+
 export const UsageUpdated = Event.ephemeral({
   type: "session.usage.updated",
   schema: {
     ...Base,
     cost: Money.USD,
     tokens: TokenUsage.Info,
+    experimental: Schema.Struct({
+      /** Experimental: rolled-up token usage and USD cost across all descendant subagent sessions. */
+      subagents: SubagentUsage.pipe(optional),
+    }).pipe(optional),
   },
 })
 export type UsageUpdated = typeof UsageUpdated.Type
