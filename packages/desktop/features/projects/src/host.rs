@@ -85,6 +85,12 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = (project, dir);
         false
     }
+    /// Whether the worktree inventory for `project_id` has been loaded on the currently
+    /// checked-out server.
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
+        let _ = project_id;
+        true
+    }
     /// Requests the worktree inventory for `project_id` on the currently checked-out server.
     fn list_worktrees(&mut self, project_id: &str) {
         let _ = project_id;

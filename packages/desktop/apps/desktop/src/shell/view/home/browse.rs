@@ -363,6 +363,9 @@ fn target(s: &App) -> Start<'_> {
     if crate::start_location::no_project(s) && let Some(dir) = crate::start_location::server_directory(s) {
         return Start::Directory(dir.to_owned());
     }
+    if let Some(start) = selected() {
+        return start;
+    }
     let preferred = home.last_project.as_ref().filter(|(key, _)| key == server);
     if let Some((_, dir)) = preferred {
         let trimmed = opencode_kit::path::trim(dir.trim());
@@ -386,9 +389,6 @@ fn target(s: &App) -> Start<'_> {
         {
             return Start::Directory(trimmed.to_owned());
         }
-    }
-    if let Some(start) = selected() {
-        return start;
     }
     if let Some(p) = s.last_used_project().or_else(|| s.used_projects().into_iter().next()) {
         return Start::New(p);

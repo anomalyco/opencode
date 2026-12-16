@@ -47,6 +47,10 @@ impl ProjectsHost for App {
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
 
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
+        self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
+    }
+
     fn ensure_transcript(&mut self, session_id: &str) {
         if self.live() || Tracked::untracked(&self.transcripts).contains_key(session_id) {
             return;

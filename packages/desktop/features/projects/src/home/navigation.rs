@@ -138,7 +138,12 @@ pub(super) fn sync_stamp(host: &dyn ProjectsHost, topo: u64) -> u64 {
     h.finish()
 }
 
-fn machine_project(p: &Project, landed: Option<(&str, &str)>, worktree: Option<String>) -> machine::Project {
+fn machine_project(
+    p: &Project,
+    landed: Option<(&str, &str)>,
+    worktree: Option<String>,
+    inventory: machine::Inventory,
+) -> machine::Project {
     let mut directories = opencode_kit::project::project_sandboxes(&p.id);
     if let Some((project_id, dir)) = landed
         && project_id == p.id
@@ -151,7 +156,12 @@ fn machine_project(p: &Project, landed: Option<(&str, &str)>, worktree: Option<S
             directories.push(dir.to_owned());
         }
     }
-    machine::Project { id: p.id.clone(), worktree: worktree.unwrap_or_else(|| p.directory.clone()), directories }
+    machine::Project {
+        id: p.id.clone(),
+        worktree: worktree.unwrap_or_else(|| p.directory.clone()),
+        directories,
+        inventory,
+    }
 }
 
 /// The servers Home lists, read from each (`env`), and the machine told.
@@ -171,9 +181,21 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
         let landed_for = landed.as_ref().filter(|(s, _, _)| *s == key).map(|(_, id, dir)| (id.as_str(), dir.as_str()));
         let read = |h: &mut dyn ProjectsHost| {
             let hr: &dyn ProjectsHost = h;
+            let is_live = hr.is_live();
+            let inventory = |p: &Project| {
+                if !is_live
+                    || p.id == "global"
+                    || !opencode_kit::project::project_git(&p.id)
+                    || hr.has_listed_worktrees(&p.id)
+                {
+                    machine::Inventory::Loaded
+                } else {
+                    machine::Inventory::Pending
+                }
+            };
             let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
-            let used_snap = used.iter().map(|p| machine_project(p, landed_for, None)).collect::<Vec<_>>();
-            let all_snap = unique_projects(hr).into_iter().map(|p| machine_project(p, landed_for, None)).collect::<Vec<_>>();
+            let used_snap = used.iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
+            let all_snap = unique_projects(hr).into_iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
             (used, used_snap, all_snap, loaded(hr, &key))
         };
         let (projects, used_projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
@@ -353,7 +375,7 @@ fn added(host: &mut dyn ProjectsHost) {
             let landed = (project_id.as_str(), directory.as_str());
             let project = project.map(|p| {
                 opencode_kit::project::with_project_scope(server.as_str(), || {
-                    machine_project(&p, Some(landed), Some(directory.clone()))
+                    machine_project(&p, Some(landed), Some(directory.clone()), machine::Inventory::Loaded)
                 })
             });
             host.home_state_mut().adding = Adding::Idle;

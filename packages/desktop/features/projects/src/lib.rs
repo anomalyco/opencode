@@ -332,18 +332,39 @@ pub fn other_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
         .collect()
 }
 
+/// Returns Home's active checkout directory on `server` when it matches `project` or one of its
+/// known secondary checkouts/sandboxes (comparing by `same_directory_key`).
+fn selected_checkout_for_project(host: &dyn ProjectsHost, server: &ServerKey, project: &Project) -> Option<String> {
+    let sel = home::selection(host);
+    if sel.server.as_ref() != Some(server) {
+        return None;
+    }
+    let selected_dir = sel.directory?;
+    let sel_key = opencode_servers::home::same_directory_key(&selected_dir);
+    if opencode_servers::home::same_directory_key(&project.directory) == sel_key
+        || host.has_worktree_at(project, path::trim(selected_dir.trim()))
+        || opencode_kit::project::project_sandboxes(&project.id)
+            .iter()
+            .any(|d| opencode_servers::home::same_directory_key(d) == sel_key)
+    {
+        return Some(selected_dir);
+    }
+    None
+}
+
 /// Removes project `id` from this client's used list (`HomeProjects` Close); the server keeps it.
-/// Clears Home's selection back to all projects on the active server if the hidden project was
-/// selected.
+/// Clears Home's selection back to all projects on the active server if the hidden project (or one
+/// of its secondary checkouts) was selected.
 pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
     let active_server = host.active_server();
-    let was_selected = dir.as_deref().is_some_and(|d| {
-        let sel = home::selection(host);
-        sel.server.as_ref() == Some(&active_server)
-            && sel.directory.as_deref().is_some_and(|sd| opencode_servers::home::same_directory_key(sd) == d)
-    });
+    let (dir, was_selected) = {
+        let h: &dyn ProjectsHost = host;
+        let project = h.project(id);
+        let dir = project.map(|p| opencode_servers::home::same_directory_key(&p.directory));
+        let was_selected = project.is_some_and(|p| selected_checkout_for_project(h, &active_server, p).is_some());
+        (dir, was_selected)
+    };
     let drop_ids: HashSet<String> = host
         .projects()
         .iter()
@@ -372,7 +393,12 @@ pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
 pub fn toggle_home_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
     let server = host.active_server();
-    if let Some(dir) = host.project(id).map(|p| p.directory.clone()) {
+    let dir = {
+        let h: &dyn ProjectsHost = host;
+        h.project(id)
+            .map(|p| selected_checkout_for_project(h, &server, p).unwrap_or_else(|| p.directory.clone()))
+    };
+    if let Some(dir) = dir {
         home::toggle(host, &server, &dir);
     }
     host.project_state_mut().home_menu_open = false;

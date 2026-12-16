@@ -35,6 +35,16 @@ impl Selection {
     }
 }
 
+/// Whether a project's secondary checkout/worktree inventory has been loaded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Inventory {
+    /// Worktree inventory has not loaded yet; an unmatched directory may still belong here.
+    Pending,
+    /// Worktree inventory is loaded, or the project cannot have secondary checkouts.
+    #[default]
+    Loaded,
+}
+
 /// A used project (`HomeProjectItem`, `:6-9`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Project {
@@ -42,6 +52,8 @@ pub struct Project {
     pub worktree: String,
     /// Known secondary checkouts (linked worktrees or additional clones) of this project.
     pub directories: Vec<String>,
+    /// Whether `directories` reflects the server's loaded worktree inventory.
+    pub inventory: Inventory,
 }
 
 /// A server Home lists (`HomeServerSnapshot`, `:11-18`).
@@ -99,7 +111,8 @@ pub struct Base {
 /// `HomeSelectionState` (`:50-70`):
 /// - `Hydrating`: the layout or a server source hasn't loaded. Home shows the stored server when
 ///   listed, else the first, and writes nothing; a selection made meanwhile is `user`, which wins.
-/// - `Verifying`: the server is listed; the directory waits for its projects to be kept or cleared.
+/// - `Verifying`: the server is listed; the directory waits for its projects and any pending
+///   worktree inventory to be kept or cleared.
 /// - `Ready`: the server and its optional used project are checked against the loaded state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum State {
@@ -295,7 +308,14 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         (None, _) => (first.key.clone(), None, None),
         (Some(e), None) => (e.key.clone(), None, None),
         (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None),
-        (Some(e), Some(dir)) => (e.key.clone(), None, find_project(e, dir)),
+        (Some(e), Some(dir)) => match find_project(e, dir) {
+            Some(found) => (e.key.clone(), None, Some(found)),
+            // Keep an unresolved directory provisional while candidate projects still have pending
+            // worktree inventory so cold-start restoration does not erase a secondary checkout
+            // before its inventory request runs.
+            None if next_pending_worktree(e).is_some() => (e.key.clone(), Some(dir.clone()), None),
+            None => (e.key.clone(), None, None),
+        },
     };
     let mut next = match verify {
         Some(directory) => State::Verifying { base, server, directory },
@@ -336,12 +356,29 @@ fn finish(state: &mut State, mut next: State, mut fx: Effects<Effect>) -> Effect
     fx
 }
 
-/// `worktreeTarget` (`:278-288`).
+/// `worktreeTarget` (`:278-288`). While verifying an unresolved directory after projects are
+/// ready, yields the next project whose worktree inventory is still [`Inventory::Pending`] so the
+/// inventory request needed to confirm or clear a persisted secondary checkout still fires.
 fn worktree_target(state: &State) -> Option<(ServerKey, String)> {
     let current = state.selection();
     let entry = state.base()?.servers.iter().find(|s| Some(&s.key) == current.server.as_ref())?;
     let dir = current.directory.as_ref().filter(|_| entry.connected)?;
-    Some((entry.key.clone(), find_project(entry, dir)?.id))
+    if let Some(project) = find_project(entry, dir) {
+        return Some((entry.key.clone(), project.id));
+    }
+    if matches!(state, State::Verifying { .. }) && entry.projects_ready {
+        return next_pending_worktree(entry).map(|id| (entry.key.clone(), id.to_owned()));
+    }
+    None
+}
+
+fn next_pending_worktree(server: &ServerSnapshot) -> Option<&str> {
+    server
+        .used_projects
+        .iter()
+        .chain(server.all_projects.iter())
+        .find(|p| p.inventory == Inventory::Pending)
+        .map(|p| p.id.as_str())
 }
 
 /// `findProject` (`:333-337`): matched by `sameDirectory` (`packages/util/src/path.ts:60-72`).
@@ -362,6 +399,7 @@ fn find_project(server: &ServerSnapshot, directory: &str) -> Option<Project> {
             id: p.id.clone(),
             worktree: matched_dir.clone(),
             directories: p.directories.clone(),
+            inventory: p.inventory,
         })
     })
 }
