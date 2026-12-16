@@ -424,35 +424,28 @@ fn parked_half<'a>(s: &'a App, key: &ServerKey) -> Option<&'a Half> {
     s.checkout.slot.parked.iter().find(|(k, ..)| k == key).map(|(_, _, h)| h)
 }
 
-/// Resolves the canonical `ServerKey` that owns session `sid` across the checked-out server and
-/// parked servers' snapshots (returns `None` when `sid` is unknown to the window).
+/// Resolves the canonical [`ServerKey`] owning session `sid`: open tab, active route, active
+/// store, parked stores, then cached `known` snapshots for listed or tabbed servers only.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn server_for_session(s: &App, sid: &str) -> Option<ServerKey> {
-    if let Some(tab) = s.tabs.iter().find(|t| t.id == sid && t.kind == crate::tabs::TabKind::Session) {
-        return Some(tab.server.clone());
+    if let Some(tab) = s.tabs.iter().find(|t| t.id == sid && !t.is_draft()) { return Some(tab.server.clone()); }
+    if let Route::Session { id, server } = &*s.route && id == sid { return Some(server.clone()); }
+    if s.session(sid).is_some() { return Some(active(s).clone()); }
+    let _ = &*s.checkout.state;
+    if let Some((k, ..)) = s.checkout.slot.parked.iter().find(|(_, _, h)| Tracked::untracked(&h.store).has_session(sid)) {
+        return Some(k.clone());
     }
-    if s.session(sid).is_some() {
-        return Some(active(s).clone());
-    }
-    s.checkout.state.snaps.iter().find_map(|((key, id), snap)| (id == sid && snap.known).then(|| key.clone()))
+    s.checkout.state.snaps.iter().find_map(|((k, id), snap)| {
+        (id == sid
+            && snap.known
+            && (with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || s.tabs.iter().any(|t| t.server == *k)))
+            .then(|| k.clone())
+    })
 }
 
-/// Resolves the [`ServerKey`] that owns session `sid` (checking open tabs, active route, active
-/// store, and parked server stores — never silently substituting `active` for a parked session).
+/// Alias for [`server_for_session`] kept for internal callers.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn session_server_key(s: &App, sid: &str) -> Option<ServerKey> {
-    if let Some(key) = server_for_session(s, sid) {
-        return Some(key);
-    }
-    if let Route::Session { id, server } = &*s.route && id == sid {
-        return Some(server.clone());
-    }
-    let _ = &*s.checkout.state;
-    if s.sessions.iter().any(|x| x.id == sid) {
-        return Some(s.checkout.slot.active.clone());
-    }
-    s.checkout.slot.parked.iter().find(|(_, _, h)| Tracked::untracked(&h.store).has_session(sid)).map(|(k, ..)| k.clone())
-}
+pub(crate) fn session_server_key(s: &App, sid: &str) -> Option<ServerKey> { server_for_session(s, sid) }
 
 /// Returns the live [`Server`] handle for `key` if checked out or parked and not signed out.
 #[cfg(not(target_arch = "wasm32"))]

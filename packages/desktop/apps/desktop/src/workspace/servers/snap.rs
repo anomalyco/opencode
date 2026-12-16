@@ -376,6 +376,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         let project = share_snap_project(s, s.project_at(&dir), &mut shared_projects);
         changed |= upsert_snap(s, key, id, Snap { project, ..Snap::default() });
     }
+    changed |= prune_closed_for_server(s, key);
     changed
 }
 
@@ -546,5 +547,31 @@ fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
     let digest = &s.checkout.state_untracked().snap_stamps.snaps_digest;
     digest.set(digest.get() ^ prev_hash ^ next_hash);
     s.checkout.state.snaps.insert(snap_key, next);
+    true
+}
+
+/// Evicts cached [`Snap`] entries for `key` that no longer have an open tab, XORing each removed
+/// entry out of `snaps_digest` and leaving `s.checkout.state` untouched when nothing is pruned.
+pub(super) fn prune_closed_for_server(s: &mut App, key: &ServerKey) -> bool {
+    let to_remove: Vec<(ServerKey, String)> = {
+        let tabs = Tracked::untracked(&s.tabs);
+        s.checkout
+            .state_untracked()
+            .snaps
+            .keys()
+            .filter(|(srv, id)| srv == key && !tabs.iter().any(|t| t.server == *key && t.id == *id))
+            .cloned()
+            .collect()
+    };
+    if to_remove.is_empty() {
+        return false;
+    }
+    let state = &mut *s.checkout.state;
+    for snap_key in to_remove {
+        if let Some(old) = state.snaps.remove(&snap_key) {
+            let digest = &state.snap_stamps.snaps_digest;
+            digest.set(digest.get() ^ hash_snap_entry(&snap_key.0, &snap_key.1, &old));
+        }
+    }
     true
 }
