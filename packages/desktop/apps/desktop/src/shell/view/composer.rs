@@ -205,7 +205,7 @@ impl ComposerHost for App {
         crate::stop::press(self, tx);
     }
     fn composer_attachments(&self) -> &[Attachment] {
-        &self.composer_ext.attach.files
+        &rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).files
     }
     fn composer_queue_card_key(&self, file: &str) -> Option<String> {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
@@ -342,7 +342,7 @@ impl ComposerHost for App {
         self.pick_attachment(tx);
     }
     fn composer_path_attachments(&self) -> &[PathAttachment] {
-        &self.composer_ext.attach.paths
+        &rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
@@ -356,8 +356,7 @@ impl ComposerHost for App {
             Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
             Route::Home | Route::Automations => None,
         };
-        self.composer_ext
-            .attach
+        rune::Tracked::untracked(self.composer_ext.attach.queue_tracked())
             .upload_cards_for(server, draft)
             .map(|u| (u.id.clone(), u.name.clone(), u.percent()))
             .collect()
@@ -366,7 +365,11 @@ impl ComposerHost for App {
         self.cancel_upload(id);
     }
     fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
-        crate::quote_cards::chips(self, p).into_iter().chain(crate::add_selection::chips(self, p)).collect()
+        let mut chips = crate::quote_cards::chips(self, p);
+        if !rune::Tracked::untracked(self.composer_ext.attach.queue_tracked()).context.is_empty() {
+            chips.extend(crate::add_selection::chips(self, p));
+        }
+        chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
         crate::session::composer::secrets::chips(self, p)
