@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 
+use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rustc_hash::FxHashMap;
 
@@ -100,9 +101,9 @@ pub(crate) enum Place {
 
 pub(super) enum Event {
     /// `toggling`: the MCP toggles in flight in an existing folder.
-    Begin { place: Place, draft: Option<String>, held: Held, toggling: Vec<Attempt>, now: f64 },
+    Begin { server: ServerKey, place: Place, draft: Option<String>, held: Held, toggling: Vec<Attempt>, now: f64 },
     /// Direct `Creating` registration (unjournaled live start or story fixture).
-    BeginCreating { directory: String, draft: Option<String>, held: Option<Held>, now: f64 },
+    BeginCreating { server: ServerKey, directory: String, draft: Option<String>, held: Option<Held>, now: f64 },
     WorktreeMade { attempt: Attempt, result: Result<String, String>, now: f64 },
     /// One of the folder's MCP toggles ended.
     McpSettled { directory: String, toggle: Attempt, ok: bool, now: f64 },
@@ -181,8 +182,8 @@ impl HeaderLaunch {
 #[derive(Default)]
 pub struct Starts {
     /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
-    pub(super) starts: FxHashMap<String, Start>,
-    awaiting_ack: VecDeque<(String, AwaitingAck)>,
+    pub(super) starts: FxHashMap<String, (ServerKey, Start)>,
+    awaiting_ack: VecDeque<(String, ServerKey, AwaitingAck)>,
     launches: VecDeque<(String, Box<str>)>,
     header: HeaderLaunch,
     seq: Seq,
@@ -205,25 +206,106 @@ impl Starts {
     }
 
     pub(crate) fn has_promoted_rollback(&self, session: &str) -> bool {
-        self.awaiting_ack.iter().any(|(id, k)| id == session && matches!(k, AwaitingAck::Promoted(_)))
+        self.awaiting_ack.iter().any(|(id, _, k)| id == session && matches!(k, AwaitingAck::Promoted(_)))
     }
 
     pub(crate) fn has_any_rollback(&self) -> bool {
-        !self.starts.is_empty() || self.awaiting_ack.iter().any(|(_, k)| matches!(k, AwaitingAck::Promoted(_)))
+        !self.starts.is_empty() || self.awaiting_ack.iter().any(|(_, _, k)| matches!(k, AwaitingAck::Promoted(_)))
     }
 
     pub(crate) fn has_pending_or_awaiting(&self, session: &str) -> bool {
-        self.starts.contains_key(session) || self.awaiting_ack.iter().any(|(id, _)| id == session)
+        self.starts.contains_key(session) || self.awaiting_ack.iter().any(|(id, _, _)| id == session)
     }
 
-    pub(super) fn promoted_rollbacks(&self) -> Vec<(String, Option<String>)> {
-        self.awaiting_ack
+    pub(super) fn server_of(&self, session: &str) -> Option<&ServerKey> {
+        self.starts
+            .get(session)
+            .map(|(server, _)| server)
+            .or_else(|| self.awaiting_ack.iter().find_map(|(id, server, _)| (id == session).then_some(server)))
+    }
+
+    pub(super) fn belongs_to(&self, server: &ServerKey, session: &str) -> bool {
+        self.server_of(session) == Some(server)
+    }
+
+    pub(super) fn servers_with_rollback(&self) -> Vec<ServerKey> {
+        let mut out = Vec::new();
+        for (srv, _) in self.starts.values() {
+            if !out.contains(srv) {
+                out.push(srv.clone());
+            }
+        }
+        for (_, srv, kind) in &self.awaiting_ack {
+            if matches!(kind, AwaitingAck::Promoted(_)) && !out.contains(srv) {
+                out.push(srv.clone());
+            }
+        }
+        out
+    }
+
+    pub(super) fn watching_for(&self, server: &ServerKey) -> Vec<(String, Option<String>, bool)> {
+        let mut out = Vec::new();
+        for (id, (srv, start)) in &self.starts {
+            if *srv == *server
+                && let Start::Creating { held, .. } = start
+            {
+                out.push((id.clone(), held.as_ref().map(|h| h.id.clone()), true));
+            }
+        }
+        for (id, srv, kind) in &self.awaiting_ack {
+            if *srv == *server
+                && let AwaitingAck::Promoted(rb) = kind
+            {
+                out.push((id.clone(), rb.held.as_ref().map(|h| h.id.clone()), false));
+            }
+        }
+        out
+    }
+
+    pub(super) fn due_for(&self, server: &ServerKey) -> Option<f64> {
+        self.starts.values().filter(|(srv, _)| *srv == *server).map(|(_, s)| s.due()).reduce(f64::min)
+    }
+
+    pub(super) fn due_ids_for(&self, server: &ServerKey, now: f64) -> Vec<String> {
+        self.starts
             .iter()
-            .filter_map(|(id, k)| match k {
-                AwaitingAck::Promoted(rb) => Some((id.clone(), rb.held.as_ref().map(|h| h.id.clone()))),
-                _ => None,
-            })
+            .filter(|(_, (srv, start))| *srv == *server && now + 1e-9 >= start.due())
+            .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    pub(super) fn drop_session(&mut self, session: &str) {
+        self.starts.remove(session);
+        self.awaiting_ack.retain(|(id, _, _)| id != session);
+        if self.awaiting_ack.is_empty() && self.awaiting_ack.capacity() > RING_CAP {
+            self.awaiting_ack.shrink_to(RING_CAP);
+        }
+        self.forget_launch(session);
+    }
+
+    pub(super) fn drop_server(&mut self, server: &ServerKey) {
+        self.starts.retain(|id, (srv, _)| {
+            let keep = *srv != *server;
+            if !keep {
+                self.header.step(HeaderEvent::Forget(id));
+                self.launches.retain(|(lid, _)| lid != id);
+            }
+            keep
+        });
+        self.awaiting_ack.retain(|(id, srv, _)| {
+            let keep = *srv != *server;
+            if !keep {
+                self.header.step(HeaderEvent::Forget(id));
+                self.launches.retain(|(lid, _)| lid != id);
+            }
+            keep
+        });
+        if self.awaiting_ack.is_empty() && self.awaiting_ack.capacity() > RING_CAP {
+            self.awaiting_ack.shrink_to(RING_CAP);
+        }
+        if self.launches.is_empty() && self.launches.capacity() > RING_CAP {
+            self.launches.shrink_to(RING_CAP);
+        }
     }
 
     /// Records that `session` launched directly from `Route::Draft(draft)`, scoping shared-element
@@ -278,30 +360,30 @@ impl Starts {
         self.launches.iter().rev().find_map(|(id, tok)| (id == session).then_some(tok.as_ref()))
     }
 
-    fn note_awaiting_ack(&mut self, session: &str, kind: AwaitingAck) {
-        self.awaiting_ack.retain(|(id, _)| id != session);
+    fn note_awaiting_ack(&mut self, session: &str, server: ServerKey, kind: AwaitingAck) {
+        self.awaiting_ack.retain(|(id, _, _)| id != session);
         while self.awaiting_ack.len() >= RING_CAP {
             self.awaiting_ack.pop_front();
         }
-        self.awaiting_ack.push_back((session.to_owned(), kind));
+        self.awaiting_ack.push_back((session.to_owned(), server, kind));
         if self.awaiting_ack.capacity() > RING_CAP * 2 {
             self.awaiting_ack.shrink_to(RING_CAP);
         }
     }
 
-    fn take_awaiting_ack(&mut self, session: &str) -> Option<AwaitingAck> {
-        let idx = self.awaiting_ack.iter().position(|(id, _)| id == session)?;
-        let (_, kind) = self.awaiting_ack.remove(idx)?;
+    fn take_awaiting_ack(&mut self, session: &str) -> Option<(ServerKey, AwaitingAck)> {
+        let idx = self.awaiting_ack.iter().position(|(id, _, _)| id == session)?;
+        let (_, server, kind) = self.awaiting_ack.remove(idx)?;
         if self.awaiting_ack.is_empty() && self.awaiting_ack.capacity() > RING_CAP {
             self.awaiting_ack.shrink_to(RING_CAP);
         }
-        Some(kind)
+        Some((server, kind))
     }
 
     /// Consumes a remembered `AwaitingAck::Cancelled` entry if present (leaving `Promoted` /
     /// `Confirmed` intact unless `take_awaiting_ack` consumes them).
     pub(super) fn take_cancelled(&mut self, session: &str) -> bool {
-        let Some(idx) = self.awaiting_ack.iter().position(|(id, k)| id == session && matches!(k, AwaitingAck::Cancelled)) else {
+        let Some(idx) = self.awaiting_ack.iter().position(|(id, _, k)| id == session && matches!(k, AwaitingAck::Cancelled)) else {
             return false;
         };
         self.awaiting_ack.remove(idx);
@@ -313,7 +395,7 @@ impl Starts {
 
     /// The pending session's status line (`viewNewSessionStart`).
     pub fn status(&self, session: &str) -> Option<&'static str> {
-        match self.starts.get(session)? {
+        match &self.starts.get(session)?.1 {
             Start::Worktree { .. } => Some(opencode_i18n::t!("session.new.worktree.creating")),
             Start::Mcp { .. } | Start::Creating { .. } => Some(opencode_i18n::t!("session.new.starting")),
         }
@@ -322,142 +404,143 @@ impl Starts {
     /// Where the pending session will run (`viewNewSessionStart(state).directory`, #65190):
     /// the project root stands in while a new worktree is created, then the target worktree.
     pub fn directory(&self, session: &str) -> Option<&str> {
-        match self.starts.get(session)? {
+        match &self.starts.get(session)?.1 {
             Start::Worktree { project_directory, .. } => Some(project_directory.as_str()),
             Start::Mcp { directory, .. } | Start::Creating { directory, .. } => Some(directory.as_str()),
         }
     }
 
     /// When the next phase's time runs out.
-    pub(super) fn due(&self) -> Option<f64> { self.starts.values().map(Start::due).reduce(f64::min) }
+    pub(super) fn due(&self) -> Option<f64> { self.starts.values().map(|(_, s)| s.due()).reduce(f64::min) }
 
     pub(super) fn step(&mut self, session: &str, event: Event) -> Vec<Effect> {
         match (self.starts.remove(session), event) {
-            (None, Event::Begin { place: Place::New { project, from, branch }, draft, held, now, .. }) => {
-                self.awaiting_ack.retain(|(id, _)| id != session);
+            (None, Event::Begin { server, place: Place::New { project, from, branch }, draft, held, now, .. }) => {
+                self.awaiting_ack.retain(|(id, _, _)| id != session);
                 let attempt = self.seq.next();
-                self.starts.insert(session.to_owned(), Start::Worktree { attempt, draft, project_directory: from.clone(), held, due: now + WORKTREE_SECS });
+                self.starts.insert(session.to_owned(), (server, Start::Worktree { attempt, draft, project_directory: from.clone(), held, due: now + WORKTREE_SECS }));
                 vec![Effect::CreateWorktree { attempt, project, from, branch }]
             }
-            (None, Event::Begin { place: Place::Existing(directory), draft, held, toggling, now }) => {
-                self.awaiting_ack.retain(|(id, _)| id != session);
+            (None, Event::Begin { server, place: Place::Existing(directory), draft, held, toggling, now }) => {
+                self.awaiting_ack.retain(|(id, _, _)| id != session);
                 let attempt = self.seq.next();
-                self.prepare(session, attempt, draft, held, directory, false, toggling, now)
+                self.prepare(session, server, attempt, draft, held, directory, false, toggling, now)
             }
-            (None, Event::BeginCreating { directory, draft, held, now }) => {
-                self.awaiting_ack.retain(|(id, _)| id != session);
+            (None, Event::BeginCreating { server, directory, draft, held, now }) => {
+                self.awaiting_ack.retain(|(id, _, _)| id != session);
                 self.starts.insert(
                     session.to_owned(),
-                    Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due: now + SESSION_SECS },
+                    (server, Start::Creating { directory, draft, created: false, held, reconcile: Reconcile::Idle, due: now + SESSION_SECS }),
                 );
                 Vec::new()
             }
-            (Some(Start::Worktree { attempt, draft, held, .. }), Event::WorktreeMade { attempt: a, result, now }) if a == attempt => match result {
+            (Some((server, Start::Worktree { attempt, draft, held, .. })), Event::WorktreeMade { attempt: a, result, now }) if a == attempt => match result {
                 // A new worktree has no MCP toggles in flight.
-                Ok(directory) => self.prepare(session, attempt, draft, held, directory, true, Vec::new(), now),
+                Ok(directory) => self.prepare(session, server, attempt, draft, held, directory, true, Vec::new(), now),
                 // No worktree: the draft comes back in the folder its session showed in.
                 Err(message) => {
                     let why = Why::Failed { title: opencode_i18n::t!("prompt.toast.worktreeCreateFailed.title"), message };
                     vec![Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why }]
                 }
             },
-            (Some(Start::Mcp { attempt, draft, held, directory, created, mut waiting, failed, due }), Event::McpSettled { directory: d, toggle, ok, now }) if d == directory => {
+            (Some((server, Start::Mcp { attempt, draft, held, directory, created, mut waiting, failed, due })), Event::McpSettled { directory: d, toggle, ok, now }) if d == directory => {
                 let ours = waiting.contains(&toggle);
                 waiting.retain(|t| *t != toggle);
                 let failed = failed || (ours && !ok);
                 if !waiting.is_empty() {
-                    self.starts.insert(session.to_owned(), Start::Mcp { attempt, draft, held, directory, created, waiting, failed, due });
+                    self.starts.insert(session.to_owned(), (server, Start::Mcp { attempt, draft, held, directory, created, waiting, failed, due }));
                     return Vec::new();
                 }
                 if failed {
                     return vec![Effect::Rollback { directory, draft, held: Some(held), worktree: created, why: Why::Quiet }];
                 }
-                self.create(session, draft, held, directory, created, now)
+                self.create(session, server, draft, held, directory, created, now)
             }
-            (Some(Start::Creating { directory, draft, created, held, .. }), Event::Created) => {
-                self.note_awaiting_ack(session, AwaitingAck::Promoted(Rollback { directory, draft, created, held }));
+            (Some((server, Start::Creating { directory, draft, created, held, .. })), Event::Created) => {
+                self.note_awaiting_ack(session, server, AwaitingAck::Promoted(Rollback { directory, draft, created, held }));
                 vec![Effect::Promote]
             }
             (None, Event::TurnStarted) => {
-                if let Some((_, slot)) = self.awaiting_ack.iter_mut().find(|(id, k)| id == session && matches!(k, AwaitingAck::Promoted(_))) {
+                if let Some((_, _, slot)) = self.awaiting_ack.iter_mut().find(|(id, _, k)| id == session && matches!(k, AwaitingAck::Promoted(_))) {
                     *slot = AwaitingAck::Confirmed;
                 }
                 Vec::new()
             }
-            (Some(Start::Creating { .. }), Event::CreateAck) => {
-                self.awaiting_ack.retain(|(id, _)| id != session);
+            (Some((_, Start::Creating { .. })), Event::CreateAck) => {
+                self.awaiting_ack.retain(|(id, _, _)| id != session);
                 vec![Effect::Promote]
             }
             (None, Event::CreateAck) => match self.take_awaiting_ack(session) {
-                Some(AwaitingAck::Promoted(_) | AwaitingAck::Confirmed) => vec![Effect::AbsorbCreated],
-                Some(AwaitingAck::Cancelled) => vec![Effect::CancelCreated],
+                Some((_, AwaitingAck::Promoted(_) | AwaitingAck::Confirmed)) => vec![Effect::AbsorbCreated],
+                Some((_, AwaitingAck::Cancelled)) => vec![Effect::CancelCreated],
                 None => Vec::new(),
             },
-            (Some(start @ Start::Creating { .. }), Event::Failed) => vec![start.into_rollback(Why::Quiet)],
+            (Some((_, start @ Start::Creating { .. })), Event::Failed) => vec![start.into_rollback(Why::Quiet)],
             (None, Event::Failed) => match self.take_awaiting_ack(session) {
-                Some(AwaitingAck::Promoted(Rollback { directory, draft, created, held })) => {
+                Some((_, AwaitingAck::Promoted(Rollback { directory, draft, created, held }))) => {
                     vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Quiet }]
                 }
-                Some(AwaitingAck::Confirmed | AwaitingAck::Cancelled) | None => Vec::new(),
+                Some((_, AwaitingAck::Confirmed | AwaitingAck::Cancelled)) | None => Vec::new(),
             },
-            (Some(start), Event::Cancel) => {
-                self.note_awaiting_ack(session, AwaitingAck::Cancelled);
+            (Some((server, start)), Event::Cancel) => {
+                self.note_awaiting_ack(session, server, AwaitingAck::Cancelled);
                 vec![start.into_rollback(Why::Quiet)]
             }
             (None, Event::Cancel) => match self.take_awaiting_ack(session) {
-                Some(AwaitingAck::Promoted(Rollback { directory, draft, created, held })) => {
-                    self.note_awaiting_ack(session, AwaitingAck::Cancelled);
+                Some((server, AwaitingAck::Promoted(Rollback { directory, draft, created, held }))) => {
+                    self.note_awaiting_ack(session, server, AwaitingAck::Cancelled);
                     vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Quiet }]
                 }
-                Some(other) => {
-                    self.note_awaiting_ack(session, other);
+                Some((server, other)) => {
+                    self.note_awaiting_ack(session, server, other);
                     Vec::new()
                 }
                 None => Vec::new(),
             },
-            (Some(Start::Creating { directory, draft, created, held, reconcile, due }), Event::Probe { force }) => {
+            (Some((server, Start::Creating { directory, draft, created, held, reconcile, due })), Event::Probe { force }) => {
                 let should = force || reconcile == Reconcile::Idle;
                 let next = if should { Reconcile::Probing } else { reconcile };
-                self.starts.insert(session.to_owned(), Start::Creating { directory, draft, created, held, reconcile: next, due });
+                self.starts.insert(session.to_owned(), (server, Start::Creating { directory, draft, created, held, reconcile: next, due }));
                 if should { vec![Effect::Lookup] } else { Vec::new() }
             }
-            (Some(Start::Creating { directory, draft, created, held, reconcile: _, due }), Event::Missing { has_pending_write }) => {
+            (Some((server, Start::Creating { directory, draft, created, held, reconcile: _, due })), Event::Missing { has_pending_write }) => {
                 if has_pending_write {
-                    self.starts.insert(session.to_owned(), Start::Creating { directory, draft, created, held, reconcile: Reconcile::Idle, due });
+                    self.starts.insert(session.to_owned(), (server, Start::Creating { directory, draft, created, held, reconcile: Reconcile::Idle, due }));
                     Vec::new()
                 } else {
-                    self.note_awaiting_ack(session, AwaitingAck::Cancelled);
+                    self.note_awaiting_ack(session, server, AwaitingAck::Cancelled);
                     vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Failed { title: FAILED, message: String::new() } }]
                 }
             }
             // A phase's time only ends that phase; a later phase has its own.
-            (Some(start), Event::Tick { now }) if now + 1e-9 >= start.due() => {
+            (Some((server, start)), Event::Tick { now }) if now + 1e-9 >= start.due() => {
                 let title = match &start {
                     Start::Worktree { .. } => opencode_i18n::t!("prompt.toast.worktreeCreateFailed.title"),
                     Start::Mcp { .. } => opencode_i18n::t!("session.summary.mcp.prepareFailed"),
-                    Start::Creating { .. } => { self.note_awaiting_ack(session, AwaitingAck::Cancelled); FAILED }
+                    Start::Creating { .. } => { self.note_awaiting_ack(session, server, AwaitingAck::Cancelled); FAILED }
                 };
                 vec![start.into_rollback(Why::TimedOut { title })]
             }
-            (Some(start), _) => { self.starts.insert(session.to_owned(), start); Vec::new() }
+            (Some(entry), _) => { self.starts.insert(session.to_owned(), entry); Vec::new() }
             (None, _) => Vec::new(),
         }
     }
 
     /// Skips the MCP phase when no toggle in the folder is in flight (`prepare`).
     #[allow(clippy::too_many_arguments)]
-    fn prepare(&mut self, session: &str, attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, toggling: Vec<Attempt>, now: f64) -> Vec<Effect> {
+    fn prepare(&mut self, session: &str, server: ServerKey, attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, toggling: Vec<Attempt>, now: f64) -> Vec<Effect> {
         if toggling.is_empty() {
-            return self.create(session, draft, held, directory, created, now);
+            return self.create(session, server, draft, held, directory, created, now);
         }
-        self.starts.insert(session.to_owned(), Start::Mcp { attempt, draft, held, directory, created, waiting: toggling, failed: false, due: now + MCP_SECS });
+        self.starts.insert(session.to_owned(), (server, Start::Mcp { attempt, draft, held, directory, created, waiting: toggling, failed: false, due: now + MCP_SECS }));
         Vec::new()
     }
 
-    fn create(&mut self, session: &str, draft: Option<String>, held: Held, directory: String, created: bool, now: f64) -> Vec<Effect> {
+    #[allow(clippy::too_many_arguments)]
+    fn create(&mut self, session: &str, server: ServerKey, draft: Option<String>, held: Held, directory: String, created: bool, now: f64) -> Vec<Effect> {
         self.starts.insert(
             session.to_owned(),
-            Start::Creating { directory: directory.clone(), draft, created, held: Some(held.clone()), reconcile: Reconcile::Idle, due: now + SESSION_SECS },
+            (server, Start::Creating { directory: directory.clone(), draft, created, held: Some(held.clone()), reconcile: Reconcile::Idle, due: now + SESSION_SECS }),
         );
         vec![Effect::Create { directory, held }]
     }

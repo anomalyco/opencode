@@ -19,6 +19,7 @@ use machine::{Effect, Event, HeaderEvent, Held, Start, Why};
 use crate::pickers::PickerHost as _;
 use opencode_kit::client::{Incoming, Prompt, Request, Write};
 use opencode_kit::model::{Message, SessionInfo};
+use opencode_kit::servers::ServerKey;
 use rune::{Tracked, Tx};
 use rune::machine::Attempt;
 
@@ -45,7 +46,8 @@ impl App {
     /// confirms the initial prompt landed, while keeping `AwaitingAck::Confirmed` to absorb a
     /// trailing worker `Incoming::Created` without `App::open` (`tx.settle()`).
     pub(crate) fn confirm_start_turn(&mut self, id: &str) {
-        if Tracked::untracked(&self.queue.starts).has_promoted_rollback(id) {
+        let starts = Tracked::untracked(&self.queue.starts);
+        if starts.belongs_to(crate::servers::runtime::active(self), id) && starts.has_promoted_rollback(id) {
             let _ = self.queue.starts.step(id, Event::TurnStarted);
         }
     }
@@ -54,6 +56,9 @@ impl App {
     /// `session.deleted`, promotes pending starts on first server event, and confirms pre-ack
     /// promoted starts once a server turn or reply arrives.
     pub(crate) fn note_start_event(&mut self, ty: &str, id: &str, tx: &mut Tx) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), id) {
+            return false;
+        }
         if ty == "session.deleted" {
             return self.start_deleted(id, tx);
         }
@@ -69,6 +74,9 @@ impl App {
 
     /// Reconciles a loaded message page against [`Starts`].
     pub(crate) fn note_start_page(&mut self, id: &str, has_non_user: bool, tx: &mut Tx) {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), id) {
+            return;
+        }
         if Tracked::untracked(&self.queue.starts).has(id) {
             self.promote_start(id, None, tx);
         }
@@ -106,6 +114,7 @@ impl App {
         };
         info.project = self.project_for_session(&info).map(|p| opencode_kit::model::intern_project(&p.id)).unwrap_or_default();
         self.sessions.insert(0, info);
+        crate::windows::peer::touch(self);
         // The draft's tab becomes the session's, where it stands.
         let draft = self.promote_draft(id, directory, tx);
         if let Some(tok) = draft.as_deref().or(draft_route.as_deref()) {
@@ -122,9 +131,10 @@ impl App {
         let directory = self.draft_dir().to_owned();
         let draft = self.prepare_start(id, &directory, tx);
         if self.live() {
+            let server = crate::servers::runtime::active(self).clone();
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
             let now = *self.clock;
-            let _ = self.queue.starts.step(id, Event::BeginCreating { directory, draft, held, now });
+            let _ = self.queue.starts.step(id, Event::BeginCreating { server, directory, draft, held, now });
         }
         self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
         self.pages.mark_exhausted(id);
@@ -146,9 +156,10 @@ impl App {
             if !self.enqueue_prompt(sent, Write::StartAs { session: id.to_owned(), directory: directory.clone(), prompt }) {
                 return false;
             }
+            let server = crate::servers::runtime::active(self).clone();
             let draft = self.prepare_start(id, &directory, tx);
             let now = *self.clock;
-            let _ = self.queue.starts.step(id, Event::BeginCreating { directory, draft, held: Some(held), now });
+            let _ = self.queue.starts.step(id, Event::BeginCreating { server, directory, draft, held: Some(held), now });
             self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
             self.pages.mark_exhausted(id);
             return true;
@@ -159,11 +170,12 @@ impl App {
             Place::Existing(d) => Write::StartAs { session: id.to_owned(), directory: d.clone(), prompt },
         };
         if !self.enqueue_prepared(sent, write) { return false; }
+        let server = crate::servers::runtime::active(self).clone();
         let draft = self.prepare_start(id, &directory, tx);
         let now = *self.clock;
         // Register in `queue.starts` before `open_with` so its pending-start guard skips
         // server reads while the worktree or MCP setup is still running.
-        let effects = self.queue.starts.step(id, Event::Begin { place, draft, held, toggling, now });
+        let effects = self.queue.starts.step(id, Event::Begin { server, place, draft, held, toggling, now });
         self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
         self.pages.mark_exhausted(id);
         self.start_effects(id, effects, tx);
@@ -172,7 +184,14 @@ impl App {
 
     /// One of the folder `directory`'s MCP toggles ended (`mcp::mcp_settled`).
     pub(crate) fn start_mcp_settled(&mut self, directory: &str, toggle: Attempt, ok: bool, tx: &mut Tx) {
-        let waiting: Vec<String> = self.queue.starts.starts.iter().filter(|(_, s)| matches!(s, Start::Mcp { directory: d, .. } if d == directory)).map(|(id, _)| id.clone()).collect();
+        let active = crate::servers::runtime::active(self);
+        let waiting: Vec<String> = Tracked::untracked(&self.queue.starts)
+            .starts
+            .iter()
+            .filter(|(_, (srv, s))| *srv == *active && matches!(s, Start::Mcp { directory: d, .. } if d == directory))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if waiting.is_empty() { return; }
         let now = *self.clock;
         for id in waiting { self.step_start(&id, Event::McpSettled { directory: directory.to_owned(), toggle, ok, now }, tx); }
     }
@@ -192,34 +211,51 @@ impl App {
             self.queue.starts.step_header(HeaderEvent::Poll { view_run });
         }
         if !Tracked::untracked(&self.queue.starts).has_any_rollback() { return; }
-        self.reconcile_starts(tx);
-        if Tracked::untracked(&self.queue.starts).is_empty() { return; }
         let now = *self.clock;
-        if Tracked::untracked(&self.queue.starts).due().is_some_and(|d| now + 1e-9 >= d) {
-            let ids: Vec<String> = Tracked::untracked(&self.queue.starts).starts.keys().cloned().collect();
-            for id in ids { self.step_start(&id, Event::Tick { now }, tx); }
+        let servers = Tracked::untracked(&self.queue.starts).servers_with_rollback();
+        let active = crate::servers::runtime::active(self).clone();
+        for srv in servers {
+            let is_active = srv == active;
+            if !is_active && !self.checkout.keys_untracked_ref().any(|k| *k == srv) {
+                self.queue.starts.drop_server(&srv);
+                continue;
+            }
+            let starts_ref = Tracked::untracked(&self.queue.starts);
+            let watching = starts_ref.watching_for(&srv);
+            let has_due = starts_ref.due_for(&srv).is_some_and(|d| now + 1e-9 >= d);
+            if watching.is_empty() && !has_due {
+                continue;
+            }
+            if is_active {
+                self.tick_starts_for(&srv, watching, has_due, now, tx);
+            } else if crate::servers::runtime::with_server(self, &srv, |s| {
+                s.tick_starts_for(&srv, watching, has_due, now, tx);
+            })
+            .is_none()
+            {
+                self.queue.starts.drop_server(&srv);
+            }
         }
         if let Some(due) = Tracked::untracked(&self.queue.starts).due().filter(|d| d.is_finite()) {
             tx.wake_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
         }
     }
 
+    fn tick_starts_for(&mut self, srv: &ServerKey, watching: Vec<(String, Option<String>, bool)>, has_due: bool, now: f64, tx: &mut Tx) {
+        if !watching.is_empty() {
+            self.reconcile_starts(watching, tx);
+        }
+        if has_due {
+            for id in Tracked::untracked(&self.queue.starts).due_ids_for(srv, now) {
+                self.step_start(&id, Event::Tick { now }, tx);
+            }
+        }
+    }
+
     /// Reconciles `Start::Creating` and pre-ack `AwaitingAck::Promoted` entries against
     /// already-arrived server truth and outbox state so a lost create ack or outbox rejection
     /// neither strands `"Starting session"` nor leaks rollback state.
-    fn reconcile_starts(&mut self, tx: &mut Tx) {
-        let starts_ref = Tracked::untracked(&self.queue.starts);
-        let mut watching: Vec<(String, Option<String>, bool)> = starts_ref
-            .starts
-            .iter()
-            .filter_map(|(id, s)| match s {
-                Start::Creating { held, .. } => Some((id.clone(), held.as_ref().map(|h| h.id.clone()), true)),
-                _ => None,
-            })
-            .collect();
-        for (id, held_id) in starts_ref.promoted_rollbacks() {
-            watching.push((id, held_id, false));
-        }
+    fn reconcile_starts(&mut self, watching: Vec<(String, Option<String>, bool)>, tx: &mut Tx) {
         for (id, held_id, is_creating) in watching {
             if self.has_server_turn(&id) {
                 if is_creating {
@@ -271,8 +307,11 @@ impl App {
     /// `Start::Creating` so a session created before the drop promotes even if the create ack was
     /// lost and the session falls outside `Request::Sessions`.
     pub(crate) fn reconnected_starts(&mut self, tx: &mut Tx) {
-        let ids: Vec<String> = self.queue.starts.starts.iter()
-            .filter(|(_, s)| matches!(s, Start::Creating { .. }))
+        let active = crate::servers::runtime::active(self);
+        let ids: Vec<String> = Tracked::untracked(&self.queue.starts)
+            .starts
+            .iter()
+            .filter(|(_, (srv, s))| *srv == *active && matches!(s, Start::Creating { .. }))
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids { self.step_start(&id, Event::Probe { force: true }, tx); }
@@ -281,6 +320,9 @@ impl App {
     /// `Incoming::LookupMissing` for a pending `Start::Creating`: if the durable outbox still has
     /// a live create write waiting to run, keep waiting; otherwise roll back cleanly.
     pub(crate) fn start_lookup_missing(&mut self, id: &str, tx: &mut Tx) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), id) {
+            return false;
+        }
         if !self.queue.starts.has(id) { return false; }
         let has_pending_write = self.unsent.is_reading() || self.unsent.has_pending_start(id);
         self.step_start(id, Event::Missing { has_pending_write }, tx)
@@ -291,7 +333,19 @@ impl App {
     /// discarding the session (returning `false` when the session is actively running so `App::stop`
     /// proceeds immediately to interrupt it).
     pub(crate) fn cancel_start(&mut self, sid: &str, tx: &mut Tx) -> bool {
-        if !self.queue.starts.has_rollback(sid) { return false; }
+        let starts = Tracked::untracked(&self.queue.starts);
+        if !starts.has_rollback(sid) { return false; }
+        let Some(srv) = starts.server_of(sid).cloned() else { return false };
+        if *crate::servers::runtime::active(self) == srv {
+            return self.cancel_start_here(sid, tx);
+        }
+        crate::servers::runtime::with_server(self, &srv, |s| s.cancel_start_here(sid, tx)).unwrap_or_else(|| {
+            self.queue.starts.drop_session(sid);
+            true
+        })
+    }
+
+    fn cancel_start_here(&mut self, sid: &str, tx: &mut Tx) -> bool {
         if self.has_server_turn(sid) {
             if self.queue.starts.has(sid) { self.promote_start(sid, None, tx); }
             self.confirm_start_turn(sid);
@@ -304,6 +358,9 @@ impl App {
     /// Server emitted `session.deleted`: rolls back any pending or pre-ack promoted start whose
     /// first turn has not been confirmed yet, and drops any stale awaiting-ack entry.
     pub(crate) fn start_deleted(&mut self, sid: &str, tx: &mut Tx) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), sid) {
+            return false;
+        }
         if !Tracked::untracked(&self.queue.starts).has_pending_or_awaiting(sid) { return false; }
         self.step_start(sid, Event::Failed, tx)
     }
@@ -317,6 +374,9 @@ impl App {
     ///
     /// Returns `None` only for non-`Starts` server-chosen creates (`Write::Start` / `Create`).
     pub(crate) fn created_ack(&mut self, info: &mut SessionInfo, tx: &mut Tx) -> Option<bool> {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), &info.id) {
+            return None;
+        }
         let id = info.id.to_string();
         match self.queue.starts.step(&id, Event::CreateAck).into_iter().next() {
             Some(Effect::Promote) => {
@@ -365,6 +425,9 @@ impl App {
     /// behind; removing one the server never made is harmless
     /// (`packages/app/src/new-session/composer-adapter.ts:198-226`, `opencode#68093`).
     pub(crate) fn handle_cancelled_failed(&mut self, session: &str) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), session) {
+            return false;
+        }
         if !Tracked::untracked(&self.queue.starts).has_pending_or_awaiting(session)
             || !self.queue.starts.take_cancelled(session)
         {
@@ -444,6 +507,9 @@ impl App {
     /// `Incoming::Info` / `Incoming::Sessions` for a pending start: the server has the session.
     /// Takes the server's details and reads what opening it would have.
     pub(crate) fn started(&mut self, info: SessionInfo, tx: &mut Tx) {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), &info.id) {
+            return;
+        }
         let id = info.id.to_string();
         self.promote_start(&id, Some(info), tx);
     }
@@ -451,6 +517,9 @@ impl App {
     /// Promotes a `Start::Creating` entry once non-ack server proof shows session `id` exists
     /// (from a streamed event, a session/page/inbox/active snapshot, or outbox admission).
     pub(crate) fn promote_start(&mut self, id: &str, info: Option<SessionInfo>, tx: &mut Tx) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), id) {
+            return false;
+        }
         if !matches!(self.queue.starts.step(id, Event::Created).first(), Some(Effect::Promote)) {
             return false;
         }
@@ -498,6 +567,9 @@ impl App {
     /// made), and the new-session page comes back with the prompt in its composer. False when
     /// `session` no longer holds an unconfirmed start rollback.
     pub(crate) fn start_failed(&mut self, session: &str, prompt: &str, error: &opencode_kit::wire_error::WireError, tx: &mut Tx) -> bool {
+        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), session) {
+            return false;
+        }
         if !Tracked::untracked(&self.queue.starts).has_rollback(session) {
             return false;
         }
@@ -522,12 +594,14 @@ impl App {
         let fallback_text = self.transcripts.get(session).and_then(|t| {
             t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.as_cow().into_owned()), _ => None })
         });
-        let on_session = self.route == Route::here(session.into());
+        let active_srv = crate::servers::runtime::active(self);
+        let on_session = matches!(&*self.route, Route::Session { server, id } if *server == *active_srv && id == session);
         self.sessions.retain(|s| s.id != session);
         self.transcript_edits.remove(&mut self.transcripts, session);
         self.pages.forget(session);
         self.inboxes.remove(session);
         self.running.remove(session);
+        crate::windows::peer::touch(self);
         let draft = draft.unwrap_or_else(crate::tabs::draft_id);
         // The draft's agents get their models back.
         self.composer_ext.pickers.demote_session(session, &draft);
@@ -559,10 +633,8 @@ impl App {
                     self.apply_draft(&draft, combined);
                 }
             } else {
-                if on_session {
-                    self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
-                    self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
-                }
+                self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
+                self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
                 let (quotes, secrets) = sent
                     .prompt
                     .map(|p| (p.comments, p.secrets))
