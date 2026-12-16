@@ -133,8 +133,10 @@ fn maybe_shrink_states(states: &mut FxHashMap<Key, State>) {
 pub struct TurnDiffs {
     states: FxHashMap<Key, State>,
     seq: Cell<u64>,
-    /// Incremented by `evict_stale_turn_diffs` only when at least one `view()` ran since the
-    /// previous eviction pass, so idle ticks and async completions never age out still-mounted rows.
+    /// Incremented by `evict_stale_turn_diffs` on each poll when at least one `view()` ran since
+    /// the previous poll (via `Cell<u64>`, without bumping `Tracked<TurnDiffs>`), so idle ticks and
+    /// async completions never age out still-mounted rows while cached-only views still age out
+    /// cold ones.
     epoch: Cell<u64>,
     view_stamp: Cell<u64>,
     last_poll_view_stamp: Cell<u64>,
@@ -566,8 +568,9 @@ fn same_diff_path(a: &str, b: &str, dir: Option<&str>, raw_a: &str, raw_b: &str)
 }
 
 impl App {
-    /// Evicts cold ready entries past the cache budget, mutating `Tracked<TurnDiffs>` only after
-    /// an untracked read confirms eviction is needed.
+    /// Advances `epoch` via `Cell<u64>` and evicts cold ready entries past the cache budget,
+    /// mutating `Tracked<TurnDiffs>` only after an untracked read confirms at least one entry will
+    /// be removed.
     fn evict_stale_turn_diffs(&mut self) {
         let should_evict = {
             let td = rune::Tracked::untracked(&self.turn_diffs);
@@ -578,21 +581,27 @@ impl App {
         }
         let mut evicted = Vec::new();
         let mut evicted_bytes = 0usize;
-        self.turn_diffs.evict_ready(None, &mut evicted, &mut evicted_bytes);
+        let td = &mut *self.turn_diffs;
+        td.evict_ready(None, &mut evicted, &mut evicted_bytes);
         if !evicted.is_empty() {
-            maybe_shrink_states(&mut self.turn_diffs.states);
+            maybe_shrink_states(&mut td.states);
             retire_diffs(evicted, evicted_bytes);
         }
     }
 
     /// Starts reading the diffs drawing asked for; true when one landed or failed at once.
-    /// Returns immediately without mutating `Tracked<TurnDiffs>` when `wanted` is empty.
+    /// Runs `evict_stale_turn_diffs` independently of `wanted` so cached-only views still age out
+    /// cold entries when over budget, while performing zero `Tracked<TurnDiffs>` mutations on idle
+    /// or under-budget polls with an empty `wanted` queue.
     pub fn poll_turn_diffs(&mut self) -> bool {
-        if rune::Tracked::untracked(&self.turn_diffs).wanted.borrow().is_empty() {
-            return false;
-        }
         self.evict_stale_turn_diffs();
-        let wanted = std::mem::take(&mut *rune::Tracked::untracked(&self.turn_diffs).wanted.borrow_mut());
+        let wanted = {
+            let td = rune::Tracked::untracked(&self.turn_diffs);
+            if td.wanted.borrow().is_empty() {
+                return false;
+            }
+            std::mem::take(&mut *td.wanted.borrow_mut())
+        };
         let mut changed = false;
         for key in wanted {
             if rune::Tracked::untracked(&self.turn_diffs).states.contains_key(&key) {
