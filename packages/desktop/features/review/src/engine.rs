@@ -62,6 +62,10 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     if let Some(fetched) = host.review().diff_fetch.take() {
         let sid = fetched.session_id.clone();
         let (did_change, focus) = apply_fetched_diffs(host, fetched);
+        let r = host.review();
+        if !r.diff_fetch.is_busy() && r.asked.is_some() {
+            host.review_mut().asked = None;
+        }
         if did_change || focus.is_some() {
             tx.instant();
             changed = true;
@@ -71,21 +75,38 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
     }
     if let Some((session_id, path, content)) = host.review().file_fetch.take() {
-        let review = host.review_mut();
-        if review.file_fetch_session.as_deref() == Some(session_id.as_str()) { review.file_fetch_session = None; }
-        let updated = review.sessions.get_mut(&session_id).is_some_and(|sr| {
-            tx.instant();
-            // The ranges waiting on this file's text open as asked, or fold again without it.
-            match content {
-                Some(text) => { sr.diffs.attach_file_text(&path, &text); }
-                None => sr.diffs.text_failed(&path),
+        let clear_session = host.review().file_fetch_session.as_deref() == Some(session_id.as_str());
+        if clear_session || host.review().sessions.contains_key(&session_id) {
+            // Without a live server, drop fetched text and fail waiting folds so they do not stall.
+            let content = content.filter(|_| host.live_server().is_some());
+            let review = host.review_mut();
+            if clear_session {
+                review.file_fetch_session = None;
             }
-            sr.stamp += 1;
-            true
-        });
-        if updated {
-            host.on_review_changed(&session_id);
-            changed = true;
+            let updated = review.sessions.get_mut(&session_id).is_some_and(|sr| {
+                tx.instant();
+                // The ranges waiting on this file's text open as asked, or fold again without it.
+                match content {
+                    Some(text) => {
+                        sr.diffs.attach_file_text(&path, &text);
+                        if let Some(nd) = sr.narrow.diff_mut(&path) {
+                            nd.attach_file_text(&path, &text);
+                        }
+                    }
+                    None => {
+                        sr.diffs.text_failed(&path);
+                        if let Some(nd) = sr.narrow.diff_mut(&path) {
+                            nd.text_failed(&path);
+                        }
+                    }
+                }
+                sr.stamp += 1;
+                true
+            });
+            if updated {
+                host.on_review_changed(&session_id);
+                changed = true;
+            }
         }
     }
     if !host.review().waiting.is_empty() {
@@ -152,9 +173,7 @@ fn ask_known(host: &mut dyn ReviewHost) {
             if host.review_surface_visible() { ensure_session(host, &sid); } else { ensure_session_summary(host, &sid); }
         } else {
             // Read again, with its saved source, when a page next shows it.
-            let review = host.review_mut();
-            review.waiting.remove(&sid);
-            if let Some(old) = review.sessions.remove(&sid) { old.drop_heavy_off_ui(); }
+            host.review_mut().remove_session(&sid);
         }
     }
 }
@@ -176,18 +195,29 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     if host.is_live() && !event_matches_active(host, data) {
         return false;
     }
-    host.review_mut().revision += 1;
-    if ty == "filesystem.changed" && host.is_live() {
-        if !host.review_surface_visible() {
-            return false;
+    let fs_live = ty == "filesystem.changed" && host.is_live();
+    let visible = if fs_live { host.review_surface_visible() } else { host.review_shown() };
+    if !visible {
+        let needs_rev_bump = {
+            let r = host.review();
+            r.asked.as_ref().is_some_and(|(_, _, rev, _)| *rev >= r.revision)
+                || r.sessions
+                    .values()
+                    .any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= r.revision))
+        };
+        if needs_rev_bump {
+            host.review_mut().revision += 1;
         }
-        host.review_mut().refresh.step(RefreshEvent::Debounced(Instant::now()));
         return false;
     }
-    if !host.review_shown() {
-        return false;
+    let review = host.review_mut();
+    review.revision += 1;
+    if fs_live {
+        review.refresh.step(RefreshEvent::Debounced(Instant::now()));
+        false
+    } else {
+        review.refresh.step(RefreshEvent::Immediate) == RefreshEffect::WakeNow
     }
-    host.review_mut().refresh.step(RefreshEvent::Immediate) == RefreshEffect::WakeNow
 }
 
 fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {

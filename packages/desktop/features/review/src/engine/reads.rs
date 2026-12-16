@@ -348,26 +348,30 @@ pub(super) fn set_session_mode_with_scope(host: &mut dyn ReviewHost, sid: &str, 
     let server_base = host.live_server().map(|s| s.base.clone()).unwrap_or_default();
     let wrap = host.wrap_lines();
     let changed = {
-        let ReviewPane { sessions, cache, vcs_cache, asked, diff_mode, expand_mode, .. } = host.review_mut();
-        let (preferred_mode, expand_mode) = (*diff_mode, *expand_mode);
-        let sr = sessions.entry(sid.to_owned()).or_default();
-        let diff_mode = sr.effective_diff_mode(preferred_mode);
-        if sr.mode != mode {
-            sr.mode = mode;
-            if let Some(cached) = cached_review(cache, &server_base, &directory, sid, mode) {
-                let vcs = cached_vcs(vcs_cache, &server_base, &directory);
-                match scope {
-                    ReviewFetchScope::Full => sr.hydrate_from_cache(cached, vcs, diff_mode, expand_mode, wrap),
-                    ReviewFetchScope::SummaryOnly => sr.hydrate_summary_from_cache(cached, vcs),
+        let review = host.review_mut();
+        let changed = {
+            let ReviewPane { sessions, cache, vcs_cache, diff_mode, expand_mode, .. } = review;
+            let (preferred_mode, expand_mode) = (*diff_mode, *expand_mode);
+            let sr = sessions.entry(sid.to_owned()).or_default();
+            let diff_mode = sr.effective_diff_mode(preferred_mode);
+            if sr.mode != mode {
+                sr.mode = mode;
+                if let Some(cached) = cached_review(cache, &server_base, &directory, sid, mode) {
+                    let vcs = cached_vcs(vcs_cache, &server_base, &directory);
+                    match scope {
+                        ReviewFetchScope::Full => sr.hydrate_from_cache(cached, vcs, diff_mode, expand_mode, wrap),
+                        ReviewFetchScope::SummaryOnly => sr.hydrate_summary_from_cache(cached, vcs),
+                    }
+                } else {
+                    sr.clear_for_mode_switch();
                 }
+                true
             } else {
-                sr.clear_for_mode_switch();
+                false
             }
-            *asked = None;
-            true
-        } else {
-            false
-        }
+        };
+        if changed { review.clear_asked_for(sid); }
+        changed
     };
     if changed { host.on_review_changed(sid); }
     ensure_session_with_scope(host, sid, scope);
