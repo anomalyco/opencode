@@ -178,8 +178,8 @@ fn build_plain_bubble_words(
 /// `layer-02`, 8 by 12 inside, 10 pt corners, at most `min(82%, 64ch)` wide. A run of prompts
 /// sits 4 apart with the trailing corners tightened where they meet (`above`, `below`).
 ///
-/// Its actions open from a chevron in its top trailing corner, shown while the bubble is
-/// hovered (or its menu is open) over a 16 pt fade of the bubble's colour.
+/// Hovering a delivered prompt shows the run's actions and send time under its last bubble.
+/// Right-clicking a bubble opens that prompt's own menu.
 ///
 /// A pending steer draws on `layer-01`. The shared footer owns the final steer's status,
 /// so the caption never rides its bubble's flight in from the composer.
@@ -320,12 +320,15 @@ pub fn user_bubble<S: TimelineHost>(
         return ui::wrap_bubble_row(face, status, None, over, moving_fold);
     }
     // A run's bubbles share one footer, under its last one, shown while any of them is hovered.
-    let hover = prompt_hover(&run_end(s, session, id, below));
+    let (hover, compact) = s.with_transcript(session, |t| {
+        let (end, compact) = prompt_run(t, id).unwrap_or((id, false));
+        (prompt_hover(end), compact)
+    }).unwrap_or_else(|| (prompt_hover(id), false));
     let face = face.hover_group_shared(hover.clone());
     let footer = (!below).then(|| {
         let copy = has_body.then(|| copy_prompt_button(s, p, id, body));
         let actions = s.user_actions(p, session, id);
-        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open)
+        ui::prompt_footer(p, copy, actions, sent_label(id, s.now_minute_ms()), hover, open, compact)
     });
     ui::wrap_bubble_row(face, status, footer.flatten(), over, moving_fold)
 }
@@ -336,24 +339,14 @@ fn prompt_hover(end: &str) -> String {
     format!("prompt-hover:{end}")
 }
 
-/// The id of the last prompt in the run prompt `id` is in (`id` itself unless the next one
-/// joins it, `below`).
-fn run_end<S: TimelineHost>(s: &S, session: &str, id: &str, below: bool) -> String {
-    if !below {
-        return id.to_owned();
-    }
-    s.with_transcript(session, |t| run_end_in(t, id).map(str::to_owned))
-        .flatten()
-        .unwrap_or_else(|| id.to_owned())
-}
-
-/// [`run_end`] in transcript `t`.
-pub(super) fn run_end_in<'t>(t: &'t Transcript, id: &str) -> Option<&'t str> {
+/// The last bubble shares its footer with the run. A separate prompt immediately after
+/// it (for example, one with an attachment) leaves a smaller gap than a reply does.
+fn prompt_run<'t>(t: &'t Transcript, id: &str) -> Option<(&'t str, bool)> {
     let mut i = t.hot_index_of(id)?;
     while t.messages.get(i + 1).is_some_and(|next| joins(&t.messages[i], next)) {
         i += 1;
     }
-    Some(t.messages[i].id())
+    Some((t.messages[i].id(), matches!(t.messages.get(i + 1), Some(Message::User { .. }))))
 }
 
 /// What a delivered prompt's row memo keys on for its footer: its sent time, the run it ends,
@@ -363,7 +356,7 @@ pub(super) fn footer_stamp<S: TimelineHost>(s: &S, t: &Transcript, id: &str) -> 
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (
         sent_label(id, s.now_minute_ms()),
-        run_end_in(t, id),
+        prompt_run(t, id),
         crate::copied::is_copied(s, &copy_key(id)),
         s.user_actions_version(&t.session, id),
         s.user_menu_open_on(id),
@@ -379,7 +372,6 @@ pub fn sent_label(id: &str, now: i64) -> Option<String> {
     ui::sent_label(id, now)
 }
 
-pub(super) const PROMPT_FOOTER_HEIGHT: f32 = ui::FOOTER_GAP + ui::FOOTER_H;
 const PENDING_H: f32 = 24.0;
 
 /// Use the projected tail, which excludes delivered echoes and includes file-only steers.

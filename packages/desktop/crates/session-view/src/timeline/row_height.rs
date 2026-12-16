@@ -359,12 +359,10 @@ pub(super) fn estimate<S: TimelineHost>(
 ) -> Option<f32> {
     if !col_w.is_finite() || col_w < MIN_ESTIMATE_COL_W { return None; }
     match &r.content {
-        RowContent::User { message, below, .. } => {
-            let Message::User { id, text } = t.messages.get(*message)? else { return None };
-            // The cached text height is independent of the prompt's position in a run.
-            let body = summary::cached_user_estimate(id, text, col_w, fold_user)?;
-            finalize_estimate(if *below { body } else { body + super::parts::PROMPT_FOOTER_HEIGHT })
-        }
+        RowContent::User { message, .. } => match t.messages.get(*message)? {
+            Message::User { id, text, .. } => summary::cached_user_estimate(id, text, col_w, fold_user),
+            _ => None,
+        },
         RowContent::TurnText { message, part, live: false, .. } => {
             if r.streaming || settling_row == Some(r.key.as_str()) { return None; }
             let Message::Assistant(a) = t.messages.get(*message)? else { return None };
@@ -437,10 +435,10 @@ fn plain_visible_tenths(line: &str) -> usize {
 
 fn estimate_user(id: &str, text: &str, col_w: f32, fold_user: bool) -> Option<f32> {
     let slice = cap_utf8(text, ESTIMATE_MAX_BYTES).trim_end();
-    // Comment-card bands use a fixed 342 pt width (`parts.rs`), wider than a column under 342.
+    // Narrow comment-card bubbles use a fixed 342 pt width (`parts.rs`, > `col_w * 0.82` when `col_w < 417.1`).
     if slice.is_empty() || slice.contains("ses_") || !opencode_kit::mention::user_mentions(id).is_empty()
-        || (col_w < 342.0 && !opencode_kit::model::user_comments(id).is_empty()) { return None; }
-    let bubble_w = crate::fold::prompt_wrap_width(col_w);
+        || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty()) { return None; }
+    let bubble_w = (col_w * 0.82).min(crate::style::bubble_max()) - 24.0;
     if !bubble_w.is_finite() || bubble_w <= 0.0 { return None; }
     let bubble_w_tenths = (bubble_w * 10.0).ceil() as usize;
     if bubble_w_tenths == 0 { return None; }

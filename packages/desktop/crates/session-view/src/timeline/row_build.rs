@@ -421,7 +421,7 @@ impl RowSpec {
                     && model::user_comments(id).is_empty()
                     && !has_words()
                 {
-                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_start().child(status))
+                    images.child(rune::row().key("actions").w_full().h(20.0).mt(8.0).justify_end().child(status))
                 } else { images }
             }
             RowContent::ToolImages { start, end, tools } => {

@@ -10,9 +10,6 @@ use super::{PENDING_H, markdown_style};
 use crate::palette::Pal;
 use crate::style::INSTANT;
 
-/// A prompt band's corners, tightened to 2 pt where it meets another in its run.
-const PROMPT_RADIUS: f32 = 8.0;
-
 pub(super) struct BubbleChrome {
     pub(super) bubble: El,
     pub(super) surface: Color,
@@ -26,25 +23,20 @@ pub(super) fn user_bubble_shell(
     below: bool,
     glow: f32,
 ) -> BubbleChrome {
-    // A run's bands tighten the corners where they meet, on both sides.
     let (top, end) = (
-        if above { 2.0 } else { PROMPT_RADIUS },
-        if below { 2.0 } else { PROMPT_RADIUS },
+        if above { 4.0 } else { 10.0 },
+        if below { 4.0 } else { 10.0 },
     );
-    let corners = [top, top, end, end];
-    let fill = if pending {
-        p.layer1.alpha(0.5)
-    } else {
-        p.layer1
-    };
+    let fill = if pending { p.layer1 } else { p.layer2 };
     let mut bubble = col()
         .key("bubble")
-        .w_full()
-        .px(crate::fold::PROMPT_PAD_X)
+        .px(12.0)
         .pt(8.0)
-        .corners(corners)
+        .corners([10.0, top, end, 10.0])
         .fill(fill)
         .hover_group_focus()
+        // The bubble stays in the timeline's direction, so its tightened corners always face the
+        // timeline's outer wall; its lines read their own way inside it (`dir_by_paragraph`).
         .hover_motion(INSTANT, INSTANT);
     if glow > 0.0 {
         // A quiet surface lift under the text, with no glow rim.
@@ -54,7 +46,7 @@ pub(super) fn user_bubble_shell(
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
-                .corners(corners)
+                .corners([10.0, top, end, 10.0])
                 .fill(lift.alpha(0.1))
                 .opacity(glow)
                 .opacity_motion(INSTANT),
@@ -151,37 +143,39 @@ pub(super) fn wrap_bubble_row(
     over: f32,
     moving_fold: bool,
 ) -> El {
-    // A prompt spans the column, as a reply's words do.
-    let lane = col().w_full().items_start().child(face.w_full());
+    // A column sizes the bubble to its longest wrapped line instead of
+    // shrinking the unwrapped text to the width limit.
+    let mut lane = col()
+        .w_frac(0.82)
+        .max_w(crate::style::bubble_max())
+        .self_end()
+        .items_end()
+        .child(face.max_w_frac(1.0));
+    // Use the existing space before the reply. The footer must not size the bubble or its row.
+    if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
+        lane = lane.child(footer);
+    }
     let c = col().w_full().pt(over).child(lane);
-    // Under the band, in its own row's flow as a reply's footer is in its: a status (Failed to
-    // send) or the hover footer.
-    let Some(slot) = status.or(footer) else {
-        return c;
-    };
-    let act = row()
-        .key("actions")
-        .w_full()
-        .h(FOOTER_H)
-        .mt(FOOTER_GAP)
-        .justify_start()
-        .child(slot);
-    c.child(if moving_fold {
-        act.ride_bottom(0.0)
-    } else {
-        act
-    })
+    match status {
+        Some(status) => {
+            let act = row()
+                .key("actions")
+                .w_full()
+                .h(20.0)
+                .mt(8.0)
+                .justify_end()
+                .child(status);
+            c.child(if moving_fold {
+                act.ride_bottom(0.0)
+            } else {
+                act
+            })
+        }
+        None => c,
+    }
 }
 
-/// Room between a band's bottom edge and its footer, and the footer's lane (a reply footer's
-/// 20 pt).
-pub(super) const FOOTER_GAP: f32 = 8.0;
-pub(super) const FOOTER_H: f32 = 20.0;
-
-/// A prompt's hover footer, laid out as a reply's: Copy, the host's actions, then when it was
-/// sent ("Today, 6:03 AM"), faint, from the band's leading edge. Shown while the run's bubbles
-/// (`hover`, the group they share) are hovered, or while its menu is `open`. `None` when it has
-/// nothing to show.
+/// Share the hover target across the run and the space from the last bubble to the buttons.
 pub(super) fn prompt_footer(
     p: &Pal,
     copy: Option<El>,
@@ -189,7 +183,9 @@ pub(super) fn prompt_footer(
     sent: Option<String>,
     hover: String,
     open: bool,
+    compact: bool,
 ) -> Option<El> {
+    use super::super::rhythm;
     if copy.is_none() && actions.is_none() && sent.is_none() {
         return None;
     }
@@ -203,7 +199,7 @@ pub(super) fn prompt_footer(
     });
     let items = row()
         .key("prompt-footer-items")
-        .h(FOOTER_H)
+        .h(crate::working::COPY)
         .gap(4.0)
         .center_y()
         .children(copy)
@@ -214,10 +210,14 @@ pub(super) fn prompt_footer(
     } else {
         items.group_opacity(0.0, 1.0)
     };
+    // Center the controls in the existing gap, clipping button fills at the next file card.
+    let room = if compact { rhythm::S } else { rhythm::L };
     Some(
         row()
             .key("prompt-footer")
-            .h(FOOTER_H)
+            .pin(None, None, Some(0.0), Some(-room))
+            .h(room)
+            .clip_y()
             .center_y()
             .hover_group_shared(hover)
             .hover_motion(INSTANT, INSTANT)
@@ -240,7 +240,7 @@ pub(super) fn pending_footer_row_inner(p: &Pal, status: Option<El>) -> El {
         .w_full()
         .pt(4.0)
         .h(PENDING_H)
-        .justify_start()
+        .justify_end()
         .center_y()
         .instant_changes()
         .child(label)

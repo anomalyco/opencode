@@ -581,8 +581,7 @@ fn message_menu(host: &dyn RewindHost, session: &str, mid: &str) -> Option<Menu>
 /// when it was sent (or Pending), then Move to queue on a steer, Copy message, Fork from here
 /// on a delivered message, and last, after a rule, Delete on a steer or Undo (the newest prompt)
 /// or Revert to here where the session can rewind. A subagent's session can't fork or rewind. A
-/// reply has when it was written and Copy message. The chevron's menu and a right-click's both
-/// take them from here.
+/// reply has when it was written and Copy message.
 pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: Menu) -> Option<Menu> {
     let now_ms = host.now_ms();
     if let Some(reply) = reply_body(host, session, mid) {
