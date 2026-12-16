@@ -339,10 +339,16 @@ impl App {
         if *crate::servers::runtime::active(self) == srv {
             return self.cancel_start_here(sid, tx);
         }
-        crate::servers::runtime::with_server(self, &srv, |s| s.cancel_start_here(sid, tx)).unwrap_or_else(|| {
-            self.queue.starts.drop_session(sid);
-            true
-        })
+        if matches!(&*self.route, Route::Session { server, id } if id == sid && *server != srv) {
+            return !(self.running.contains(sid) || self.inbox_busy(sid));
+        }
+        if crate::servers::runtime::with_server(self, &srv, |s| {
+            if !s.cancel_start_here(sid, tx)
+                && matches!(&*s.route, Route::Session { server, id } if *server == srv && id == sid)
+                && !Tracked::untracked(&s.queue.starts).has_rollback(sid)
+            { s.stop_tx(tx); }
+        }).is_none() { self.queue.starts.drop_session(sid); }
+        true
     }
 
     fn cancel_start_here(&mut self, sid: &str, tx: &mut Tx) -> bool {
@@ -374,9 +380,8 @@ impl App {
     ///
     /// Returns `None` only for non-`Starts` server-chosen creates (`Write::Start` / `Create`).
     pub(crate) fn created_ack(&mut self, info: &mut SessionInfo, tx: &mut Tx) -> Option<bool> {
-        if !Tracked::untracked(&self.queue.starts).belongs_to(crate::servers::runtime::active(self), &info.id) {
-            return None;
-        }
+        let owner = Tracked::untracked(&self.queue.starts).server_of(&info.id);
+        if owner != Some(crate::servers::runtime::active(self)) { return owner.map(|_| false); }
         let id = info.id.to_string();
         match self.queue.starts.step(&id, Event::CreateAck).into_iter().next() {
             Some(Effect::Promote) => {
@@ -594,8 +599,8 @@ impl App {
         let fallback_text = self.transcripts.get(session).and_then(|t| {
             t.messages.iter().find_map(|m| match m { Message::User { text, .. } if !text.is_empty() => Some(text.as_cow().into_owned()), _ => None })
         });
-        let active_srv = crate::servers::runtime::active(self);
-        let on_session = matches!(&*self.route, Route::Session { server, id } if *server == *active_srv && id == session);
+        let active_srv = crate::servers::runtime::active(self).clone();
+        let on_session = matches!(&*self.route, Route::Session { server, id } if *server == active_srv && id == session);
         self.sessions.retain(|s| s.id != session);
         self.transcript_edits.remove(&mut self.transcripts, session);
         self.pages.forget(session);
@@ -607,7 +612,7 @@ impl App {
         self.composer_ext.pickers.demote_session(session, &draft);
         crate::pickers::saved::save(self, session);
         crate::pickers::saved::save(self, &draft);
-        self.demote_session(session, &draft, &directory);
+        self.demote_session(&active_srv, session, &draft, &directory);
         self.forget_history(|_, id| id == session);
         let follow_up = crate::restore::draft_key(&Route::here(session.to_owned())).and_then(|key| {
             let captured = Some(self.capture_draft(&key)).filter(|d| !d.is_empty());
@@ -660,8 +665,9 @@ impl App {
                     merge_saved_drafts(&mut combined, next);
                 }
                 self.apply_draft(&draft, combined);
-                if on_session && !secrets.is_empty() {
-                    crate::session::composer::secrets::restore(self, secrets);
+                if !secrets.is_empty() {
+                    let key = if on_session { crate::session::composer::secrets::scope_key(self) } else { format!("draft:{}\0{draft}", active_srv.as_str()) };
+                    crate::session::composer::secrets::restore_for(self, key, secrets);
                 }
             }
         } else if let Some(next) = follow_up {
@@ -672,14 +678,16 @@ impl App {
                 merge_saved_drafts(&mut existing, next);
                 self.apply_draft(&draft, existing);
             }
-        } else if on_session
-            && let Some(text) = fallback_text
-            && self.composer.text.is_empty()
-            && !self.composer_ext.attach.any()
-            && !self.kernel.slots.get(&crate::quote::QUOTE).any()
-        {
-            let caret = text.len();
-            opencode_ui::prompt_history::Entry { text, pills: Vec::new() }.put(&mut self.composer, caret);
+        } else if let Some(text) = fallback_text {
+            let entry = opencode_ui::prompt_history::Entry { text, pills: Vec::new() };
+            let caret = entry.text.len();
+            if on_session {
+                if self.composer.text.is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any() {
+                    entry.put(&mut self.composer, caret);
+                }
+            } else if self.capture_draft(&draft).is_empty() {
+                self.apply_draft(&draft, crate::rewind::SavedDraft { entry, caret, ..Default::default() });
+            }
         }
         match why {
             Why::Quiet => {}
