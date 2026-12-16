@@ -163,6 +163,8 @@ type State = {
   admitted: Set<string>
   stepModel: RunInput["model"]
   activeCompaction?: string
+  /** The footer's usage: the last step's context tokens and the session's total cost. */
+  usage?: { tokens: number; percent?: number; cost?: number }
 }
 
 export function formatUnknownError(error: unknown): string {
@@ -561,6 +563,16 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   const paintIdle = (status: string) => {
     state.rootActive = false
     write([], { phase: "idle", status })
+  }
+
+  // The footer's cost is the session total; the tokens stay those of the last
+  // step rendered, since the session's own token count is cumulative.
+  const updateUsageCost = (cost: number | undefined) => {
+    state.usage = {
+      tokens: state.usage?.tokens ?? 0,
+      percent: state.usage?.percent,
+      cost: cost || undefined,
+    }
   }
 
   const write = (commits: StreamCommit[], patch?: Pick<FooterPatch, "phase" | "status" | "usage">) => {
@@ -984,8 +996,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   const hydrate = async (attempt: Attempt, next: { render: boolean; reconnect?: boolean }) => {
     const client = attempt.client
     const options = { signal: attempt.signal }
-    const [projected, pending, permissions, forms, globals, active] = await Promise.all([
+    const [projected, session, pending, permissions, forms, globals, active] = await Promise.all([
       projectedMessages(client, attempt.signal),
+      client.session.get({ sessionID: input.sessionID }, options),
       client.session.inbox.list({ sessionID: input.sessionID }, options),
       client.permission.list({ sessionID: input.sessionID }, options),
       client.session.form.list({ sessionID: input.sessionID }, options),
@@ -1000,6 +1013,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       client.session.active(options),
     ])
     if (!current(attempt)) return
+    // The session total is durable; the last step's context tokens are not, so a
+    // reconnect keeps the tokens already on screen and refreshes only the cost.
+    if (session.cost || state.usage?.cost !== undefined) updateUsageCost(session.cost)
     state.pending = new Map(
       pending.flatMap((item) => {
         const prompt = pendingPrompt(item)
@@ -1030,6 +1046,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     write([], {
       phase: state.rootActive ? "running" : "idle",
       status: state.rootActive ? "assistant responding" : blockerStatus(state.view),
+      usage: state.usage,
     })
     if (!state.rootActive && !next.reconnect) await input.footer.idle()
     if (!current(attempt)) return
@@ -1399,16 +1416,23 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       const limit = state.stepModel ? input.contextLimit?.(state.stepModel) : undefined
       state.stepModel = undefined
       if (!showTools()) flushQuietText(event.data.assistantMessageID)
-      write([], {
-        usage:
-          total > 0 || event.data.cost
-            ? {
-                tokens: total,
-                percent: limit ? Math.round((total / limit) * 100) : undefined,
-                cost: event.data.cost || undefined,
-              }
-            : undefined,
-      })
+      // The footer shows the session's total, which arrives with session.usage.updated; the
+      // step's own cost stands in only until the first total is known.
+      const cost = state.usage?.cost ?? (event.data.cost || undefined)
+      state.usage =
+        total > 0 || cost
+          ? {
+              tokens: total,
+              percent: limit ? Math.round((total / limit) * 100) : undefined,
+              cost,
+            }
+          : undefined
+      write([], { usage: state.usage })
+      return
+    }
+    if (event.type === "session.usage.updated") {
+      updateUsageCost(event.data.cost)
+      write([], { usage: state.usage })
       return
     }
     if (event.type === "session.step.failed") {
