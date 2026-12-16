@@ -39,12 +39,18 @@ pub struct Location {
     clock: u64,
     changes: Changes,
     pub(super) recovery: Option<super::move_recovery::Recovery>,
+    recovery_gen: u64,
 }
 
 impl Location {
     fn next_tick(&mut self) -> u64 {
         self.clock = self.clock.wrapping_add(1);
         self.clock
+    }
+
+    pub(super) fn next_recovery_gen(&mut self) -> u64 {
+        self.recovery_gen = self.recovery_gen.wrapping_add(1);
+        self.recovery_gen
     }
 
     fn insert_branch(
@@ -103,15 +109,21 @@ impl Location {
     }
 
     /// Drops all cached location-card state belonging to removed server `server`.
-    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+    /// Returns `true` when an open move-recovery dialog for `server` was cleared so the caller
+    /// can close [`super::move_recovery::OVERLAY_ID`] on the overlay stack.
+    #[must_use]
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) -> bool {
         self.branches.retain(|(srv, _), _| srv != server);
         if self.changes.server() == Some(server) {
             self.changes = Changes::Closed;
         }
-        if self.recovery.as_ref().is_some_and(|r| r.server == *server) {
-            self.recovery = None;
-        }
+        let was_recovery_open = if self.recovery.as_ref().is_some_and(|r| r.server == *server) {
+            self.recovery.take().is_some_and(|r| r.is_open())
+        } else {
+            false
+        };
         let _ = self.shrink_branches();
+        was_recovery_open
     }
 
     /// Untracked pre-check whether maintenance pruning would drop dead server/directory entries or slack.

@@ -54,6 +54,7 @@ enum State {
 
 /// The worktree a move made, the session bound for it, and where that stands.
 pub struct Recovery {
+    generation: u64,
     pub(super) server: ServerKey,
     session: String,
     project: String,
@@ -61,6 +62,12 @@ pub struct Recovery {
     /// The last attempt handed to a move, delete or dialog.
     issued: Seq,
     state: State,
+}
+
+impl Recovery {
+    pub(super) fn is_open(&self) -> bool {
+        dialog(self).is_some()
+    }
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -179,7 +186,7 @@ fn clear_for(s: &mut App, server: &ServerKey) {
         .recovery
         .as_ref()
         .filter(|r| r.server == *server)
-        .map(|r| dialog(r).is_some())
+        .map(Recovery::is_open)
     else {
         return;
     };
@@ -197,10 +204,11 @@ pub(super) fn move_into(s: &mut App, server: ServerKey, sid: String, project: St
         return;
     };
     let was_open = s.location.recovery.as_ref().and_then(dialog).is_some();
+    let generation = s.location.next_recovery_gen();
     let mut issued = Seq::default();
     let attempt = issued.next();
     let state = if running { State::Recovering { dialog: attempt, reason: Reason::Running } } else { State::Moving { attempt, dialog: None } };
-    s.location.recovery = Some(Recovery { server, session: sid, project, directory, issued, state });
+    s.location.recovery = Some(Recovery { generation, server, session: sid, project, directory, issued, state });
     sync_overlay(s, was_open);
     if !running {
         run(s, vec![Effect::Move { attempt }]);
@@ -235,7 +243,7 @@ fn recovery_step(s: &mut App, event: Event) {
 /// Starts the moves and deletes `effects` ask for; each answers with its attempt.
 fn run(s: &mut App, effects: Vec<Effect>) {
     let Some(r) = s.location.recovery.as_ref() else { return };
-    let (server, session, project, dir) = (r.server.clone(), r.session.clone(), r.project.clone(), r.directory.clone());
+    let (generation, server, session, project, dir) = (r.generation, r.server.clone(), r.session.clone(), r.project.clone(), r.directory.clone());
     for effect in effects {
         match effect {
             Effect::Move { attempt } => {
@@ -253,7 +261,11 @@ fn run(s: &mut App, effects: Vec<Effect>) {
                     s.job(move |srv| {
                         let moved = srv.move_session(&session, &dir);
                         Box::new(move |s: &mut App, tx: &mut Tx| {
-                            if !rune::Tracked::untracked(&s.location).recovery.as_ref().is_some_and(|r| r.server == srv_key) {
+                            if !rune::Tracked::untracked(&s.location)
+                                .recovery
+                                .as_ref()
+                                .is_some_and(|r| r.generation == generation && r.server == srv_key)
+                            {
                                 return;
                             }
                             tx.instant();
@@ -276,7 +288,11 @@ fn run(s: &mut App, effects: Vec<Effect>) {
                     s.job(move |srv| {
                         let removed = srv.remove_worktree(&project, &dir);
                         Box::new(move |s: &mut App, tx: &mut Tx| {
-                            if !rune::Tracked::untracked(&s.location).recovery.as_ref().is_some_and(|r| r.server == srv_key) {
+                            if !rune::Tracked::untracked(&s.location)
+                                .recovery
+                                .as_ref()
+                                .is_some_and(|r| r.generation == generation && r.server == srv_key)
+                            {
                                 return;
                             }
                             tx.instant();
