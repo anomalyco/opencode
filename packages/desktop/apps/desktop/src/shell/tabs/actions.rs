@@ -531,15 +531,21 @@ impl App {
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
                 || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                // `workspace_panes` browser ownership is still keyed by bare session ID (not swapped by `with_server`).
+                // `workspace_panes` browser ownership is keyed by bare session ID (window-wide),
+                // while `ancestors` resolves subagents against the checked-out server; fall back
+                // when the window holds no active or parked half for `server`.
                 let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
                     || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
-                let _ = crate::servers::runtime::with_server(self, &server, |s| {
+                let ran_with_server = crate::servers::runtime::with_server(self, &server, |s| {
                     s.leave_session_queue_edit_local(&id);
                     if !any_server_still_open {
                         s.hibernate_browser_tabs_for_session(&id);
                     }
-                });
+                })
+                .is_some();
+                if !ran_with_server && !any_server_still_open {
+                    self.hibernate_browser_tabs_for_session(&id);
+                }
             }
         }
         tx.request_cold_trim();

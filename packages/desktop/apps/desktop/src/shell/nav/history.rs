@@ -26,6 +26,10 @@ impl Place {
     fn same(&self, other: &Place) -> bool {
         self.settings.is_some() && other.settings.is_some() || (self.route == other.route && self.settings == other.settings)
     }
+
+    fn is_home(&self) -> bool {
+        self.route == Route::Home && self.settings.is_none()
+    }
 }
 
 #[derive(Default)]
@@ -87,7 +91,7 @@ impl History {
         matches!(
             self.cursor,
             Cursor::Traversing { source, target }
-                if self.stack.get(target).is_some_and(|p| p.route == Route::Home && p.settings.is_none())
+                if self.stack.get(target).is_some_and(Place::is_home)
                     || self.stack.get(source).is_some_and(|p| p.settings.is_some())
         )
     }
@@ -99,7 +103,9 @@ impl History {
             self.cursor = Cursor::Idle(resolved.min(self.stack.len().saturating_sub(1)));
         }
         if self.stack.is_empty() {
-            self.stack.push(now);
+            if !now.is_home() {
+                self.stack.push(now);
+            }
             self.cursor = Cursor::Idle(0);
             return;
         }
@@ -108,7 +114,22 @@ impl History {
             self.stack[index] = now;
             return;
         }
+        if now.is_home() {
+            // Landing on Home without settling a traversal to a stored Home entry never records
+            // Home; when leaving Settings, drop it and any trailing Home placeholder behind it.
+            if self.stack[index].settings.is_some() {
+                self.stack.truncate(index);
+                while self.stack.last().is_some_and(Place::is_home) {
+                    self.stack.pop();
+                }
+                self.cursor = Cursor::Idle(self.stack.len().saturating_sub(1));
+            }
+            return;
+        }
         self.stack.truncate(index + 1);
+        while self.stack.last().is_some_and(Place::is_home) {
+            self.stack.pop();
+        }
         self.stack.push(now);
         if self.stack.len() > MAX {
             self.stack.remove(0);
