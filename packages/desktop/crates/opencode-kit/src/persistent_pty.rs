@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::client::{Server, encode_component};
+use crate::client::{Server, encode_component, ws_base_and_query};
 use crate::wire_error::{WireError, WireKind};
 use crate::pty::PtyStatus;
 
@@ -184,14 +184,12 @@ impl Server {
             .or_else(|| v["ticket"].as_str())
             .filter(|t| !t.is_empty())
             .ok_or_else(|| missing("POST", &path, "missing ticket in reply"))?;
-        let ws = match self.base.split_once("://") {
-            Some(("https", rest)) => format!("wss://{rest}"),
-            Some((_, rest)) => format!("ws://{rest}"),
-            None => format!("ws://{}", self.base),
-        };
+        let (ws, existing_query) = ws_base_and_query(&self.base)
+            .map_err(|scheme| WireError::new("POST", &path, WireKind::Other(format!("unsupported URL scheme: {scheme}"))))?;
+        let sep = if existing_query.is_empty() { "" } else { "&" };
         let role = if observer { "&role=observer" } else { "&takeover=true" };
         Ok(format!(
-            "{ws}/api/experimental/persistent-pty/{id}/connect?ticket={}&cursor={}&attachment_id={}{role}&input_protocol=1",
+            "{ws}/api/experimental/persistent-pty/{id}/connect?{existing_query}{sep}ticket={}&cursor={}&attachment_id={}{role}&input_protocol=1",
             encode_component(ticket),
             cursor.max(0),
             encode_component(attachment_id),
