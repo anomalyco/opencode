@@ -278,7 +278,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
                 let is_binary = raw[..raw.len().min(8 * 1024)].contains(&0);
                 let (payload, redact_truncated, trimmed_old) =
                     if window::should_filter_entry(&entry_name) && !is_binary {
-                        match window::filter_log(&raw, was_truncated, cutoff) {
+                        match window::filter_log(&entry_name, &raw, was_truncated, cutoff) {
                             WindowOutcome::Undated => (raw, was_truncated, false),
                             WindowOutcome::AllOutsideWindow => {
                                 skipped.push(json!({

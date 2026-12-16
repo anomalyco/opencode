@@ -31,10 +31,16 @@ pub(super) enum WindowOutcome {
 
 #[derive(Clone, Copy)]
 enum State {
-    /// Zero recognized timestamps seen yet; `scan[..leading_end]` is buffered pending the first.
+    /// Non-truncated input, zero timestamps seen yet; `scan[..leading_end]` is buffered pending
+    /// the first timestamp.
     BeforeFirstTimestamp { leading_end: usize },
-    /// Currently dropping entries older than `cutoff_ms` and their continuation lines.
-    DroppingOld,
+    /// Truncated tail, zero timestamps seen yet; orphan leading lines are discarded so a split
+    /// pre-cutoff entry or PEM body is never flushed ahead of the first complete entry.
+    BeforeFirstTimestampTruncated,
+    /// Dropping initial entries older than `cutoff_ms` before any entry has been retained.
+    DroppingInitialOld,
+    /// Dropping entries older than `cutoff_ms` after at least one recent entry was retained.
+    DroppingOldAfterKeep,
     /// Currently retaining entries at or after `cutoff_ms` and their continuation lines.
     KeepingRecent { trimmed_old: bool },
 }
@@ -62,17 +68,29 @@ fn step(state: &mut State, event: Event, cutoff_ms: i64) -> Decision {
                 *state = State::KeepingRecent { trimmed_old: false };
                 Decision::FlushBufferedAndKeep(leading_end)
             } else {
-                *state = State::DroppingOld;
+                *state = State::DroppingInitialOld;
                 Decision::Drop
             }
         }
-        (State::DroppingOld, Event::Timestamp(ts)) if ts >= cutoff_ms => {
+        (State::BeforeFirstTimestampTruncated, Event::Continuation { .. }) => Decision::Drop,
+        (State::BeforeFirstTimestampTruncated, Event::Timestamp(ts)) => {
+            if ts >= cutoff_ms {
+                *state = State::KeepingRecent { trimmed_old: false };
+                Decision::Keep
+            } else {
+                *state = State::DroppingInitialOld;
+                Decision::Drop
+            }
+        }
+        (State::DroppingInitialOld | State::DroppingOldAfterKeep, Event::Timestamp(ts))
+            if ts >= cutoff_ms =>
+        {
             *state = State::KeepingRecent { trimmed_old: true };
             Decision::Keep
         }
-        (State::DroppingOld, _) => Decision::Drop,
+        (State::DroppingInitialOld | State::DroppingOldAfterKeep, _) => Decision::Drop,
         (State::KeepingRecent { .. }, Event::Timestamp(ts)) if ts < cutoff_ms => {
-            *state = State::DroppingOld;
+            *state = State::DroppingOldAfterKeep;
             Decision::Drop
         }
         (State::KeepingRecent { .. }, _) => Decision::Keep,
@@ -88,16 +106,35 @@ pub(super) fn should_filter_entry(entry_name: &str) -> bool {
     ends_with_ascii_ci(bytes, b".log") || ends_with_ascii_ci(bytes, b".jsonl")
 }
 
+/// Matches `redact::Redactor::redact_log_file`'s JSONL classification so truncated tails without
+/// a newline keep `UNPARSEABLE_JSONL_PLACEHOLDER`.
+fn is_jsonl_entry(entry_name: &str) -> bool {
+    matches!(
+        entry_name,
+        "desktop/browser-page.log"
+            | "desktop/browser-page.prev.log"
+            | "desktop/browser-tunnel.log"
+            | "desktop/browser-tunnel.prev.log"
+    ) || ends_with_ascii_ci(entry_name.as_bytes(), b".jsonl")
+}
+
 /// Drops timestamped entries (and their trailing continuation lines) strictly older than
 /// `cutoff_ms`.
 ///
 /// When `was_truncated` is `true`, the leading partial line up through the first `\n` is
 /// discarded before scanning (which also skips any split UTF-8 sequence) so redaction does not
-/// later discard the first valid retained line.
-pub(super) fn filter_log(raw: &[u8], was_truncated: bool, cutoff_ms: i64) -> WindowOutcome {
-    let (scan, partial_first_already_dropped) = if was_truncated {
+/// later discard the first valid retained line. Truncated JSONL tails with no newline return
+/// `Undated` so redaction emits its unparseable-line placeholder unchanged.
+pub(super) fn filter_log(
+    entry_name: &str,
+    raw: &[u8],
+    was_truncated: bool,
+    cutoff_ms: i64,
+) -> WindowOutcome {
+    let (scan, partial_first_already_dropped, mut state) = if was_truncated {
         match raw.iter().position(|&b| b == b'\n') {
-            Some(nl) => (&raw[nl + 1..], true),
+            Some(nl) => (&raw[nl + 1..], true, State::BeforeFirstTimestampTruncated),
+            None if is_jsonl_entry(entry_name) => return WindowOutcome::Undated,
             None => {
                 return WindowOutcome::Filtered {
                     bytes: Vec::new(),
@@ -107,7 +144,7 @@ pub(super) fn filter_log(raw: &[u8], was_truncated: bool, cutoff_ms: i64) -> Win
             }
         }
     } else {
-        (raw, false)
+        (raw, false, State::BeforeFirstTimestamp { leading_end: 0 })
     };
     if scan.is_empty() && partial_first_already_dropped {
         return WindowOutcome::Filtered {
@@ -117,7 +154,6 @@ pub(super) fn filter_log(raw: &[u8], was_truncated: bool, cutoff_ms: i64) -> Win
         };
     }
 
-    let mut state = State::BeforeFirstTimestamp { leading_end: 0 };
     let mut out: Vec<u8> = Vec::new();
     let mut offset = 0usize;
     for line in scan.split_inclusive(|&b| b == b'\n') {
@@ -136,7 +172,7 @@ pub(super) fn filter_log(raw: &[u8], was_truncated: bool, cutoff_ms: i64) -> Win
                 out.extend_from_slice(line);
             }
             Decision::Keep => {
-                if out.is_empty() {
+                if out.capacity() == 0 {
                     out.reserve(scan.len() - line_start);
                 }
                 out.extend_from_slice(line);
@@ -145,9 +181,11 @@ pub(super) fn filter_log(raw: &[u8], was_truncated: bool, cutoff_ms: i64) -> Win
     }
 
     match state {
-        State::BeforeFirstTimestamp { .. } => WindowOutcome::Undated,
-        State::DroppingOld if out.is_empty() => WindowOutcome::AllOutsideWindow,
-        State::DroppingOld => WindowOutcome::Filtered {
+        State::BeforeFirstTimestamp { .. } | State::BeforeFirstTimestampTruncated => {
+            WindowOutcome::Undated
+        }
+        State::DroppingInitialOld => WindowOutcome::AllOutsideWindow,
+        State::DroppingOldAfterKeep => WindowOutcome::Filtered {
             bytes: out,
             trimmed_old: true,
             partial_first_already_dropped,
@@ -228,7 +266,7 @@ fn parse_json_timestamp_ms(b: &[u8]) -> Option<i64> {
                 i += 1;
                 if depth == 1
                     && matches!(prev, b'{' | b',')
-                    && matches!(key, b"timestamp" | b"ts" | b"at")
+                    && matches!(key, b"timestamp" | b"time" | b"ts" | b"at")
                 {
                     let mut v = skip_spaces(b, i, 16);
                     if b.get(v) == Some(&b':') {
