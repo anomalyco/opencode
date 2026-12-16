@@ -459,8 +459,8 @@ pub(super) fn item<'a>(
             };
             // While you hear one of its pages, the speaker takes the avatar's 16 pt place inside
             // the pill, where the strip already lays the title out around it.
-            match heard.and_then(|_| sidebar::pins::speaker_mark(s, p, &t.id)) {
-                Some(speaker) => speaker.key(av_key.clone()),
+            match heard {
+                Some(id) => sidebar::pins::speaker_mark(p, id).key(av_key.clone()),
                 None => built.key(av_key.clone()),
             }
         });

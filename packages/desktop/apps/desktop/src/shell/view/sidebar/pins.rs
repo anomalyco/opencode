@@ -126,15 +126,12 @@ pub(crate) static SPEAKER: Icon = Icon {
 
 /// A speaker on a session's row while you hear one of its browser pages: pressing it opens the
 /// session on that page.
-pub(crate) fn speaker_mark(s: &App, p: &Pal, sid: &str) -> Option<El> {
-    let id = s.session_browser_heard(sid)?;
+pub(crate) fn speaker_mark(p: &Pal, id: u64) -> El {
     let label = t!("rune.browser.audio.playing");
-    Some(
-        row().key("speaker").role("button").label(label).help(label).focusable(true)
-            .size(16.0, 16.0).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
-            .on_press(move |s: &mut App, tx: &mut Tx| s.reveal_browser_tab(id, tx))
-            .child(icon(&SPEAKER, 14.0).color(p.icon_muted)),
-    )
+    row().key("speaker").role("button").label(label).help(label).focusable(true)
+        .size(16.0, 16.0).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.reveal_browser_tab(id, tx))
+        .child(icon(&SPEAKER, 14.0).color(p.icon_muted))
 }
 
 pub(crate) const fn slot_marks_pad(muted: bool, has_draft: bool) -> f32 {

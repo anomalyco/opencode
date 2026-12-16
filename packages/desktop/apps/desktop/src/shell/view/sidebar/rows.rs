@@ -106,7 +106,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
         let target = Target::on(server, id, Spot::Row);
         row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
-        row = row.children(super::pins::speaker_mark(s, p, id));
+        row = row.children(s.session_browser_heard(id).map(|tab| super::pins::speaker_mark(p, tab)));
         if let Some(label) = label {
             row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
         }
