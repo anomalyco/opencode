@@ -320,6 +320,20 @@ fn fmt_u32(mut n: u32, buf: &mut [u8; 16]) -> &str {
     std::str::from_utf8(&buf[i..]).unwrap_or("")
 }
 
+#[inline]
+fn prefixed_row_key<'a>(prefix: Option<&str>, raw: &'a str, buf: &'a mut [u8; 96]) -> std::borrow::Cow<'a, str> {
+    let Some(p) = prefix else { return std::borrow::Cow::Borrowed(raw) };
+    let (pb, rb) = (p.as_bytes(), raw.as_bytes());
+    if let Some(len) = pb.len().checked_add(rb.len()) && len <= buf.len() {
+        buf[..pb.len()].copy_from_slice(pb);
+        buf[pb.len()..len].copy_from_slice(rb);
+        if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+            return std::borrow::Cow::Borrowed(s);
+        }
+    }
+    std::borrow::Cow::Owned([p, raw].concat())
+}
+
 fn flat_offset(doc: &DiffDocState) -> usize { usize::from(doc.hide_file_headers && doc.row_meta(0).is_some_and(|m| m.kind == DiffRowKind::FileHeader)) }
 pub fn row_count(doc: &DiffDocState) -> usize { doc.row_count().saturating_sub(flat_offset(doc)) }
 pub fn row_key_into<'a>(doc: &DiffDocState, i: usize, buf: &'a mut [u8; 32]) -> Option<&'a str> { state_row_key_into(doc, i + flat_offset(doc), buf) }
@@ -371,7 +385,8 @@ impl<S: 'static> DiffRowRenderer<S> {
         let (Some(meta), mut buf) = (doc.row_meta(idx), [0u8; 32]) else { return el() };
         let Some(file) = doc.files().get(meta.file) else { return el() };
         let raw = state_row_key_into(doc, idx, &mut buf).unwrap_or("df-stale");
-        let key = self.key_prefix.as_ref().map_or_else(|| raw.to_owned(), |p| [&**p, raw].concat());
+        let mut key_buf = [0u8; 96];
+        let key = prefixed_row_key(self.key_prefix.as_deref(), raw, &mut key_buf);
         let (gutter, locale) = (self.look.number_w(file.last_line().max(1).ilog10().saturating_add(1).max(3)), opencode_i18n::locale().id());
         match meta.kind {
             DiffRowKind::FileHeader => el(),

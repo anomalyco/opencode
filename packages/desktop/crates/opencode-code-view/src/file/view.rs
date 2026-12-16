@@ -115,7 +115,9 @@ impl<S: 'static> CodeViewer<S> {
         st.scroll.begin_build(content_w, pad_r, v_over, h_over);
         // Only attach `sticky_left(0.0)` to every visible gutter when horizontal scrolling can
         // actually occur; omitting it when content fits keeps visible lines `PaintKeep`-reusable.
-        let sticky_x = !wrap && (h_over || !(st.text().len() <= 65_536 && st.text().is_ascii()));
+        let wide_cols = st.wide_columns().min(MAX_SHAPED_LINE_BYTES as u32 * crate::TAB.max(2) + 2);
+        let wide_content_w = look.number_w(st.digits()) + (wide_cols + 2) as f32 * look.adv;
+        let sticky_x = !wrap && (h_over || st.scroll.h_overflows(wide_content_w, pad_r));
         let path: Rc<str> = Rc::from(st.path());
         let a11y_active = opencode_ui::style::a11y_active();
         let inner = Rc::new(Inner { look, pal: *p, v: self, sticky_x, path, a11y_active });
