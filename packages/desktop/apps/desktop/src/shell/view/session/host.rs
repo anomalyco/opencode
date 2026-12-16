@@ -288,7 +288,7 @@ impl session_view::TimelineHost for App {
         match counts {
             [0, 0, 0] => None,
             [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, shells).label),
+            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
         }
     }
     fn subagents_awaited(&self, session: &str) -> usize {

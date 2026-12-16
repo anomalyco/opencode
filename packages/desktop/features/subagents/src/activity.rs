@@ -14,27 +14,42 @@ pub const STOP_TIMEOUT_MS: i64 = 10_000;
 /// How long a shown shell that left the list waits to hear how it ended (`SHELL_END_TIMEOUT_MS`).
 pub const END_TIMEOUT_MS: i64 = 5_000;
 
+/// How many of a session's background jobs are image and video generations; the rest are scripts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MediaCount {
+    pub images: usize,
+    pub videos: usize,
+}
+
 /// Localized parts of the activity capsule's label ("2 subagents · 1 script · 1 shell").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Summary {
     pub subagents: String,
-    pub scripts: String,
+    /// The background jobs' count, named for what they are: scripts, images, videos, or jobs
+    /// when they are mixed.
+    pub jobs: String,
     pub shells: String,
     pub between: String,
     pub label: String,
 }
 
-/// Formats the localized subagent, script and shell counts, the separator between them, and the
-/// combined accessible label: each group joins the rest via `session.activity.summary`, omitting
-/// empty groups (`activitySummary` in `packages/app/src/runtime/i18n/language.tsx`).
-pub fn summary(subs: usize, scr: usize, sh: usize) -> Summary {
+/// Formats the localized subagent, background job and shell counts, the separator between them,
+/// and the combined accessible label: each group joins the rest via `session.activity.summary`,
+/// omitting empty groups (`activitySummary` in `packages/app/src/runtime/i18n/language.tsx`).
+/// `media` says how many of the `jobs` are image and video generations.
+pub fn summary(subs: usize, jobs: usize, media: MediaCount, sh: usize) -> Summary {
     let subagents = opencode_i18n::plural!("session.activity.subagents", subs);
-    let scripts = opencode_i18n::plural!("session.activity.scripts", scr);
+    let scripts = match media {
+        MediaCount { images: 0, videos: 0 } => opencode_i18n::plural!("session.activity.scripts", jobs),
+        MediaCount { images, videos: 0 } if images >= jobs => opencode_i18n::plural!("session.activity.images", jobs),
+        MediaCount { images: 0, videos } if videos >= jobs => opencode_i18n::plural!("session.activity.videos", jobs),
+        _ => opencode_i18n::plural!("session.activity.jobs", jobs),
+    };
     let shells = opencode_i18n::plural!("session.activity.shells", sh);
     // The summary's words between its two counts, in the language's order.
     let template = opencode_i18n::t!("session.activity.summary", subagents = "\u{1}", shells = "\u{2}");
     let between = template.split(['\u{1}', '\u{2}']).nth(1).unwrap_or("").trim().to_owned();
-    let groups = [(subs, &subagents), (scr, &scripts), (sh, &shells)];
+    let groups = [(subs, &subagents), (jobs, &scripts), (sh, &shells)];
     let label = groups.iter().rev().filter(|(n, _)| *n > 0).fold(String::new(), |rest, (_, group)| {
         if rest.is_empty() {
             (*group).clone()
@@ -42,7 +57,7 @@ pub fn summary(subs: usize, scr: usize, sh: usize) -> Summary {
             opencode_i18n::t!("session.activity.summary", subagents = (*group).clone(), shells = rest).to_string()
         }
     });
-    Summary { subagents, scripts, shells, between, label }
+    Summary { subagents, jobs: scripts, shells, between, label }
 }
 
 /// Which kind of running work an activity list row represents.
@@ -50,6 +65,10 @@ pub fn summary(subs: usize, scr: usize, sh: usize) -> Summary {
 pub enum Kind {
     Subagent,
     Script,
+    /// A running image generation, cancelled by its job id as a script is.
+    Image,
+    /// A running video generation, cancelled by its job id as a script is.
+    Video,
     Shell,
 }
 
@@ -134,8 +153,8 @@ pub struct Activity {
 pub struct Work {
     pub enabled: bool,
     pub subagents: Vec<String>,
-    /// Running Code Mode scripts' job ids.
-    pub scripts: Vec<String>,
+    /// Running background jobs' ids: Code Mode scripts and image and video generations.
+    pub jobs: Vec<String>,
     pub shells: Vec<String>,
 }
 
@@ -208,7 +227,7 @@ pub fn held(state: &Activity, work: &Work) -> bool {
 
 /// A background script that ended while its detail panel is open still counts until the list closes.
 pub fn held_script(state: &Activity, work: &Work) -> bool {
-    matches!(&state.panel, Panel::Script { script, .. } if !work.scripts.contains(&script.id))
+    matches!(&state.panel, Panel::Script { script, .. } if !work.jobs.contains(&script.id))
 }
 
 /// `transitionShellPanel`.
@@ -254,7 +273,7 @@ fn transition(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effe
         Event::ScriptSelected { script, code, now } => {
             let issued = state.issued + 1;
             let effects = leave(&state);
-            let running = state.stopping.contains_key(&script.id) || work.scripts.contains(&script.id);
+            let running = state.stopping.contains_key(&script.id) || work.jobs.contains(&script.id);
             let phase = if running {
                 ScriptPhase::Running
             } else {
@@ -314,7 +333,7 @@ fn work_synced(state: Activity, work: &Work, now: i64) -> (Activity, Vec<Effect>
         // A shell being stopped waits for its Stop to report how it ended.
         Panel::Shell { shell, phase, .. } if *phase != Phase::Running || state.stopping.contains_key(&shell.id) || work.shells.contains(&shell.id) => (state, Vec::new()),
         Panel::Shell { .. } => to_ending(state),
-        Panel::Script { script, phase, .. } if *phase != ScriptPhase::Running || state.stopping.contains_key(&script.id) || work.scripts.contains(&script.id) => (state, Vec::new()),
+        Panel::Script { script, phase, .. } if *phase != ScriptPhase::Running || state.stopping.contains_key(&script.id) || work.jobs.contains(&script.id) => (state, Vec::new()),
         Panel::Script { .. } => match state.panel {
             Panel::Script { script, code, back_lit, .. } => {
                 let end = ScriptEnd { status: ScriptEndStatus::Completed, completed: now.max(script.started) };
@@ -328,7 +347,7 @@ fn work_synced(state: Activity, work: &Work, now: i64) -> (Activity, Vec<Effect>
 fn request_stop(state: Activity, key: String, kind: Kind, work: &Work) -> (Activity, Vec<Effect>) {
     let stoppable = match kind {
         Kind::Subagent => work.subagents.contains(&key),
-        Kind::Script => work.scripts.contains(&key),
+        Kind::Script | Kind::Image | Kind::Video => work.jobs.contains(&key),
         Kind::Shell => work.shells.contains(&key),
     };
     if state.stopping.contains_key(&key) || !stoppable {
@@ -362,7 +381,7 @@ fn settle_stop(state: Activity, attempt: u64, settled: Option<(bool, i64)>, work
             let end = ScriptEnd { status: ScriptEndStatus::Stopped, completed: now.max(script.started) };
             return (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, vec![cancel]);
         }
-        if work.scripts.contains(&key) {
+        if work.jobs.contains(&key) {
             return (state, vec![cancel]);
         }
         if let Panel::Script { script, code, back_lit, .. } = state.panel {
@@ -433,5 +452,5 @@ fn active(state: &Activity, work: &Work) -> bool {
 }
 
 fn count(work: &Work) -> usize {
-    work.subagents.len() + work.scripts.len() + work.shells.len()
+    work.subagents.len() + work.jobs.len() + work.shells.len()
 }

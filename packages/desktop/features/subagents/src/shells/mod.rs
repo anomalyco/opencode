@@ -88,7 +88,8 @@ pub enum StopTarget {
         /// Running background shells `(id, directory)` owned by sessions in the subtree.
         shells: Vec<(String, String)>,
     },
-    Script { job: String },
+    /// A background job cancelled by its id: a Code Mode script, or an image or video generation.
+    Job { job: String },
 }
 
 /// Outcome of `GET /api/experimental/job` for [`SubagentReply::Jobs`].
@@ -180,7 +181,7 @@ impl Shells {
     }
     /// True when the active session's cached `Work` lists any running subagent, script, or shell.
     pub fn has_running_work(&self) -> bool {
-        !self.work.shells.is_empty() || !self.work.scripts.is_empty() || !self.work.subagents.is_empty()
+        !self.work.shells.is_empty() || !self.work.jobs.is_empty() || !self.work.subagents.is_empty()
     }
 }
 
@@ -242,7 +243,7 @@ pub fn work(host: &dyn SubagentsHost) -> Work {
     Work {
         enabled: host.background_activity_enabled(),
         subagents: running_subagents(host, id).into_iter().map(|r| r.session).collect(),
-        scripts: jobs::scripts(host, id).into_iter().map(|s| s.id).collect(),
+        jobs: jobs::scripts(host, id).into_iter().map(|s| s.id).chain(jobs::media(host, id).into_iter().map(|m| m.id)).collect(),
         shells: running_for(host, id).into_iter().map(|sh| sh.id.clone()).collect(),
     }
 }
@@ -421,7 +422,7 @@ pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply 
                     }
                     ok
                 }
-                StopTarget::Script { job } => cancel(&job),
+                StopTarget::Job { job } => cancel(&job),
             };
             SubagentReply::Stopped { attempt, ok, reconcile }
         }
@@ -583,7 +584,7 @@ pub fn poll(host: &mut dyn SubagentsHost, tx: &mut Tx) -> bool {
         let sh = host.shells();
         let w = &sh.work;
         let live = if w.enabled {
-            (w.subagents.len(), w.scripts.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
+            (w.subagents.len(), w.jobs.len() + usize::from(activity::held_script(&sh.activity, w)), w.shells.len() + usize::from(activity::held(&sh.activity, w)))
         } else {
             (0, 0, 0)
         };
@@ -713,7 +714,7 @@ fn run(host: &mut dyn SubagentsHost, effect: Effect) {
                     StopTarget::Shell { id: key, directory }
                 }
                 Kind::Subagent => subagent_stop_target(host, key),
-                Kind::Script => StopTarget::Script { job: key },
+                Kind::Script | Kind::Image | Kind::Video => StopTarget::Job { job: key },
             };
             send_request(host, SubagentRequest::Stop { attempt, target });
         }

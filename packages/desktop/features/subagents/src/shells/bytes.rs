@@ -41,7 +41,7 @@ impl Shells {
             .saturating_add(self.activity.stopping.keys().fold(0usize, |a, k| a.saturating_add(k.capacity())))
             .saturating_add(self.activity.armed.as_ref().map_or(0, |(k, _)| k.capacity()))
             .saturating_add(vec_strings_bytes(&self.work.subagents))
-            .saturating_add(vec_strings_bytes(&self.work.scripts))
+            .saturating_add(vec_strings_bytes(&self.work.jobs))
             .saturating_add(vec_strings_bytes(&self.work.shells))
             .saturating_add(self.timers.capacity().saturating_mul(size_of::<(i64, Due)>()));
 

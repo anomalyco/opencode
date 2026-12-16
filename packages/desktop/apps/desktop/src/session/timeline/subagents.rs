@@ -232,6 +232,10 @@ impl SubagentsHost for App {
         self.settings.background_activity != crate::settings::BackgroundActivity::Off
     }
 
+    fn media_jobs(&self, session: &str) -> bool {
+        crate::session::meta::flags::media_jobs(self, session)
+    }
+
     fn software_decorative_reduced(&self) -> bool {
         session_view::TimelineHost::software_decorative_reduced(self)
     }
