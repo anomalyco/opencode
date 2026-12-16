@@ -311,7 +311,7 @@ pub fn project(input: &ViewInput, settings: &NavigationSettings) -> ListView {
 
     let mut specs = vec![
         Spec { id: "drafts".into(), kind: SectionKind::Drafts, heading: None, entries: SpecEntries::Drafts(draft_rows) },
-        Spec::sessions("pinned", SectionKind::Pinned, Some(SectionHeading::Pinned), pinned_entries),
+        Spec::sessions("pinned", SectionKind::Pinned, None, pinned_entries),
     ];
 
     // User-created manual groups always show first, regardless of GroupBy (`model.ts:12`, `opencode#67795`).

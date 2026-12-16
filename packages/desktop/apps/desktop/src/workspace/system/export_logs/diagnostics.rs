@@ -295,7 +295,7 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert(
         "newNavigation".into(),
         json!({
-            "enabled": st.new_navigation.enabled,
+            "seeded": st.new_navigation.seeded,
             "mode": st.new_navigation.mode.name(),
             "tabPosition": st.new_navigation.tab_position.name(),
             "groupBy": st.new_navigation.group_by.name(),

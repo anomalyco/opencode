@@ -339,7 +339,32 @@ pub(crate) fn hydrate_or_defer_launch(
         load_or_defer(s, Store::TabGroups, need_tab_groups);
         load_or_defer(s, Store::AutoGroups, need_auto_groups);
         load_or_defer(s, Store::Sections, need_sections);
+        if !s.settings.new_navigation.seeded {
+            seed_navigation(s);
+        }
     }
+}
+
+/// Moves someone still on the legacy sidebar to Navigation once: legacy tab groups, pin folders
+/// and Recent pins become navigation groups and pins, and their legacy layout picks Tabs or
+/// Sidebar (`new_navigation::seed`).
+fn seed_navigation(s: &mut App) {
+    for store in [Store::Pins, Store::NavGroups, Store::TabGroups] {
+        if take_due(s, store) {
+            hydrate_store(s, store, None);
+        }
+    }
+    crate::shell::navigation::migrate::run(s);
+    s.change_settings(|x| {
+        x.new_navigation = crate::settings::new_navigation::seed(
+            x.tab_layout,
+            x.sidebar_organize,
+            x.navigation,
+            x.tab_grouping,
+            &x.new_navigation,
+        );
+    });
+    *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
 
 /// Hydrates deferred `model` and `model.presets` stores on demand (e.g. when opening the Model

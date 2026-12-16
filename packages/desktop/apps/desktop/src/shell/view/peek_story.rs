@@ -83,13 +83,12 @@ fn scroll_lists(s: &mut App, play: &mut rune::Play<'_, App>) {
     crate::tabs::groups::set_mode(s, crate::tabs::groups::Mode::Project);
     play.after(0.5, |_, tx| tx.scroll_to_instant("tab-groups-scroll", 0.0, 160.0));
     play.after(1.2, |s, tx| {
-        s.settings.new_navigation.enabled = true;
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
         tx.animated();
     });
     play.after(1.7, |_, tx| tx.scroll_to_instant("nav-tabs-scroll", 0.0, 80.0));
     play.after(2.4, |s, tx| {
-        s.settings.new_navigation.enabled = false;
+        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         tx.animated();
     });
     play.after(2.9, |_, tx| tx.scroll_to_instant("tab-groups-scroll", 0.0, 240.0));

@@ -336,6 +336,7 @@
   "rune.menu.file.closeAll": "Close All",
   "rune.message.quote": "Quote",
   "rune.model.favorited": "Favorited",
+  "rune.navigation.mode.sidebar": "Sidebar",
   "rune.notice.backgroundShell": "Background shell",
   "rune.notice.effortDefault": "Switched effort to Default",
   "rune.notice.effortSwitched": "Switched effort to {{effort}}",

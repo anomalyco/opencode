@@ -474,10 +474,8 @@ impl Settings {
         }
     }
 
-    /// Experimental › Organize vertical sidebar › Consolidated (`navigationPrototype`, `settings/model.tsx`).
-    pub fn navigation_prototype(&self) -> bool {
-        !self.new_navigation_enabled() && self.sidebar_organize.effective() == Organize::Consolidated
-    }
+    /// The legacy Consolidated sidebar prototype, gone with the legacy sidebar: always `false`.
+    pub fn navigation_prototype(&self) -> bool { false }
 
     /// Search lives on Home and the sidebar has no Search button: Consolidated prototype, or New
     /// navigation's Sessions mode (`settings/model.tsx:659`, `opencode#67795`).
@@ -497,19 +495,15 @@ impl Settings {
         if self.navigation_prototype() { self.tab_grouping } else { TabGrouping::None }
     }
 
-    /// Whether the New navigation experiment is switched on and offered by this build.
-    pub fn new_navigation_enabled(&self) -> bool { new_navigation::available() && self.new_navigation.enabled }
+    /// Navigation (Tabs or Sidebar) replaced the legacy sidebar for everyone: always `true`.
+    pub fn new_navigation_enabled(&self) -> bool { true }
 
-    /// The shell layout (`tabLayout`, `settings/model.tsx`).
+    /// The shell layout: top tabs only for Tabs at the top, else the side column.
     pub fn effective_tab_layout(&self) -> TabLayout {
-        if self.new_navigation_enabled() {
-            return match (self.new_navigation.mode, self.new_navigation.tab_position) {
-                (new_navigation::NavMode::Tabs, new_navigation::TabPosition::Top) => TabLayout::Horizontal,
-                _ => TabLayout::Vertical,
-            };
+        match (self.new_navigation.mode, self.new_navigation.tab_position) {
+            (new_navigation::NavMode::Tabs, new_navigation::TabPosition::Top) => TabLayout::Horizontal,
+            _ => TabLayout::Vertical,
         }
-        let forced = self.navigation_prototype() && (self.navigation == Navigation::List || self.tab_layout == TabLayout::Inbox);
-        if forced { TabLayout::Vertical } else { self.tab_layout }
     }
 
     /// Where tabs sit under the prototype's Tabs mode (`tabPosition`), preserved while List forces side tabs.

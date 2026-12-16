@@ -343,10 +343,12 @@ fn render_session_row(
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
         let inline = inline_actions(p, sr, actions, always_show_actions, end_pad);
+        // Like the old sidebar: the title is in the text colour while current, faint otherwise.
+        let highlighted = sr.selected || multi_selected;
         let make_title = || {
             text(title.clone())
                 .font(if sr.selected { UI_MED } else { UI })
-                .color(if sr.archived { p.faint } else { p.text })
+                .color(if highlighted && !sr.archived { p.text } else { p.faint })
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -359,6 +361,7 @@ fn render_session_row(
                 s, p, sr, title: &title, layout: base_layout, servers, under_project, under_server,
                 named_project: !under_project && base_layout.form(FormItem::ProjectName) != ItemForm::Text,
                 age: age_label.as_deref(),
+                highlighted,
             };
             let mut lines: Vec<Vec<RowItem>> = base_layout.visible_lines().into_iter()
                 .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())

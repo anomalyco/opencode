@@ -163,18 +163,20 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("no-project", |s| {
         side_tabs(s);
         s.fixture_run.fixture["scratch"] = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6".into();
-        s.settings.new_navigation.enabled = true;
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
     }),
-    // New Navigation with the open session's turn running: its row's radar and the Running shelf.
+    // New Navigation with the open session's turn running (its row's radar and the Running shelf) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {
         busy_scene(s);
         side_tabs(s);
-        s.settings.new_navigation.enabled = true;
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         s.settings.new_navigation.running_at_bottom = true;
+        let srv = crate::servers::runtime::active(s).clone();
+        for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {
+            crate::tabs::pins::update(s, |d| d.pin(crate::tabs::pins::PinRef::new(srv.clone(), id)));
+        }
     }),
     // Running turn with two active subagents so Working sits above the floating subagents pill.
     ("busy-subagents", |s| {

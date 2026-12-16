@@ -582,10 +582,6 @@ impl SettingsHost for App {
         crate::shell::navigation::layout_editor::open(self, tx);
     }
 
-    fn migrate_new_navigation(&mut self) {
-        crate::shell::navigation::migrate::run(self);
-    }
-
     fn on_settings_changed(&mut self) {
         crate::background_notice::sync_keep_running(self.settings.keep_service_running);
         crate::servers::sync_local_server_disabled(self.settings.disable_local_server, self.persists());

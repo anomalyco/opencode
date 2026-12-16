@@ -17,7 +17,6 @@ use crate::view::UI_SMALL;
 
 fn section_title(heading: &SectionHeading) -> String {
     match heading {
-        SectionHeading::Pinned => t!("navigation.section.pinned").to_owned(),
         SectionHeading::Status(StatusBucket::Attention) => t!("navigation.section.attention").to_owned(),
         SectionHeading::Status(StatusBucket::Running) => t!("navigation.section.running").to_owned(),
         SectionHeading::Status(StatusBucket::Recent) => t!("navigation.section.recent").to_owned(),
@@ -100,7 +99,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section) -> El {
         )
             .hash(&mut h);
         match heading {
-            SectionHeading::Pinned => 0u8.hash(&mut h),
             SectionHeading::Status(b) => (1u8, *b as u8).hash(&mut h),
             SectionHeading::Project { server, project_id, name, shelf } => (
                 2u8,

@@ -342,19 +342,6 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
     // polluted onto disk.
     let mut merged = app.settings.to_json();
     let merged_obj = merged.as_object_mut().ok_or("The live settings aren't an object.")?;
-    let enabling_unseeded_nav = !app.settings.new_navigation.seeded
-        && patch.get("newNavigation").and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(true)
-        && patch.get("newNavigation").and_then(|v| v.get("seeded")).and_then(Value::as_bool) != Some(false);
-    if enabling_unseeded_nav {
-        let seeded = crate::settings::new_navigation::seed(
-            app.settings.tab_layout,
-            app.settings.sidebar_organize,
-            app.settings.navigation,
-            app.settings.tab_grouping,
-            &app.settings.new_navigation,
-        );
-        merged_obj.insert("newNavigation".to_owned(), seeded.to_json());
-    }
     let mut leaves: Vec<(String, Option<Value>)> = Vec::new();
     merge(merged_obj, patch, "", &mut leaves)?;
 
@@ -381,9 +368,6 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
     }
     let updated: Vec<String> = leaves.iter().map(|(path, _)| label(path)).collect();
     let prev = (*app.settings).clone();
-    if !prev.new_navigation.seeded && settings.new_navigation.enabled {
-        crate::shell::navigation::migrate::run(app);
-    }
     app.change_settings(|live| *live = settings);
     app.apply_settings_diff(&prev, tx);
     Ok(json!({ "updated": updated, "settings": after }))

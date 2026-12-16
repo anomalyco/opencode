@@ -373,6 +373,7 @@ impl App {
             }
         }
         *self.diag.status = "Fixture".into();
+        *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         #[cfg(not(target_arch = "wasm32"))]
         {
             *self.kernel.slots.get_mut(&crate::open_in::OPEN_IN) = crate::open_in::OpenIn::with(std::sync::Arc::new(crate::open_in::Fixed(vec!["vscode", "cursor", "zed", "terminal", "ghostty", "xcode", "powershell"])));
