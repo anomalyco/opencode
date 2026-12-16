@@ -374,7 +374,7 @@ pub(super) fn row_key(server_base: &str, dir: &str) -> String {
 
 /// Splits a `workspace:<server>:<base64url(directory)>` row key from the right so colons inside
 /// server URLs (scheme, IPv6 literals, custom ports) stay intact.
-pub(super) fn split_workspace_row_key(key: &str) -> Option<(&str, &str)> {
+pub fn split_workspace_row_key(key: &str) -> Option<(&str, &str)> {
     let rest = key.strip_prefix("workspace:")?;
     let (server_base, encoded) = rest.rsplit_once(':')?;
     (!server_base.is_empty()).then_some((server_base, encoded))
@@ -425,11 +425,17 @@ fn base64url_decode(s: &str) -> Option<Vec<u8>> {
         let v1 = val(chunk[1])?;
         match chunk.len() {
             2 => {
+                if (v1 & 0x0f) != 0 {
+                    return None;
+                }
                 let n = (v0 << 18) | (v1 << 12);
                 out.push((n >> 16) as u8);
             }
             3 => {
                 let v2 = val(chunk[2])?;
+                if (v2 & 0x03) != 0 {
+                    return None;
+                }
                 let n = (v0 << 18) | (v1 << 12) | (v2 << 6);
                 out.push((n >> 16) as u8);
                 out.push((n >> 8) as u8);

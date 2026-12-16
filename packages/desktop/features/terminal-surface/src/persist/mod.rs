@@ -16,12 +16,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use terminal::{SessionPersistHandle, TerminalConfig, TerminalSession};
 
-pub use self::codec::{StoredPty, StoredWorkspace, number_from_title};
+pub use self::codec::{StoredPty, StoredWorkspace, number_from_title, split_workspace_row_key};
 pub use self::schedule::flush;
-use self::codec::{
-    RowDigest, WorkspaceMeta, decode_encoded_dir, fill_missing_buffers, resolve_active, row_key,
-    split_workspace_row_key,
-};
+use self::codec::{RowDigest, WorkspaceMeta, decode_encoded_dir, fill_missing_buffers, resolve_active, row_key};
 use self::schedule::{SaveUrgency, save};
 use crate::{
     HoverLink, TabBackend, TabSession, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, mount, ops,
@@ -40,11 +37,13 @@ pub enum BatchRow {
     Delete,
 }
 
-/// Background-thread callback that updates every row of `namespace` starting with `prefix`:
-/// when `prune_omitted` is true (snapshot taken after stored workspaces loaded), keys omitted
-/// from `rows` are deleted (evicted workspaces); [`BatchRow::Keep`] leaves the existing row
-/// untouched, [`BatchRow::Set`] writes new JSON, and [`BatchRow::Delete`] deletes.
-pub type StorageBatchWriter = fn(namespace: &'static str, prefix: String, rows: Vec<(String, BatchRow)>, prune_omitted: bool);
+/// Background-thread callback that updates every workspace row of `namespace` belonging to exact
+/// `server` (matched via [`split_workspace_row_key`], so `https://host` never prunes a sibling
+/// port such as `https://host:4096`): when `prune_omitted` is true (snapshot taken after stored
+/// workspaces loaded), omitted keys for `server` are deleted (evicted or skipped corrupt rows);
+/// [`BatchRow::Keep`] leaves the existing row untouched, [`BatchRow::Set`] writes new JSON, and
+/// [`BatchRow::Delete`] deletes.
+pub type StorageBatchWriter = fn(namespace: &'static str, server: String, rows: Vec<(String, BatchRow)>, prune_omitted: bool);
 
 /// Outcome of a single-row background storage read ([`StorageRowReader`]).
 pub enum StorageRowRead {
@@ -382,7 +381,7 @@ impl Snapshot {
         });
 
         let Some(rows) = rows_to_write else { return false };
-        (self.writer)(NAMESPACE, format!("workspace:{}:", self.server), rows, self.storage_ready);
+        (self.writer)(NAMESPACE, self.server.clone(), rows, self.storage_ready);
         true
     }
 }
