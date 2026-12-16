@@ -12,7 +12,7 @@ use crate::closing::{Effect, Event};
 use crate::host::PanelsHost;
 use crate::state::{
     CloseTabGuardEffect, CloseTabGuardEvent, EmptySpan, ResolvedEntry,
-    ResolvedRegion, SideMenu, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
+    ResolvedRegion, SideMenu, SideState, adopt_child_strip, all_panels, bottom_open, close_side_tab, dismiss_side_new_tab,
     release_pane_width_hold, reopen_closed_side_tab, resolve_side_region, routed_unlisted, select_side_tab, shown_new_tab,
     side_open, sync_empty_side,
     toggle_bottom_region, toggle_side_region,
@@ -137,10 +137,14 @@ pub fn poll_panels_deferred(
         }
     }
     let (has_session, has_stored_tabs, has_all_tabs) = match host.panel_session_id() {
-        Some(sid) => host.side().sessions.get(sid).map_or((true, false, false), |st| {
-            let has_all = !st.tab_state.tabs.all.is_empty();
-            (true, has_all || any_tab_key(&st.tab_state, |_| true), has_all)
-        }),
+        Some(sid) => {
+            let side = host.side();
+            let (has_stored, has_all) = side.sessions.get(sid).map_or((false, false), |st| {
+                let has_all = !st.tab_state.tabs.all.is_empty();
+                (has_all || any_tab_key(&st.tab_state, |_| true), has_all)
+            });
+            (true, has_stored || side.any_transient_session_tab_key(sid, |_| true), has_all)
+        }
         None => (false, false, false),
     };
     if has_stored_tabs {
@@ -153,18 +157,16 @@ pub fn poll_panels_deferred(
             let mut resolved_recomputed = false;
             let mut deferred_transient = false;
             let panels = all_panels(host);
-            let needs_rekey = host.side().sessions.get(&sid).is_some_and(|st| {
-                panels
-                    .iter()
-                    .any(|prov| needs_rekey_plugin(&st.tab_state.tabs, prov.plugin))
-            });
+            let needs_rekey = {
+                let side = host.side();
+                let is_legacy =
+                    |k: &str| panels.iter().any(|prov| is_legacy_plugin_key(k, prov.plugin));
+                side.sessions.get(&sid).is_some_and(|st| any_tab_key(&st.tab_state, &is_legacy))
+                    || side.any_transient_session_tab_key(&sid, &is_legacy)
+            };
             if needs_rekey {
                 mutated_side = true;
-                if let Some(st) = host.side_mut().sessions.get_mut(&sid) {
-                    for prov in &panels {
-                        changed |= rekey_plugin(&mut st.tab_state.tabs, prov.plugin);
-                    }
-                }
+                changed |= rekey_plugins(host.side_mut(), &sid, &panels);
             }
             // A plugin lists its tabs from what it kept for the session, and that is kept under
             // the session's folder: while the server hasn't listed the routed session (a
@@ -348,9 +350,13 @@ fn close_pane_active_tab(
         if host.side().menu.is_open() {
             host.side_mut().menu = SideMenu::Closed;
         }
+        let was_focused = host.side().focus.is_focused();
         let was_open = if pane == SessionPane::Bottom { bottom_open(host) } else { side_open(host) };
         release_pane_width_hold(host, pane);
         dismiss_side_new_tab(host, &nt.id);
+        if was_focused && !host.side().focus.is_focused() {
+            tx.return_focus("prompt", tx.focus_visible());
+        }
         let closed_region = was_open && if pane == SessionPane::Bottom { !bottom_open(host) } else { !side_open(host) };
         if closed_region {
             tx.animated();
@@ -576,33 +582,23 @@ fn is_transient_key(key: &str, panels: &[PanelRegistration]) -> bool {
         .any(|p| p.transient && key.strip_prefix(p.plugin).is_some_and(|r| r.starts_with(':')))
 }
 
-fn needs_rekey_plugin(tabs: &SessionTabs, plugin: &str) -> bool {
-    tabs.all.iter().any(|k| {
-        k.strip_prefix("plugin:")
-            .and_then(|r| r.strip_prefix(plugin))
-            .is_some_and(|r| r.starts_with('.'))
-    })
+fn legacy_plugin_rest<'a>(key: &'a str, plugin: &str) -> Option<&'a str> {
+    key.strip_prefix("plugin:")?.strip_prefix(plugin)?.strip_prefix('.')
 }
 
-/// Moves plugin `plugin`'s tabs stored under the host's old `plugin` panel
-/// (`plugin:<plugin>.<panel>`, `plugin:<plugin>.<panel>/<instance>`) to its own namespace.
-fn rekey_plugin(tabs: &mut SessionTabs, plugin: &str) -> bool {
-    let old = format!("plugin:{plugin}.");
-    let new_key = |k: &str| -> Option<String> {
-        let rest = k.strip_prefix(&old)?;
-        Some(panel_key(plugin, rest.split_once('/').map_or(rest, |(_, instance)| instance)))
-    };
-    if !tabs.all.iter().any(|k| k.starts_with(&old)) {
-        return false;
-    }
-    for k in tabs.all.iter_mut().chain(tabs.active.iter_mut()).chain(tabs.selected.values_mut()) {
-        if let Some(n) = new_key(k) {
-            *k = n;
-        }
-    }
-    tabs.panes = std::mem::take(&mut tabs.panes)
-        .into_iter()
-        .map(|(k, p)| (new_key(&k).unwrap_or(k), p))
-        .collect();
-    true
+fn is_legacy_plugin_key(key: &str, plugin: &str) -> bool {
+    legacy_plugin_rest(key, plugin).is_some()
+}
+
+/// Moves registered plugins' tabs stored under the host's old `plugin` panel
+/// (`plugin:<plugin>.<panel>`, `plugin:<plugin>.<panel>/<instance>`) to their own namespaces,
+/// sharing `SideState::rekey_session_tabs_with` so transient references and `tabs.selected` stay
+/// consistent with `rekey_session_tabs`.
+fn rekey_plugins(side: &mut SideState, session_id: &str, panels: &[PanelRegistration]) -> bool {
+    side.rekey_session_tabs_with(session_id, |k| {
+        panels.iter().find_map(|prov| {
+            let rest = legacy_plugin_rest(k, prov.plugin)?;
+            Some(panel_key(prov.plugin, rest.split_once('/').map_or(rest, |(_, instance)| instance)))
+        })
+    })
 }

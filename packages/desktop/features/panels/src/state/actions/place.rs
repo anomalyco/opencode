@@ -10,7 +10,7 @@ use crate::state::{CloseTabGuardEvent, Visibility, WidthHoldEvent, all_panels, r
 use crate::tabs::{open_session_tab, place_session_tabs, preview_session_tab, session_tab_pane, split_panel_key};
 use crate::SessionPane;
 
-use super::{focus_panel_tab, set_side_open, view_session};
+use super::{focus_panel_tab, prune_chosen_new_tab, set_side_open, view_session};
 
 enum PlaceMode {
     Open { target: Option<SessionPane>, preview: bool, first: bool },
@@ -51,7 +51,10 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
             } else {
                 None
             };
-            let transient_launchers: HashSet<String> = resolve_side_region(host)
+            let transient_launchers: HashSet<String> = is_active
+                .then(|| resolve_side_region(host))
+                .flatten()
+                .filter(|r| r.session_id == session_id)
                 .map(|r| r.entries.iter().filter(|e| e.tab.transient).map(|e| e.key.clone()).collect())
                 .unwrap_or_default();
             let st = host.side_mut().sessions.entry(session_id.to_owned()).or_default();
@@ -92,12 +95,13 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
                 revealed = Some(false);
             }
         }
-        if focus_pane {
+        if is_active && focus_pane {
             side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
             side.focus.focus();
             side.active_pane_focus = actual_pane;
         }
         side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
+        prune_chosen_new_tab(side);
         if is_active && !side.background_open.is_active() {
             side.close_guard.step(CloseTabGuardEvent::RegionOpened);
         }
@@ -109,7 +113,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
 
     // The tab's panel and the narrow window's view hear of the session on the page.
     let view = view_session(host, session_id);
-    focus_panel_tab(host, &view, key);
+    focus_panel_tab(host, &view, key, !is_active);
     // A background open (`keeping_keyboard`) keeps the narrow-screen view while leaving the pane
     // revealed for when the window widens (`packages/app/src/runtime/plugin/host-apis.tsx:793-806`).
     if !host.side().background_open.is_active() && host.place_narrow(&view, key, was) && shared {

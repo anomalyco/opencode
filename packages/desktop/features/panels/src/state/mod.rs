@@ -378,6 +378,7 @@ impl SideState {
         let prev_adding = self.adding.len();
         self.adding.retain(|n| n.session_id != sid);
         changed |= self.adding.len() != prev_adding;
+        changed |= self.prune_chosen_new_tab();
         if self.closing.session() == Some(sid) {
             self.closing = closing::State::Idle;
             changed = true;
@@ -413,8 +414,16 @@ impl SideState {
         self.shared_mounted.retain(|id| kept(id));
         self.adding.retain(|n| kept(&n.session_id));
         changed |= self.shared_mounted.len() != prev_m || self.adding.len() != prev_a;
+        changed |= self.prune_chosen_new_tab();
         self.shrink_transient_maps();
         changed
+    }
+
+    pub(crate) fn prune_chosen_new_tab(&mut self) -> bool {
+        let prev = self.chosen_new_tab.len();
+        let adding = &self.adding;
+        self.chosen_new_tab.retain(|_, id| adding.iter().any(|n| n.id == *id));
+        self.chosen_new_tab.len() != prev
     }
 
     fn shrink_transient_maps(&mut self) {
