@@ -690,6 +690,41 @@ describe("Job", () => {
     }),
   )
 
+  it.live("abandons a prepared subagent report so its own settlement persists the terminal row", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_abandon_parent"),
+        childSessionID: SessionSchema.ID.make("ses_abandon_child"),
+        agent: "explore",
+        description: "Abandoned report",
+      }
+      const job = yield* jobs.start({
+        id: recovery.childSessionID,
+        type: "subagent",
+        title: "Abandoned report",
+        recovery,
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("done")),
+      })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
+
+      expect(yield* jobs.prepareSubagentReport(job.id)).toMatchObject({ mode: "background" })
+      expect(yield* jobs.currentGeneration(job.id)).toMatchObject({ running: false })
+      yield* jobs.abandonSubagentReport(job.id, job.notificationID)
+      expect(yield* jobs.currentGeneration(job.id)).toMatchObject({ running: true })
+
+      yield* Deferred.succeed(latch, undefined)
+      yield* jobs.wait({ id: job.id })
+      expect(yield* jobs.pendingBackground).toMatchObject([
+        { notificationID: job.notificationID, status: "completed", output: "done" },
+      ])
+      yield* jobs.completeBackground(job.notificationID)
+    }),
+  )
+
   it.live("starts a fresh generation while the previous subagent report is settling", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service

@@ -35,6 +35,7 @@ import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Cause, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
+import { SqlError, UnknownError } from "effect/sql/SqlError"
 import { TestClock } from "effect/testing"
 import { eq, sql } from "drizzle-orm"
 import { testEffect } from "./lib/effect"
@@ -1325,6 +1326,56 @@ describe("SubagentReport outbox", () => {
     )
   }
 
+  it.effect("retries transient storage failures through the atomic terminal publication", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const parent = sessionID("ses_transient_parent")
+      const child = sessionID("ses_transient_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent })
+
+      const storageError = new SqlError({
+        reason: new UnknownError({ cause: yield* Effect.promise(() => sqliteFullError()) }),
+      })
+      const retrying = yield* Deferred.make<void>()
+      let attempts = 0
+      yield* bus.project(SessionEvent.Execution.Failed, () => {
+        attempts++
+        if (attempts > 2) return Effect.void
+        return Effect.suspend(() => (attempts === 2 ? Deferred.succeed(retrying, undefined) : Effect.void)).pipe(
+          Effect.andThen(Effect.die(storageError)),
+        )
+      })
+      const context = yield* buildExecution(yield* Scope.Scope, ({ sessionID }) =>
+        sessionID === child ? Effect.die(new Error("Child failed")) : Effect.void,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      const job = yield* SubagentJob.start(jobs, execution, {
+        kind: "subagent",
+        parentSessionID: parent,
+        childSessionID: child,
+        agent: "explore",
+        description: "Retry storage",
+      })
+      yield* Deferred.await(retrying)
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("1 second")
+      yield* jobs.wait({ id: job.id })
+      yield* execution.awaitIdle(parent)
+
+      expect(attempts).toBe(3)
+      expect(yield* jobs.pendingBackground).toEqual([])
+      const row = yield* database.db.select().from(SessionTable).where(eq(SessionTable.id, child)).get()
+      expect(row?.time_suspended).toBeNull()
+      expect(row?.idle_outcome).toBe("failed")
+      const reports = yield* SessionInbox.list(database.db, parent)
+      expect(reports).toMatchObject([{ id: job.notificationID, type: "synthetic" }])
+      expect(text(reports[0])).toContain("Child failed")
+    }),
+  )
+
   it.effect("rolls back the idle projection and claim release when the report insert fails", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
@@ -1557,6 +1608,21 @@ describe("SubagentReport outbox", () => {
 
 function sessionID(value: string): SessionID {
   return SessionSchema.ID.make(value)
+}
+
+async function sqliteFullError() {
+  const sqlite = await import("bun:sqlite")
+  const db = new sqlite.Database(":memory:")
+  try {
+    db.run("CREATE TABLE probe (value TEXT)")
+    db.run("PRAGMA max_page_count = 1")
+    db.run("INSERT INTO probe VALUES (?)", ["x".repeat(60_000)])
+  } catch (error) {
+    return error
+  } finally {
+    db.close()
+  }
+  throw new Error("Expected SQLITE_FULL")
 }
 
 function text(item: SessionInbox.Info | undefined) {

@@ -24,6 +24,7 @@ it.live("a transaction SQLite rolled back itself fails with the storage failure,
       .transaction(() => db.run(sql`INSERT INTO probe VALUES (${large})`), { behavior: "immediate" })
       .pipe(Effect.sandbox, Effect.flip)
     expect(StorageFailure.message(cause)).toBe("Storage is full")
+    expect(StorageFailure.isTransient(cause)).toBe(true)
     // Nothing was left open: the connection takes the next transaction.
     yield* client`PRAGMA max_page_count = 1073741823`
     yield* db.transaction(() => db.run(sql`INSERT INTO probe VALUES ('ok')`))
@@ -41,9 +42,11 @@ it.live("a full database is a storage failure for a statement and for a query", 
     const statement = yield* client`INSERT INTO probe VALUES (${large})`.pipe(Effect.flip)
     expect(StorageFailure.fromSqlError(statement)).toBe("Storage is full")
     expect(StorageFailure.message(Cause.fail(statement))).toBe("Storage is full")
+    expect(StorageFailure.isTransient(Cause.fail(statement))).toBe(true)
 
     const query = yield* db.run(sql`INSERT INTO probe VALUES (${large})`).pipe(Effect.flip)
     expect(StorageFailure.message(Cause.die(query))).toBe("Storage is full")
+    expect(StorageFailure.isTransient(Cause.die(query))).toBe(true)
   }).pipe(Effect.provide(sqliteLayer({ filename: ":memory:" }))),
 )
 
@@ -79,10 +82,13 @@ it.live("a constraint, a bad statement and other defects are not storage failure
 
     const constraint = yield* client`INSERT INTO probe VALUES ('a')`.pipe(Effect.flip)
     expect(StorageFailure.fromSqlError(constraint)).toBeUndefined()
+    expect(StorageFailure.isTransient(Cause.fail(constraint))).toBe(false)
     const missing = yield* db.run(sql`SELECT * FROM missing`).pipe(Effect.flip)
     expect(StorageFailure.message(Cause.die(missing))).toBeUndefined()
 
     expect(StorageFailure.message(Cause.die(new Error("database or disk is full")))).toBeUndefined()
+    expect(StorageFailure.isTransient(Cause.die(new Error("database or disk is full")))).toBe(false)
     expect(StorageFailure.message(Cause.interrupt())).toBeUndefined()
+    expect(StorageFailure.isTransient(Cause.interrupt())).toBe(false)
   }).pipe(Effect.provide(sqliteLayer({ filename: ":memory:" }))),
 )

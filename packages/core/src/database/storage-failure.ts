@@ -19,6 +19,17 @@ const messages = new Map([
   [26, "Storage is damaged"], // SQLITE_NOTADB
 ])
 
+// Failures that clear without intervention once the disk frees or the other writer finishes.
+const transientCodes = new Set([5, 6, 10, 13]) // BUSY, LOCKED, IOERR, FULL
+
+/** Whether a failure comes from storage that may accept the same write later. */
+export function isTransient(cause: Cause.Cause<unknown>) {
+  return sqlErrors(cause).some((error) => {
+    const code = resultCode(error.reason.cause)
+    return code !== undefined && transientCodes.has(code & 0xff)
+  })
+}
+
 /** The readable message for the storage failure that failed an effect, if that is what failed it. */
 export function message(cause: Cause.Cause<unknown>) {
   return sqlErrors(cause)

@@ -252,6 +252,8 @@ export interface Interface {
     id: string,
   ) => Effect.Effect<{ readonly generation: number; readonly running: boolean } | undefined>
   readonly prepareSubagentReport: (id: string, boundGeneration?: number) => Effect.Effect<SubagentReportState>
+  /** Releases a prepared report after its settlement commit failed, so the job can settle its own terminal row. */
+  readonly abandonSubagentReport: (id: string, notificationID: SessionMessage.ID) => Effect.Effect<void>
   readonly recordSubagentReport: (report: SubagentOutboxReport) => Effect.Effect<void>
   readonly deleteBackgroundRow: (notificationID: SessionMessage.ID) => Effect.Effect<void>
 }
@@ -457,7 +459,17 @@ export const make = Effect.gen(function* () {
         // A consumed job's notification row is gone; persisting here would resurrect it.
         // A settling generation's row belongs to the settlement commit; leaving it alone keeps
         // conflict-retained markers and late settlements consistent.
-        if (status !== "cancelled" && !job.settling && !job.consumed) yield* persistBackground(next)
+        if (status !== "cancelled" && !job.settling && !job.consumed)
+          yield* persistBackground(next).pipe(
+            // A failed fallback marker must not leave waiters stuck on a job that already ended.
+            Effect.catchCause((cause) =>
+              Cause.hasInterrupts(cause)
+                ? Effect.failCause(cause)
+                : Effect.logError("Failed to persist background job outcome", cause).pipe(
+                    Effect.annotateLogs({ jobID: id }),
+                  ),
+            ),
+          )
         return [{ info: snapshot(next), done: job.done, scope: job.scope }, new Map(jobs).set(id, next)]
       }),
     )
@@ -1081,6 +1093,29 @@ export const make = Effect.gen(function* () {
     },
   )
 
+  const abandonSubagentReport: Interface["abandonSubagentReport"] = Effect.fn("Job.abandonSubagentReport")(
+    function* (id, notificationID) {
+      const terminal = yield* SynchronizedRef.modify(state.jobs, (jobs) => {
+        const job = jobs.get(id)
+        if (!job || job.info.notificationID !== notificationID || (!job.settling && !job.reported)) {
+          return [undefined, jobs]
+        }
+        const next: Active = { ...job, settling: false, reported: false }
+        return [job.info.status === "running" ? undefined : next, new Map(jobs).set(id, next)]
+      })
+      if (!terminal) return
+      yield* persistBackground(terminal).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterrupts(cause)
+            ? Effect.failCause(cause)
+            : Effect.logError("Failed to persist abandoned subagent job outcome", cause).pipe(
+                Effect.annotateLogs({ jobID: id }),
+              ),
+        ),
+      )
+    },
+  )
+
   // Called from inside Bus.publish's BEGIN IMMEDIATE commit callback: pure SQL only, never state.jobs.
   const recordSubagentReport: Interface["recordSubagentReport"] = Effect.fn("Job.recordSubagentReport")(
     function* (report) {
@@ -1133,6 +1168,7 @@ export const make = Effect.gen(function* () {
     isCancelled,
     currentGeneration,
     prepareSubagentReport,
+    abandonSubagentReport,
     recordSubagentReport,
     deleteBackgroundRow,
   })
