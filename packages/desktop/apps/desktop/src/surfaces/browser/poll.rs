@@ -641,8 +641,7 @@ impl App {
     /// routed session's selected one. True when what the pane shows changed.
     pub fn poll_browser(&mut self) -> bool {
         let changed = self.poll_browser_at(Instant::now()).0;
-        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
-        if b.host.has_pending_hovered_cursor_update()
+        if crate::plugin_host::native::browser::has_pending_cursor_update(self)
             && let Some(w) = rune::Tracked::untracked(&self.waker).as_ref()
         {
             w();

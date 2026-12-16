@@ -50,13 +50,19 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 && app.workspace_panes.browser.host.tab(tab_id).is_some()
             {
                 super::note_embed_drawn(tab_id);
-                let surface = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
+                let (surface, node_key) = if let Some((parent_handle, aux_waker)) = crate::plugin_host::aux_windows::aux_render_context() {
                     // Ensure NativeSurface frame pushes wake the auxiliary window at 120 Hz.
                     if let Some(waker) = aux_waker {
                         on_parent(&parent_handle, move |host| host.set_tab_aux_waker(tab_id, Some(waker)));
                     }
-                    aux_embed_surface(app, &embed_id, tab_id, parent_handle)
+                    (aux_embed_surface(app, &embed_id, tab_id, parent_handle), None)
                 } else {
+                    let node_key = match a.get("key") {
+                        Some(rune_psychoscript::Prop::String(s)) => Some(s.clone()),
+                        Some(rune_psychoscript::Prop::Number(n)) => Some(if *n == 0.0 { "0".to_owned() } else { n.to_string() }),
+                        _ => None,
+                    };
+                    let surface_id = crate::surfaces::browser::view::surface_instance_id(1, &plugin, &embed_id, node_key.as_deref());
                     let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                     let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
                     let focus = |s: &mut App, tid: u64| {
@@ -64,8 +70,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
                     let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
-                    app.workspace_panes.browser.host
-                        .surface_el(key, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
+                    let surface = app.workspace_panes.browser.host
+                        .surface_el(key, surface_id, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
                             let embeds = s.kernel.slots.get_mut(&EMBEDS);
                             if focused {
@@ -73,9 +79,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                             } else if embeds.focused_embed_tab == Some(tab_id) {
                                 embeds.focused_embed_tab = None;
                             }
-                        })
+                        });
+                    (surface, node_key)
                 };
                 let mut frame = col().key(["plugin-embed-wrap-", embed_id.as_str()].concat()).grow(1.0).min_h(0.0).w_full().fill(bg);
+                if let Some(k) = node_key {
+                    frame = frame.key(k);
+                }
                 if let Some(lbl) = label {
                     frame = frame.label(lbl);
                 }
