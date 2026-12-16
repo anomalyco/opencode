@@ -26,11 +26,12 @@ import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
+import { SubagentReport } from "@opencode/core/session/execution/subagent-report"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionSchema } from "@opencode/core/session/schema"
-import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
 import { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
@@ -292,6 +293,89 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(body).not.toContain("Held answer")
       expect(yield* jobRows(database, child)).toEqual([])
       expect(yield* claimValue(database, child)).toBeNull()
+    }),
+  )
+
+  it.effect("wakes a parent after its staged revert clears to deliver a report admitted during the revert", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_restart_revert_parent")
+      const child = sessionID("ses_restart_revert_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Reverted report" })
+      yield* database.db
+        .update(SessionTable)
+        .set({ revert: { messageID: SessionMessage.ID.create() } })
+        .where(eq(SessionTable.id, parent))
+        .run()
+        .pipe(Effect.orDie)
+
+      const report = SubagentReport.make({
+        store,
+        jobs,
+        inbox,
+        draining: Effect.succeed(new Set()),
+        isActive: () => Effect.succeed(false),
+        wake: () => Effect.void,
+      })
+      const job = yield* jobs.start({
+        id: child,
+        type: "subagent",
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent,
+          childSessionID: child,
+          agent: "explore",
+          description: "Reverted report",
+        },
+        background: true,
+        run: Effect.never,
+      })
+      const generation = (yield* jobs.currentGeneration(child))?.generation
+      report.started(child, { startedSeq: 0, boundGeneration: generation })
+      const settlement = yield* report.prepare(child, { type: "failed", error: { message: "Child failed" } })
+      yield* settlement.commit()
+      yield* settlement.deliver
+      if (!job.notificationID) return yield* Effect.die("notification ID missing")
+
+      // The report was admitted while the revert was staged and its outbox row was consumed,
+      // but the durable wake must stay on the inbox row until the parent can run.
+      expect(yield* jobRows(database, child)).toEqual([])
+      expect(
+        yield* database.db
+          .select({ wake: SessionInboxTable.wake_on_restart })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.id, job.notificationID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ wake: true })
+
+      yield* database.db
+        .update(SessionTable)
+        .set({ revert: null })
+        .where(eq(SessionTable.id, parent))
+        .run()
+        .pipe(Effect.orDie)
+
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      expect(drains).toContain(parent)
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      expect(messageText(messages[0])).toContain("Child failed")
+      expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
     }),
   )
 

@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { and, asc, eq, exists, isNull, or } from "drizzle-orm"
+import { and, asc, eq, exists, or } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -927,10 +927,11 @@ export const make = Effect.gen(function* () {
 
     // Transfer the wake to the admitted row before losing the outbox. Promotion and
     // inbox cancellation both consume the row, so neither can leave a stale wake.
+    // A staged revert suppresses the wake until cleared, not the durable marker.
     const parent = db
       .select({ id: SessionTable.id })
       .from(SessionTable)
-      .where(and(eq(SessionTable.id, wakeParent), isNull(SessionTable.revert)))
+      .where(eq(SessionTable.id, wakeParent))
     return db
       .transaction((tx) =>
         tx
