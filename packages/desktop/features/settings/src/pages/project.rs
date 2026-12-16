@@ -124,6 +124,8 @@ pub fn load(s: &mut dyn SettingsHost, dir: &str, tab: Tab) {
         st.sent = (shown, meta.start.clone());
         st.failed.clear();
         st.missing = false;
+    } else {
+        resolve_project_id(s);
     }
     if !dir.is_empty() {
         s.spawn_job(SettingsJob::ForServer {
@@ -410,17 +412,60 @@ fn save_failed<H: SettingsHost + 'static>(p: &Pal, field: Field) -> El {
     save_failed_row(p, save_failed_retry_face(p).on_press(move |s: &mut H, tx: &mut Tx| save(s, field, tx)))
 }
 
-fn flush_dirty(s: &mut dyn SettingsHost, force: bool) {
-    let (name, start) = {
+fn dirty_fields(st: &State, force: bool) -> (Option<String>, Option<String>) {
+    let trimmed = st.name.text.trim();
+    let name = ((force || !st.name.focused) && trimmed != st.sent.0).then(|| trimmed.to_owned());
+    let start = ((force || !st.startup.focused) && st.startup.text != st.sent.1).then(|| st.startup.text.clone());
+    (name, start)
+}
+
+fn has_dirty_fields(st: &State, force: bool) -> bool {
+    ((force || !st.name.focused) && st.name.text.trim() != st.sent.0)
+        || ((force || !st.startup.focused) && st.startup.text != st.sent.1)
+}
+
+/// Backfills `project_id` and `folder_name` once metadata arrives for `(st.server, st.dir)`
+/// on the currently active server; never reads another server's project list.
+fn resolve_project_id(s: &mut dyn SettingsHost) -> bool {
+    {
         let st = &s.settings_pages().project;
-        if st.server.is_none() || st.project_id.is_empty() {
-            return;
+        if st.server.is_none() {
+            return false;
         }
-        let trimmed = st.name.text.trim();
-        let name = ((force || !st.name.focused) && trimmed != st.sent.0).then(|| trimmed.to_owned());
-        let start = ((force || !st.startup.focused) && st.startup.text != st.sent.1).then(|| st.startup.text.clone());
-        (name, start)
+        if !st.project_id.is_empty() {
+            return true;
+        }
+        if st.dir.is_empty() {
+            return false;
+        }
+    }
+    let active = s.active_server_key();
+    let dir = {
+        let st = &s.settings_pages().project;
+        if st.server.as_ref() != Some(&active) {
+            return false;
+        }
+        st.dir.clone()
     };
+    let Some(found) = project(s, &dir) else { return false };
+    if found.id.is_empty() {
+        return false;
+    }
+    let id = found.id.clone();
+    let folder_name = super::projects::folder_name(&found.directory);
+    let st = &mut s.settings_pages_mut().project;
+    st.project_id = id;
+    if !folder_name.is_empty() {
+        st.folder_name = folder_name;
+    }
+    true
+}
+
+fn flush_dirty(s: &mut dyn SettingsHost, force: bool) {
+    if !resolve_project_id(s) {
+        return;
+    }
+    let (name, start) = dirty_fields(&s.settings_pages().project, force);
     if name.is_none() && start.is_none() {
         return;
     }
@@ -446,8 +491,20 @@ fn flush_dirty(s: &mut dyn SettingsHost, force: bool) {
 
 /// A field left with a change saves it (Desktop saves on `blur`); leaving General flushes immediately.
 pub fn poll(s: &mut dyn SettingsHost, _tx: &mut Tx) -> bool {
-    let on_general = s.settings_open() && matches!(s.settings_pages().page, Page::Project(_, Tab::General));
-    flush_dirty(s, !on_general);
+    let open = s.settings_open();
+    let force = {
+        let pages = s.settings_pages();
+        let st = &pages.project;
+        if st.server.is_none() || (st.project_id.is_empty() && st.dir.is_empty()) {
+            return false;
+        }
+        let force = !(open && matches!(pages.page, Page::Project(_, Tab::General)));
+        if !st.project_id.is_empty() && !has_dirty_fields(st, force) {
+            return false;
+        }
+        force
+    };
+    flush_dirty(s, force);
     false
 }
 

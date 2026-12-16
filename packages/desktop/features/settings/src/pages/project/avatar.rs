@@ -112,7 +112,7 @@ pub(super) fn icon_button<H: SettingsHost + 'static>(s: &H, p: &Pal, x: &Project
             if custom {
                 set_icon(s, server, &id, &color, None);
             } else {
-                choose_icon::<H>(server, &id, color, tx);
+                choose_icon::<H>(server, &id, color.into(), tx);
             }
         })
         .on_drop_files(|s: &mut H, files: &[std::path::PathBuf], tx: &mut Tx| drop_icon_files(s, files, tx))
