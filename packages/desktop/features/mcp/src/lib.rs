@@ -165,55 +165,31 @@ pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + open
 /// The MCP servers and their machine (Desktop's `McpState`, `mcp-machine.ts`): the toggles in
 /// flight and the dialog's error view. Toggles and error views take attempts from `issued`, so
 /// a result whose attempt the state no longer holds is stale.
+#[derive(Default)]
 pub struct Mcp {
     pub open: Option<Dialog>,
     /// Servers by `(server, folder)` (`""` for the server's default location).
     servers: HashMap<(ServerKey, String), Vec<McpServer>>,
-    /// Most recent server whose MCP list was applied (used by legacy `servers(dir)` callers).
-    last_server: ServerKey,
     toggles: Vec<Toggle>,
     issued: Seq,
     /// The sign-in that also takes a pasted redirect URL.
     pub sign_in: Option<sign_in::SignIn>,
 }
 
-impl Default for Mcp {
-    fn default() -> Self {
-        Self {
-            open: None,
-            servers: HashMap::new(),
-            last_server: ServerKey::sidecar(),
-            toggles: Vec::new(),
-            issued: Seq::default(),
-            sign_in: None,
-        }
-    }
-}
-
 impl Mcp {
-    /// `dir`'s servers by name on the most recently synced server, once read.
-    pub fn servers(&self, dir: &str) -> Option<&[McpServer]> {
-        self.servers_on(&self.last_server, dir)
-    }
-
     /// `dir`'s servers by name on `server`, once read.
     pub fn servers_on(&self, server: &ServerKey, dir: &str) -> Option<&[McpServer]> {
         self.servers.iter().find_map(|((s, d), v)| (s == server && d == dir).then_some(v.as_slice()))
     }
 
-    /// A row's toggle is running on the most recently synced server: it takes no new toggle.
-    pub fn is_busy(&self, dir: &str, name: &str) -> bool {
-        self.is_busy_on(&self.last_server, dir, name)
+    /// All cached `(server, dir, list)` entries across servers.
+    pub fn iter_servers(&self) -> impl Iterator<Item = (&ServerKey, &str, &[McpServer])> {
+        self.servers.iter().map(|((s, d), v)| (s, d.as_str(), v.as_slice()))
     }
 
     /// A row's toggle is running on `server`: it takes no new toggle.
     pub fn is_busy_on(&self, server: &ServerKey, dir: &str, name: &str) -> bool {
         self.toggles.iter().any(|t| t.server == *server && t.dir == dir && t.name == name)
-    }
-
-    /// The toggles in flight in `dir` on the most recently synced server.
-    pub fn toggling_in(&self, dir: &str) -> Vec<Attempt> {
-        self.toggling_in_on(&self.last_server, dir)
     }
 
     /// The toggles in flight in `dir` on `server`, which a new session there waits for (`toggling`).
@@ -433,7 +409,6 @@ pub fn key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub(crate) fn apply_listed(host: &mut dyn McpHost, server: &ServerKey, dir: &str, list: Vec<McpServer>, tx: &mut Tx) {
     let effects = {
         let mcp = host.mcp_mut();
-        mcp.last_server = server.clone();
         mcp.servers.insert((server.clone(), dir.to_owned()), list);
         let Some(open) = mcp.open.as_ref().filter(|o| o.server == *server && o.dir == dir) else { return };
         let name = match &open.detail {
