@@ -1252,6 +1252,72 @@ for (const background of [false, true]) {
   )
 }
 
+it.effect("overflow compaction keeps the cached conversation prefix by retaining a larger tail", () =>
+  Effect.gen(function* () {
+    const messages = Array.from({ length: 18 }, (_, index) => [
+      textUser(`u${index} ${tokenText(5_000)}`),
+      measured(`a${index} ${tokenText(5_000)}`, 5_000),
+    ]).flat()
+    const fixture = yield* summaryFixture(messages)
+    const builder = yield* SessionModelRequest.Service
+    const normal = yield* builder.primary({
+      ...fixture.context,
+      agent: fixture.context.agent.id,
+      ...SessionModelRequest.baseTranscript({
+        ...fixture.context,
+        agent: fixture.context.agent.info,
+        messages,
+      }),
+    })
+
+    expect(
+      yield* fixture.compaction.compact({
+        reason: "overflow",
+        context: fixture.context,
+        estimate: { measured: 180_000, estimated: 0 },
+      }),
+    ).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    // The request keeps the original tools and message shapes, so the provider can reuse the cached prefix.
+    expect(requests[0]?.tools).toEqual(fixture.context.tools.definitions)
+    const sent = requests[0]?.messages ?? []
+    expect(sent).toEqual([
+      ...normal.request.messages.slice(0, sent.length - 1),
+      Message.user(SessionCompaction.buildPrompt(false)),
+    ])
+    expect(sent.length).toBeLessThan(normal.request.messages.length)
+    const [checkpoint] = yield* SessionStore.Service.use((store) => store.context(fixture.context.session.id))
+    expect(checkpoint.metadata?.keepID).toBeDefined()
+  }),
+)
+
+it.effect("overflow compaction falls back to a flattened transcript when the cached prefix is rejected", () =>
+  Effect.gen(function* () {
+    const messages = Array.from({ length: 18 }, (_, index) => [
+      textUser(`u${index} ${tokenText(5_000)}`),
+      measured(`a${index} ${tokenText(5_000)}`, 5_000),
+    ]).flat()
+    const fixture = yield* summaryFixture(messages)
+    reject = (request) => request.tools.length > 0
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        reject = undefined
+      }),
+    )
+
+    expect(
+      yield* fixture.compaction.compact({
+        reason: "overflow",
+        context: fixture.context,
+        estimate: { measured: 180_000, estimated: 0 },
+      }),
+    ).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(2)
+    expect(requests[0]?.tools).toEqual(fixture.context.tools.definitions)
+    expect(requests[1]?.tools).toEqual([])
+  }),
+)
+
 it.effect("summary cache prefix still flattens genuinely oversized measured input", () =>
   Effect.gen(function* () {
     const fixture = yield* summaryFixture([
