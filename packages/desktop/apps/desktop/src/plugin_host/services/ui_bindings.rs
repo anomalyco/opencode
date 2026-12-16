@@ -265,7 +265,15 @@ impl svc_bindings::layout::Service for LayoutHost {
                 .get(&crate::panels::SIDE)
                 .sessions
                 .get(root)
-                .map(|st| st.tab_state.tabs.all.clone())
+                .map(|st| {
+                    st.tab_state
+                        .tabs
+                        .all
+                        .iter()
+                        .filter(|k| app.side_tab_on_active_server(k))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default();
             // Records the same dependency as before the read, moving `sid` instead of cloning it.
             cx::read(Dep::StoredPanels(sid));

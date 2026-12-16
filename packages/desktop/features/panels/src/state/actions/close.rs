@@ -15,6 +15,7 @@ use crate::{ClosedTabInfo, SessionPane};
 use super::{finish_show_pane_tab, focus_panel_tab, open_side_tab_for_session, set_side_open, view_session};
 
 pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
+    if !host.side_tab_on_active_server(key) { return; }
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
     let was = panes_shown(host);
     // The tab's panel hears of the session it drew for.
