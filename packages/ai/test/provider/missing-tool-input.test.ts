@@ -110,17 +110,19 @@ for (const [name, api] of [
   )
 }
 
-for (const [name, api] of [
-  ["anthropic-messages", AnthropicMessages.api],
-  ["bedrock-converse", BedrockConverse.api],
+for (const [name, api, block] of [
+  ["anthropic-messages", AnthropicMessages.api, "tool_use"],
+  ["anthropic-messages", AnthropicMessages.api, "server_tool_use"],
+  ["bedrock-converse", BedrockConverse.api, "toolUse"],
 ] as const) {
-  it.effect(`${name} serializes schema-valid undefined historical tool input as an empty object`, () =>
+  it.effect(`${name} serializes undefined ${block} input as an empty object`, () =>
     Effect.gen(function* () {
       const model = languageModel({
         id: "fixture-model",
         provider: name,
         api: api.with({ baseURL: "https://api.example.test/v1", auth: Auth.bearer("test") }),
       })
+      const server = block === "server_tool_use"
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -128,15 +130,25 @@ for (const [name, api] of [
             Message.user("Look up the value."),
             Schema.decodeUnknownSync(Message)({
               role: "assistant",
-              content: [{ type: "tool-call", id: "call12345", name: "lookup", input: undefined }],
+              content: [
+                {
+                  type: "tool-call",
+                  id: "call12345",
+                  name: server ? "web_search" : "lookup",
+                  input: undefined,
+                  providerExecuted: server,
+                },
+              ],
             }),
-            Message.tool({ id: "call12345", name: "lookup", result: "Missing input", resultType: "error" }),
+            ...(server
+              ? []
+              : [Message.tool({ id: "call12345", name: "lookup", result: "Missing input", resultType: "error" })]),
           ],
         }),
       )
       const body = JSON.parse(JSON.stringify(prepared.body))
       const assistant = body.messages.find((message: { role: string }) => message.role === "assistant")
-      if (name === "anthropic-messages") expect(assistant.content[0].input).toEqual({})
+      if (name === "anthropic-messages") expect(assistant.content[0]).toMatchObject({ type: block, input: {} })
       if (name === "bedrock-converse") expect(assistant.content[0].toolUse.input).toEqual({})
     }),
   )
