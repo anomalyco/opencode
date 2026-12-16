@@ -67,27 +67,20 @@ impl App {
             || self.workspace_panes.browser.host.engine_preview()
     }
 
-    /// Resolves `(ServerKey, Server)` strictly for `sid` (never substituting `active` for a parked
-    /// session). Only falls back to `active` when `sid` is `None`.
+    /// Resolves `(ServerKey, Server)` for `sid` using `App::browser_server_for_session`'s
+    /// active-first precedence (never substituting `active` for a known parked-only session).
     pub(crate) fn preview_server_for(&self, sid: Option<&str>) -> Option<(ServerKey, opencode_kit::client::Server)> {
         self.preview_server_for_owner(None, sid)
     }
 
-    /// Resolves `(ServerKey, Server)` using explicit `owner` when provided (never consulting
-    /// `session_server_key(sid)` or `BROWSER_RPC`), otherwise falling back to `sid` or `active`.
+    /// Resolves `(ServerKey, Server)` using explicit `owner` when provided, otherwise matching
+    /// `App::browser_server_for_session`'s active-first precedence.
     pub(crate) fn preview_server_for_owner(
         &self,
         owner: Option<&ServerKey>,
         sid: Option<&str>,
     ) -> Option<(ServerKey, opencode_kit::client::Server)> {
-        let key = if let Some(key) = owner {
-            key.clone()
-        } else if let Some(id) = sid {
-            crate::servers::runtime::session_server_key(self, id)
-                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, id))?
-        } else {
-            crate::servers::runtime::active(self).clone()
-        };
+        let key = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
         crate::servers::runtime::live_server_for_key(self, &key).map(|srv| (key, srv))
     }
 
@@ -101,16 +94,8 @@ impl App {
         if let Some((key, srv)) = self.preview_server_for_owner(owner, sid) {
             return key.is_sidecar() && srv.is_local();
         }
-        if let Some(key) = owner {
-            return crate::servers::runtime::is_local_sidecar(key);
-        }
-        if let Some(id) = sid
-            && let Some(key) = crate::servers::runtime::session_server_key(self, id)
-                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, id))
-        {
-            return crate::servers::runtime::is_local_sidecar(&key);
-        }
-        crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(self))
+        let key = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
+        crate::servers::runtime::is_local_sidecar(&key)
     }
 
     /// Resolves `sid`'s workspace directory strictly on its owning server (never falling back to
@@ -120,8 +105,8 @@ impl App {
         self.browser_session_directory_for(None, sid, None)
     }
 
-    /// Resolves `sid`'s workspace directory strictly on `owner` when provided (never calling
-    /// `session_server_key(sid)` on an explicit `ServerKey` or falling back to `self.draft_dir()`),
+    /// Resolves `sid`'s workspace directory strictly on `owner` when provided (otherwise via
+    /// `App::browser_server_for_session`, never falling back to `self.draft_dir()` off-active),
     /// consulting `fallback_dir` (e.g. an in-flight RPC attachment's `location.directory`) while
     /// `BROWSER_RPC.sessions` is temporarily taken during poll dispatch.
     pub(crate) fn browser_session_directory_for(
@@ -130,12 +115,7 @@ impl App {
         sid: &str,
         fallback_dir: Option<&str>,
     ) -> String {
-        let inferred = if owner.is_none() {
-            crate::servers::runtime::session_server_key(self, sid)
-                .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, sid))
-        } else {
-            None
-        };
+        let inferred = owner.is_none().then(|| self.browser_server_for_session(Some(sid)));
         let resolved_owner = owner.or(inferred.as_ref());
         let active = crate::servers::runtime::active(self);
         let fallback = fallback_dir.filter(|d| !d.is_empty());
@@ -493,8 +473,9 @@ impl App {
         } else {
             self.workspace_panes.browser.host.open_preview_tab(display_url, spec, driver.is_some())
         };
-        self.bind_preview_tab_for(id, owner, sid);
-        self.finish_opened_browser_tab_for(owner, sid, id, target_pane, steal_focus, driver)
+        let resolved = owner.cloned().unwrap_or_else(|| self.browser_server_for_session(sid));
+        self.bind_preview_tab_for(id, Some(&resolved), sid);
+        self.finish_opened_browser_tab_for(Some(&resolved), sid, id, target_pane, steal_focus, driver)
     }
 
     #[allow(dead_code)]

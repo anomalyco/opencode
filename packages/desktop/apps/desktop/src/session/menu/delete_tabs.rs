@@ -389,7 +389,9 @@ impl App {
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == srv && t.id == sid)
                 || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == srv && rid == &sid);
             if !still_open {
-                self.leave_session_queue_edit(&sid);
+                crate::servers::runtime::with_server(self, &srv, |s| {
+                    s.leave_session_queue_edit_local(&sid);
+                });
                 self.hibernate_browser_tabs_for_session(&srv, &sid);
                 let any_server_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == sid)
                     || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &sid);
@@ -520,7 +522,9 @@ impl App {
         let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
             || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
         if !still_open {
-            self.leave_session_queue_edit(&id);
+            crate::servers::runtime::with_server(self, &server, |s| {
+                s.leave_session_queue_edit_local(&id);
+            });
             self.hibernate_browser_tabs_for_session(&server, &id);
         }
         tx.request_cold_trim();

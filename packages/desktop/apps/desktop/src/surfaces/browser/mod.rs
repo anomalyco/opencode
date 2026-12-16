@@ -426,13 +426,17 @@ mod native {
         /// Zero-allocation lookup of the browser tab the page's side panel has selected, whichever
         /// session of the routed session's family owns it (a subagent draws on its root's strip).
         pub fn active_browser_tab_id(&self) -> Option<u64> {
+            let active = crate::servers::runtime::active(self);
             self.strip_browser_tab(self.panel_session_id()?)
+                .filter(|&id| self.browser_tab_owner(id).is_some_and(|(srv, _)| *srv == *active))
         }
 
         /// The browser tab session `sid`'s side panel has selected, whichever session of its
         /// family owns it: what the pane's own chrome acts on.
         pub fn shown_browser_tab_for_session(&self, sid: &str) -> Option<u64> {
+            let active = crate::servers::runtime::active(self);
             self.strip_browser_tab(self.panel_root(sid))
+                .filter(|&id| self.browser_tab_owner(id).is_some_and(|(srv, _)| *srv == *active))
         }
 
         /// The live browser tab strip `sid` (a panel session) has selected, if one is.

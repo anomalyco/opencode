@@ -60,7 +60,7 @@ pub(crate) use self::reconcile::has_active_rpc_work;
 pub use self::reconcile::{dispose_all, on_server_replaced};
 pub(crate) use self::session::trim_cold_captures;
 use self::session::SessionAttachment;
-pub use self::tunnel::{grant_remote_navigation, grant_remote_navigation_for};
+pub use self::tunnel::grant_remote_navigation_for;
 pub use self::start_gate::hold_start_gate;
 use self::start_gate::{StartWaiter, drain_start_waiters};
 use self::suppression::{maybe_start_capability_probe, server_suppressed, session_suppressed, sync_mcp_suppression};

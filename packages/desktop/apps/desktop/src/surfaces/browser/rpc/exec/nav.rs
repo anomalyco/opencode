@@ -354,7 +354,7 @@ fn start_tabs_open(
 /// or a sibling subagent): Desktop shows for the routed session only (`presentation.onScreen`,
 /// `packages/gui-plugins/src/browser/model.ts`), and the strip is the whole family's here.
 pub(super) fn shows_on_request(app: &App, server: &opencode_kit::servers::ServerKey, sid: &str) -> bool {
-    (*server == *crate::servers::runtime::active(app) && matches!(&*app.route, crate::Route::Session { server: r, id } if r == server && id == sid)) || !app.browser_panel_shows(server, sid)
+    *server == *crate::servers::runtime::active(app) && (matches!(&*app.route, crate::Route::Session { server: r, id } if r == server && id == sid) || !app.browser_panel_shows(server, sid))
 }
 
 /// `tabs.open` with `focus: false` keeps the new tab in the background (`agentTabShow`,

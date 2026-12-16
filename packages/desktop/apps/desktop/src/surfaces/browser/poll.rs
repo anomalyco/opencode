@@ -359,6 +359,13 @@ impl App {
         }
     }
 
+    fn active_server_owns_visible_tab(&self, active_srv: &opencode_kit::servers::ServerKey, pane: Option<SessionPane>, id: u64) -> bool {
+        match self.browser_tab_owner(id) {
+            Some((srv, _)) => *srv == *active_srv,
+            None => pane.is_none(),
+        }
+    }
+
     /// Exact set of logically visible browser tabs across `Side`, `Split`, and `Bottom` panes
     /// (including third-party plugin tabs rendering `ui.browserSurface` and `pane_active`
     /// fallbacks; empty when on Home, Settings, narrow layout, hidden/minimized window, or
@@ -383,6 +390,7 @@ impl App {
         let Some(reg) = self.resolve_side_region() else {
             return visible;
         };
+        let active_srv = crate::servers::runtime::active(self);
         let empty = SessionTabs::default();
         let side = self.kernel.slots.get(&crate::panels::SIDE);
         let tabs = side.sessions.get(&reg.session_id).map_or(&empty, |st| &st.tab_state.tabs);
@@ -401,6 +409,7 @@ impl App {
                 && plugin == PLUGIN
                 && let Ok(id) = tid.parse::<u64>()
                 && self.workspace_panes.browser.host.tab(id).is_some()
+                && self.active_server_owns_visible_tab(active_srv, Some(pane), id)
                 && !visible.iter().any(|(_, x)| *x == id)
             {
                 visible.push((Some(pane), id));
@@ -410,6 +419,7 @@ impl App {
             {
                 for &id in drawn {
                     if self.workspace_panes.browser.host.tab(id).is_some()
+                        && self.active_server_owns_visible_tab(active_srv, None, id)
                         && !visible.iter().any(|(_, x)| *x == id)
                     {
                         // Plugin-embedded `ui.browserSurface` widgets can be smaller than the full
@@ -470,26 +480,29 @@ impl App {
             && rune::Tracked::untracked(&self.workspace_panes.browser).visibility.window == WindowVisState::Occluded
             && !self.settings_open()
             && !self.narrow();
-        let (occluded_cacheable, occluded_guards, next_occluded): (bool, super::poll_fast::SiblingListedGuards, Vec<u64>) = if occluded_only && (side_open || bottom_open) && !rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty() {
-            if embeds_empty && let Some(f) = super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open) {
-                (f.cacheable, f.sibling_guards, f.iter().map(|(_, id)| id).collect())
+        let app: &App = self;
+        let active_srv = crate::servers::runtime::active(app);
+        let (occluded_cacheable, occluded_guards, next_occluded): (bool, super::poll_fast::SiblingListedGuards, Vec<u64>) = if occluded_only && (side_open || bottom_open) && !rune::Tracked::untracked(&app.workspace_panes.browser).host.tabs().is_empty() {
+            if embeds_empty && let Some(f) = super::poll_fast::try_fast_visible_pane_tabs(app, side_open, bottom_open) {
+                (f.cacheable, f.sibling_guards, f.iter().filter(|&(pane, id)| app.active_server_owns_visible_tab(active_srv, pane, id)).map(|(_, id)| id).collect())
             } else {
-                (false, [None; 3], self.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
+                (false, [None; 3], app.visible_browser_tabs_with_pane(true).into_iter().map(|(_, id)| id).collect())
             }
         } else { (true, [None; 3], Vec::new()) };
         let fast = if embeds_empty {
-            let no_tabs = rune::Tracked::untracked(&self.workspace_panes.browser).host.tabs().is_empty();
+            let no_tabs = rune::Tracked::untracked(&app.workspace_panes.browser).host.tabs().is_empty();
             if no_tabs || hard_hidden || (!side_open && !bottom_open) { Some(None) }
-            else { super::poll_fast::try_fast_visible_pane_tabs(self, side_open, bottom_open).map(Some) }
+            else { super::poll_fast::try_fast_visible_pane_tabs(app, side_open, bottom_open).map(Some) }
         } else { None };
         let (cacheable, sibling_guards, current_with_pane) = if let Some(f) = fast {
             let can_cache = occluded_cacheable && f.as_ref().is_none_or(|v| v.cacheable);
             let guards = f.as_ref().map_or(occluded_guards, |v| v.sibling_guards);
-            if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter)) {
-                rune::Tracked::untracked(&self.workspace_panes.browser).visibility.cache.set_vis_stamp(if can_cache { stamp } else { None }, guards);
+            let kept = f.iter().flat_map(super::poll_fast::FastVisibleTabs::iter).filter(move |&(pane, id)| app.active_server_owns_visible_tab(active_srv, pane, id));
+            if super::poll_fast::refresh_viewports_and_match_track(app, panes, side_closing, &next_occluded, kept) {
+                rune::Tracked::untracked(&app.workspace_panes.browser).visibility.cache.set_vis_stamp(if can_cache { stamp } else { None }, guards);
                 return;
             }
-            (can_cache, guards, f.map_or_else(Vec::new, super::poll_fast::FastVisibleTabs::into_vec))
+            (can_cache, guards, f.map_or_else(Vec::new, |v| { let mut out = v.into_vec(); out.retain(|&(pane, id)| app.active_server_owns_visible_tab(active_srv, pane, id)); out }))
         } else {
             let vec = self.visible_browser_tabs_with_pane(false);
             if super::poll_fast::refresh_viewports_and_match_track(self, panes, side_closing, &next_occluded, vec.iter().copied()) {
@@ -531,12 +544,14 @@ impl App {
         }
         // Also keep any live tab held by `side.closing` visible while its region slides shut.
         if !hard_hidden && let Some(sid) = self.panel_session_id() {
+            let active_srv = crate::servers::runtime::active(self);
             let side = self.kernel.slots.get(&crate::panels::SIDE);
             for pane in SESSION_PANES {
                 if let Some(entry) = side.closing.held(sid, pane)
                     && entry.plugin == PLUGIN
                     && let Ok(id) = entry.tab.id.parse::<u64>()
                     && self.workspace_panes.browser.host.tab(id).is_some()
+                    && self.active_server_owns_visible_tab(active_srv, Some(pane), id)
                     && !effective.contains(&id)
                 {
                     effective.push(id);
