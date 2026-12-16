@@ -90,6 +90,9 @@ fn main() -> io::Result<()> {
             if id != "en" {
                 locales.entry(id.to_owned()).or_default().1 = Some(path);
             }
+        } else if name_str == "manifest.json" {
+            // `rune_i18n::codegen::generate_later` writes a web-loader manifest beside the locale
+            // blobs; desktop builds emit their own FNV-1a `bundle_manifest.rs` below.
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
