@@ -19,6 +19,7 @@ mod process;
 mod pty_handoff;
 mod service;
 mod shell_env;
+mod staging;
 #[cfg(windows)]
 pub(crate) mod trampoline;
 mod version_notice;
