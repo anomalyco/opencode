@@ -403,7 +403,6 @@ impl App {
             self.echo_mentions(&local);
             opencode_kit::mention::set_user_path_attachments(&local, prompt.attachments.clone());
             opencode_kit::model::set_user_secrets(&local, attached_secrets);
-            crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
             let queue_card = if queue && wire.display.trim().is_empty() && prompt.comments.is_empty() {
                 self.composer_ext.attach.files.iter().find(|f| !f.is_image())
                     .map(|f| (opencode_kit::prompt::inline_attachment_key(f), f.name.clone(), false))
@@ -416,8 +415,11 @@ impl App {
                 None
             };
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
-            if admitted && clear_draft {
-                self.cancel_pending_draft_blobs(&id);
+            if admitted {
+                crate::session::composer::secrets::clear_attached_for(self, &secret_scope);
+                if clear_draft {
+                    self.cancel_pending_draft_blobs(&id);
+                }
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -602,8 +604,7 @@ impl App {
         let paths = std::mem::take(&mut self.composer_ext.attach.paths);
         let context = std::mem::take(&mut self.composer_ext.attach.context);
         let comment_secret_scope = crate::session::composer::secrets::scope_key(self);
-        let saved_secrets = crate::session::composer::secrets::capture_for(self, &comment_secret_scope);
-        crate::session::composer::secrets::clear_attached_for(self, &comment_secret_scope);
+        let saved_secrets = crate::session::composer::secrets::take_attached_for(self, &comment_secret_scope);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, launch_from, false, tx);
         if let Some((sid, list)) = saved_lc

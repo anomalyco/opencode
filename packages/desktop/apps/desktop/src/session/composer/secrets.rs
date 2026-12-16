@@ -85,6 +85,13 @@ impl ComposerSecrets {
         self.prune_empty(scope_key);
     }
 
+    fn take_attached(&mut self, scope_key: &str) -> Vec<AttachedSecret> {
+        let Some(entry) = self.entries.get_mut(scope_key) else { return Vec::new() };
+        let taken = std::mem::take(&mut entry.attached);
+        self.prune_empty(scope_key);
+        taken
+    }
+
     fn restore(&mut self, scope_key: String, items: Vec<AttachedSecret>) {
         if items.is_empty() {
             return;
@@ -308,6 +315,19 @@ pub(crate) fn capture_for(s: &App, key: &str) -> Vec<AttachedSecret> {
 pub(crate) fn capture(s: &App) -> Vec<AttachedSecret> {
     let key = scope_key(s);
     capture_for(s, &key)
+}
+
+/// Whether `key` has attached secrets stored, regardless of the feature flag.
+pub(crate) fn has_attached_for(s: &App, key: &str) -> bool {
+    s.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|store| !store.attached(key).is_empty())
+}
+
+/// Drains and returns raw attached secrets for `key` regardless of the feature flag.
+pub(crate) fn take_attached_for(s: &mut App, key: &str) -> Vec<AttachedSecret> {
+    if !has_attached_for(s, key) {
+        return Vec::new();
+    }
+    s.kernel.slots.get_mut(&COMPOSER_SECRETS).take_attached(key)
 }
 
 /// Clears attached secrets for `key` after sending.

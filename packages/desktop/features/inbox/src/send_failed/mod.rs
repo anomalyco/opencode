@@ -132,8 +132,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn retain_echoes_without(&mut self, _: &str) {}
     /// Removes a rejected/restored prompt from recall history (`removeHistoryEntry`, `model.ts:306`).
     fn remove_prompt_history(&mut self, _: &Entry) {}
-    /// Restores a rejected prompt into a non-active `session`'s parked draft when empty.
-    fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) {}
+    /// Restores a rejected prompt into a non-active `session`'s parked draft when empty; true if written.
+    fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) -> bool { false }
     /// Currently selected composer `(agent, model)` pair (used by `retry_restored`).
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { (None, None) }
     /// Notified when prompt `id`'s [`SendResult`] changes (e.g. quote comment editor send waiter).

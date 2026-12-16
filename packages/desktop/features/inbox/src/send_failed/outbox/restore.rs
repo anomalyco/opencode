@@ -42,8 +42,7 @@ pub(crate) fn restore_rejection(host: &mut dyn SendFailedHost, id: &str) {
         // Its session's draft takes it back whole, files, quotes, and secrets too, when that's empty.
         host.remove_prompt_history(&s.draft);
         let (quotes, secrets) = s.prompt.map(|p| (p.comments, p.secrets)).unwrap_or_default();
-        host.restore_inactive_draft(&s.session, s.draft, s.files, s.paths, quotes);
-        if !secrets.is_empty() {
+        if host.restore_inactive_draft(&s.session, s.draft, s.files, s.paths, quotes) && !secrets.is_empty() {
             host.restore_composer_secrets(Some(&s.session), secrets);
         }
         return;

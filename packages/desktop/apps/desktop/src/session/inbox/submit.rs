@@ -42,10 +42,11 @@ impl ComposerStamp {
 
         let mut qh = DefaultHasher::new();
         if let Some(quotes) = s.kernel.slots.try_untracked(&crate::quote::QUOTE) {
-            quotes.items.len().hash(&mut qh);
-            for item in &quotes.items {
+            let snapshot = quotes.quotes();
+            snapshot.len().hash(&mut qh);
+            for (item, comment) in quotes.items.iter().zip(&snapshot) {
                 item.key.hash(&mut qh);
-                item.comment.json().hash(&mut qh);
+                comment.json().hash(&mut qh);
             }
         }
 

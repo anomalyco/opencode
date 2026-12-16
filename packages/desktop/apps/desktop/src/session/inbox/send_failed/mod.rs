@@ -318,11 +318,14 @@ impl SendFailedHost for App {
         self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(entry, false);
     }
 
-    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
-        if self.capture_draft(session).is_empty() {
-            let caret = entry.text.len();
-            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
+    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) -> bool {
+        let key = crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), session);
+        if !self.capture_draft(session).is_empty() || crate::session::composer::secrets::has_attached_for(self, &key) {
+            return false;
         }
+        let caret = entry.text.len();
+        self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
+        true
     }
 
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) {
