@@ -1,9 +1,13 @@
 //! Main-session focus owns its shortcuts immediately, including between queued input events.
 
-use opencode_kernel::KernelBuilder;
+use std::cell::RefCell;
+
+use opencode_kernel::{KernelBuilder, Slot};
 
 use crate::App;
-use super::{CloseTabGuardEvent, SIDE, SideFocusEvent};
+use super::{CloseTabGuardEvent, SIDE, SessionPane, SideFocusEvent};
+
+static SIDE_REOPENING: Slot<RefCell<Option<String>>> = Slot::new();
 
 /// Mirrors `packages/app/src/runtime/plugin/closed-tabs.ts` createSideFocus: a focus or
 /// pointer event in the main session forgets the last side-panel target.
@@ -74,6 +78,48 @@ pub(crate) fn sync_main_focus(s: &mut App) -> bool {
     false
 }
 
+pub(super) fn note_side_reopening(app: &App, bottom: bool) {
+    if bottom
+        || app.side_open()
+        || app.kernel.slots.untracked(&SIDE).background_open.is_active()
+    {
+        return;
+    }
+    if let Some(slot) = app.kernel.slots.try_untracked(&SIDE_REOPENING) {
+        *slot.borrow_mut() = app.active_session_id().map(str::to_owned);
+    }
+}
+
+fn clear_side_reopening(app: &App) {
+    if let Some(slot) = app.kernel.slots.try_untracked(&SIDE_REOPENING) {
+        slot.borrow_mut().take();
+    }
+}
+
+/// Hydrates an already-selected `review:changes` tab in `SessionPane::Split` when reopening the
+/// side region did not already trigger `on_panel_focused` for Review (e.g. `toggle_side_region`
+/// and `press_side_toggle` only enter `SessionPane::Side`).
+pub(crate) fn hydrate_reopened_split_review(app: &mut App) {
+    let reopened = app
+        .kernel
+        .slots
+        .try_untracked(&SIDE_REOPENING)
+        .and_then(|slot| slot.borrow_mut().take());
+    let Some(sid) = reopened else { return };
+    if !app.side_open()
+        || app.kernel.slots.untracked(&SIDE).background_open.is_active()
+        || app.active_session_id() != Some(sid.as_str())
+    {
+        return;
+    }
+    let Some(panel_sid) = app.panel_session_id() else { return };
+    if app.pane_shown_tab(SessionPane::Split).as_deref() == Some(crate::review::REVIEW_KEY)
+        && app.shown_new_tab(panel_sid, SessionPane::Split, Some(crate::review::REVIEW_KEY)).is_none()
+    {
+        crate::plugin_host::native::diff::open_review(app, &sid);
+    }
+}
+
 pub(super) fn on_panel_focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: bool) {
     crate::plugin_host::panels::focused(app, plugin, session, tab, restored);
     if plugin == "review"
@@ -81,17 +127,20 @@ pub(super) fn on_panel_focused(app: &mut App, plugin: &str, session: &str, tab: 
         && !app.kernel.slots.untracked(&SIDE).background_open.is_active()
         && app.active_session_id() == Some(session)
     {
+        clear_side_reopening(app);
         crate::plugin_host::native::diff::open_review(app, session);
     }
 }
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) {
+    builder.register_slot(&SIDE_REOPENING);
     // A shortcut from the composer that moved the keyboard into the side region (its command
     // may run a frame later) leaves the selected tab's label muted (`FocusMode::Quiet`).
     // Known: `egg.poll` (in `INGEST_LOCAL`) and `notifications.poll` can focus the composer;
     // precaution: `speech.poll` adjusts focus before composer focus sync.
     builder
         .schedule(crate::tick::stage::INGEST_DISPATCH, "panels.sync_composer", |s, _, _| {
+            clear_side_reopening(s);
             let mut changed = sync_main_focus(s);
             let composing = s.composer.focused;
             let side = s.kernel.slots.get(&SIDE);

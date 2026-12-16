@@ -146,20 +146,22 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             };
             find_bar(&pal, &d.find.input, d.find_count(), d.find_index(), app.settings.spellcheck, bar)
         });
-        let pane_sid = sid.clone();
-        Ok(col()
+        let mut pane = col()
             .key(format!("review-diff-pane-{sid}"))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
-                if s.set_review_pane_width(&pane_sid, r[2]) {
+            .child(over(viewer, bar));
+        if is_bundled_review {
+            pane = pane.on_layout_tx(move |s: &mut App, r: [f32; 4], tx: &mut Tx| {
+                if s.set_review_pane_width(&sid, r[2]) {
                     tx.instant();
                 } else {
                     tx.live_only();
                 }
-            })
-            .child(over(viewer, bar)))
+            });
+        }
+        Ok(pane)
     })
     .ok_or_else(|| "ui.diffView draws only in a render".to_owned())?
 }

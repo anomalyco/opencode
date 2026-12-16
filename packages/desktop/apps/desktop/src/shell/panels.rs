@@ -4,7 +4,10 @@ mod fast_keys;
 mod focus;
 mod root_cache;
 mod tabs_stamp;
-pub(crate) use focus::{blur_side_focus, disarm_close_guard, on_window_press, sync_main_focus};
+pub(crate) use focus::{
+    blur_side_focus, disarm_close_guard, hydrate_reopened_split_review, on_window_press,
+    sync_main_focus,
+};
 pub(crate) use root_cache::{PANEL_ROOT_CACHE, trim_panel_root_cache};
 
 pub use opencode_feature_panels::*;
@@ -270,6 +273,7 @@ impl PanelsHost for App {
     }
 
     fn wake_pane_plugins(&mut self, session_id: &str, bottom: bool) {
+        focus::note_side_reopening(self, bottom);
         crate::plugin_host::dormant::wake_for_pane(self, session_id, bottom);
     }
 
@@ -344,6 +348,7 @@ impl PanelsHost for App {
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
         crate::shell::memory_reclaim::on_panel_visibility_changed(self, tx);
+        focus::hydrate_reopened_split_review(self);
     }
 }
 

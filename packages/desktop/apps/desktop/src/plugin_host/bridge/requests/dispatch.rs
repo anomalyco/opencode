@@ -63,9 +63,10 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                 if background { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
             };
             show_pane_action(app, tx, instant, run_open);
-            if key == "review:changes" {
-                crate::plugin_host::native::diff::open_review(app, &sid);
-            } else if key == crate::files::data::OPEN_TAB_KEY {
+            if instant {
+                crate::panels::hydrate_reopened_split_review(app);
+            }
+            if key == crate::files::data::OPEN_TAB_KEY {
                 crate::plugin_host::native::files::on_open_picker(app, &sid, background);
             }
         }
@@ -85,8 +86,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                 show_pane_action(app, tx, instant, |app| {
                     crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
                 });
-                if key == "review:changes" {
-                    crate::plugin_host::native::diff::open_review(app, &session);
+                if instant {
+                    crate::panels::hydrate_reopened_split_review(app);
                 }
             }
         }

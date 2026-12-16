@@ -28,24 +28,37 @@ const MAX_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 
 fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::state::files_bytes(std::slice::from_ref(f)) }
 
-fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
+fn enforce_pending_caps(app: &App, plugin: &str, incoming_id: u64, incoming_bytes: usize) -> Result<(), JsError> {
     let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
-    let stored_count = store.entries.values().filter(|e| e.plugin == plugin).count();
-    let stored_bytes: usize = store
+    let (base_stored_count, base_stored_bytes) = store
         .entries
         .values()
-        .filter(|e| e.plugin == plugin)
-        .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes));
+        .filter(|e| e.plugin == plugin && e.id != incoming_id)
+        .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
+    if base_stored_count >= MAX_DOCS_PER_PLUGIN
+        || base_stored_bytes.saturating_add(incoming_bytes) > MAX_RETAINED_BYTES_PER_PLUGIN
+    {
+        return Err(JsError::runtime("custom diff plugin limit exceeded"));
+    }
     let mut evicted: Vec<CustomDiffEntry> = Vec::new();
     let mut evicted_ids: Vec<u64> = Vec::new();
+    let mut exceeded = false;
     {
         let mut pending = store.pending.borrow_mut();
         loop {
-            let pend_count = pending.iter().filter(|e| e.plugin == plugin).count();
-            let pend_bytes: usize = pending
+            let (stored_count, stored_bytes) = store
+                .entries
+                .values()
+                .filter(|e| {
+                    e.plugin == plugin
+                        && e.id != incoming_id
+                        && !pending.iter().any(|p| p.plugin == plugin && p.id == e.id)
+                })
+                .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
+            let (pend_count, pend_bytes) = pending
                 .iter()
-                .filter(|e| e.plugin == plugin)
-                .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes));
+                .filter(|e| e.plugin == plugin && e.id != incoming_id)
+                .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
             if stored_count.saturating_add(pend_count) < MAX_DOCS_PER_PLUGIN
                 && stored_bytes
                     .saturating_add(pend_bytes)
@@ -54,11 +67,14 @@ fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
             {
                 break;
             }
-            let Some(idx) = pending.iter().position(|e| e.plugin == plugin) else {
+            let Some(idx) = pending.iter().position(|e| e.plugin == plugin && e.id != incoming_id) else {
+                exceeded = true;
                 break;
             };
             let old = pending.remove(idx);
-            evicted_ids.push(old.id);
+            if !store.entries.get(&old.id).is_some_and(|e| e.plugin == plugin) {
+                evicted_ids.push(old.id);
+            }
             evicted.push(old);
         }
         if !evicted.is_empty() {
@@ -69,6 +85,10 @@ fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
     for id in evicted_ids {
         remove_signal(app, plugin, id);
     }
+    if exceeded {
+        return Err(JsError::runtime("custom diff plugin limit exceeded"));
+    }
+    Ok(())
 }
 
 /// Contract-bound body of `Diff.FromFiles(files)`.
@@ -187,7 +207,7 @@ fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usi
     let parsed_bytes: usize = file_diffs.iter().map(estimate_file_diff_bytes).sum();
     let approx_bytes = input_bytes.max(parsed_bytes).max(256);
     with_app("Diff.FromFiles", |app| {
-        enforce_pending_caps(app, &plugin, approx_bytes);
+        enforce_pending_caps(app, &plugin, id, approx_bytes)?;
         let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
         let active_path = file_diffs.first().map(|f| f.path().to_owned());
         let mut diffs = DiffDocState::new(file_diffs);
