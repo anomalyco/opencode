@@ -155,9 +155,9 @@ impl Body {
         }
     }
 
-    /// The file's own content (text, binary, a picture, or a directory), not a missing file or a failure.
+    /// The file's own content (text, binary or a picture), not a directory, missing file or a failure.
     pub(crate) fn content(&self) -> bool {
-        !matches!(self, Body::Missing | Body::Failed(_))
+        !matches!(self, Body::Directory | Body::Missing | Body::Failed(_))
     }
 }
 

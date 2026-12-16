@@ -44,31 +44,39 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         );
         return false;
     }
-    if matches!(body, content::Body::Directory) {
-        let (link, close_pdf) = {
+    let body = if matches!(body, content::Body::Directory) {
+        let routed = {
             let pane = host.files_mut();
             let Some(ws) = pane.sessions.get_mut(&sid) else {
                 return false;
             };
-            let close_pdf = ws.invalidate_document(&path);
-            ws.remove_image(&path);
-            ws.pending_jump.remove(&path);
-            let link = ws.link_opens.remove(&path);
-            pane.maybe_drop_image_cache();
-            (link, close_pdf)
+            if ws.link_opens.remove(&path).is_some() {
+                let close_pdf = ws.invalidate_document(&path);
+                ws.remove_image(&path);
+                ws.pending_jump.remove(&path);
+                pane.maybe_drop_image_cache();
+                Some(close_pdf)
+            } else {
+                None
+            }
         };
-        if close_pdf {
-            host.close_pdf_preview(&sid, &path);
-        }
-        if link.is_some() {
+        if let Some(close_pdf) = routed {
+            if close_pdf {
+                host.close_pdf_preview(&sid, &path);
+            }
             if data::is_outside(&path) {
                 links::reveal_outside_file(host, &path);
             } else {
                 links::open_workspace_directory(host, &sid, &path, tx);
             }
+            return true;
         }
-        return true;
-    }
+        // No pending link open: keep a terminal `Missing` doc in `ws.docs` so an open document
+        // tab or request targeting a directory does not infinitely re-fetch via `ensure_file_loaded`.
+        content::Body::Missing
+    } else {
+        body
+    };
     let swap = rune::time::Instant::now();
     let failed_msg = match &body {
         content::Body::Failed(wire) => {

@@ -128,13 +128,25 @@ fn exact_workspace_entry(srv: &Server, dir: &str, target: &str) -> Option<(Strin
 /// Checks whether workspace path `target` (file or directory) exists inside `dir` by listing its
 /// parent folder.
 pub(crate) fn execute_check_code_path(srv: &Server, dir: &str, target: &str) -> bool {
+    check_code_path(srv, dir, target, true)
+}
+
+/// Checks whether workspace path `target` exists as a file (never a directory) inside `dir` by
+/// listing its parent folder, so media probes ignore directories such as `clip.mp4`.
+pub(super) fn execute_check_code_file(srv: &Server, dir: &str, target: &str) -> bool {
+    check_code_path(srv, dir, target, false)
+}
+
+fn check_code_path(srv: &Server, dir: &str, target: &str, allow_dirs: bool) -> bool {
     if crate::data::is_machine_file(target) {
         return machine_file_exists(srv, target);
     }
     let parent = opencode_kit::path::parent(target);
     let fold = opencode_kit::path::windows(dir);
     crate::data::fetch_live_dir(srv, dir, parent).is_some_and(|entries| {
-        entries.iter().any(|(p, _)| p == target || (fold && p.eq_ignore_ascii_case(target)))
+        entries
+            .iter()
+            .any(|(p, is_dir)| (allow_dirs || !is_dir) && (p == target || (fold && p.eq_ignore_ascii_case(target))))
     })
 }
 

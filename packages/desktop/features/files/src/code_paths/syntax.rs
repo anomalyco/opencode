@@ -3,8 +3,9 @@
 
 /// Inline code that reads as a path (`inlineCodeKind` `path`): no non-space whitespace or outer
 /// spaces, URL scheme, code or glob characters, nor a network share; a folder separator or a dot
-/// beside a letter, or a common file name that has none (`Makefile`). Spans with spaces must keep
-/// an explicit path separator and avoid prose/CLI patterns.
+/// beside a letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
+/// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
+/// patterns.
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -47,7 +48,16 @@ pub fn reads_as_path(text: &str) -> bool {
     if has_space {
         return path.contains(['/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic());
     }
-    NAMES.contains(&path) || (path.contains(['.', '/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic()))
+    is_root_path(text)
+        || NAMES.contains(&path)
+        || (path.contains(['.', '/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic()))
+}
+
+/// `/` or a Windows drive root (`C:/`, `C:\`).
+fn is_root_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    path == "/"
+        || (b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
 }
 
 /// `scheme://` at the start (`/^[a-z][a-z0-9+.-]*:\/\//i`).
