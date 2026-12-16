@@ -1,0 +1,119 @@
+diff --git a/dist/async.js b/dist/async.js
+--- a/dist/async.js
++++ b/dist/async.js
+@@ -189,6 +189,14 @@
+         }
+         return false;
+     }
++    hasJobForOtherTag(tag) {
++        for (let i = this.head; i < this.queue.length; i++) {
++            const job = this.queue[i];
++            if (job.tag !== undefined && job.tag !== tag)
++                return true;
++        }
++        return false;
++    }
+     diagnosticsFor(tag) {
+         const matched = [];
+         for (const [promise, diagnostic] of this.unhandled) {
+@@ -248,6 +256,13 @@
+         if (job.kind === "cell") {
+             vm.depth = 1;
+             vm.frames.push(job.frame);
++            return;
++        }
++        if (job.kind === "stack") {
++            for (const frame of job.frames)
++                vm.frames.push(frame);
++            vm.depth = job.depth;
++            vm.redo = job.redo;
+             return;
+         }
+         if (job.kind === "thenable-get") {
+diff --git a/dist/async.d.ts b/dist/async.d.ts
+--- a/dist/async.d.ts
++++ b/dist/async.d.ts
+@@ -63,6 +63,7 @@
+     compact(): void;
+     park(frames: Array<Frame>, promise: PromiseObj, node: AstNode | undefined, result: Value): void;
+     hasJobsFor(tag: number): boolean;
++    hasJobForOtherTag(tag: number): boolean;
+     diagnosticsFor(tag: number): Array<Diagnostic>;
+     cancelTag(tag: number): void;
+     stuckAwait(): AstNode | undefined;
+diff --git a/dist/scheduler.d.ts b/dist/scheduler.d.ts
+--- a/dist/scheduler.d.ts
++++ b/dist/scheduler.d.ts
+@@ -87,6 +87,17 @@
+ } | {
+     readonly kind: "cell";
+     readonly frame: Frame;
++    readonly tag: number;
++} | {
++    readonly kind: "stack";
++    readonly frames: ReadonlyArray<Frame>;
++    readonly depth: number;
++    readonly redo: {
++        readonly frame: Frame;
++        readonly pc: number;
++        readonly values: ReadonlyArray<Value>;
++        next: number;
++    } | undefined;
+     readonly tag: number;
+ }) & {
+     tag?: number;
+diff --git a/dist/vm.js b/dist/vm.js
+--- a/dist/vm.js
++++ b/dist/vm.js
+@@ -379,6 +379,7 @@
+             if (this.sliced) {
+                 this.sliced = false;
+                 this.sliceStart = -1;
++                this.parkActiveCell();
+                 return { kind: "slice" };
+             }
+             const input = hosts.input;
+@@ -454,6 +455,27 @@
+                 return { kind: "host", calls: [] };
+             return { kind: "stuck", node: sched.stuckAwait() };
+         }
++    }
++    /**
++     * Parks the active cell's frames when another session cell has a queued job, so a CPU-bound cell yields the VM to
++     * its siblings at the next slice instead of holding the stack until it blocks, ends, or is cancelled. The parked
++     * stack becomes a job of its own in the round-robin queue and runs again in a later slice.
++     */
++    parkActiveCell() {
++        const tag = this.activeTag;
++        if (tag === undefined || this.frames.length === 0)
++            return;
++        if (this.hosts.blocked !== undefined || this.hosts.input !== undefined)
++            return;
++        if (!this.scheduler.hasJobForOtherTag(tag))
++            return;
++        const frames = this.frames.splice(0);
++        const depth = this.depth;
++        const redo = this.redo;
++        this.depth = 0;
++        this.redo = undefined;
++        this.setActiveTag(undefined);
++        this.scheduler.enqueue({ kind: "stack", frames, depth, redo, tag });
+     }
+     // Continues the job stopped at a blocking call with the call's result, or throws its failure at the call.
+     resumeBlocked(input) {
+diff --git a/dist/vm.d.ts b/dist/vm.d.ts
+--- a/dist/vm.d.ts
++++ b/dist/vm.d.ts
+@@ -183,6 +183,12 @@
+      * other; the outcome; the next job; one inbox completion; wait for running calls; stuck.
+      */
+     run(drainJobs?: boolean): Stop;
++    /**
++     * Parks the active cell's frames when another session cell has a queued job, so a CPU-bound cell yields the VM to
++     * its siblings at the next slice instead of holding the stack until it blocks, ends, or is cancelled. The parked
++     * stack becomes a job of its own in the round-robin queue and runs again in a later slice.
++     */
++    private parkActiveCell;
+     private resumeBlocked;
+     /** Reports how host work handed over by a `host` stop ended. */
+     complete(id: number, completion: Completion): void;

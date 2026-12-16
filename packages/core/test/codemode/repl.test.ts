@@ -2,8 +2,8 @@ import { describe, expect, spyOn } from "bun:test"
 import { zstdCompressSync } from "node:zlib"
 import path from "path"
 import { TestClock } from "effect/testing"
-import { CodeMode, Tool } from "@opencode/codemode"
-import { Context, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
+import { CodeMode, Extension, Tool } from "@opencode/codemode"
+import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Result, Schema } from "effect"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { CodeModeReplBlobRefTable, CodeModeReplBlobTable, CodeModeReplSessionTable } from "@opencode/core/codemode/sql"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
@@ -770,6 +770,54 @@ describe("CodeModeRepl", () => {
         releaseB()
         repl.forget(sid)
       }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("lets a sibling REPL cell run while another cell is CPU-bound and keeps their shared state", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_repl_cpu_sibling")
+      yield* insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const testExtension = Extension.make({
+        name: "test",
+        globals: { started: () => entered.resolve() },
+      })
+      const rt = CodeMode.make({ extensions: [testExtension] })
+      const prog = (runID: string, code: string) =>
+        repl.program({
+          db,
+          sessionID: sid,
+          messageID: undefined,
+          runID,
+          runtime: rt,
+          extensions: [testExtension],
+          modeKey: "full:plain",
+          code,
+          bindings: undefined,
+        })
+      yield* prog("seed", "let release = 0; let spins = 0; 0").run()
+      const spinner = yield* prog("spin", "started(); while (release === 0) { spins++ }; [spins > 0, release]")
+        .run()
+        .pipe(Effect.forkChild)
+      yield* Effect.gen(function* () {
+        // The sync extension signals once the spinner is about to enter its synchronous loop, so the sibling is queued
+        // behind a running CPU-bound cell.
+        yield* Effect.promise(() => entered.promise)
+        const sibling = yield* prog("sibling", "release = 1; const sawSpin = spins > 0; [sawSpin, release]")
+          .run()
+          .pipe(Effect.timeoutOption(Duration.seconds(2)))
+        expect(Option.isSome(sibling)).toBe(true)
+        if (!Option.isSome(sibling)) return
+        expect(sibling.value).toMatchObject({ ok: true, value: [true, 1] })
+        expect(yield* Fiber.join(spinner)).toMatchObject({ ok: true, value: [true, 1] })
+        // Both cells' writes persist for later sequential cells.
+        expect(yield* prog("after", "[release, sawSpin, spins > 0]").run()).toMatchObject({
+          ok: true,
+          value: [1, true, true],
+        })
+      }).pipe(Effect.ensuring(Fiber.interrupt(spinner).pipe(Effect.ignore, Effect.asVoid)))
+      repl.forget(sid)
     }).pipe(Effect.scoped),
   )
 
