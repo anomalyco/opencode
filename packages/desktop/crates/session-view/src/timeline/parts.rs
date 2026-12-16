@@ -379,6 +379,7 @@ pub fn sent_label(id: &str, now: i64) -> Option<String> {
     ui::sent_label(id, now)
 }
 
+pub(super) const PROMPT_FOOTER_HEIGHT: f32 = ui::FOOTER_GAP + ui::FOOTER_H;
 const PENDING_H: f32 = 24.0;
 
 /// Use the projected tail, which excludes delivered echoes and includes file-only steers.

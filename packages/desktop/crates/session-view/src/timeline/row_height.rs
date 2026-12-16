@@ -359,10 +359,12 @@ pub(super) fn estimate<S: TimelineHost>(
 ) -> Option<f32> {
     if !col_w.is_finite() || col_w < MIN_ESTIMATE_COL_W { return None; }
     match &r.content {
-        RowContent::User { message, .. } => match t.messages.get(*message)? {
-            Message::User { id, text, .. } => summary::cached_user_estimate(id, text, col_w, fold_user),
-            _ => None,
-        },
+        RowContent::User { message, below, .. } => {
+            let Message::User { id, text } = t.messages.get(*message)? else { return None };
+            // The cached text height is independent of the prompt's position in a run.
+            let body = summary::cached_user_estimate(id, text, col_w, fold_user)?;
+            finalize_estimate(if *below { body } else { body + super::parts::PROMPT_FOOTER_HEIGHT })
+        }
         RowContent::TurnText { message, part, live: false, .. } => {
             if r.streaming || settling_row == Some(r.key.as_str()) { return None; }
             let Message::Assistant(a) = t.messages.get(*message)? else { return None };

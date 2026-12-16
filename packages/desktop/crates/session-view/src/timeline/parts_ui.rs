@@ -175,8 +175,8 @@ pub(super) fn wrap_bubble_row(
 
 /// Room between a band's bottom edge and its footer, and the footer's lane (a reply footer's
 /// 20 pt).
-const FOOTER_GAP: f32 = 8.0;
-const FOOTER_H: f32 = 20.0;
+pub(super) const FOOTER_GAP: f32 = 8.0;
+pub(super) const FOOTER_H: f32 = 20.0;
 
 /// A prompt's hover footer, laid out as a reply's: Copy, the host's actions, then when it was
 /// sent ("Today, 6:03 AM"), faint, from the band's leading edge. Shown while the run's bubbles
@@ -316,13 +316,8 @@ pub(super) fn cache_bytes() -> usize {
 /// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms). Cached per `(sent minute, now minute,
 /// locale)` so a timeline build skips `rune::LocalTime::at` for prompts it already labelled.
 pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
-    let ms = opencode_kit::mention::user_created(id).or_else(|| {
-        let hex = id.strip_prefix("msg_")?.get(..12)?;
-        u64::from_str_radix(hex, 16)
-            .ok()
-            .map(|v| (v >> 12) as i64)
-            .filter(|&v| v > 1_500_000_000_000)
-    })?;
+    let ms = opencode_kit::mention::user_created(id)
+        .or_else(|| model::user_created(id).filter(|&at| at > 0))?;
     let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
     let locale = opencode_i18n::locale().id();
     Some(
