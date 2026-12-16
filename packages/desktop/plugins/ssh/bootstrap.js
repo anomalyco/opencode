@@ -111,10 +111,7 @@ module.exports = function createBootstrap(deps) {
                 lastServiceDetail = command.diagnosticDetail(detail) || "";
             } else {
                 const existingFailure = serviceOrConnectionFailure(startedExisting);
-                if (
-                    startedExisting.failure.code === "ssh-missing" ||
-                    (existingFailure.code === "connection" && startedExisting.exitCode === 255)
-                ) {
+                if (existingFailure.code === "ssh-missing" || existingFailure.code === "connection") {
                     fail(attempt, existingFailure);
                     return;
                 }
