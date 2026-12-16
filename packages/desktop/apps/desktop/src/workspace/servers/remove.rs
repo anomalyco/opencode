@@ -151,23 +151,19 @@ impl App {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, on_removed, tx);
             #[cfg(not(target_arch = "wasm32"))]
             {
-                let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
-                    || matches!(&*self.route, crate::Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
-                if !still_open {
-                    let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                        || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
-                    if !any_server_still_open {
-                        // Browser tab ownership is keyed by bare session ID while ancestry and
-                        // session busyness resolve on the checked-out server: resolve inside
-                        // `with_server` (exact bare-ID tab-only fallback when no half exists),
-                        // then hibernate strictly outside `with_server`.
-                        let to_hibernate = crate::servers::runtime::with_server(self, &server, |s| {
-                            s.eligible_browser_tabs_to_hibernate(&id)
-                        })
-                        .unwrap_or_else(|| self.eligible_browser_tabs_to_hibernate_exact(&id));
-                        if !to_hibernate.is_empty() {
-                            self.hibernate_browser_tab_ids(&to_hibernate);
-                        }
+                let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                    || matches!(&*self.route, crate::Route::Session { id: rid, .. } if rid == &id);
+                if !any_server_still_open {
+                    // Browser tab ownership is keyed by bare session ID while ancestry and
+                    // session busyness resolve on the checked-out server: resolve read-only inside
+                    // `with_server_no_snap` (exact bare-ID tab-only fallback when no half exists),
+                    // then hibernate strictly outside the temporary checkout.
+                    let to_hibernate = crate::servers::runtime::with_server_no_snap(self, &server, |s| {
+                        s.eligible_browser_tabs_to_hibernate(&id)
+                    })
+                    .unwrap_or_else(|| self.eligible_browser_tabs_to_hibernate_exact(&id));
+                    if !to_hibernate.is_empty() {
+                        self.hibernate_browser_tab_ids(&to_hibernate);
                     }
                 }
             }
