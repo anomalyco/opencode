@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use win_install::{EXE, InstallLocation, Product};
+use win_install::{DLL, EXE, InstallLocation, Product};
 
 mod prestage;
 
@@ -362,51 +362,88 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
         return Ok(false);
     }
     let old = beside(root, &format!("old-{}", std::process::id()));
-    let replaced = rename_if_present(root, &old).map_err(|e| format!("couldn't move the installed version aside: {e}"))?;
-    let placed = match &mut source {
-        Source::Unpacked(app) => rename(app, root).map_err(|e| path_error(app, &e)),
-        Source::Preloaded(stage) => stage.publish(root),
+    let (replaced, in_place) = match rename_if_present(root, &old) {
+        Ok(replaced) => {
+            let placed = match &mut source {
+                Source::Unpacked(app) => rename(app, root).map_err(|e| path_error(app, &e)),
+                Source::Preloaded(stage) => stage.publish(root),
+            };
+            if let Err(e) = placed {
+                if replaced {
+                    rename(&old, root).map_err(|why| format!("{e}; couldn't restore {}: {why}", root.display()))?;
+                }
+                if matches!(source, Source::Preloaded(_)) {
+                    log(&format!("couldn't use the preloaded update: {e}; unpacking the embedded archive"));
+                    return Ok(false);
+                }
+                return Err(format!("couldn't put the app in {}: {e}", root.display()));
+            }
+            (replaced, false)
+        }
+        Err(e) if win_install::is_dir_hold_error(&e) && root.is_dir() => {
+            // An open directory handle (Explorer, Defender, or a watcher) pins `root` against
+            // whole-directory rename; swap child entries in place instead.
+            let staged = match &mut source {
+                Source::Unpacked(app) => *app,
+                Source::Preloaded(stage) => {
+                    stage.release_pins();
+                    stage.path.as_path()
+                }
+            };
+            if let Err((diag, restored)) = win_install::replace_root_dir(root, staged, &old, EXE, Some(DLL)) {
+                if restored {
+                    win_install::remove_dir(&old);
+                    if matches!(source, Source::Preloaded(_)) {
+                        log(&format!("couldn't use the preloaded update: {diag}; unpacking the embedded archive"));
+                        return Ok(false);
+                    }
+                }
+                return Err(format!("couldn't put the app in {}: {diag}", root.display()));
+            }
+            (true, true)
+        }
+        Err(e) => return Err(format!("couldn't move the installed version aside: {e}")),
     };
-    if let Err(e) = placed {
-        if replaced {
-            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {}: {why}", root.display()))?;
-        }
-        if matches!(source, Source::Preloaded(_)) {
-            log(&format!("couldn't use the preloaded update: {e}; unpacking the embedded archive"));
-            return Ok(false);
-        }
-        return Err(format!("couldn't put the app in {}: {e}", root.display()));
-    }
     // Keep Electron's files (including its registered uninstaller) until the new install
     // has a receipt. A failed receipt can then be retried from the same NSIS invocation.
     if replaces_electron && let Err(e) = win_install::write_receipt(root) {
-        let app = match &source {
-            Source::Unpacked(app) => *app,
-            Source::Preloaded(stage) => stage.path.as_path(),
-        };
-        rename(root, app).map_err(|why| format!("{e}; couldn't move the new app back to staging: {why}"))?;
-        if replaced {
-            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()))?;
+        if in_place {
+            let discard = beside(root, &format!("revert-{}", std::process::id()));
+            if let Err((why, _)) = win_install::replace_root_dir(root, &old, &discard, EXE, Some(DLL)) {
+                return Err(format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()));
+            }
+            win_install::remove_dir(&discard);
+        } else {
+            let app = match &source {
+                Source::Unpacked(app) => *app,
+                Source::Preloaded(stage) => stage.path.as_path(),
+            };
+            rename(root, app).map_err(|why| format!("{e}; couldn't move the new app back to staging: {why}"))?;
+            if replaced {
+                rename(&old, root).map_err(|why| format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()))?;
+            }
         }
         return Err(e);
     }
     if replaced {
-        log("replaced the installed version");
+        log(if in_place { "replaced the installed version in place" } else { "replaced the installed version" });
         win_install::remove_dir(&old);
     }
     Ok(true)
 }
 
 /// Like [`rename`], returning `Ok(false)` immediately when `from` does not exist.
+/// Uses fast 10 ms retries (500 ms total) so transient scanner blips clear quickly while a
+/// persistent open directory handle falls back to in-place replacement without stalling.
 fn rename_if_present(from: &Path, to: &Path) -> std::io::Result<bool> {
     let mut last = None;
-    for _ in 0..40 {
+    for _ in 0..50 {
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(e) => last = Some(e),
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(10));
     }
     Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
