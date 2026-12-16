@@ -65,7 +65,7 @@ pub(crate) fn device() -> Option<String> {
 /// Tells the engine on `tx` that its dmabufs can't be shown, once per app.
 fn fail(tx: &Sender<HostMsg>, reason: String) {
     if step(&mut IMPORT.lock().unwrap_or_else(PoisonError::into_inner), ImportEvent::Failed) {
-        eprintln!("browser: can't show the engine's dmabufs ({reason}); asking for bgra");
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser: can't show the engine's dmabufs ({reason}); asking for bgra\n")).ok();
     }
     tx.send(HostMsg::DmabufFailed { reason }).ok();
 }
@@ -81,7 +81,7 @@ pub(crate) enum Frames {
 impl Frames {
     pub(crate) fn step(&mut self, now: Frames) {
         if *self != now {
-            eprintln!("browser: page frames over {}", if now == Frames::Dmabuf { "dmabuf" } else { "bgra" });
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser: page frames over {}\n", if now == Frames::Dmabuf { "dmabuf" } else { "bgra" })).ok();
             *self = now;
         }
     }

@@ -295,7 +295,7 @@ fn dispatch_effects(initial: (Vec<GpuLaneEffect>, bool, Option<u32>)) -> bool {
                     let _ = (epoch, slot_id, generation);
                 }
                 GpuLaneEffect::LogWarning(msg) => {
-                    eprintln!("{msg}");
+                    opencode_kernel::diag_eprintln!("{msg}");
                 }
             }
         }

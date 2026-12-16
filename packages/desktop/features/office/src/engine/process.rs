@@ -180,7 +180,7 @@ impl Sidecar {
                     match write_frame(&mut writer, &req, bytes) {
                         Ok(()) => {}
                         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                            eprintln!("office: dropped oversized request to sidecar: {e}");
+                            opencode_kernel::diag_eprintln!("office: dropped oversized request to sidecar: {e}");
                         }
                         Err(_) => break,
                     }

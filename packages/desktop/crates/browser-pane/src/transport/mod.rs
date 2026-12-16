@@ -276,7 +276,7 @@ pub(super) fn apply_lost_effect(
         && !matches!(effect, EngineEffect::IdleLost | EngineEffect::RetryFresh | EngineEffect::None)
         && let Some(ended) = ended
     {
-        eprintln!("browser engine: ended with {ended}");
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browser engine: ended with {ended}\n")).ok();
         *logged_ended = true;
     }
     let remove_sock = match effect {
