@@ -623,7 +623,8 @@ impl App {
         self.composer_ext.attach.files = files;
         self.composer_ext.attach.paths = paths;
         self.composer_ext.attach.context = context;
-        crate::session::composer::secrets::restore_for(self, comment_secret_scope, saved_secrets);
+        // Follow the post-send scope so draft promotion keeps secrets with the composer.
+        crate::session::composer::secrets::restore(self, saved_secrets);
         went.then(|| self.newest_send(before.as_deref()))
     }
 
