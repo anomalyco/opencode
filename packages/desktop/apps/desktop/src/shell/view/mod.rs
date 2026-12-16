@@ -436,10 +436,11 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
     let covered = cover.is_some();
     // Measure only width against `window-main` (fallback `zoom`) so vertical resizes never
-    // rebuild `shell()`, and skip the read for a closed bottom dock outside sidebar flight/drag
-    // while keeping `bottom_candidate` intact so hidden bottom terminals stay mounted at h = 0.
+    // rebuild `shell()`, and skip the read for a closed, settled bottom dock outside sidebar
+    // flight/drag while keeping `bottom_candidate` intact so hidden bottom terminals stay mounted
+    // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
     // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let bottom_needs_w = bottom_candidate && (s.bottom_open() || sidebar::docked_flight(s));
+    let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
     let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
         cx.layout_with("window-main", |r| r[2])
             .or_else(|| cx.layout_with("zoom", |r| r[2]))
