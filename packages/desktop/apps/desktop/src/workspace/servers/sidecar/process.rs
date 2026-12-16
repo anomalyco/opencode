@@ -204,14 +204,12 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{
-        ERROR_BROKEN_PIPE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
     use windows_sys::Win32::System::Console::{
         AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
         GetConsoleMode, GetConsoleProcessList, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
-        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle, WriteConsoleW,
     };
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     use windows_sys::Win32::System::Threading::{
@@ -672,14 +670,16 @@ mod win {
         };
 
         let capture = |slot| {
-            let mut mode = 0u32;
+            let (mut mode, mut written, probe) = (0u32, 0u32, 0u16);
             // SAFETY: inspects this process's own standard handle slot before console swaps.
             unsafe {
                 let h = GetStdHandle(slot);
                 let is_console = !h.is_null()
                     && h != INVALID_HANDLE_VALUE
                     && GetFileType(h) == FILE_TYPE_CHAR
-                    && GetConsoleMode(h, &raw mut mode) != 0;
+                    && (GetConsoleMode(h, &raw mut mode) != 0
+                        || (slot != STD_INPUT_HANDLE
+                            && WriteConsoleW(h, &raw const probe, 0, &raw mut written, std::ptr::null()) != 0));
                 (slot, h, is_console)
             }
         };
