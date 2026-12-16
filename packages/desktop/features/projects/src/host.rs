@@ -91,9 +91,11 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = project_id;
         true
     }
-    /// Requests the worktree inventory for `project_id` on the currently checked-out server.
-    fn list_worktrees(&mut self, project_id: &str) {
+    /// Requests the worktree inventory for `project_id` on the currently checked-out server,
+    /// returning `true` when an async request was queued.
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
         let _ = project_id;
+        false
     }
     /// Re-sorts the host's projects list after project/session mutations.
     fn sort_projects(&mut self) {}

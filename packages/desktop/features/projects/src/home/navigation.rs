@@ -1,5 +1,6 @@
 //! Project selection, server synchronization, and project-add effects for Home.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::Project;
@@ -55,10 +56,14 @@ pub fn selected(host: &dyn ProjectsHost) -> Option<&Project> {
         .or_else(|| unique.into_iter().find(|p| host.has_worktree_at(p, trimmed)))
 }
 
-/// Home's selected checkout directory on the active server, when it resolves to a known project.
+/// Home's selected checkout directory on the active server, when it resolves to a known project
+/// or is a persisted/provisional selection still awaiting verification on the active server.
 pub fn selected_directory(host: &dyn ProjectsHost) -> Option<String> {
     let sel = selection(host);
-    if sel.server.as_ref() != Some(&host.active_server()) || selected(host).is_none() {
+    if sel.server.as_ref() != Some(&host.active_server()) {
+        return None;
+    }
+    if selected(host).is_none() && !host.home_state().machine.is_pending_verification() {
         return None;
     }
     sel.directory.filter(|d| !d.is_empty())
@@ -173,15 +178,29 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
         }
         _ => None,
     };
+    let has_failed = !host.home_state().worktrees_failed.is_empty();
     let entries = visible_servers(host);
     let mut servers = Vec::with_capacity(entries.len());
     let mut snap_by_server = Vec::with_capacity(entries.len());
     for e in entries {
         let key = e.key();
+        let health = host.server_health(&key);
+        let server_failed = opencode_servers::health::is_failed(health.as_ref());
         let landed_for = landed.as_ref().filter(|(s, _, _)| *s == key).map(|(_, id, dir)| (id.as_str(), dir.as_str()));
+        let failed_for: BTreeSet<String> = if has_failed && !server_failed {
+            host.home_state()
+                .worktrees_failed
+                .iter()
+                .filter(|(s, _)| *s == key)
+                .map(|(_, id)| id.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let read = |h: &mut dyn ProjectsHost| {
             let hr: &dyn ProjectsHost = h;
             let is_live = hr.is_live();
+            let is_loaded = loaded(hr, &key);
             let inventory = |p: &Project| {
                 if !is_live
                     || p.id == "global"
@@ -189,6 +208,8 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
                     || hr.has_listed_worktrees(&p.id)
                 {
                     machine::Inventory::Loaded
+                } else if is_loaded && failed_for.contains(&p.id) {
+                    machine::Inventory::Failed
                 } else {
                     machine::Inventory::Pending
                 }
@@ -196,12 +217,12 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
             let used = used_projects(hr).into_iter().cloned().collect::<Vec<_>>();
             let used_snap = used.iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
             let all_snap = unique_projects(hr).into_iter().map(|p| machine_project(p, landed_for, None, inventory(p))).collect::<Vec<_>>();
-            (used, used_snap, all_snap, loaded(hr, &key))
+            (used, used_snap, all_snap, is_loaded)
         };
         let (projects, used_projects, all_projects, is_loaded) = on_server(host, &key, read).unwrap_or_default();
         servers.push(ServerView {
             label: host.server_label(&e.conn),
-            health: host.server_health(&key),
+            health,
             key,
             conn: e.conn,
             projects,
@@ -210,6 +231,16 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
         snap_by_server.push((used_projects, all_projects));
     }
     let (stored, version) = STORE.with_borrow(|st| (st.selection.clone(), st.version));
+    if has_failed {
+        host.home_state_mut().worktrees_failed.retain(|(srv, pid)| {
+            servers.iter().zip(&snap_by_server).any(|(v, (used, all))| {
+                v.key == *srv
+                    && v.loaded
+                    && !v.failed()
+                    && used.iter().chain(all.iter()).any(|p| p.id == *pid && p.inventory == machine::Inventory::Failed)
+            })
+        });
+    }
     let env = machine::Env {
         hydrated: !host.is_live() || host.server_sources_hydrated(),
         stored,
@@ -233,6 +264,15 @@ pub(super) fn sync(host: &mut dyn ProjectsHost) {
     }
     let fx = step(host, machine::Event::EnvSynced(env));
     run(host, fx, &mut Tx::default());
+    if let Some((attempt, ok)) = host.home_state_mut().worktrees_settled.take() {
+        let event = if ok {
+            machine::Event::WorktreesListed { attempt }
+        } else {
+            machine::Event::WorktreesFailed { attempt }
+        };
+        let fx = step(host, event);
+        run(host, fx, &mut Tx::default());
+    }
     added(host);
     let topo = topology_stamp(host);
     host.home_state_mut().sync_stamp = Some((sync_stamp(host, topo), topo));
@@ -244,7 +284,8 @@ fn loaded(host: &dyn ProjectsHost, key: &ServerKey) -> bool {
 }
 
 fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
-    for effect in fx {
+    let mut queue: VecDeque<machine::Effect> = fx.into_iter().collect();
+    while let Some(effect) = queue.pop_front() {
         match effect {
             machine::Effect::SelectionPersist(sel) => {
                 write_store(StoreTarget::Host(host), |st| st.selection = sel);
@@ -263,18 +304,57 @@ fn run(host: &mut dyn ProjectsHost, fx: Effects<machine::Effect>, tx: &mut Tx) {
                 .unwrap_or(false);
                 if !started {
                     host.home_state_mut().adding = Adding::Idle;
-                    let fx = step(host, machine::Event::ProjectAdded { attempt, project: None });
-                    run(host, fx, tx);
+                    queue.extend(step(host, machine::Event::ProjectAdded { attempt, project: None }));
                 }
             }
             machine::Effect::WorktreesList { attempt, server, project_id } => {
-                let _ = on_server(host, &server, |h| h.list_worktrees(&project_id));
-                let fx = machine::step(&mut host.home_state_mut().machine, machine::Event::WorktreesListed { attempt });
-                run(host, fx, tx);
+                let started = on_server(host, &server, |h| h.list_worktrees(&project_id)).unwrap_or(false);
+                if !started {
+                    if host.is_live() {
+                        host.home_state_mut().worktrees_failed.insert((server, project_id));
+                    }
+                    queue.extend(step(host, machine::Event::WorktreesFailed { attempt }));
+                }
             }
             machine::Effect::WorktreesRefresh { .. } => {}
         }
     }
+}
+
+/// Records an async worktree-inventory outcome for `project_id` on the currently checked-out
+/// server, returning `true` when Home should run a follow-up [`super::poll`] sync to advance
+/// pending verification or settle the in-flight listing attempt.
+pub fn note_worktrees_listed(host: &mut dyn ProjectsHost, project_id: &str, ok: bool) -> bool {
+    let server = host.active_server();
+    if !ok && host.has_listed_worktrees(project_id) {
+        return false;
+    }
+    let st = host.home_state();
+    let attempt = st.machine.listing_attempt(&server, project_id);
+    let pending = st.machine.is_pending_verification();
+    if attempt.is_none() && !pending && (!ok || st.worktrees_failed.is_empty()) {
+        return false;
+    }
+    let key = (server, project_id.to_owned());
+    let failed_changed = if ok {
+        st.worktrees_failed.contains(&key)
+    } else {
+        !st.worktrees_failed.contains(&key)
+    };
+    if !failed_changed && attempt.is_none() && !(ok && pending) {
+        return false;
+    }
+    let st = host.home_state_mut();
+    if ok {
+        st.worktrees_failed.remove(&key);
+    } else {
+        st.worktrees_failed.insert(key);
+    }
+    if let Some(attempt) = attempt {
+        st.worktrees_settled = Some((attempt, ok));
+    }
+    st.sync_stamp = None;
+    true
 }
 
 /// Marks an in-flight [`add`] ready to settle on the next [`super::poll`] tick even while off-Home,

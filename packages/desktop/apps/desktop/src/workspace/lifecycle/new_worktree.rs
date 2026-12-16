@@ -176,8 +176,10 @@ impl App {
         opencode_feature_workspace_tools::new_worktree::list_worktrees(self, project);
     }
 
-    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) {
+    pub(crate) fn worktrees_listed(&mut self, project: String, directories: Vec<String>, managed: Vec<String>) -> bool {
+        let pid = project.clone();
         opencode_feature_workspace_tools::new_worktree::worktrees_listed(self, project, directories, managed);
+        crate::projects::home::note_worktrees_listed(self, &pid, true)
     }
 
     /// The worktrees OpenCode made for `project` (Settings > Worktrees).
@@ -225,10 +227,12 @@ impl App {
             } else {
                 None
             };
-            Box::new(move |s: &mut App, _tx: &mut Tx| {
+            Box::new(move |s: &mut App, tx: &mut Tx| {
                 if let Some((directories, managed)) = listed {
                     crate::servers::runtime::with_server(s, &key, |s| {
-                        s.worktrees_listed(pid, directories, managed);
+                        if s.worktrees_listed(pid, directories, managed) {
+                            tx.wake_after(std::time::Duration::ZERO);
+                        }
                     });
                 }
             }) as crate::jobs::Apply

@@ -43,6 +43,8 @@ pub enum Inventory {
     /// Worktree inventory is loaded, or the project cannot have secondary checkouts.
     #[default]
     Loaded,
+    /// Worktree inventory listing failed; skipped during pending-probe traversal without retrying.
+    Failed,
 }
 
 /// A used project (`HomeProjectItem`, `:6-9`).
@@ -88,6 +90,7 @@ pub enum Worktrees {
     Idle,
     Listing { attempt: Attempt, server: ServerKey, project_id: String },
     Listed { server: ServerKey, project_id: String },
+    Failed { server: ServerKey, project_id: String },
 }
 
 /// A project add whose result selects the project, unless the user selects something first.
@@ -137,6 +140,7 @@ pub enum Event {
     ProjectAdd { server: ServerKey, directories: Vec<String> },
     ProjectAdded { attempt: Attempt, project: Option<Project> },
     WorktreesListed { attempt: Attempt },
+    WorktreesFailed { attempt: Attempt },
     Disposed,
 }
 
@@ -170,6 +174,19 @@ impl State {
             State::Ready { server, project, .. } => State::Ready { base, server: server.clone(), project: project.clone() },
             State::Disposed => State::Disposed,
         }
+    }
+
+    /// Attempt of an in-flight worktree listing for `(server, project_id)`, if any.
+    pub fn listing_attempt(&self, server: &ServerKey, project_id: &str) -> Option<Attempt> {
+        match &self.base()?.worktrees {
+            Worktrees::Listing { attempt, server: s, project_id: p } if s == server && p == project_id => Some(*attempt),
+            _ => None,
+        }
+    }
+
+    /// Whether the current selection is still awaiting hydration or project/worktree verification.
+    pub fn is_pending_verification(&self) -> bool {
+        matches!(self, State::Hydrating { .. } | State::Verifying { .. })
     }
 
     /// What Home shows as selected: always a listed server while there is one, and a used
@@ -252,6 +269,29 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             let (server, project_id) = (server.clone(), project_id.clone());
             base.worktrees = Worktrees::Listed { server: server.clone(), project_id: project_id.clone() };
             Effects::one(Effect::WorktreesRefresh { server, project_id })
+        }
+        Event::WorktreesFailed { attempt } => {
+            let Some(base) = state.base_mut() else { return Effects::none() };
+            let Worktrees::Listing { attempt: a, server, project_id } = &base.worktrees else { return Effects::none() };
+            if *a != attempt {
+                return Effects::none();
+            }
+            let (server, project_id) = (server.clone(), project_id.clone());
+            base.worktrees = Worktrees::Failed { server: server.clone(), project_id: project_id.clone() };
+            if let Some(entry) = base.servers.iter_mut().find(|s| s.key == server) {
+                for p in entry.used_projects.iter_mut().chain(entry.all_projects.iter_mut()) {
+                    if p.id == project_id && p.inventory == Inventory::Pending {
+                        p.inventory = Inventory::Failed;
+                    }
+                }
+            }
+            if let State::Verifying { base, server: vs, directory } = &*state
+                && *vs == server
+            {
+                let (base, target) = (base.clone(), Selection { server: Some(vs.clone()), directory: Some(directory.clone()) });
+                return place(state, base, target);
+            }
+            Effects::none()
         }
     }
 }
@@ -337,7 +377,12 @@ fn finish(state: &mut State, mut next: State, mut fx: Effects<Effect>) -> Effect
     if let Some(base) = next.base_mut() {
         let kept = match (&target, &base.worktrees) {
             (Some(_), Worktrees::Idle) => false,
-            (Some((server, id)), Worktrees::Listing { server: s, project_id: p, .. } | Worktrees::Listed { server: s, project_id: p }) => s == server && p == id,
+            (
+                Some((server, id)),
+                Worktrees::Listing { server: s, project_id: p, .. }
+                | Worktrees::Listed { server: s, project_id: p }
+                | Worktrees::Failed { server: s, project_id: p },
+            ) => s == server && p == id,
             (None, w) => *w == Worktrees::Idle,
         };
         if !kept {

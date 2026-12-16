@@ -352,10 +352,12 @@ fn target(s: &App) -> Start<'_> {
     let offline = s.live() && s.launch.phase(server.as_str()).is_some_and(crate::launch::Phase::offline);
     if view.is_some_and(|v| v.failed() || v.sign_in_required()) || offline { return Start::Reconnect; }
     let selected = || {
-        let p = s.home_selected()?;
-        let dir = crate::projects::home::selected_directory(s)
-            .filter(|d| opencode_servers::home::same_directory_key(d) != opencode_servers::home::same_directory_key(&p.directory));
-        Some(dir.map_or(Start::New(p), Start::Directory))
+        if let Some(p) = s.home_selected() {
+            let dir = crate::projects::home::selected_directory(s)
+                .filter(|d| opencode_servers::home::same_directory_key(d) != opencode_servers::home::same_directory_key(&p.directory));
+            return Some(dir.map_or(Start::New(p), Start::Directory));
+        }
+        crate::projects::home::selected_directory(s).map(Start::Directory)
     };
     if crate::start_location::scratch_default(s) {
         return selected().unwrap_or(Start::NoProject);
