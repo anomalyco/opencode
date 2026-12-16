@@ -81,6 +81,7 @@ mod web {
         pub fn browser_tab_external_url(&self, _: u64) -> Option<String> { None }
         pub fn external_url_allowed_for_session(&self, _: Option<&str>, _: &str) -> bool { true }
         pub fn open_browser_tab_externally(&mut self, _: u64, _: &mut Tx) {}
+        pub fn side_tab_on_active_server(&self, _: &str) -> bool { true }
         pub fn setup_browser(&mut self, _: Waker) {}
         pub fn opens_as_page(&self, _: &str) -> bool { false }
         pub fn opens_as_page_for_session(&self, _: Option<&str>, _: &str) -> bool { false }
@@ -341,6 +342,28 @@ mod native {
             if let Some(url) = self.browser_tab_external_url(id) {
                 crate::open_in::open_external(tx, &url);
             }
+        }
+
+        /// Whether stored strip key `key` is visible on the currently checked-out server: returns
+        /// `false` only for `browser:<id>` keys owned by a different server, keeping standalone
+        /// browser tabs and non-browser plugin tabs visible. Reads `session_tabs` untracked so
+        /// `resolve_side_region` does not subscribe to unrelated `BrowserPane` ticks (#2554).
+        pub fn side_tab_on_active_server(&self, key: &str) -> bool {
+            let Some((plugin, tid)) = split_panel_key(key) else {
+                return true;
+            };
+            if plugin != PLUGIN {
+                return true;
+            }
+            let Ok(id) = tid.parse::<u64>() else {
+                return true;
+            };
+            let active = crate::servers::runtime::active(self);
+            rune::Tracked::untracked(&self.workspace_panes.browser)
+                .session_tabs
+                .iter()
+                .find(|(_, ids)| ids.contains(&id))
+                .is_none_or(|((srv, _), _)| *srv == *active)
         }
 
         pub fn setup_browser(&mut self, waker: Waker) {

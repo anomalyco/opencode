@@ -70,6 +70,9 @@ pub(super) fn is_selected_in_open_pane(app: &App, browser: &super::BrowserPane, 
     };
     let panel_surfaces = browser.panel_surfaces.borrow();
     let matches_key = |key: &str| -> bool {
+        if !app.side_tab_on_active_server(key) {
+            return false;
+        }
         if let Some((plugin, tid)) = crate::panels::split_panel_key(key)
             && plugin == super::PLUGIN
             && tid.parse::<u64>().ok() == Some(tab_id)

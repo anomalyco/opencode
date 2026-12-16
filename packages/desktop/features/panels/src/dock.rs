@@ -54,7 +54,7 @@ pub fn bottom_has_candidate(host: &dyn PanelsHost) -> bool {
             let tabs = &s.tab_state.tabs;
             tabs.all
                 .iter()
-                .any(|k| session_tab_pane(tabs, k) == SessionPane::Bottom)
+                .any(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == SessionPane::Bottom)
         })
 }
 
