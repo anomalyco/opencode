@@ -23,12 +23,17 @@ export default thorn.build({
   script: `
     export BUN_INSTALL_CACHE_DIR="$PWD/.thorn-bun"
     bun install --offline --frozen-lockfile --ignore-scripts --filter ./ --filter ./packages/cli
+    if [ "$(uname -s)" = Darwin ]; then
+      export NODE_PATH="$PWD/packages/cli/node_modules:$PWD/node_modules:$PWD/node_modules/.bun/node_modules"
+    fi
     cd packages/cli
     # Use the declared ripgrep rather than fetching a helper during compilation.
+    grep -Fq 'const directory = path.resolve(import.meta.dirname, "..", ".cache", "ripgrep", ' script/ripgrep.ts
     dir=".cache/ripgrep/16.0.0-$RG_TARGET/ripgrep-16.0.0-$RG_TARGET"
     mkdir -p "$dir" "$out/bin"
     cp "$RG" "$dir/rg"
     # The pinned Bun executable already matches the target, including baseline x64.
+    grep -Fq 'const executablePath = await compileExecutable(item)' script/build.ts
     sed 's/const executablePath = await compileExecutable(item)/const executablePath = process.execPath/' script/build.ts > script/thorn.ts
     bun --bun ./script/thorn.ts --single --skip-install --skip-web-ui
     cp "dist/cli-$OPENCODE_TARGET/bin/opencode" "$out/bin/opencode"
