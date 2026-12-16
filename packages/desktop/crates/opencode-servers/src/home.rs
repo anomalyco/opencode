@@ -115,12 +115,13 @@ pub struct Base {
 /// - `Hydrating`: the layout or a server source hasn't loaded. Home shows the stored server when
 ///   listed, else the first, and writes nothing; a selection made meanwhile is `user`, which wins.
 /// - `Verifying`: the server is listed; the directory waits for its projects and any pending
-///   worktree inventory to be kept or cleared.
+///   worktree inventory to be kept or cleared (`any_failed` is `true` while any candidate's
+///   inventory request failed, preserving the provisional directory until all candidates succeed).
 /// - `Ready`: the server and its optional used project are checked against the loaded state.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum State {
     Hydrating { base: Base, user: Option<Selection> },
-    Verifying { base: Base, server: ServerKey, directory: String },
+    Verifying { base: Base, server: ServerKey, directory: String, any_failed: bool },
     Ready { base: Base, server: ServerKey, project: Option<Project> },
     Disposed,
 }
@@ -170,7 +171,9 @@ impl State {
     fn with_base(&self, base: Base) -> State {
         match self {
             State::Hydrating { user, .. } => State::Hydrating { base, user: user.clone() },
-            State::Verifying { server, directory, .. } => State::Verifying { base, server: server.clone(), directory: directory.clone() },
+            State::Verifying { server, directory, any_failed, .. } => {
+                State::Verifying { base, server: server.clone(), directory: directory.clone(), any_failed: *any_failed }
+            }
             State::Ready { server, project, .. } => State::Ready { base, server: server.clone(), project: project.clone() },
             State::Disposed => State::Disposed,
         }
@@ -184,7 +187,8 @@ impl State {
         }
     }
 
-    /// Whether the current selection is still awaiting hydration or project/worktree verification.
+    /// Whether the current selection is still awaiting hydration or project/worktree verification
+    /// (including when a candidate's inventory request failed and the directory is preserved).
     pub fn is_pending_verification(&self) -> bool {
         matches!(self, State::Hydrating { .. } | State::Verifying { .. })
     }
@@ -285,7 +289,7 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
                     }
                 }
             }
-            if let State::Verifying { base, server: vs, directory } = &*state
+            if let State::Verifying { base, server: vs, directory, .. } = &*state
                 && *vs == server
             {
                 let (base, target) = (base.clone(), Selection { server: Some(vs.clone()), directory: Some(directory.clone()) });
@@ -347,18 +351,24 @@ fn place(state: &mut State, base: Base, target: Selection) -> Effects<Effect> {
         // The selected server is gone: its directory was its own, so only the first is kept.
         (None, _) => (first.key.clone(), None, None),
         (Some(e), None) => (e.key.clone(), None, None),
-        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some(dir.clone()), None),
+        (Some(e), Some(dir)) if !e.projects_ready => (e.key.clone(), Some((dir.clone(), false)), None),
         (Some(e), Some(dir)) => match find_project(e, dir) {
             Some(found) => (e.key.clone(), None, Some(found)),
-            // Keep an unresolved directory provisional while candidate projects still have pending
-            // worktree inventory so cold-start restoration does not erase a secondary checkout
-            // before its inventory request runs.
-            None if next_pending_worktree(e).is_some() => (e.key.clone(), Some(dir.clone()), None),
-            None => (e.key.clone(), None, None),
+            // Keep an unresolved directory provisional while any candidate project still has
+            // pending or failed worktree inventory; only clear it once every candidate's inventory
+            // succeeded without containing the directory.
+            None => {
+                let any_failed = has_failed_worktree(e);
+                if next_pending_worktree(e).is_some() || any_failed {
+                    (e.key.clone(), Some((dir.clone(), any_failed)), None)
+                } else {
+                    (e.key.clone(), None, None)
+                }
+            }
         },
     };
     let mut next = match verify {
-        Some(directory) => State::Verifying { base, server, directory },
+        Some((directory, any_failed)) => State::Verifying { base, server, directory, any_failed },
         None => State::Ready { base, server, project },
     };
     let persisted = next.selection();
@@ -424,6 +434,14 @@ fn next_pending_worktree(server: &ServerSnapshot) -> Option<&str> {
         .chain(server.all_projects.iter())
         .find(|p| p.inventory == Inventory::Pending)
         .map(|p| p.id.as_str())
+}
+
+fn has_failed_worktree(server: &ServerSnapshot) -> bool {
+    server
+        .used_projects
+        .iter()
+        .chain(server.all_projects.iter())
+        .any(|p| p.inventory == Inventory::Failed)
 }
 
 /// `findProject` (`:333-337`): matched by `sameDirectory` (`packages/util/src/path.ts:60-72`).
