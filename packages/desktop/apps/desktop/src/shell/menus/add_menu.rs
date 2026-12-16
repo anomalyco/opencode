@@ -341,20 +341,18 @@ impl App {
 
     fn push_pending_exec(&mut self, req_id: String, entry: PendingExec) {
         let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        pending.retain(|(id, existing)| {
-            id != &req_id || !crate::servers::runtime::same_peer_key(&existing.server, &entry.server)
-        });
+        if let Some(pos) = pending.iter().position(|(id, _)| id == &req_id) {
+            pending.remove(pos);
+        }
         while pending.len() >= MAX_PENDING_EXEC {
             pending.pop_front();
         }
         pending.push_back((req_id, entry));
     }
 
-    fn take_pending_exec(&mut self, id: &str, server: &opencode_kit::servers::ServerKey) -> Option<PendingExec> {
+    fn take_pending_exec(&mut self, id: &str) -> Option<PendingExec> {
         let pending = &mut self.kernel.slots.get_mut(&ADD_MENU).pending_exec;
-        let pos = pending.iter().position(|(req_id, entry)| {
-            req_id == id && crate::servers::runtime::same_peer_key(&entry.server, server)
-        })?;
+        let pos = pending.iter().position(|(req_id, _)| req_id == id)?;
         pending.remove(pos).map(|(_, entry)| entry)
     }
 
@@ -466,8 +464,7 @@ impl App {
     /// Server confirmed an in-flight `/command` or `!shell` request: settle and drop its
     /// [`PendingExec`] snapshot without touching any newly staged composer files or blobs.
     pub(crate) fn confirm_pending_exec(&mut self, id: &str) -> bool {
-        let server = crate::servers::runtime::active(self).clone();
-        self.take_pending_exec(id, &server).is_some()
+        self.take_pending_exec(id).is_some()
     }
 
     /// Server refused or failed an in-flight `/command` or `!shell` request: restore draft text,
@@ -475,8 +472,7 @@ impl App {
     /// user has already started a new draft, leave it untouched and keep the failed entry in
     /// prompt recall history so it remains accessible.
     pub(crate) fn fail_pending_exec(&mut self, id: &str, error: &opencode_kit::wire_error::WireError) -> bool {
-        let server = crate::servers::runtime::active(self).clone();
-        let Some(exec) = self.take_pending_exec(id, &server) else {
+        let Some(exec) = self.take_pending_exec(id) else {
             return false;
         };
         crate::status_toast::from_wire(self, error.clone());
