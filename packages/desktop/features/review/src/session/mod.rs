@@ -392,17 +392,17 @@ impl SessionReview {
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
-        diff_bytes(self.diffs.files()).saturating_add(self.diffs.full_text_bytes()).saturating_add(self.narrow.retained_bytes())
+        diff_bytes(self.diffs.files()).saturating_add(self.diffs.full_text_bytes())
+            .saturating_add(self.narrow.retained_bytes()).saturating_add(self.file_text_failures.estimated_bytes())
     }
 
     pub(crate) fn has_full_texts(&self) -> bool { self.diffs.full_text_bytes() > 0 || self.narrow.has_full_texts() }
 
     pub(crate) fn clear_full_texts(&mut self) {
-        if self.diffs.clear_full_texts() | self.narrow.clear_full_texts() {
-            if let Load::Ready { revision, .. } | Load::NoVcs { revision, .. } = &mut self.load {
-                *revision = 0;
-            }
-            self.file_text_failures.clear();
+        if (self.diffs.clear_full_texts() | self.narrow.clear_full_texts())
+            && let Load::Ready { revision, .. } | Load::NoVcs { revision, .. } = &mut self.load
+        {
+            *revision = 0;
         }
     }
 
