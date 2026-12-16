@@ -2,10 +2,11 @@
 //! each with a switch that shows or hides it in the model list, a search over them, and each
 //! provider folding shut.
 
-use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
+use std::time::Duration;
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
@@ -71,24 +72,31 @@ pub(crate) fn cancel_reveal(s: &mut dyn SettingsHost) {
 }
 
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
-    if !s.settings_open() || s.settings_pages().page != super::Page::Models {
-        if !matches!(s.settings_pages().models_reveal, Reveal::Idle) {
-            s.settings_pages_mut().models_reveal = Reveal::Idle;
-        }
+    let pages = s.settings_pages();
+    if matches!(pages.models_reveal, Reveal::Idle) {
         return false;
+    }
+    if !s.settings_open() || pages.page != super::Page::Models {
+        s.settings_pages_mut().models_reveal = Reveal::Idle;
+        return false;
+    }
+    if let Reveal::Waiting { provider, deadline_ms, .. } = &pages.models_reveal {
+        let deadline_ms = *deadline_ms;
+        let now_ms = s.now_ms();
+        // Typing a search filter cancels the reveal so it never fights the user (`machine.ts:98`).
+        if !pages.search.text.trim().is_empty() || now_ms >= deadline_ms {
+            s.settings_pages_mut().models_reveal = Reveal::Idle;
+            return false;
+        }
+        if !s.models().iter().any(|m| m.provider() == provider.as_str()) {
+            tx.wake_after(Duration::from_millis(deadline_ms.saturating_sub(now_ms).max(1) as u64));
+            return false;
+        }
     }
     let state = std::mem::take(&mut s.settings_pages_mut().models_reveal);
     match state {
         Reveal::Idle => false,
-        Reveal::Waiting { provider, deadline_ms, expanded } => {
-            // Typing a search filter cancels the reveal so it never fights the user (`machine.ts:98`).
-            if !s.settings_pages().search.text.trim().is_empty() || s.now_ms() >= deadline_ms {
-                return false;
-            }
-            if !s.models().iter().any(|m| m.provider() == provider) {
-                s.settings_pages_mut().models_reveal = Reveal::Waiting { provider, deadline_ms, expanded };
-                return false;
-            }
+        Reveal::Waiting { provider, expanded, .. } => {
             if !expanded {
                 let has_paid = s.models().iter().any(|m| m.provider() == provider && !m.free());
                 let in_console = has_paid && console_group(s).is_some_and(|cg| cg.ids.contains(&provider));
@@ -100,6 +108,7 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
             }
             s.settings_pages_mut().models_reveal = Reveal::Scroll { provider };
             tx.instant();
+            tx.wake_after(Duration::ZERO);
             true
         }
         Reveal::Scroll { provider } => {
@@ -113,32 +122,45 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
 
 /// The providers folded shut, kept per server under Desktop's global
 /// `settings-v2.models.providers` (`collapsed`, by provider): read the first time Models
-/// draws, written on each fold.
+/// draws for each server, written on each fold.
 #[derive(Default)]
-pub struct Folds(OnceCell<HashSet<String>>);
+pub struct Folds(RefCell<Option<(Option<String>, HashSet<String>)>>);
 
 impl Folds {
-    fn get(&self, s: &dyn SettingsHost) -> &HashSet<String> {
-        self.0.get_or_init(|| {
-            server(s)
-                .map(|server| {
-                    let all = read();
-                    all[server.as_str()]["collapsed"]
-                        .as_object()
-                        .or_else(|| all["collapsed"].as_object())
-                        .into_iter()
-                        .flatten()
-                        .filter(|(_, shut)| shut.as_bool() == Some(true))
-                        .map(|(provider, _)| provider.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
+    fn load(srv: Option<&str>) -> HashSet<String> {
+        srv.map(|base| {
+            let all = read();
+            all[base]["collapsed"]
+                .as_object()
+                .or_else(|| all["collapsed"].as_object())
+                .into_iter()
+                .flatten()
+                .filter(|(_, shut)| shut.as_bool() == Some(true))
+                .map(|(provider, _)| provider.clone())
+                .collect()
         })
+        .unwrap_or_default()
+    }
+
+    fn with<R>(&self, s: &dyn SettingsHost, f: impl FnOnce(&HashSet<String>) -> R) -> R {
+        let srv = server(s);
+        {
+            let cache = self.0.borrow();
+            if let Some((cached, shut)) = cache.as_ref()
+                && *cached == srv
+            {
+                return f(shut);
+            }
+        }
+        let loaded = Self::load(srv.as_deref());
+        let mut cache = self.0.borrow_mut();
+        let entry = cache.insert((srv, loaded));
+        f(&entry.1)
     }
 
     /// Folds `provider` shut, or open again, and saves the folds.
     fn toggle(s: &mut dyn SettingsHost, provider: &str) {
-        let mut shut = s.settings_pages().collapsed.get(s).clone();
+        let mut shut = s.settings_pages().collapsed.with(s, Clone::clone);
         if !shut.remove(provider) {
             shut.insert(provider.to_owned());
         }
@@ -147,7 +169,7 @@ impl Folds {
 
     /// Expands only the specified keys so the saved layout of other providers is kept (`models.tsx:135`).
     fn expand(s: &mut dyn SettingsHost, providers: &[&str]) {
-        let mut shut = s.settings_pages().collapsed.get(s).clone();
+        let mut shut = s.settings_pages().collapsed.with(s, Clone::clone);
         let mut changed = false;
         for p in providers {
             changed |= shut.remove(*p);
@@ -158,13 +180,14 @@ impl Folds {
     }
 
     fn save(s: &mut dyn SettingsHost, shut: HashSet<String>) {
-        if let Some(server) = server(s) {
+        let srv = server(s);
+        if let Some(base) = srv.as_deref() {
             let collapsed: serde_json::Map<String, Value> = shut.iter().map(|p| (p.clone(), Value::Bool(true))).collect();
             opencode_platform::storage::update_json(stored::GLOBAL, KEY, |all| {
-                all.insert(server, json!({ "collapsed": collapsed }));
+                all.insert(base.to_owned(), json!({ "collapsed": collapsed }));
             });
         }
-        s.settings_pages_mut().collapsed = Folds(OnceCell::from(shut));
+        s.settings_pages_mut().collapsed = Folds(RefCell::new(Some((srv, shut))));
     }
 }
 
@@ -292,16 +315,17 @@ fn set_provider_visibility(s: &mut dyn SettingsHost, provider: &str, visible: bo
 
 #[inline(never)]
 fn retain_mounted_models(s: &dyn SettingsHost, split: &opencode_kit::model::FreeSplit<'_>, managed: Option<&ConsoleGroup>, searching: bool) -> bool {
-    let collapsed = s.settings_pages().collapsed.get(s);
-    let open = |key: &str| searching || !collapsed.contains(key);
-    let console_open = open(CONSOLE_GROUP_KEY);
-    // A search or fold can put a new row at an unmounted row's old coordinates.
-    let mounted: HashSet<&str> = split.groups.iter().chain(&split.free)
-        .filter(|g| open(&g.category) && (console_open || !managed.is_some_and(|cg| cg.ids.contains(&g.category))))
-        .flat_map(|g| g.items.iter().map(|m| m.key.as_ref()))
-        .collect();
-    s.settings_pages().models_paint.retain_keys(|key| mounted.contains(key));
-    console_open
+    s.settings_pages().collapsed.with(s, |collapsed| {
+        let open = |key: &str| searching || !collapsed.contains(key);
+        let console_open = open(CONSOLE_GROUP_KEY);
+        // A search or fold can put a new row at an unmounted row's old coordinates.
+        let mounted: HashSet<&str> = split.groups.iter().chain(&split.free)
+            .filter(|g| open(&g.category) && (console_open || !managed.is_some_and(|cg| cg.ids.contains(&g.category))))
+            .flat_map(|g| g.items.iter().map(|m| m.key.as_ref()))
+            .collect();
+        s.settings_pages().models_paint.retain_keys(|key| mounted.contains(key));
+        console_open
+    })
 }
 
 #[inline(never)]
@@ -324,7 +348,7 @@ fn models_page_frame(p: &Pal, switcher: Option<El>, filter: El, sections: Vec<El
 
 #[inline(never)]
 fn is_section_open(s: &dyn SettingsHost, key: &str, searching: bool) -> bool {
-    searching || !s.settings_pages().collapsed.get(s).contains(key)
+    searching || !s.settings_pages().collapsed.with(s, |collapsed| collapsed.contains(key))
 }
 
 #[inline(never)]

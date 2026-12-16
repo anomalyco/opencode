@@ -88,18 +88,22 @@ pub fn dispose(host: &mut dyn SettingsHost) {
 
 /// Advances hover warmup / settle timers so live theme previews apply smoothly.
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
+    let due = match &host.settings_pages().theme_picker {
+        State::Open { preview, .. } => preview.next_due(),
+        State::Closed => None,
+    };
+    let Some(due) = due else {
+        return false;
+    };
+    if now + 1e-6 < due {
+        tx.wake_at(due);
+        return false;
+    }
     let before = host
         .settings_pages()
         .theme_picker
         .preview_id()
         .map(str::to_owned);
-    let has_timer = match &host.settings_pages().theme_picker {
-        State::Open { preview, .. } => preview.next_due().is_some(),
-        State::Closed => false,
-    };
-    if !has_timer {
-        return false;
-    }
     dispatch(host, Event::Tick { now }, tx);
     let after = host
         .settings_pages()
