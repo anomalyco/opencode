@@ -102,12 +102,9 @@ const acme = (origin: string, patch: Record<string, unknown> = {}) => ({
   ...patch,
 })
 
-// The flag is off outside local and dev builds, so each test turns it on the way a user would.
 const configure = Effect.fn(function* (info: Record<string, unknown>) {
   const config = yield* Config.Test
-  yield* config.setEntries([
-    new Document({ type: "document", info: decode({ experimental: { gateway_discovery: true }, ...info }) }),
-  ])
+  yield* config.setEntries([new Document({ type: "document", info: decode(info) })])
 })
 
 const reconfigure = Effect.fn(function* (info: Record<string, unknown>) {
@@ -295,7 +292,6 @@ describe("GatewayDiscoveryPlugin", () => {
       }
       // A config that skipped the schema still sends nothing there.
       const info = decode({
-        experimental: { gateway_discovery: true },
         providers: {
           "acme-ai": acme(acmeGateway.origin, { settings: { baseURL: acmeGateway.origin, apiKey: "sk-secret" } }),
         },
@@ -500,27 +496,6 @@ describe("GatewayDiscoveryPlugin", () => {
       yield* reconfigure({ providers: { "acme-ai": acme(second.origin) } })
       // Never the two lists mixed: the first gateway's models go before the second's list loads.
       expect(yield* eventually(modelIDs, (ids) => ids.includes("second-model"))).toEqual(["second-model"])
-    }),
-  )
-
-  it.effect("does nothing while its flag is off", () =>
-    Effect.gen(function* () {
-      const acmeGateway = yield* gateway
-      const config = yield* Config.Test
-      yield* config.setEntries([
-        new Document({
-          type: "document",
-          info: decode({
-            experimental: { gateway_discovery: false },
-            providers: { "acme-ai": acme(acmeGateway.origin) },
-          }),
-        }),
-      ])
-      yield* install()
-      yield* drain
-
-      expect(acmeGateway.state.requests).toEqual([])
-      expect(yield* modelIDs).toEqual([])
     }),
   )
 

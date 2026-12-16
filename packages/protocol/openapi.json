@@ -21942,9 +21942,6 @@
               "bifrost": {
                 "type": "boolean"
               },
-              "gateway_discovery": {
-                "type": "boolean"
-              },
               "identity_status": {
                 "type": "boolean"
               },

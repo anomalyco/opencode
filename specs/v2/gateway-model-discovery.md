@@ -1,8 +1,8 @@
 # Gateway model discovery
 
-Status: **Draft.** The shape `discovery: { format, path? }` was approved for a first implementation, behind the
-experimental `gateway_discovery` flag, with the `openai`, `openrouter` and `litellm` formats. Everything listed
-under [Open questions](#open-questions) is still undecided, and the field may change while the flag is on.
+Status: **Shipped**, without a flag: `discovery: { format, path? }` with the `openai`, `openrouter` and `litellm`
+formats works in releases. Everything listed under [Open questions](#open-questions) is still undecided. User docs:
+`services/site/src/docs/content/providers.mdx` ("Gateway model discovery").
 
 Companion to [Identities](./identities.md). Related: #40524, #55354, #57161, #68132, #48938, #58122.
 
@@ -31,7 +31,7 @@ IDs against models.dev. An in-house gateway gets none of it.
 - Choosing the inference API per model (Responses vs Chat Completions), output budgets, gateway-chosen request
   defaults (the larger contract in #55354 / #53713). These can extend the metadata mapping later.
 - Reconciling models.dev providers (OpenAI, Zen, OpenRouter) with their own `/models` (#40524's broader half). The
-  primitive should serve that later; this draft covers custom and gateway providers.
+  primitive should serve that later; this spec covers custom and gateway providers.
 - Local runtimes: Ollama, LM Studio and vLLM keep their own discovery (`local.ts`).
 - Gateway budgets and usage reporting.
 
@@ -327,8 +327,7 @@ ProviderDiscovery.start(ctx, {
 ## Rollout
 
 1. Done: the generic plugin (`packages/core/src/plugin/provider/discovery.ts`) with the `openai`, `openrouter` and
-   `litellm` formats, the `discovery` object, safe defaults and models.dev matching, behind the `gateway_discovery`
-   flag. Chat's auth for discovery is the shared `chatAuth` in `gateway.ts`, next to the shared models.dev lookup.
+   `litellm` formats, the `discovery` object, safe defaults and models.dev matching. Chat's auth for discovery is the shared `chatAuth` in `gateway.ts`, next to the shared models.dev lookup.
    For an identity it sends `Identity.requestHeaders`, the rule chat (`ModelResolver.prepare`) and the four gateway
    plugins already follow (#71244). A refused saved key asks for a new one even after an earlier success (#71237).
    Not yet: renewing an identity's token after a 401 (Identity has no forced renewal), the `/connect` status line, and
@@ -337,10 +336,11 @@ ProviderDiscovery.start(ctx, {
    `chatAuth`, so each has one `requestAuth` instead of its own. No behavior change.
 3. Migrate Bifrost and Kong's discovery onto the generic plugin, then Portkey, then LiteLLM's. Done for LiteLLM's
    model list: the LiteLLM plugin fetches and decodes it with the generic plugin's `litellm` format (`fetchModels` in
-   `discovery.ts`), whatever the flag. Its sign-in, auth, refresh and the way it maps the list onto models (capabilities
-   off unless reported, Claude `cacheFormat`) stay in the plugin. Not yet: Bifrost, Kong and Portkey.
-4. Ship: delete the flag. Document in `providers.mdx` ("Gateway model discovery") and `enterprise.mdx` next to identities,
-   and drop "Model discovery" from the Identities spec's non-goals.
+   `discovery.ts`). Its sign-in, auth, refresh and the way it maps the list onto models (capabilities off unless
+   reported, Claude `cacheFormat`) stay in the plugin. Not yet: Bifrost, Kong and Portkey.
+4. Done, ahead of 2 and the rest of 3: the `gateway_discovery` flag is gone. Documented in `providers.mdx` ("Gateway
+   model discovery") and `enterprise.mdx` next to identities, and "Model discovery" is out of the Identities spec's
+   non-goals.
 
 ## Prior work
 
@@ -379,7 +379,7 @@ ProviderDiscovery.start(ctx, {
    text-only). Options for models nobody describes: those defaults; a provider-wide `discovery.defaults` for discovered
    models; the schema's custom-model default (text and image). Recommendation: safe defaults, and `discovery.defaults`
    if in-house gateways ask for it ("all our models take images"). Related: whether to copy models.dev prices for
-   matched models. Portkey and Bifrost do today; this draft doesn't, because a gateway may mark up or discount.
+   matched models. Portkey and Bifrost do today; this spec doesn't, because a gateway may mark up or discount.
 7. **Boolean shorthand.** Should `discovery: true` come back later as `{ "format": "openai" }`? Recommendation: decide
    after the first release, from how configs in the wild look.
 8. **Turning discovery off, and plugin defaults.** LiteLLM, Portkey and Bifrost discover without being asked. Options:
