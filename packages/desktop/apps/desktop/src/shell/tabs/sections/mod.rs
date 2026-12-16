@@ -414,7 +414,8 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
         if has_naming {
-            naming_step(s, naming::Event::Cancel, tx);
+            s.kernel.slots.untracked(&LIVE).rename_arm_polls.set(0);
+            naming_step(s, naming::Event::Commit, tx);
             changed = true;
         }
         if has_drag {
@@ -462,6 +463,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     let surface_shown = |s: &App| {
         active
+            && active_surface(s)
             && (*s.sidebar_open || s.peek_state().open())
             && !s.settings_open()
             && !s.window.is_settings()

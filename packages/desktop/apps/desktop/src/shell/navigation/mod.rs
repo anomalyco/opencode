@@ -112,6 +112,8 @@ pub(crate) struct ReplyPruneStamp {
     home_store_ver: u64,
     project_sandboxes_ver: u64,
     prefs_gen: u64,
+    unread_gen: u64,
+    menus_unread_gen: u64,
 }
 
 pub(super) struct NavCached {
@@ -501,6 +503,12 @@ pub(crate) fn reply_prune_stamp(s: &App) -> ReplyPruneStamp {
         home_store_ver: crate::projects::home::store_version(),
         project_sandboxes_ver: opencode_kit::model::project_sandboxes_version(),
         prefs_gen: crate::session_menu::preferences::current_generation(),
+        unread_gen: crate::session_menu::unread::current_generation(),
+        menus_unread_gen: s
+            .kernel
+            .slots
+            .try_untracked(&crate::session_menu::MENUS)
+            .map_or(0, |m| m.unread_generation()),
     }
 }
 

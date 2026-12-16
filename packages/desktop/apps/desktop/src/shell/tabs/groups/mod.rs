@@ -475,6 +475,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     let surface_shown = |s: &App| {
         on(s)
+            && s.nav_surface() == crate::tabs::actions::NavSurface::TabGroups
             && (*s.sidebar_open || s.peek_state().open())
             && !s.settings_open()
             && !s.window.is_settings()
