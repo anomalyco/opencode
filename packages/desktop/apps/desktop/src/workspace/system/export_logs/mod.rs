@@ -1,7 +1,8 @@
 //! Export Logs (`Help › Export Logs…`): writes a strictly anonymized `opencode-debug-<UTC>.zip`
 //! into Downloads containing always-on structured diagnostics (`perf.json`, `system.json`,
-//! `settings.json`, `plugins.json`, `servers.json`, `browser.json`, `crash.json`), redacted last-24h
-//! logs (`desktop/`, `server-N/`), and `manifest.json`, then reveals the archive
+//! `settings.json`, `plugins.json`, `servers.json`, `browser.json`, `crash.json`,
+//! `updater.json`), redacted last-24h logs (`desktop/`, `server-N/`), allowlisted updater apply
+//! logs (`updater/`), and `manifest.json`, then reveals the archive
 //! in the OS file manager with toast feedback.
 
 #![forbid(unsafe_code)]
@@ -43,6 +44,8 @@ mod perf_v1 {
 }
 #[cfg(not(target_arch = "wasm32"))]
 mod redact;
+#[cfg(not(target_arch = "wasm32"))]
+mod updater;
 #[cfg(not(target_arch = "wasm32"))]
 mod window;
 #[cfg(not(target_arch = "wasm32"))]
@@ -222,6 +225,7 @@ mod native {
                         downloads,
                         data_dir: crate::dirs::data(),
                         logs_dir: crate::dirs::logs(),
+                        updates_dir: crate::dirs::updates(),
                         home: crate::dirs::home(),
                         bundle,
                     };
