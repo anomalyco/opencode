@@ -12,7 +12,7 @@ use opencode_code_view::diff::ACTIVE_FULL_TEXT_BYTES;
 use opencode_code_view::prepared::drop_off_ui;
 use opencode_code_view::{DiffDocState, ExpandMode, PreparedDiffDoc, SharedFileDiffs};
 use rune::Tx;
-use rune_kit::diff::{DiffMode, FileDiff};
+use rune_kit::diff::{DiffMode, FileDiff, Side};
 use rune_kit::{FileNode, TreeModel};
 
 use crate::{
@@ -194,7 +194,8 @@ fn reconcile_narrow(
     live_narrow: &mobile::NarrowReview,
     had_meta: bool,
     narrow: Vec<(String, PreparedDiffDoc)>,
-    files: &[FileDiff],
+    diffs: &mut DiffDocState,
+    want_only: Option<usize>,
 ) -> mobile::NarrowReview {
     let live_open = live_narrow.open_paths();
     if !had_meta && live_open.is_empty() {
@@ -202,7 +203,7 @@ fn reconcile_narrow(
     }
     let desired: Vec<String> = live_open
         .into_iter()
-        .filter(|path| files.iter().any(|f| f.path() == path.as_str()))
+        .filter(|path| diffs.files().iter().any(|f| f.path() == path.as_str()))
         .collect();
     if desired.len() == narrow.len() && desired.iter().zip(&narrow).all(|(a, (b, _))| a == b) {
         return mobile::NarrowReview::from_prepared(narrow);
@@ -215,18 +216,59 @@ fn reconcile_narrow(
         }
     }
     let mut merged = Vec::with_capacity(desired.len());
+    let mut missing: Vec<(String, usize, Option<Arc<str>>)> = Vec::new();
     for path in desired {
         if let Some(doc) = available.remove(&path) {
             merged.push((path, doc));
-        } else if let Some(file) = files.iter().find(|f| f.path() == path.as_str()) {
-            merged.push((path, DiffDocState::inline_prepared(file.clone())));
+        } else if let Some((idx, file)) = diffs.files().iter().enumerate().find(|(_, f)| f.path() == path.as_str()) {
+            let text = diffs.state.attached_text(idx).cloned();
+            merged.push((path.clone(), DiffDocState::inline_prepared(file.clone())));
+            if text.is_some() || file.text(Side::New).is_none() {
+                missing.push((path, idx, text));
+            }
+        }
+    }
+    if missing.iter().any(|(_, _, text)| text.is_none()) {
+        // Promote and retain `want_only` before probing deferred texts for newly opened accordions
+        // so `MAX_FULL_TEXT_BYTES` eviction never drops the live selected file's source text.
+        if diffs.only() != want_only {
+            diffs.show_only(want_only);
+        }
+        let active_text = want_only.and_then(|i| diffs.state.attached_text(i).cloned());
+        missing.sort_unstable_by_key(|(_, idx, _)| *idx);
+        for (_, idx, text) in &mut missing {
+            if text.is_some() {
+                continue;
+            }
+            if diffs.state.attached_text(*idx).is_none() && diffs.only() != Some(*idx) {
+                diffs.show_only(Some(*idx));
+            }
+            *text = diffs.state.attached_text(*idx).cloned();
+        }
+        if diffs.only() != want_only {
+            diffs.show_only(want_only);
+        }
+        if let (Some(i), Some(text)) = (want_only, active_text)
+            && diffs.state.attached_text(i).is_none()
+            && let Some(path) = diffs.files().get(i).map(|f| f.path().to_owned())
+        {
+            diffs.attach_file_text(&path, &text);
         }
     }
     unused.extend(available.into_values());
     if !unused.is_empty() {
         drop_off_ui(unused);
     }
-    mobile::NarrowReview::from_prepared(merged)
+    let mut out = mobile::NarrowReview::from_prepared(merged);
+    for (path, _, text) in missing {
+        if let Some(text) = text
+            && let Some(doc) = out.diff_mut(&path)
+            && doc.state.attached_text(0).is_none()
+        {
+            doc.attach_file_text(&path, &text);
+        }
+    }
+    out
 }
 
 impl SessionReview {
@@ -313,8 +355,23 @@ impl SessionReview {
 
     /// Shows `path` in the preview, alone (Desktop's `SessionReviewFilePreviewV2`), and selects it
     /// in the tree, trimming inactive attached full-file texts and chunks above the single-file
-    /// active budget.
+    /// active budget. Switching to a different file while a change list is loaded clears any
+    /// older deferred focus target so an in-flight refresh does not snap back.
     pub fn show(&mut self, path: &str) {
+        if self.active_path.as_deref() != Some(path) && !self.listed.is_empty() {
+            self.clear_deferred_focus();
+        }
+        self.show_inner(path);
+    }
+
+    fn clear_deferred_focus(&mut self) {
+        self.pending_focus = None;
+        if let Load::Loading { focus } = &mut self.load {
+            *focus = None;
+        }
+    }
+
+    fn show_inner(&mut self, path: &str) {
         if self.mode != ChangeMode::Git {
             self.diffs.set_can_reload_working_tree(false);
         }
@@ -452,6 +509,8 @@ impl SessionReview {
         next_diffs.set_mode(diff_mode);
         next_diffs.set_expand_mode(expand_mode);
         let want_only = resolved_active.as_deref().and_then(|p| next_diffs.file_index(p));
+        let mut next_narrow = reconcile_narrow(&self.narrow, !self.meta.is_empty(), narrow, &mut next_diffs, want_only);
+        next_narrow.set_wrap(wrap);
         if next_diffs.only() != want_only {
             next_diffs.show_only(want_only);
         }
@@ -467,8 +526,6 @@ impl SessionReview {
         self.reconcile_tree(&mut prepared.tree, resolved_active.as_deref());
         let old_tree = std::mem::replace(&mut self.tree, prepared.tree);
         let old_diffs = std::mem::replace(&mut self.diffs, next_diffs);
-        let mut next_narrow = reconcile_narrow(&self.narrow, !old_meta.is_empty(), narrow, self.diffs.files());
-        next_narrow.set_wrap(wrap);
         let old_narrow = std::mem::replace(&mut self.narrow, next_narrow);
         self.active_path = resolved_active;
         self.payloads.step(DiffPayloadsEvent::LandFull);
@@ -691,7 +748,7 @@ impl SessionReview {
         self.bump_tree_rev();
         let next = prev.filter(|p| self.tree.get(p).is_some_and(|n| !n.dir)).or_else(|| self.listed.first().cloned());
         match next {
-            Some(path) => self.show(&path),
+            Some(path) => self.show_inner(&path),
             None => {
                 self.diffs.show_only(None);
                 self.stamp += 1;
