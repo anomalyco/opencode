@@ -50,7 +50,11 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
         }
     }
     let now = s.now_ms();
-    if s.settings_pages().worktrees.timers.is_empty() {
+    let Some(earliest) = s.settings_pages().worktrees.timers.iter().map(|(at, _)| *at).min() else {
+        return false;
+    };
+    if earliest > now {
+        tx.wake_after(std::time::Duration::from_millis(earliest.saturating_sub(now).max(1) as u64));
         return false;
     }
     let st = &mut s.settings_pages_mut().worktrees;
