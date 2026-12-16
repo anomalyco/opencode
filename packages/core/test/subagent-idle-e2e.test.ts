@@ -767,7 +767,7 @@ describe("subagent idle reports end to end", () => {
   }
 
   e2e.live(
-    "cancelling a held child's last blocking inbox row releases its job and reports to the parent",
+    "cancelling a held child's blocking inbox rows one by one holds until the last and reports to the parent",
     () =>
       Effect.gen(function* () {
         const h = yield* harness({ config: { experimental: { subagent_join: true } } })
@@ -802,7 +802,23 @@ describe("subagent idle reports end to end", () => {
         expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
         expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
 
+        const childBlocker = yield* h.sessions.prompt({
+          sessionID: child.id,
+          id: SessionMessage.ID.make("msg_blocker_child"),
+          text: "child pending prompt",
+          delivery: "queue",
+          resume: false,
+        })
+
         yield* h.sessions.cancelInbox({ sessionID: grandchild.id, inboxID: blocker.id })
+        yield* h.execution.awaitIdle(child.id)
+        expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
+        expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
+        expect((yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")).toHaveLength(1)
+        expect(yield* h.sessions.inbox(child.id)).toMatchObject([{ id: childBlocker.id }])
+        expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
+
+        yield* h.sessions.cancelInbox({ sessionID: child.id, inboxID: childBlocker.id })
         yield* waitForReports(h, h.parent.id, 1)
         const reports = yield* deliveredReports(h, h.parent.id)
         expect(reports).toHaveLength(1)
@@ -810,6 +826,8 @@ describe("subagent idle reports end to end", () => {
         expect(reports[0]!.metadata).toMatchObject({ source: "subagent", childID: child.id, state: "completed" })
         yield* h.jobs.wait({ id: child.id })
         expect(yield* h.jobs.get(child.id)).toBeUndefined()
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+        expect(yield* h.sessions.inbox(child.id)).toEqual([])
         expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
       }),
     30_000,
