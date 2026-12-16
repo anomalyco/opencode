@@ -1,6 +1,6 @@
 export * as SessionInbox from "./inbox.js"
 
-import { and, asc, eq, inArray, or } from "drizzle-orm"
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm"
 import { absurd, Array, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import {
@@ -28,7 +28,7 @@ import { SessionBlob } from "./blob.js"
 import { SessionMessage } from "./message.js"
 import { SessionSchema } from "./schema.js"
 import { SessionStored } from "./stored.js"
-import { SessionInboxTable, SessionMessageTable } from "./sql.js"
+import { SessionInboxTable, SessionMessageTable, SessionTable } from "./sql.js"
 import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
@@ -291,11 +291,23 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
   const queue = Effect.fn("SessionInbox.queue")((input: PendingRef) =>
     publishMutation(
       input,
-      bus.publish(SessionEvent.InboxDeliveryChanged, {
-        sessionID: input.sessionID,
-        inboxID: input.id,
-        delivery: "queue",
-      }),
+      bus.publish(
+        SessionEvent.InboxDeliveryChanged,
+        {
+          sessionID: input.sessionID,
+          inboxID: input.id,
+          delivery: "queue",
+        },
+        {
+          commit: () =>
+            db
+              .update(SessionTable)
+              .set({ doorbell: "input", time_updated: sql`${SessionTable.time_updated}` })
+              .where(and(eq(SessionTable.id, input.sessionID), eq(SessionTable.doorbell, "steer")))
+              .run()
+              .pipe(Effect.orDie, Effect.asVoid),
+        },
+      ),
     ),
   )
 
@@ -577,10 +589,6 @@ export const drainable = (boundary: Boundary) => boundary._tag === "Control" || 
 /** The item this boundary handles first, if any. */
 export const head = (boundary: Boundary): Promotion | undefined =>
   boundary._tag === "Control" ? boundary.item : boundary._tag === "Promote" ? boundary.items[0] : undefined
-
-/** Whether this boundary's first item has no doorbell ring of its own: a control item or a queued prompt. */
-export const unwoken = (boundary: Boundary) =>
-  boundary._tag === "Control" || (boundary._tag === "Promote" && boundary.items[0].delivery === "queue")
 
 const kind = (type: Item["type"]): "prompt" | "control" => {
   switch (type) {

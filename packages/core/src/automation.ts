@@ -67,6 +67,7 @@ import { Permission } from "./permission.js"
 import { Plugin } from "./plugin/service.js"
 import { Project } from "./project.js"
 import { Session } from "./session.js"
+import { SessionDoorbell } from "./session/doorbell.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
@@ -760,7 +761,8 @@ const layer = Layer.effect(
             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
             const last = record.history.lastMessageID
             if (!event && action.to.session && last && (yield* pending(last))) {
-              if (!target.revert) yield* execution.wake(target.id)
+              yield* SessionDoorbell.ring(db, target.id, "steer")
+              if (!target.revert) yield* execution.poke(target.id)
               return yield* settle(record, run, {
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,

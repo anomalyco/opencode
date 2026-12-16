@@ -167,6 +167,7 @@ export const layer = Layer.effect(
       jobs,
       inbox,
       poke,
+      ring: (sessionID, scope) => SessionDoorbell.ring(db, sessionID, scope),
       draining: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
         holder.coordinator ? holder.coordinator.draining : Effect.succeed(new Set<SessionSchema.ID>()),
       ),
@@ -282,10 +283,18 @@ export const layer = Layer.effect(
           if (Exit.isFailure(exit) && Cause.hasFails(exit.cause) && !Cause.hasInterrupts(exit.cause)) {
             // A failed drain that consumed work can leave a control item or a queued prompt behind
             // with no ring of its own, so settlement would end the busy period and strand it. Ring
-            // for it; an untouched head would only repeat what just failed.
-            const after = yield* SessionInbox.boundary(db, sessionID, reach)
-            if (SessionInbox.head(before)?.id !== SessionInbox.head(after)?.id && SessionInbox.unwoken(after))
-              yield* SessionDoorbell.ring(db, sessionID, promotable)
+            // for it; an untouched head would only repeat what just failed. Serialized with stop
+            // in one transaction so a user interrupt that raced the failure cannot be re-rung.
+            yield* db
+              .transaction(() =>
+                Effect.gen(function* () {
+                  if (interruption(sessionID) !== undefined) return
+                  const after = yield* SessionInbox.boundary(db, sessionID, reach)
+                  if (SessionInbox.head(before)?.id !== SessionInbox.head(after)?.id && SessionInbox.drainable(after))
+                    yield* SessionDoorbell.ring(db, sessionID, promotable)
+                }),
+              )
+              .pipe(Effect.orDie)
           }
           return yield* exit
         }),

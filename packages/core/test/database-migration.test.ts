@@ -295,6 +295,40 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("applies the doorbell migration out of order after newer dev migrations", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        const withoutDoorbell = migrations.filter((migration) => migration.id !== sessionDoorbellMigration.id)
+        yield* DatabaseMigration.applyOnly(db, withoutDoorbell)
+        yield* db.run(sql`
+          INSERT INTO project (id, worktree, sandboxes, time_created, time_updated)
+          VALUES ('project', '/project', '[]', 1, 1)
+        `)
+        yield* db.run(sql`
+          INSERT INTO session_v2 (id, project_id, slug, directory, version, time_created, time_updated)
+          VALUES ('ses_marked', 'project', 'ses_marked', '/project', 'test', 1, 1)
+        `)
+        yield* db.run(sql`
+          INSERT INTO session_inbox (id, session_id, type, payload, delivery, enqueued_seq, time_created, wake_on_restart)
+          VALUES ('msg_marked', 'ses_marked', 'synthetic', '{}', 'steer', 1, 1, 1)
+        `)
+
+        yield* DatabaseMigration.applyOnly(db, migrations)
+
+        expect(yield* db.all(sql`SELECT id, doorbell FROM session_v2`)).toEqual([
+          { id: "ses_marked", doorbell: "steer" },
+        ])
+        expect(
+          (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
+            (column) => column.name,
+          ),
+        ).not.toContain("wake_on_restart")
+        expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: migrations.length })
+      }),
+    )
+  })
+
   test("rejects a non-empty database without a session table", async () => {
     await expect(
       run(

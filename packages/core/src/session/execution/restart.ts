@@ -1159,40 +1159,20 @@ export const layer = (options?: Options) =>
             pending = pending.filter((background) => remaining.has(background.notificationID))
           }
           const suspendedClaims = new Set(yield* store.listSuspended())
-          const children = new Set<SessionSchema.ID>()
-          for (const background of pending) {
-            if (background.status !== "running" || background.recovery.kind !== "subagent") continue
-            const childID = background.recovery.childSessionID
-            if (!suspendedClaims.has(childID) && (yield* subagentJoinFor(childID))) continue
-            children.add(childID)
-          }
-          // Job.cancel persists the cancellation before interrupting the execution. A crash
-          // in between leaves its claim (and maybe its doorbell) behind. Settlement writes an
-          // error to the outbox atomically with release; such an older report can coexist with
-          // a new claim. Only the cancelled child stops: its own children are still owed.
-          for (const { status, recovery, error } of pending) {
-            if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
-            if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
-              yield* SessionDoorbell.abandon(db, [recovery.childSessionID])
-            }
-          }
           // Claimed Sessions wait for recovery's accounting, including Sessions that exhaust their budget. Dead workers
-          // are left out: their calls are cleaned below, never resumed.
+          // are left out: their calls are cleaned below, never resumed. Running subagent children join after Code Mode
+          // adoption and the dead-tree sweep, when their claims and job rows are final.
           const suspended = new Set(
-            [...suspendedClaims, ...children].filter(
-              (sessionID) => !active.has(sessionID) && !deadSessions.has(sessionID),
-            ),
+            [...suspendedClaims].filter((sessionID) => !active.has(sessionID) && !deadSessions.has(sessionID)),
           )
-          const unaccounted = new Set(
-            [...suspendedClaims, ...children].filter((sessionID) => !active.has(sessionID)),
-          )
+          const children = new Set<SessionSchema.ID>()
+          const unaccounted = new Set<SessionSchema.ID>()
           const state = { defer: true }
+          const deferredPoke = (sessionID: SessionSchema.ID) => (state.defer ? Effect.void : execution.poke(sessionID))
           // Phase 2: notices ring doorbells in SQLite as they are admitted; pokes wait for Phase 4,
           // so a reattached tool finishing mid-sweep cannot start its owner before its resume was counted.
           const notices: Notices = {
-            synthetic: SessionSynthetic.make(store, inbox, (sessionID) =>
-              state.defer ? Effect.void : execution.poke(sessionID),
-            ),
+            synthetic: SessionSynthetic.make(store, inbox, deferredPoke),
           }
           // Reports settled before the crash still reach an abandoned parent's inbox, without waking it.
           const quiet: Notices = { synthetic: (input) => notices.synthetic({ ...input, resume: false }) }
@@ -1291,8 +1271,17 @@ export const layer = (options?: Options) =>
               const session = yield* store.get(owner)
               if (session) candidate.set(owner, session)
             }
+            // A durable agent() child never writes a JobTable row for itself. A crash between its
+            // admission or report acknowledgment and claim leaves it ringing without a claim, so
+            // its doorbell is the only row naming it in the dead sweep.
+            for (const sessionID of yield* SessionDoorbell.listRinging(db)) {
+              if (keptAgentIDs.has(sessionID) || candidate.has(sessionID)) continue
+              const session = yield* store.get(sessionID)
+              if (session) candidate.set(sessionID, session)
+            }
             const adopted: SessionSchema.Info[] = []
             for (const session of candidate.values()) {
+              if (keptAgentIDs.has(session.id)) continue
               if (keptAgentChild(session)) {
                 adopted.push(session)
                 continue
@@ -1342,6 +1331,29 @@ export const layer = (options?: Options) =>
             keep: new Set([...keep, ...keptAgentIDs]),
           })) {
             abandoned.add(id)
+          }
+          // Adoption and the dead-tree sweep have settled which subagent children this boot owns.
+          // Job.cancel persists the cancellation before interrupting the execution. A crash
+          // in between leaves its claim (and maybe its doorbell) behind. Settlement writes an
+          // error to the outbox atomically with release; such an older report can coexist with
+          // a new claim. Only the cancelled child stops: its own children are still owed.
+          for (const background of pending) {
+            if (background.status !== "running" || background.recovery.kind !== "subagent") continue
+            const childID = background.recovery.childSessionID
+            if (!suspendedClaims.has(childID) && (yield* subagentJoinFor(childID))) continue
+            children.add(childID)
+          }
+          for (const { status, recovery, error } of pending) {
+            if (status !== "cancelled" || recovery.kind !== "subagent" || error !== undefined) continue
+            if (!active.has(recovery.childSessionID) && !children.has(recovery.childSessionID)) {
+              yield* SessionDoorbell.abandon(db, [recovery.childSessionID])
+            }
+          }
+          for (const childID of children) {
+            if (!active.has(childID) && !deadSessions.has(childID)) suspended.add(childID)
+          }
+          for (const sessionID of [...suspendedClaims, ...children]) {
+            if (!active.has(sessionID)) unaccounted.add(sessionID)
           }
           // Dead-worker and shell cleanup now that recovery has taken over what it could. A dead worker is never told
           // its script was interrupted: the notice would wake it for a turn nobody waits on, so only its part is
@@ -1464,11 +1476,16 @@ export const layer = (options?: Options) =>
             pending,
             Effect.fnUntraced(function* (background) {
               const recovery = background.recovery
-              if (recovery.kind !== "subagent" || !(yield* recoverable(background))) return
+              if (recovery.kind !== "subagent") return
+              if (!(yield* recoverable(background))) {
+                unaccounted.delete(recovery.childSessionID)
+                return
+              }
               const to = abandoned.has(recovery.parentSessionID) ? quiet : notices
               const recovered = yield* recoverSubagent(background, recovery, to, suspendedClaims, unaccounted)
               if (recovered === "resume") resumable.push({ background, recovery })
               else if (recovered === "held") heldSubagents.push({ background, recovery })
+              else unaccounted.delete(recovery.childSessionID)
             }),
             { discard: true },
           )
@@ -1545,23 +1562,11 @@ export const layer = (options?: Options) =>
             { discard: true },
           )
           yield* Effect.forEach([...joinScripts].reverse(), resumeScript, { discard: true })
-          const pokeHeld = (sessionID: SessionSchema.ID) =>
-            SessionDoorbell.peek(db, sessionID).pipe(
-              Effect.flatMap((scope) =>
-                scope === undefined
-                  ? SessionDoorbell.ring(db, sessionID, "input").pipe(
-                      Effect.andThen(state.defer ? Effect.void : execution.poke(sessionID)),
-                    )
-                  : state.defer
-                    ? Effect.void
-                    : execution.poke(sessionID),
-              ),
-            )
           yield* Effect.forEach(
             heldSubagents,
             Effect.fnUntraced(function* ({ recovery }) {
               if (execution.recheckSubagent)
-                yield* execution.recheckSubagent(recovery.childSessionID, pokeHeld)
+                yield* execution.recheckSubagent(recovery.childSessionID, deferredPoke)
             }),
             { discard: true },
           )

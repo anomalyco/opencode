@@ -3531,4 +3531,163 @@ describe("SessionExecution failed drain settlement", () => {
       expect(drains.map((drain) => drain.promoted)).toEqual([1, 1, 1])
     }),
   )
+
+  it.effect("re-arms a steered prompt behind a consumed control item after a failed drain", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const store = yield* SessionStore.Service
+      const sessionID = Session.ID.make("ses_failed_control_steer")
+      yield* seedSessions(database, [sessionID])
+      const compactionID = SessionMessage.ID.create()
+      yield* database.db
+        .insert(SessionInboxTable)
+        .values([
+          {
+            id: compactionID,
+            session_id: sessionID,
+            type: "compaction",
+            payload: {},
+            delivery: "steer",
+            enqueued_seq: 1,
+          },
+          {
+            id: SessionMessage.ID.create(),
+            session_id: sessionID,
+            type: "user",
+            payload: { text: "queued prompt" },
+            delivery: "steer",
+            enqueued_seq: 2,
+          },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      const failure = new AIError({
+        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
+      })
+      let drains = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, ({ promotable }) =>
+        Effect.gen(function* () {
+          drains++
+          if (drains === 1) {
+            yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: compactionID })
+            return yield* Effect.fail(failure)
+          }
+          yield* inbox.promote(sessionID, promotable ?? "input")
+        }),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID, "steer")
+      yield* execution.awaitIdle(sessionID)
+
+      expect(drains).toBe(2)
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      const messages = yield* store.messages({ sessionID, order: "asc" })
+      expect(messages.some((message) => message.type === "user" && message.text === "queued prompt")).toBe(true)
+    }),
+  )
+
+  it.effect("keeps the doorbell silent when a user interrupt races a failed drain", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const sessionID = Session.ID.make("ses_failed_control_interrupt")
+      yield* seedSessions(database, [sessionID])
+      const compactionID = SessionMessage.ID.create()
+      yield* database.db
+        .insert(SessionInboxTable)
+        .values([
+          {
+            id: compactionID,
+            session_id: sessionID,
+            type: "compaction",
+            payload: {},
+            delivery: "steer",
+            enqueued_seq: 1,
+          },
+          {
+            id: SessionMessage.ID.create(),
+            session_id: sessionID,
+            type: "user",
+            payload: { text: "queued prompt" },
+            delivery: "steer",
+            enqueued_seq: 2,
+          },
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      const failure = new AIError({
+        reason: new AIError.Network({ message: "down", transport: "http", operation: "request" }),
+      })
+      let interruptSession: ((id: Session.ID) => Effect.Effect<boolean>) | undefined
+      let drains = 0
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildExecution(scope, () =>
+        Effect.uninterruptible(
+          Effect.gen(function* () {
+            drains++
+            if (drains > 1) return
+            yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: compactionID })
+            const stop = interruptSession
+            if (stop === undefined) return yield* Effect.die("missing execution")
+            yield* stop(sessionID)
+            return yield* Effect.fail(failure)
+          }),
+        ),
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      interruptSession = execution.interrupt
+      yield* execution.wake(sessionID, "steer")
+      yield* execution.awaitIdle(sessionID)
+
+      expect(drains).toBe(1)
+      expect(yield* doorbell(database, sessionID)).toBeNull()
+      expect(yield* SessionInbox.has(database.db, sessionID, "steer")).toBe(true)
+    }),
+  )
+
+  it.effect("widens a steer doorbell to input when Session.queueInbox demotes a synthetic item", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const inbox = yield* SessionInbox.Service
+      const sessions = yield* Session.Service
+      const sessionID = Session.ID.make("ses_queue_inbox_steer")
+      const quietID = Session.ID.make("ses_queue_inbox_quiet")
+      yield* seedSessions(database, [sessionID, quietID])
+      const itemID = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id: itemID,
+        sessionID,
+        item: {
+          type: "synthetic",
+          payload: SessionInbox.SyntheticPayload.make({ text: "steer notice" }),
+          delivery: "steer",
+        },
+        wake: "steer",
+      })
+      const quietItemID = SessionMessage.ID.create()
+      yield* inbox.admit({
+        id: quietItemID,
+        sessionID: quietID,
+        item: {
+          type: "synthetic",
+          payload: SessionInbox.SyntheticPayload.make({ text: "quiet notice" }),
+          delivery: "steer",
+        },
+      })
+      expect(yield* doorbell(database, sessionID)).toBe("steer")
+      expect(yield* doorbell(database, quietID)).toBeNull()
+
+      yield* sessions.queueInbox({ sessionID, inboxID: itemID })
+      yield* sessions.queueInbox({ sessionID: quietID, inboxID: quietItemID })
+
+      expect(yield* doorbell(database, sessionID)).toBe("input")
+      expect(yield* doorbell(database, quietID)).toBeNull()
+    }),
+  )
 })
