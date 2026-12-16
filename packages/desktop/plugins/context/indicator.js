@@ -62,23 +62,25 @@ indicator.menu = function (env, view, _props) {
     const usage = indicator.usage(env, session);
     const font = { size: 13, weight: "regular", lineHeight: 16, tracking: -0.04 };
     function line(name, value) {
-        return ui.row({ h: 28, px: 12, gap: 16, align: "center" }, [
+        return ui.row({ w: "full", h: 28, px: 12, gap: 16, align: "center", justify: "between" }, [
             ui.text(name, {
                 size: font.size,
                 weight: font.weight,
                 lineHeight: font.lineHeight,
                 tracking: font.tracking,
                 color: "text-muted",
+                truncate: true,
                 shrink: true,
+                minW: 0,
             }),
-            ui.spacer(),
             ui.text(value, {
                 size: font.size,
                 weight: font.weight,
                 lineHeight: font.lineHeight,
                 tracking: font.tracking,
                 tabular: true,
-                truncate: true,
+                noWrap: true,
+                shrink: false,
                 color: "text-chrome",
             }),
         ]);

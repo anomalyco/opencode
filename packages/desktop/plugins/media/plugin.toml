@@ -1,0 +1,7 @@
+#:schema ../plugin.schema.json
+id = "media"
+name = "Session media"
+version = "0.1.0"
+contract = "1.15"
+description = "Browse the files a session shows and jump to their messages"
+entry = "init.js"

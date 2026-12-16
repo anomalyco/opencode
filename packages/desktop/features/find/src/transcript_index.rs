@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -49,6 +50,8 @@ struct SourceRow {
     id: Range<u32>,
     /// Which text part of its message (a bubble's is 0).
     n: u32,
+    /// 1-based row index of the exchange's preceding user prompt, if any.
+    prompt: Option<NonZeroU32>,
     kind: Kind,
     sig: u64,
 }
@@ -67,12 +70,28 @@ impl Source {
         Source { shape, ..Source::default() }
     }
 
-    pub fn push(&mut self, id: &str, n: u32, kind: Kind, body: &str, sig: u64) {
+    pub fn push(
+        &mut self,
+        id: &str,
+        n: u32,
+        kind: Kind,
+        body: &str,
+        sig: u64,
+        prompt: Option<u32>,
+    ) {
         let b = self.text.len() as u32;
         self.text.push_str(body);
         let i = self.ids.len() as u32;
         self.ids.push_str(id);
-        self.rows.push(SourceRow { body: b..self.text.len() as u32, id: i..self.ids.len() as u32, n, kind, sig });
+        let prompt = prompt.and_then(|p| p.checked_add(1)).and_then(NonZeroU32::new);
+        self.rows.push(SourceRow {
+            body: b..self.text.len() as u32,
+            id: i..self.ids.len() as u32,
+            n,
+            prompt,
+            kind,
+            sig,
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -95,6 +114,12 @@ impl Source {
 
     pub fn kind(&self, row: usize) -> Kind {
         self.rows[row].kind
+    }
+
+    /// Preceding user prompt row index for `row`, if any.
+    pub fn prompt_row(&self, row: usize) -> Option<usize> {
+        let idx = self.rows.get(row)?.prompt?.get() as usize - 1;
+        (idx < self.rows.len()).then_some(idx)
     }
 
     /// The timeline's key for the row: `u-{id}` for a bubble, `t-{id}-{n}` for a reply's text.
@@ -205,12 +230,6 @@ impl Index {
         (rows.len() <= limit).then_some(rows)
     }
 
-    /// The first row in timeline order holding a match, among the first `limit` that can: a
-    /// query that matches nearly every row finds it in the first rows.
-    pub fn first_match(&self, query: &str, fold: Fold, limit: usize) -> Option<usize> {
-        self.candidate_rows(query).take(limit).find(|&r| !self.matches(r, query, fold).is_empty())
-    }
-
     /// [`Self::candidates`] in order, found as they're asked for: one letters scan from the
     /// start, a hit a row however many it holds, outlines always.
     fn candidate_rows<'a>(&'a self, query: &str) -> Box<dyn Iterator<Item = usize> + 'a> {
@@ -273,10 +292,13 @@ impl Index {
 
     /// Every row's matches among `rows`, in timeline order.
     pub fn search(&self, rows: &[usize], query: &str, fold: Fold) -> Results {
-        Results::new(rows.iter().filter_map(|&r| {
-            let ranges = self.matches(r, query, fold);
-            (!ranges.is_empty()).then(|| (self.source.key(r), ranges))
-        }))
+        Results::new(
+            Arc::clone(&self.source),
+            rows.iter().filter_map(|&r| {
+                let ranges = self.matches(r, query, fold);
+                (!ranges.is_empty()).then(|| (r as u32, self.source.key(r), ranges))
+            }),
+        )
     }
 
     /// Approximate owned heap bytes retained by this index (including its `Arc<Source>`).
@@ -317,6 +339,8 @@ impl Index {
 pub struct RowHit {
     pub key: Box<str>,
     pub ranges: Vec<Vec<Range<usize>>>,
+    /// Row index inside [`Results::source`].
+    pub row: u32,
     /// Its first match's place among all the matches.
     pub first: usize,
     /// A hash of its ranges, for the row's memo.
@@ -326,26 +350,31 @@ pub struct RowHit {
 /// A query's matches by row, in timeline order.
 #[derive(Default)]
 pub struct Results {
+    /// Immutable transcript snapshot against which `hits` byte ranges were computed.
+    pub source: Arc<Source>,
     pub hits: Box<[RowHit]>,
     by_key: HashMap<Box<str>, usize>,
     pub total: usize,
 }
 
 impl Results {
-    pub fn new(rows: impl Iterator<Item = (String, Vec<Vec<Range<usize>>>)>) -> Results {
+    pub fn new(
+        source: Arc<Source>,
+        rows: impl Iterator<Item = (u32, String, Vec<Vec<Range<usize>>>)>,
+    ) -> Results {
         let mut hits = Vec::new();
         let mut by_key = HashMap::new();
         let mut total = 0usize;
-        for (key, ranges) in rows {
+        for (row, key, ranges) in rows {
             let key = key.into_boxed_str();
             by_key.insert(key.clone(), hits.len());
             let version = row_hash(&ranges, None);
             let first = total;
             total += ranges.len();
-            hits.push(RowHit { key, ranges, first, version });
+            hits.push(RowHit { key, ranges, row, first, version });
         }
         by_key.shrink_to_fit();
-        Results { hits: hits.into_boxed_slice(), by_key, total }
+        Results { source, hits: hits.into_boxed_slice(), by_key, total }
     }
 
     pub fn get(&self, key: &str) -> Option<&RowHit> {
@@ -371,6 +400,31 @@ impl Results {
     /// Where match `local` of row `key` is among all of them.
     pub fn place(&self, key: &str, local: usize) -> Option<usize> {
         self.get(key).filter(|h| local < h.ranges.len()).map(|h| h.first + local)
+    }
+
+    /// Like [`Self::place`], also verifying that occurrence `local` still spans `ranges` so a
+    /// pending reveal does not adopt a shifted occurrence after an earlier hit disappears.
+    pub fn place_matching(&self, key: &str, local: usize, ranges: &[Range<usize>]) -> Option<usize> {
+        self.get(key)
+            .filter(|h| h.ranges.get(local).is_some_and(|r| r.as_slice() == ranges))
+            .map(|h| h.first + local)
+    }
+
+    /// Match in row `key` starting at (or covering) `start_byte`, used to pre-seed a refined
+    /// query on the surviving visible occurrence while post-layout geometry confirms visibility.
+    pub fn at_byte(&self, key: &str, start_byte: usize) -> Option<usize> {
+        let hit = self.get(key)?;
+        hit.ranges
+            .iter()
+            .position(|rs| rs.first().is_some_and(|r| r.start == start_byte))
+            .or_else(|| {
+                hit.ranges.iter().position(|rs| {
+                    rs.first().is_some_and(|first| {
+                        rs.last().is_some_and(|last| first.start <= start_byte && start_byte < last.end)
+                    })
+                })
+            })
+            .map(|local| hit.first + local)
     }
 
     /// Approximate owned heap bytes retained by these match results.

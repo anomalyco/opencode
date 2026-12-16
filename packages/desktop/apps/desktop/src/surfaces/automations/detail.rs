@@ -234,7 +234,7 @@ fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
         .center_y()
         .child(text(heading).font(BODY_MED).color(p.danger));
     if let Some(at) = info.last_run_at {
-        title_line = title_line.child(text(format!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
+        title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
     }
     let mut left = col().w_full().gap(6.0).child(title_line);
     if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {

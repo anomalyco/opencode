@@ -101,12 +101,12 @@ module.exports = plugin.defineWindow((ctx) => {
     ctx.AddPanel({
         id: "main",
         title: I18n.T("tab.title"),
-        description: I18n.T("mobile.title"),
+        description: I18n.T("usage.view"),
         icon: "status",
         launcher: false,
         first: true,
         fallback: true,
-        mobile: { title: I18n.T("mobile.title"), order: 40, kind: "menu", icon: "status" },
+        mobile: { title: I18n.T("tab.title"), order: 40, kind: "menu", icon: "status" },
         render: (view, props) => ensureTab().panel(env, view, props),
         label: (view, props) => indicator.label(env, view, props),
     });

@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Prilepiť {{count}} riadkov do terminálu?",
   "rune.terminal.paste.titleOne": "Prilepiť riadiace znaky do terminálu?",
   "rune.textRendering.default.mac": "Predvolené (vyhladené hrany)",
+  "rune.tips.mobile.description": "Používajte OpenCode na telefóne odkiaľkoľvek na svete.",
+  "rune.tips.mobile.title": "Pokračujte na telefóne",
   "rune.toast.renameFailed": "Reláciu sa nepodarilo premenovať",
   "rune.toast.renameNoAnswer": "Server nový názov včas nepotvrdil, preto sa vrátil názov, ktorý naposledy prijal. Skúste to o chvíľu znova.",
   "rune.tool.failed": "{{tool}} zlyhal",

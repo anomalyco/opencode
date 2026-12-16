@@ -255,20 +255,22 @@ fn header_in_with_toggle(
     let find_el = crate::find::bar(s, p);
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
-    let proj = dir.map(|d| super::project_or_dir(project, d)).unwrap_or_default();
+    let proj = dir.filter(|d| !opencode_kit::path::is_scratch(d)).map(|d| super::project_or_dir(project, d));
     let trail = info.map(|i| ancestors(s, i)).unwrap_or_default();
     let worktree = info.filter(|i| i.parent.is_none()).and(dir).and_then(|d| super::location::worktree_name(s, project, d));
     let actions_ctx = header_actions_ctx(s, reserve_side, inset_end, status_el.is_some(), find_el.is_some());
-    let fit = fit(s, info, &proj, worktree.as_deref(), actions_ctx, scope);
+    let fit = fit(s, info, proj.as_deref().unwrap_or_default(), worktree.as_deref(), actions_ctx, scope);
     let compact = fit.compact();
 
     let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
     let mut title_box = row().key(session_scoped(scope, info, "header-title")).gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
     if let Some(info) = info {
-        let slash_beat = 2 + usize::from(worktree.is_some());
-        let trigger = super::location::trigger(s, p, project, &proj, worktree.as_deref(), fit.collapse(), launch);
+        let slash_beat = if proj.is_none() { 0 } else { 2 + usize::from(worktree.is_some()) };
+        let trigger = super::location::trigger(s, p, project, proj.as_deref(), worktree.as_deref(), fit.collapse(), launch);
         location = location.child(trigger);
-        location = location.child(crumb(separator(p, !trail.is_empty()).key("session-slash"), launch, slash_beat));
+        if proj.is_some() {
+            location = location.child(crumb(separator(p, !trail.is_empty()).key("session-slash"), launch, slash_beat));
+        }
         if !trail.is_empty() {
             // Beside a subagent's ancestors the location takes at most 60% and gives way first.
             location = location.shrink().min_w(0.0);
@@ -460,7 +462,7 @@ fn fit(
         None => {
             let label = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
             let gap = 8.0;
-            (title_width(info, subagent_running), text_w(proj, label) + gap, worktree.map(|w| text_w(w, label) + gap))
+            (title_width(info, subagent_running), if proj.is_empty() { 0.0 } else { text_w(proj, label) + gap }, worktree.map(|w| text_w(w, label) + gap))
         }
     };
     let actions_key = session_scoped(scope, Some(info), "header-actions");

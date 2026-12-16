@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} خط در پایانه جای‌گذاری شود؟",
   "rune.terminal.paste.titleOne": "نویسه‌های کنترلی در پایانه جای‌گذاری شود؟",
   "rune.textRendering.default.mac": "پیش‌فرض (لبه‌های نرم)",
+  "rune.tips.mobile.description": "از هر جای دنیا با گوشی خود به OpenCode دسترسی داشته باشید.",
+  "rune.tips.mobile.title": "در گوشی خود ادامه دهید",
   "rune.toast.renameFailed": "تغییر نام جلسه ممکن نشد",
   "rune.toast.renameNoAnswer": "سرور عنوان جدید را به‌موقع تأیید نکرد، بنابراین عنوانی که آخرین بار پذیرفته بود برگشت. کمی بعد دوباره امتحان کنید.",
   "rune.tool.failed": "{{tool}} ناموفق بود",

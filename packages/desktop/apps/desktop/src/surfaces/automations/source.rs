@@ -10,6 +10,7 @@ use opencode_kit::model::{AutomationInfo, AutomationStatus};
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
+use crate::slash::{CommandRead, SlashHost};
 use crate::{App, Route};
 
 mod entries;
@@ -37,6 +38,7 @@ pub struct PollStamp {
     sessions: (u64, u64),
     checkout: u64,
     default_dir: u64,
+    commands: u64,
     locale: usize,
     slot: u64,
 }
@@ -450,6 +452,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         },
         checkout: s.checkout.version(),
         default_dir: rune::Tracked::version(&s.default_dir),
+        commands: s.kernel.slots.version(&crate::add_menu::ADD_MENU),
         locale: opencode_i18n::I18N.locale(),
         slot: s.kernel.slots.version(&AUTOMATIONS),
     };
@@ -528,6 +531,20 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         Route::Home | Route::Automations => None,
     };
     let active_srv = crate::servers::runtime::active(s).clone();
+    // Read the scoped slot even on a cache hit or a newly listed server. Only defer to
+    // prefetch while it can supply the answer; a failed read falls back to our own probe.
+    let shared = active_dir.as_deref().filter(|_| s.slash_prefetch_ready()).and_then(|dir| {
+        match s.slash().command_read(&active_srv, dir) {
+            CommandRead::Loaded(commands) => Some(if commands.iter().any(|c| c.name == "automation") {
+                CmdOffer::Offered
+            } else {
+                CmdOffer::Absent
+            }),
+            CommandRead::Pending => Some(CmdOffer::Pending),
+            CommandRead::Failed => None,
+        }
+    });
+    let cached = shared.filter(|offer| *offer != CmdOffer::Pending);
     // Probe at most one already-warm location per server when Automations opens (return tab or
     // server default `""`), plus the single currently selected automation's directory — never
     // every `used_projects()`, tab, or row directory, which would boot every cold project
@@ -568,6 +585,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             ) => None,
         };
         if *key == active_srv
+            && shared.is_none()
             && let Some(d) = active_dir.as_deref().filter(|d| !d.is_empty())
             && let Some(dir) = check(d, &mut wait)
         {
@@ -608,6 +626,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 srv.server.as_ref().is_none_or(|cur| {
                     cur.base != item.server.base || cur.auth_header() != item.server.auth_header()
                 }) || is_due(srv)
+                    || (item.key == active_srv && cached.is_some_and(|offer| {
+                        active_dir.as_ref().is_some_and(|dir| srv.commands.get(dir) != Some(&offer))
+                    }))
                     || probe_action(&item.key, srv).0.is_some()
             })
     };
@@ -620,6 +641,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         for item in listed.iter().filter(|l| !l.signed_out) {
             let srv = st.servers.entry(item.key.clone()).or_default();
             srv.server = Some(item.server.clone());
+            if item.key == active_srv && let (Some(dir), Some(offer)) = (&active_dir, cached)
+                && srv.commands.get(dir) != Some(&offer)
+            {
+                srv.commands.insert(dir.clone(), offer);
+                changed = true;
+            }
             if is_due(srv) {
                 srv.phase = FetchPhase::Pending;
                 to_fetch.push((item.key.clone(), item.server.clone()));

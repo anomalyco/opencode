@@ -14,11 +14,14 @@ mod find;
 
 pub use crate::prepared::Prepared;
 use crate::prepared::{BAND_LINES, LineIds, Prior, fresh_line_ids};
-use crate::{CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, RowHeights, SourceLines, lang_for_path};
+use crate::{
+    CHUNK_LINES, ChunkMap, HighlightChunk, KeyMatch, LINE_H, LineHeights, SourceLines,
+    lang_for_path,
+};
 
 pub use content::{Content, ContentEffect, ContentEvent, FileLineSelection};
 pub use find::{DocFind, DocFindEvent};
-pub(crate) use find::Slab;
+pub(crate) use find::{FileMatch, Slab, collect_file_matches};
 
 /// Shared code-document state rendered by [`CodeViewer`](super::CodeViewer).
 pub struct CodeDocState {
@@ -50,12 +53,11 @@ pub struct CodeDocState {
     /// The text's folded lines for Find, folded on a worker when Find opens and dropped when
     /// Find closes or the text changes: a keystroke scans it, never folds the file.
     pub(super) slab: Slab,
-    /// `(1-based line, byte_range_in_line)`
-    pub(super) matches: Vec<(u32, Range<usize>)>,
-    pub(super) by_line_matches: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    /// Compact `12 B` hits sorted by `(line, start)` for `O(log M)` per-line `partition_point`.
+    pub(super) matches: Vec<FileMatch>,
     pub(crate) scroll: crate::ScrollMetrics,
     /// The rows' laid-out heights, for a drag down the numbers.
-    pub(crate) heights: RowHeights,
+    pub(crate) heights: LineHeights,
     pub rev: u64,
     pub keys_rev: u64,
     /// The line (1-based) the keyboard's line cursor is on: the view's one Tab stop, which Up
@@ -113,9 +115,8 @@ impl CodeDocState {
             find: DocFind::Closed,
             slab: Slab::Absent,
             matches: Vec::new(),
-            by_line_matches: HashMap::new(),
             scroll: Default::default(),
-            heights: RowHeights::default(),
+            heights: LineHeights::default(),
             rev: 1,
             keys_rev: 1,
             cursor: 1,
@@ -200,7 +201,7 @@ impl CodeDocState {
         let old_ids = std::mem::replace(&mut self.line_ids, prepared.line_ids);
         self.replaced_bands = prepared.replaced_bands;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
-        let old_matches = (std::mem::take(&mut self.matches), std::mem::take(&mut self.by_line_matches));
+        let old_matches = std::mem::take(&mut self.matches);
         if large {
             crate::prepared::drop_off_ui((old_source, old_ids, old_slab, old_matches, stale_chunks));
         }
@@ -216,7 +217,6 @@ impl CodeDocState {
                 self.slab = Slab::Ready(find.slab);
                 if same {
                     self.matches = find.matches;
-                    self.by_line_matches = find.by_line;
                 } else {
                     // The query changed during the read: found again as a keystroke finds.
                     self.recompute_matches();
@@ -252,32 +252,18 @@ impl CodeDocState {
 
     pub fn line_id(&self, n: u32) -> u32 { self.line_ids.get((n as usize).wrapping_sub(1)).unwrap_or(0) }
 
-    /// Formats band `b`'s virtual-row key onto a 24-byte stack buffer (`"cbn{lid}"` for replaced
-    /// bands, `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
+    /// Formats band `b`'s virtual-row key onto a stack buffer (`"cbn{lid}"` for replaced bands,
+    /// `"cb{b}"` otherwise) and passes it to `emit` with zero heap allocation.
     #[inline]
     pub(crate) fn emit_band_key(&self, b: usize, emit: &mut dyn FnMut(&str)) {
-        let mut buf = [0u8; 24];
-        let mut pos = buf.len();
-        let (prefix, mut n): (&[u8], usize) =
+        let (prefix, n) =
             if u32::try_from(b).is_ok_and(|bu| self.replaced_bands.contains(&bu)) {
                 let lid = self.line_ids.get(b.saturating_mul(BAND_LINES as usize)).unwrap_or(0);
-                (b"cbn", lid as usize)
+                ("cbn", lid as usize)
             } else {
-                (b"cb", b)
+                ("cb", b)
             };
-        loop {
-            pos -= 1;
-            buf[pos] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                break;
-            }
-        }
-        pos -= prefix.len();
-        buf[pos..pos + prefix.len()].copy_from_slice(prefix);
-        if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-            emit(s);
-        }
+        opencode_ui::virtual_key::emit_index_key(prefix, n, emit);
     }
 
     pub(crate) fn begin_build(&self) {
@@ -310,7 +296,7 @@ impl CodeDocState {
             self.reset_syntax_state(0);
             self.heights.clear();
             self.hovered_line = None;
-            (self.matches, self.by_line_matches) = (Vec::new(), HashMap::new());
+            self.matches = Vec::new();
             self.bump_keys();
         }
     }
@@ -419,13 +405,7 @@ impl CodeDocState {
         }
         let last = self.lines();
         let mut at = start_line.clamp(1, last);
-        use std::fmt::Write as _;
-        let mut key = String::with_capacity("cl".len() + u32::MAX.ilog10() as usize + 1);
-        let mut height = |n: u32| {
-            key.clear();
-            write!(key, "cl{n}").ok();
-            self.heights.get(&key).unwrap_or(LINE_H)
-        };
+        let height = |n: u32| self.heights.get(n).unwrap_or(LINE_H);
         while dy < 0.0 && at > 1 {
             at -= 1;
             dy += height(at);

@@ -54,7 +54,7 @@ fn controls<S: TimelineHost>(c: &Rc<Clip>, name: &str) -> El {
         .child(text("0:00").key("time").w_full().align(Align::End)
             .font(UI_SMALL.features("'tnum' 1")).color(Color::WHITE.alpha(0.82)).live_text(&c.track.time));
     if compact && let Some(d) = c.player.duration() {
-        readout.push_child(text(format!("/ {}", format_clock(d as u64))).key("total").w_full().align(Align::End)
+        readout.push_child(rune::el::text_fmt(format_args!("/ {}", format_clock(d as u64))).key("total").w_full().align(Align::End)
             .font(TextStyle::new(10.0, 480.0).lh(12.0).features("'tnum' 1")).color(Color::WHITE.alpha(0.62)));
     }
     // Equal flexible wings center the transport. The time's minimum nudges it left

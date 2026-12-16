@@ -215,7 +215,7 @@ function getMapLayout(state, snap, pal, innerW) {
     return layout;
 }
 
-function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
+function buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg) {
     const focus = hov || sel;
     const layout = getMapLayout(env.state, snap, pal, innerW);
     const { trayPad, mapW, mapH, specs } = layout;
@@ -343,9 +343,9 @@ function buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, ha
         });
     }
 
-    const mapHdr = view.Memo("ctx-map-hdr", pal.key, () =>
+    const mapHdr = view.Memo("ctx-map-hdr", `${pal.key}:${localeId}`, () =>
         ui.row({ w: "full", h: 20, align: "center" }, [
-            ui.text("Used context", { ...SUB, color: "text-muted", noWrap: true }),
+            ui.text(env.I18n.T("usage.contextUsed"), { ...SUB, color: "text-muted", noWrap: true }),
         ])
     );
 

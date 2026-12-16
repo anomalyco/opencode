@@ -12,6 +12,7 @@ pub mod attachments;
 mod chrome;
 mod delivery;
 mod dividers;
+pub mod fork_origin;
 pub(crate) mod group_hash;
 pub(crate) mod lru;
 mod notice_hash;
@@ -33,6 +34,7 @@ pub mod user_markdown;
 mod wrap;
 
 pub use dividers::divider_runs;
+pub use fork_origin::ForkSource;
 pub use parts::*;
 pub use pose::{NEAR_TOP_PT, pose_layer_id};
 pub use projection::{
@@ -255,7 +257,7 @@ pub(crate) const BOTTOM_OVERSCAN: f32 = 0.75;
 /// `line_reveal` / streaming frame allocates one shared capture instead of 4-5 redundant
 /// `Rc<Projection>` / `Rc<Marks>` / `String` clones.
 struct TimelineVirtualEnv {
-    id: Box<str>,
+    id: std::rc::Rc<str>,
     focus_key: std::rc::Rc<str>,
     specs: std::rc::Rc<Projection>,
     marks: std::rc::Rc<crate::recall::Marks>,
@@ -328,6 +330,7 @@ fn timeline_inner<S: TimelineHost>(
     let eager = EAGER_ROWS.get();
     // Where it's drawn, for its place when it shows again (`recall`).
     let marks = s.ends().recall.marks(id);
+    marks.refresh_projection(&specs);
     let more_above = s.more_above(id);
     let nested = t.is_none() && s.partial_output(id).is_some();
     chrome::record_scroll_facts(
@@ -342,10 +345,11 @@ fn timeline_inner<S: TimelineHost>(
             lane,
         },
     );
-    let fade_floor = parts::fade_floor(s, id, &specs, lane);
-    let scroll_key = format!("scroll-{id}");
-    let shared_focus_key: std::rc::Rc<str> = std::rc::Rc::from(scroll_key.as_str());
-    let select_key = std::rc::Rc::clone(&shared_focus_key);
+    // At the end Jump to latest is hidden. The usual fade and activity
+    // lane clear the last line however the expanded prompt's controls fit.
+    let fade_floor = crate::jump::fade(s, crate::jump::lane(true).max(lane));
+    let (session_id, scroll_key) = marks.session_and_scroll_keys(id);
+    let select_key = std::rc::Rc::clone(&scroll_key);
     let mut stack = marks.stack(
         chrome::timeline_stack_base(fade_floor)
             .on_selection_change(
@@ -397,8 +401,8 @@ fn timeline_inner<S: TimelineHost>(
             has_version.then(|| row_height::estimates_version(s, id, &specs, layout, settling_est));
         let has_est = est.is_some();
         let env = std::rc::Rc::new(TimelineVirtualEnv {
-            id: Box::from(id),
-            focus_key: shared_focus_key,
+            id: std::rc::Rc::clone(&session_id),
+            focus_key: std::rc::Rc::clone(&scroll_key),
             specs,
             marks: std::rc::Rc::clone(&marks),
             row_ctx,
@@ -568,7 +572,7 @@ fn timeline_inner<S: TimelineHost>(
                 opencode_i18n::t!("ui.message.copy"),
                 opencode_i18n::t!("plugin.file.view.preview")
             );
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let copy_btn = chrome::copy_preview_button_face(p, &copy_label).on_press(
                 move |s: &mut S, tx: &mut Tx| {
                     if let Some(part) = s.partial_output(&session) {
@@ -583,13 +587,13 @@ fn timeline_inner<S: TimelineHost>(
             ));
         }
         if let Some(why) = s.loading_error(id) {
-            let session = id.to_owned();
+            let session = std::rc::Rc::clone(&session_id);
             let retry_btn = chrome::loading_retry_face(p)
                 .on_press(move |s: &mut S, tx: &mut rune::Tx| s.retry_loading(&session, tx));
             stack = stack.child(chrome::loading_error_row(p, why, retry_btn));
         }
     }
-    let near_id = id.to_owned();
+    let near_id = session_id;
     chrome::timeline_viewport_shell(&marks, scroll_key, top, header, more_above, stack)
         .on_key(S::on_timeline_key)
         .on_near_top_if(pose::NEAR_TOP_PT, move |s: &mut S, near| {
@@ -602,7 +606,7 @@ fn timeline_inner<S: TimelineHost>(
 #[allow(dead_code)]
 pub(crate) fn project<S: TimelineHost>(s: &S, t: &Transcript) -> Vec<RowSpec> {
     let inputs = span::Inputs::read(s, t);
-    span::project(s, t, &inputs, 0..inputs.shown, true).flatten()
+    span::project(s, t, &inputs, 0..inputs.shown(), true).flatten()
 }
 
 /// A selection made in the timeline stops it following its end, as new rows would scroll the
@@ -631,11 +635,11 @@ pub fn row_message<S: TimelineHost>(s: &S, t: &Transcript, key: &str) -> Option<
 /// forcing a full-transcript `projection::rows(s, t)` during `session_pages.poll` / `land_place`.
 fn has_row_in_span<S: TimelineHost>(s: &S, t: &Transcript, mi: usize, key: &str) -> bool {
     let inp = span::Inputs::read(s, t);
-    if mi >= inp.shown {
+    if mi >= inp.shown() {
         return false;
     }
-    let bounds = chrome::span_bounds_for(t, inp.shown, mi);
-    let last = bounds.end == inp.shown;
+    let bounds = chrome::span_bounds_for(t, inp.shown(), mi);
+    let last = bounds.end == inp.shown();
     span::project(s, t, &inp, bounds, last)
         .chunks
         .iter()

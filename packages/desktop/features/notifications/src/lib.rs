@@ -640,12 +640,12 @@ pub fn identify(product: &win_install::Product, headless: bool) {
     #[cfg(target_os = "windows")]
     match rune_notify::adopt(&rune_notify::Identity::new(product.id(), product.name())) {
         Ok(()) => note_status_change(),
-        Err(e) => eprintln!("notifications: {e}"),
+        Err(e) => opencode_kernel::diag_eprintln!("notifications: {e}"),
     }
     #[cfg(target_os = "linux")]
     {
         if let Err(e) = rune_notify::register(&rune_notify::Identity::new(product.linux_id(), product.name())) {
-            eprintln!("notifications: {e}");
+            opencode_kernel::diag_eprintln!("notifications: {e}");
         }
         // Install the permission-change observer and start the non-blocking D-Bus backend probe
         // early so readiness settles before the first notification or poll.
@@ -680,23 +680,23 @@ fn settle_once(product: win_install::Product) {
         // The registered install keeps its scheme pointed at itself; another copy, the exe renamed
         // or a scratch `RUNE_DIRS_ROOT` run writes nothing (`repair_scheme` checks each).
         if let Some(done) = win_install::repair_scheme(&product, &root) {
-            eprintln!("notifications: {done}");
+            opencode_kernel::diag_eprintln!("notifications: {done}");
         }
         if found == win_install::Identity::Installed {
             match rune_notify::adopt(&rune_notify::Identity::new(product.id(), product.name()).activation(product.scheme())) {
                 Ok(()) => note_status_change(),
-                Err(e) => eprintln!("notifications: {e}"),
+                Err(e) => opencode_kernel::diag_eprintln!("notifications: {e}"),
             }
         }
         // A toast's button reaches this process straight away where the install registered the
         // activator; elsewhere the registration is inert and buttons act through the toast's event.
         if let Err(e) = rune_notify::serve_activations(&product.toast_activator()) {
-            eprintln!("notifications: toast activator: {e}");
+            opencode_kernel::diag_eprintln!("notifications: toast activator: {e}");
         }
-        eprintln!("notifications: {} ({found:?}), settled in {} µs off the UI thread", product.id(), started.elapsed().as_micros());
+        opencode_kernel::diag_eprintln!("notifications: {} ({found:?}), settled in {} µs off the UI thread", product.id(), started.elapsed().as_micros());
     });
     if let Err(e) = spawned {
-        eprintln!("notifications: {e}");
+        opencode_kernel::diag_eprintln!("notifications: {e}");
     }
 }
 

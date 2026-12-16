@@ -12,7 +12,7 @@ use crate::{AttachedItem, Item, Kind, MentionsHost, attachment, index};
 
 /// A row's mark (`editor.tsx:1916-1943`): 16 pt attachment preview/icon, `comment` (session) and
 /// `post-skill` (skill), 14 pt `brain` (`size="small"`, `icon-info-active`), 16 pt file/folder.
-fn row_icon(p: &Pal, item: &Item, attached: &HashMap<String, &AttachedItem>) -> El {
+fn row_icon(p: &Pal, item: &Item, attached: &HashMap<&str, &AttachedItem>) -> El {
     let ink = if p.dark { rune::Color::WHITE } else { rune::Color::BLACK };
     let info = rune::color::hex(if p.dark { "#fabbff" } else { "#912a9a" }).unwrap_or(p.info);
     match item.kind {
@@ -27,12 +27,12 @@ fn row_icon(p: &Pal, item: &Item, attached: &HashMap<String, &AttachedItem>) -> 
 
 fn prepare_view(host: &dyn MentionsHost, p: &Pal, width: f32, boundary: Option<f32>) -> Option<(Spec, Vec<Row>, Option<String>)> {
     host.mention_query()?;
-    let items = index::mention_items(host);
+    let items = index::mention_items_shared(host);
     let active = host.mention_active().map(str::to_owned);
-    let attachment_list = host.mention_attachments();
-    let attached_map: HashMap<String, &AttachedItem> =
-        attachment_list.iter().map(|a| (a.id.clone(), a)).collect();
     let att_count = items.iter().take_while(|i| i.kind == Kind::Attachment).count();
+    let attachment_list = if att_count > 0 { host.mention_attachments() } else { Vec::new() };
+    let attached_map: HashMap<&str, &AttachedItem> =
+        attachment_list.iter().map(|a| (a.id.as_str(), a)).collect();
     let section = (att_count > 0 && att_count < items.len())
         .then(|| (opencode_i18n::t!("ui.promptInput.attachmentsSection").to_owned(), att_count));
     let rows = items

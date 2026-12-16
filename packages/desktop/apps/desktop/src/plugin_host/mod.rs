@@ -481,21 +481,28 @@ pub(crate) fn drop_arc_value_off_ui(val: std::sync::Arc<serde_json::Value>) {
     }
 }
 
+#[inline]
+fn server_id_str(key: &opencode_kit::servers::ServerKey) -> &str {
+    if key.is_sidecar() { opencode_kit::servers::ServerScope::LOCAL } else { key.as_str() }
+}
+
 /// Whether a currently running plugin registered a matching listener for `ty` on the checked-out
 /// server (`Some("*")`, exact server match, or default window server match).
 pub fn has_running_listener_for_active_server(app: &App, ty: &str) -> bool {
     if !has_running_listener(app, ty) {
         return false;
     }
-    let srv = services::session::server_id(crate::servers::runtime::active(app));
-    let window_srv = services::session::server_id(&crate::servers::runtime::desired(app));
+    let active = crate::servers::runtime::active(app);
+    let desired = crate::servers::runtime::desired(app);
+    let srv = server_id_str(active);
+    let is_window_srv = srv == server_id_str(&desired);
     rune::Tracked::untracked(&app.plugins).running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
             ty.starts_with(prefix.as_str())
                 && match server.as_deref() {
                     Some("*") => true,
                     Some(f) => f == srv,
-                    None => srv == window_srv,
+                    None => is_window_srv,
                 }
         })
     })
@@ -511,13 +518,18 @@ pub fn wants_event_for_active_server(app: &App, ty: &str) -> bool {
 /// with zero deep `serde_json::Value` clones via shared `Arc<Value>`.
 pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::Value>) {
     let dormant_hit = dormant::listens(app, ty);
-    let has_prefix_listener = has_running_listener(app, ty);
-    let deferred_goal =
-        ty == "rpc.opencode.goal.changed" && rune::Tracked::untracked(&app.plugins).is_deferred("goal");
+    let (has_prefix_listener, deferred_goal) = {
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        let has_prefix_listener = plugins
+            .running()
+            .any(|(_, p)| p.half.events.borrow().iter().any(|(_, prefix, _, _)| ty.starts_with(prefix.as_str())));
+        let deferred_goal = ty == "rpc.opencode.goal.changed" && plugins.is_deferred("goal");
+        (has_prefix_listener, deferred_goal)
+    };
     if !dormant_hit && !has_prefix_listener && !deferred_goal {
         return;
     }
-    let srv = services::session::server_id(crate::servers::runtime::active(app));
+    let srv = server_id_str(crate::servers::runtime::active(app)).to_owned();
     if dormant_hit {
         dormant::buffer_event(app, &srv, ty, data);
     } else if deferred_goal {
@@ -530,19 +542,22 @@ pub fn server_event(app: &mut App, ty: &str, data: &std::sync::Arc<serde_json::V
     if !has_prefix_listener {
         return;
     }
-    let window_srv = services::session::server_id(&crate::servers::runtime::desired(app));
-    let wanted = app.plugins.running().any(|(_, p)| {
+    let active = crate::servers::runtime::active(app);
+    let desired = crate::servers::runtime::desired(app);
+    let is_window_srv = server_id_str(active) == server_id_str(&desired);
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let wanted = plugins.running().any(|(_, p)| {
         p.half.events.borrow().iter().any(|(_, prefix, server, _)| {
             ty.starts_with(prefix.as_str())
                 && match server.as_deref() {
                     Some("*") => true,
                     Some(f) => f == srv,
-                    None => srv == window_srv,
+                    None => is_window_srv,
                 }
         })
     });
     if wanted {
-        app.plugins.events.borrow_mut().push((srv, ty.to_owned(), std::sync::Arc::clone(data)));
+        plugins.events.borrow_mut().push((srv, ty.to_owned(), std::sync::Arc::clone(data)));
         runtime::poll_state::mark_dirty(app);
     }
 }

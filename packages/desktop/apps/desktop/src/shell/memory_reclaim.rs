@@ -351,7 +351,6 @@ fn sweep_code_view_after_close(s: &App, files_vis: bool, review_vis: bool) {
         // compact scratch off the UI thread so mounted docs across tabs/windows are never evicted.
         opencode_code_view::compact_syntax_pool();
     }
-    opencode_code_view::prepared::rest_band_keys();
 }
 
 fn reclaim_heap_on_close() {

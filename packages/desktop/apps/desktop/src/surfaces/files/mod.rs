@@ -43,7 +43,6 @@ impl FilesHost for App {
         fn open_in_path(&self, rel: &str) -> Option<String>;
         fn side_open(&self) -> bool;
         fn active_file_tab(&self) -> Option<(String, Option<String>)>;
-        fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool;
         fn ensure_session_review(&mut self, sid: &str);
     }
     crate::kernel::forward_self_to!(crate::open_in =>
@@ -111,11 +110,40 @@ impl FilesHost for App {
     fn markdown_pictures(&self) -> Option<Pictures> {
         // A tracked read: the store is touched as its pictures land and decode
         // (`composer_input.attach`), so a file that draws images builds again.
-        let store = self.composer_ext.attach.store.markdown.clone();
+        let media = &self.composer_ext.attach.store;
+        let store = media.markdown.clone();
         Some(Pictures {
             version: store.version(),
             read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+            viewing: media.viewing.as_ref().map(|v| v.id().to_owned()),
+            flight: session_view::images::viewer::flight(self),
         })
+    }
+
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
+    }
+
+    fn open_diagram_id(&self) -> Option<u64> {
+        self.timeline_fx.diagram.open_file_id()
+    }
+
+    fn open_diagram(
+        &mut self,
+        id: u64,
+        source: std::rc::Rc<str>,
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        crate::diagram::open_file(self, id, source, style, tx);
     }
 
     fn fixture_root(&self) -> Option<&Value> {
@@ -455,6 +483,29 @@ impl FilesHost for App {
             .get(sid)
             .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
             .map(|m| m.status)
+    }
+
+    fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {
+        let update = match selection {
+            MarkdownSelection::Cleared => crate::quote::SelectionUpdate::Cleared,
+            MarkdownSelection::Dragging => crate::quote::SelectionUpdate::Dragging,
+            MarkdownSelection::Selected { text, truncated, backward, ident, marks } => {
+                crate::quote::SelectionUpdate::Selected { text, truncated, backward, ident, marks }
+            }
+        };
+        crate::quote::markdown_selection_changed(self, sid, path, scroll_key, update, tx);
+    }
+
+    fn can_quote_markdown_selection(&self, sid: &str, path: &str, selected: &str) -> bool {
+        crate::quote::QuoteHost::quote_session(self) == Some(sid)
+            && crate::quote::QuoteHost::markdown_quote_visible(self, sid, path)
+            && crate::quote::can_quote(self, selected)
+    }
+
+    fn quote_markdown_selection(&mut self, sid: &str, path: &str, selected: &str, tx: &mut Tx) {
+        if self.can_quote_markdown_selection(sid, path, selected) {
+            crate::quote::quote_selected_from(self, selected, crate::quote::file_source(path), false, None, tx);
+        }
     }
 }
 

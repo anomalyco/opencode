@@ -576,7 +576,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
             p, settled, 0.0, false, animate, style.clone(), Vec::new(), Rc::clone(&copied), get_msg_rc,
             make_media, tips, prompt, None, wrap, Some(info.settled_hints), None,
             SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0 },
-        ).key(prefix_key.to_owned())
+        ).key(prefix_key)
     });
 
     // Derive a tail-scoped verified `StreamSourceKey` sharing `source_id` so `VerifiedCache`

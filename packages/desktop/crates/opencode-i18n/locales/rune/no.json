@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Lime inn {{count}} linjer i terminalen?",
   "rune.terminal.paste.titleOne": "Lime inn kontrolltegn i terminalen?",
   "rune.textRendering.default.mac": "Standard (kantutjevnet)",
+  "rune.tips.mobile.description": "Bruk OpenCode på telefonen uansett hvor i verden du er.",
+  "rune.tips.mobile.title": "Fortsett på telefonen",
   "rune.toast.renameFailed": "Kunne ikke gi sesjonen nytt navn",
   "rune.toast.renameNoAnswer": "Serveren bekreftet ikke den nye tittelen i tide, så tittelen den sist godtok, er tilbake. Prøv igjen om et øyeblikk.",
   "rune.tool.failed": "{{tool}} mislyktes",

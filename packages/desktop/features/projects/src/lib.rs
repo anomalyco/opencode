@@ -40,6 +40,8 @@ pub const REMOTE_PICKER_OVERLAY_ID: &str = "dialog.remote_picker";
 /// Window-scoped project/sidebar UI state (everything except per-server `used` project IDs).
 #[derive(Default)]
 pub struct ProjectsInner {
+    /// The folder whose registration owns the draft's location lookup.
+    registration: Registration,
     /// Whether Home's compact project filter popover is open.
     pub home_menu_open: bool,
     /// The narrow Home's projects dropdown's width: its popover takes it (`sameWidth`).
@@ -57,6 +59,37 @@ pub struct ProjectsInner {
     pub customize: sidebar::Customize,
     /// The Recent sidebar's pins and Show more count (`recent-sessions.tsx`).
     pub recent: sidebar::Recent,
+}
+
+#[derive(Default)]
+enum Registration {
+    #[default]
+    Idle,
+    Opening { server: ServerKey, directory: String },
+}
+
+enum RegistrationEvent<'a> {
+    Started { server: ServerKey, directory: String },
+    Finished { server: ServerKey, requested: &'a str },
+}
+
+impl ProjectsInner {
+    pub fn registering(&self, key: &ServerKey, dir: &str) -> bool {
+        matches!(&self.registration, Registration::Opening { server, directory } if server == key && path::same(directory, dir))
+    }
+
+    fn step_registration(&mut self, event: RegistrationEvent<'_>) {
+        match event {
+            RegistrationEvent::Started { server, directory } => self.registration = Registration::Opening { server, directory },
+            RegistrationEvent::Finished { server, requested } if self.registering(&server, requested) => self.registration = Registration::Idle,
+            RegistrationEvent::Finished { .. } => {}
+        }
+    }
+}
+
+pub fn registration_finished(host: &mut dyn ProjectsHost, requested: &str) {
+    let server = host.active_server();
+    host.project_state_mut().step_registration(RegistrationEvent::Finished { server, requested });
 }
 
 /// Per-server `used` project IDs and window-scoped sidebar/Home project state, split into two
@@ -356,7 +389,14 @@ pub fn clear_home_project(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 /// Resolves the project that owns `dir`: exact root or worktree sandbox first, then longest
 /// containing project root.
 pub fn project_at<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
-    project_exactly_at(host, dir, "").or_else(|| project_containing(host, dir))
+    if path::is_scratch(dir) { return None; }
+    project_exactly_at(host, dir, "").or_else(|| {
+        // An explicitly chosen nested repo shouldn't briefly wear its parent's name.
+        if host.project_state().state_untracked().registering(&host.active_server(), dir) {
+            return None;
+        }
+        project_containing(host, dir)
+    })
 }
 
 /// Resolves a session's project (`projectForSession` in Desktop): a project rooted exactly at
@@ -373,6 +413,7 @@ pub fn project_for_session<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo) -> O
 /// (`packages/app/src/session/model.ts:129-135`, `session-identity-header.tsx:131-135`,
 /// `opencode#67144`): a `"global"` project only matches when its root equals `dir`.
 pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, dir: &str) -> Option<&'a Project> {
+    if s.project.starts_with("scratch-") || path::is_scratch(dir) { return None; }
     let by_id = || (!s.project.is_empty() && s.project != "global").then(|| host.project(&s.project)).flatten();
     project_exactly_at(host, dir, &s.project)
         .or_else(by_id)
@@ -422,6 +463,7 @@ fn open_project_dialog_mode(host: &mut dyn ProjectsHost, stay_in_settings: bool,
     let title: String = opencode_i18n::t!("command.project.open").into();
     let target = server.clone();
     let on_pick: remote_picker::OnPick = Rc::new(move |h, dir, tx| {
+        tx.instant();
         if h.active_server() != target {
             h.switch_server(&target);
         }
@@ -457,7 +499,9 @@ pub fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_se
     }
     host.set_draft_dir(dir.clone());
     if host.is_live() && !host.is_stage() {
-        if host.write_server(Write::OpenProject { directory: dir, start_session }) {
+        if host.write_server(Write::OpenProject { directory: dir.clone(), start_session }) {
+            let server = host.active_server();
+            host.project_state_mut().step_registration(RegistrationEvent::Started { server, directory: dir });
             host.set_status("Opening project…".into());
             return true;
         }
@@ -492,6 +536,7 @@ pub fn apply_project_opened(
     tx: &mut Tx,
 ) {
     tx.instant();
+    registration_finished(host, requested);
     *host.projects_mut() = projects;
     let dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
     let root = clean_dir(if location.canonical.is_empty() { &dir } else { &location.canonical });
@@ -503,7 +548,9 @@ pub fn apply_project_opened(
     } else {
         ensure_local_project(host, if root == "/" { &dir } else { &root }, Some(&location.project_id))
     };
-    if !dir.is_empty() {
+    // The picker already installed the draft. Only adopt a canonicalized path if the
+    // user is still on that folder; a late reply mustn't reset a later choice.
+    if !dir.is_empty() && dir != requested && path::same(host.draft_dir(), requested) {
         host.set_draft_dir(dir.clone());
     }
     let resolved = host

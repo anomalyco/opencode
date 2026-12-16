@@ -210,9 +210,9 @@ impl TerminalSurfaceHost for App {
         });
     }
 
-    fn storage_items(&self, ns: &str) -> Option<Vec<(String, String)>> {
+    fn storage_items(&self, ns: &str) -> Option<Vec<(String, std::sync::Arc<str>)>> {
         if let Some(rows) = crate::storage::items(ns) {
-            return Some(rows.into_iter().map(|(k, v)| (k, (*v).to_owned())).collect());
+            return Some(rows);
         }
         if crate::storage::has_evicted_state(ns) {
             self.load_storage_namespace(ns);

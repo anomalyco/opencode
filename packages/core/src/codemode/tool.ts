@@ -23,7 +23,6 @@ import {
   isIdempotent,
 } from "@opencode/schema/tool"
 import { Clock, Context, Deferred, Duration, Effect, Exit, Fiber, Option, Ref, Schema, Scope, Semaphore } from "effect"
-import { App } from "../app.js"
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
@@ -360,13 +359,22 @@ const RunData = Schema.Struct({
 })
 type RunData = typeof RunData.Type
 
-/** A snapshot is resumed only by the exact build that saved it. */
-const fingerprint = Effect.map(Effect.serviceOption(App.Service), (app) =>
-  Option.isSome(app) ? app.value.version : "unknown",
-)
+/**
+ * The format of the run state saved beside a snapshot. Bump it on any change to the data a saved run holds: `RunState`
+ * and the calls it records, `agent()`'s `AgentData`, any durable tool's start data, what a durable wait or cancel
+ * expects to receive, or what the extensions expect on resume. psychoscript pins the program bytes to the engine build
+ * that wrote them and refuses another's with a `SnapshotError`, so no OpenCode version check is needed and a run saved
+ * before an update resumes after it. It does not pin OpenCode's host data: without a bump, old snapshots resume with
+ * stale data. On the update that bumps it, the new build still cancels the old run's in-flight durable work by passing
+ * the old saved data to the new cancel (when the old `RunState` still decodes), so cancel must accept the previous
+ * shape; its errors are ignored, so the work could be left running.
+ */
+const RUN_STATE_FORMAT = "run-state/1"
 
 const lost = (runID: string) =>
-  new ToolError({ message: `Script ${runID} was lost: its saved state is gone or from another OpenCode build.` })
+  new ToolError({
+    message: `Script ${runID} was lost: its saved state is gone or can't be resumed by this OpenCode build.`,
+  })
 
 /** A saved run this build can resume. */
 type Resumable = {
@@ -421,16 +429,15 @@ const read = (input: {
       })
       return Option.none<Resumable>()
     }
-    const version = yield* fingerprint
     const decoded = decodeRunState(header.state)
-    if (Option.isNone(decoded) || header.fingerprint !== version) {
+    if (Option.isNone(decoded) || header.fingerprint !== RUN_STATE_FORMAT) {
       yield* Effect.logDebug("Code Mode snapshot cannot be resumed by this server", {
         runID: input.runID,
         sessionID,
         snapshotRunID: header.runID,
         snapshotSessionID: header.sessionID,
-        snapshotVersion: header.fingerprint,
-        version,
+        snapshotFormat: header.fingerprint,
+        format: RUN_STATE_FORMAT,
       })
       // The state was decoded from the only read, so discarding it needs no second one.
       if (Option.isSome(decoded)) yield* input.cancel(decoded.value, input.context).pipe(Effect.ignoreCause)
@@ -477,8 +484,8 @@ export const discard = (input: {
     if (store === undefined) return
     const snapshot = yield* store.read(input.runID)
     if (Option.isNone(snapshot)) return
-    // Another run's or session's snapshot belongs to its own caller. The build fingerprint isn't checked, since
-    // another build may still know the tool: this is best effort.
+    // Another run's or session's snapshot belongs to its own caller. The run state format isn't checked, since
+    // another format may still name the tool: this is best effort.
     if (snapshot.value.header.runID !== input.runID || snapshot.value.header.sessionID !== input.context.sessionID)
       return
     if (repl !== undefined && snapshot.value.header.repl !== false) {
@@ -520,7 +527,6 @@ export const suspend: (
     if (sibling?.status === "live" && sibling.saving === undefined) group.push([id, sibling])
   }
   const store = yield* CodeModeSnapshots.Service
-  const version = yield* fingerprint
   const saving = yield* Deferred.make<void>()
   // Uninterruptible, so a waiter or cancel blocked on `saving` always learns how the save ended.
   const saved = yield* Effect.uninterruptible(
@@ -542,7 +548,7 @@ export const suspend: (
           store.write(
             id,
             {
-              fingerprint: version,
+              fingerprint: RUN_STATE_FORMAT,
               runID: id,
               sessionID: entry.sessionID,
               state: Schema.encodeSync(RunState)(entry.state()) as Schema.Json,

@@ -1691,13 +1691,16 @@ module.exports = plugin.defineWindow((ctx) => {
     function soundTabs(audio) {
         return Browser.Tabs(null).filter((tab) => typeof tab.Audio === "function" && tab.Audio() === audio);
     }
+    function heardTab() {
+        return Browser.Tabs(null).find((tab) => typeof tab.Heard === "function" && tab.Heard());
+    }
     ctx.AddCommand({
         id: "playing",
         title: I18n.T("command.playing"),
         group: I18n.T("command.category.view"),
-        enabled: () => soundTabs("playing").length > 0,
+        enabled: () => heardTab() != null,
         run: () => {
-            const tab = soundTabs("playing")[0];
+            const tab = heardTab();
             if (tab == null) {
                 return false;
             }
@@ -1711,7 +1714,7 @@ module.exports = plugin.defineWindow((ctx) => {
         group: I18n.T("command.category.view"),
         enabled: () => soundTabs("playing").length > 0,
         run: () => {
-            for (const tab of Browser.Tabs(null)) {
+            for (const tab of soundTabs("playing")) {
                 tab.Mute();
             }
             return null;
@@ -1723,7 +1726,7 @@ module.exports = plugin.defineWindow((ctx) => {
         group: I18n.T("command.category.view"),
         enabled: () => soundTabs("muted").length > 0,
         run: () => {
-            for (const tab of Browser.Tabs(null)) {
+            for (const tab of soundTabs("muted")) {
                 tab.Unmute();
             }
             return null;

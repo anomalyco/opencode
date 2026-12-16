@@ -91,10 +91,19 @@ pub(in crate::shell::view::session) fn subagent_children_stamp(
             crate::agent_rows::has_shown_running_subagent_row(s, shown)
         };
         let mut h = std::hash::DefaultHasher::new();
+        let tiles = s.settings.timeline_tiles();
         kids.len().hash(&mut h);
         for &i in kids {
             if let Some(info) = sessions.get(i) {
                 let act = child_activity(s, &info.id, clock_visible);
+                if tiles {
+                    // A child can acquire its model after its row first appears.
+                    if let Some(m) = info.model.as_deref().filter(|m| !m.id.is_empty()) {
+                        (&m.provider, &m.id).hash(&mut h);
+                    } else {
+                        s.own_transcript_summary_version(&info.id).hash(&mut h);
+                    }
+                }
                 let settled_updated =
                     (!act.running && info.idle.get().is_none()).then_some(info.updated);
                 (

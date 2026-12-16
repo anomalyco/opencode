@@ -2,7 +2,8 @@
 
 use std::rc::Rc;
 
-use super::{Marks, Recall, RowMark, StickyMark};
+use super::sticky::{GroupContact, StickyMark};
+use super::{Marks, Recall, RowMark};
 
 impl Recall {
     /// Approximate heap bytes owned by `Recall` and every retained session's [`Marks`].
@@ -45,14 +46,17 @@ impl Marks {
             for (k, m) in sticky.iter() {
                 total = total
                     .saturating_add(k.capacity())
-                    .saturating_add(m.contact.as_ref().map_or(0, |_| size_of::<super::GroupContact>()));
+                    .saturating_add(m.contact.as_ref().map_or(0, |_| size_of::<GroupContact>()));
             }
         }
         if let Ok(visible) = self.visible.try_borrow() {
-            total = total.saturating_add(visible.capacity().saturating_mul(size_of::<String>()));
-            for k in visible.iter() {
-                total = total.saturating_add(k.capacity());
-            }
+            total = total.saturating_add(visible.estimated_bytes());
+        }
+        if let Ok(keys) = self.scroll_keys.try_borrow() {
+            total = total
+                .saturating_add(keys.0.len())
+                .saturating_add(keys.1.len())
+                .saturating_add(4 * size_of::<usize>());
         }
         if let Ok(sight) = self.tail_sight.try_borrow()
             && let Some(ts) = sight.as_ref()

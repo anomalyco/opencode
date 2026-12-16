@@ -48,11 +48,16 @@ impl PopupCardState {
 pub(super) fn popup_card_view(state: &PopupCardState, cx: &mut Cx<PopupCardState>) -> El {
     cx.zoom(state.zoom);
     cx.foreground(state.pal.text);
+    // The native popup panel clips outer shadows, so the ring sits inset on `bg_base` with no
+    // drops under it while AppKit's panel shadow/rim outlines the card right outside it. At full
+    // token alpha that reads far stronger than the in-window card's outer ring in both modes.
+    let ring = state.pal.floating[2].color;
+    let ring = ring.alpha(ring.a * 0.5);
     card_body(&state.content, &state.pal)
         .dir(state.dir)
         .w_full()
         .h_full()
-        .box_shadow(Pal::ring_in(state.pal.floating[2].color))
+        .box_shadow(Pal::ring_in(ring))
 }
 
 #[derive(Clone)]

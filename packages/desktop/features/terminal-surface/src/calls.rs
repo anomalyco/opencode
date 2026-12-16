@@ -11,6 +11,10 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use opencode_kit::client::Server;
+use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
+};
 use opencode_kit::persistent_pty::{PersistentPtyInfo, TerminalCreate};
 use opencode_kit::pty::PtyStatus;
 use rune::Tx;
@@ -126,20 +130,265 @@ pub fn invalidate_server_shell(host: &dyn TerminalSurfaceHost, base: Option<&str
     }
 }
 
+struct ConfigInfoShell(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfigInfoShell {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigInfoShell, ConfigInfoShell(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ConfigInfoShell(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "shell" {
+                        shell = map
+                            .next_value::<StrictLenientStr<'de>>()?
+                            .0
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ConfigInfoShell(shell))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+enum ConfigEntry {
+    Other,
+    Directory,
+    Document(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for ConfigEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigEntry, ConfigEntry::Other);
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ConfigEntry::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                #[derive(Clone, Copy)]
+                enum Kind {
+                    Other,
+                    Document,
+                    Directory,
+                }
+                let mut kind = Kind::Other;
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "type" => {
+                            kind = match map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() {
+                                Some("directory") => Kind::Directory,
+                                Some("document") => Kind::Document,
+                                _ => Kind::Other,
+                            };
+                        }
+                        "info" => {
+                            shell = map.next_value::<ConfigInfoShell>()?.0;
+                        }
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                Ok(match kind {
+                    Kind::Directory => ConfigEntry::Directory,
+                    Kind::Document => ConfigEntry::Document(shell),
+                    Kind::Other => ConfigEntry::Other,
+                })
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_config_entries<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<Option<String>, A::Error> {
+    let mut stopped = false;
+    let mut shell = None;
+    while !stopped {
+        let Some(entry) = seq.next_element::<ConfigEntry>()? else {
+            return Ok(shell);
+        };
+        match entry {
+            ConfigEntry::Directory => stopped = true,
+            ConfigEntry::Document(Some(s)) => shell = Some(s),
+            ConfigEntry::Document(None) | ConfigEntry::Other => {}
+        }
+    }
+    strict_drain_seq(seq)?;
+    Ok(shell)
+}
+
+struct ConfigEntriesSeq(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfigEntriesSeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfigEntriesSeq, ConfigEntriesSeq(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ConfigEntriesSeq(parse_config_entries(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(ConfigEntriesSeq(None))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ConfiguredShellEnvelope(Option<String>);
+
+impl<'de> Deserialize<'de> for ConfiguredShellEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ConfiguredShellEnvelope, ConfiguredShellEnvelope(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ConfiguredShellEnvelope(parse_config_entries(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut shell = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        shell = map.next_value::<ConfigEntriesSeq>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ConfiguredShellEnvelope(shell))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_configured_shell_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
+    opencode_kit::json::from_slice::<ConfiguredShellEnvelope>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
+}
+
+struct ShellEntry(Option<(String, String)>);
+
+impl<'de> Deserialize<'de> for ShellEntry {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ShellEntry, ShellEntry(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(ShellEntry(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut name = None;
+                let mut path = None;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    match &*k {
+                        "name" => name = map.next_value::<StrictLenientStr<'de>>()?.0,
+                        "path" => path = map.next_value::<StrictLenientStr<'de>>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let pair = match (name, path) {
+                    (Some(n), Some(p)) if p.as_bytes().get(1) == Some(&b':') => {
+                        Some((n.into_owned(), p.into_owned()))
+                    }
+                    _ => None,
+                };
+                Ok(ShellEntry(pair))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_listed_shells_seq<'de, A: SeqAccess<'de>>(
+    mut seq: A,
+) -> Result<Vec<(String, String)>, A::Error> {
+    let mut out = Vec::new();
+    while let Some(ShellEntry(item)) = seq.next_element::<ShellEntry>()? {
+        if let Some(pair) = item {
+            out.push(pair);
+        }
+    }
+    Ok(out)
+}
+
+struct ListedShellsSeq(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for ListedShellsSeq {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ListedShellsSeq, ListedShellsSeq(Vec::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ListedShellsSeq(parse_listed_shells_seq(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(ListedShellsSeq(Vec::new()))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct ListedShellsEnvelope(Vec<(String, String)>);
+
+impl<'de> Deserialize<'de> for ListedShellsEnvelope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(ListedShellsEnvelope, ListedShellsEnvelope(Vec::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Ok(ListedShellsEnvelope(parse_listed_shells_seq(seq)?))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut listed = Vec::new();
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        listed = map.next_value::<ListedShellsSeq>()?.0;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(ListedShellsEnvelope(listed))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+fn parse_listed_shells_bytes(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    opencode_kit::json::from_slice::<ListedShellsEnvelope>(bytes)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())
+}
+
 /// Reads the server's configured global `shell` from `GET /api/config` (the last global document
-/// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`).
+/// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`),
+/// streaming raw JSON bytes without constructing a `serde_json::Value` DOM.
 fn configured_shell(srv: &Server) -> Option<String> {
-    let v = srv.get("/api/config").ok()?;
-    let entries = v["data"].as_array().or_else(|| v.as_array())?;
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .next_back()
-        .map(str::to_owned)
+    srv.get_json_with("/api/config", parse_configured_shell_bytes)
+        .ok()
+        .flatten()
 }
 
 /// The shell `srv` starts a terminal in, matching `ShellSelect` (`packages/core/src/shell/select.ts:190-200`):
@@ -147,18 +396,9 @@ fn configured_shell(srv: &Server) -> Option<String> {
 /// (known only for a local Windows server sharing this process's environment), else the first of
 /// its shells (`GET /api/config/shell`: PowerShell 7, Windows PowerShell, Git Bash, cmd).
 fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
-    let listed = srv.get("/api/config/shell").ok().map(|v| {
-        let items = v["data"].as_array().or_else(|| v.as_array()).cloned().unwrap_or_default();
-        items
-            .iter()
-            .filter_map(|i| Some((i["name"].as_str()?.to_owned(), i["path"].as_str()?.to_owned())))
-            .collect::<Vec<_>>()
-    });
-    let listed: Vec<(String, String)> = listed
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, path)| path.as_bytes().get(1) == Some(&b':'))
-        .collect();
+    let listed = srv
+        .get_json_with("/api/config/shell", parse_listed_shells_bytes)
+        .unwrap_or_default();
     if let Some(configured) = configured_shell(srv) {
         if configured.contains(['\\', '/']) || configured.as_bytes().get(1) == Some(&b':') {
             if let Some((_, path)) = listed.iter().find(|(_, p)| p.eq_ignore_ascii_case(&configured)) {

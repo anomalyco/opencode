@@ -1,6 +1,5 @@
 //! Find in a diff (⌘F in Review) over [`DiffDocState`]'s rendered rows, feeding [`rune_kit::diff::DiffView::marks`].
 
-use std::collections::HashMap;
 use std::ops::Range;
 
 use rune::{Key, KeyEvent, TextEdit, Tx};
@@ -14,13 +13,51 @@ type LineId = (u32, Side, u32);
 type ShownLine = (LineId, Option<u32>);
 type FindSlab = (u64, Vec<ShownLine>, opencode_search::SlabFind);
 
+/// Sortable `12 B` CSR line key `(file, side, line)` for `binary_search` in [`DiffFind`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct DiffLineKey {
+    file: u32,
+    side: u8,
+    line: u32,
+}
+
+impl DiffLineKey {
+    #[inline]
+    const fn new(file: u32, side: Side, line: u32) -> Self {
+        let side = match side {
+            Side::Old => 0,
+            Side::New => 1,
+        };
+        Self { file, side, line }
+    }
+
+    #[inline]
+    const fn from_line_id((file, side, line): LineId) -> Self {
+        Self::new(file, side, line)
+    }
+}
+
+/// Compact `12 B` per-line match slice entry storing its global `hit_idx` so stepping the active
+/// match never mutates or rebuilds the CSR index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DiffHit {
+    start: u32,
+    end: u32,
+    hit_idx: u32,
+}
+
 #[derive(Default)]
 pub struct DiffFind {
     pub input: TextEdit,
     state: DocFind,
     slab: Option<FindSlab>,
     hits: Vec<(ShownLine, Range<usize>)>,
-    by_line: HashMap<LineId, Vec<(Range<usize>, bool)>>,
+    /// Strictly ascending unique line keys with hits.
+    line_keys: Vec<DiffLineKey>,
+    /// CSR offsets into `line_hits` (`line_keys.len() + 1` entries when non-empty).
+    line_starts: Vec<u32>,
+    /// Flat per-line hits ordered by `hit_idx` within each line.
+    line_hits: Vec<DiffHit>,
     rev: u64,
 }
 
@@ -41,22 +78,26 @@ impl DiffFind {
             .hits
             .capacity()
             .saturating_mul(std::mem::size_of::<(ShownLine, Range<usize>)>());
-        let by_line_bytes = self
-            .by_line
+        let csr_bytes = self
+            .line_keys
             .capacity()
-            .saturating_mul(std::mem::size_of::<(LineId, Vec<(Range<usize>, bool)>)>() + 1)
-            .saturating_add(self.by_line.values().fold(0usize, |acc, v| {
-                acc.saturating_add(
-                    v.capacity()
-                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
-                )
-            }));
+            .saturating_mul(std::mem::size_of::<DiffLineKey>())
+            .saturating_add(
+                self.line_starts
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u32>()),
+            )
+            .saturating_add(
+                self.line_hits
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<DiffHit>()),
+            );
         self.input
             .text
             .capacity()
             .saturating_add(slab_bytes)
             .saturating_add(hits_bytes)
-            .saturating_add(by_line_bytes)
+            .saturating_add(csr_bytes)
     }
 }
 
@@ -109,8 +150,6 @@ impl DiffDocState {
         if !self.find.state.step(DocFindEvent::Step { forward, count: self.find.hits.len() }) { return; }
         let next = self.find.state.active();
         if prev != next {
-            self.set_hit_active(prev, false);
-            self.set_hit_active(next, true);
             self.find.rev = self.find.rev.wrapping_add(1);
             self.state.invalidate_highlights();
         }
@@ -120,12 +159,30 @@ impl DiffDocState {
     }
 
     pub(crate) fn find_marks(&self, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> {
-        if self.find.by_line.is_empty() {
+        if self.find.line_keys.is_empty() {
             return Vec::new();
         }
-        self.find.by_line.get(&(f as u32, at.side, at.line))
-            .map(|h| h.iter().map(|(r, a)| (r.clone(), if *a { Mark::Active } else { Mark::Match })).collect())
-            .unwrap_or_default()
+        let Ok(file) = u32::try_from(f) else {
+            return Vec::new();
+        };
+        let key = DiffLineKey::new(file, at.side, at.line);
+        let Ok(idx) = self.find.line_keys.binary_search(&key) else {
+            return Vec::new();
+        };
+        let start = self.find.line_starts[idx] as usize;
+        let end = self.find.line_starts[idx + 1] as usize;
+        let active = self.find.state.active();
+        self.find.line_hits[start..end]
+            .iter()
+            .map(|h| {
+                let mark = if h.hit_idx as usize == active {
+                    Mark::Active
+                } else {
+                    Mark::Match
+                };
+                (h.start as usize..h.end as usize, mark)
+            })
+            .collect()
     }
 
     pub(super) fn find_key(&mut self, ev: &KeyEvent, tx: &mut Tx, keys: &dyn KeyMatch) -> bool {
@@ -142,11 +199,15 @@ impl DiffDocState {
         self.find.hits.clear();
         let query = self.find.state.query().to_owned();
         if !self.find_open() || query.is_empty() {
-            self.find.by_line.clear();
+            self.find.line_keys.clear();
+            self.find.line_starts.clear();
+            self.find.line_hits.clear();
             if !self.find_open() {
                 self.find.slab = None;
                 self.find.hits.shrink_to_fit();
-                self.find.by_line.shrink_to_fit();
+                self.find.line_keys.shrink_to_fit();
+                self.find.line_starts.shrink_to_fit();
+                self.find.line_hits.shrink_to_fit();
             }
             self.find.rev = self.find.rev.wrapping_add(1);
             self.state.invalidate_highlights();
@@ -170,38 +231,47 @@ impl DiffDocState {
         self.light();
     }
 
-    fn set_hit_active(&mut self, idx: usize, active: bool) {
-        let Some(((line, split_old), range)) = self.find.hits.get(idx) else {
-            return;
-        };
-        let (line, split_old, start, end) = (*line, *split_old, range.start, range.end);
-        let flip = |by_line: &mut HashMap<LineId, Vec<(Range<usize>, bool)>>, key: LineId| {
-            if let Some(entries) = by_line.get_mut(&key) {
-                for (r, is_active) in entries.iter_mut() {
-                    if r.start == start && r.end == end && *is_active != active {
-                        *is_active = active;
-                        break;
-                    }
-                }
-            }
-        };
-        flip(&mut self.find.by_line, line);
-        if let Some(old) = split_old {
-            flip(&mut self.find.by_line, (line.0, Side::Old, old));
-        }
-    }
-
     fn light(&mut self) {
-        let active = self.find.state.active();
-        self.find.by_line.clear();
+        self.find.line_keys.clear();
+        self.find.line_starts.clear();
+        self.find.line_hits.clear();
+        let mut entries: Vec<(DiffLineKey, DiffHit)> = Vec::with_capacity(self.find.hits.len());
         for (i, ((line, split_old), range)) in self.find.hits.iter().enumerate() {
-            let hit = (range.clone(), i == active);
-            self.find.by_line.entry(*line).or_default().push(hit.clone());
+            let (Ok(start), Ok(end), Ok(hit_idx)) = (
+                u32::try_from(range.start),
+                u32::try_from(range.end),
+                u32::try_from(i),
+            ) else {
+                continue;
+            };
+            let hit = DiffHit {
+                start,
+                end,
+                hit_idx,
+            };
+            entries.push((DiffLineKey::from_line_id(*line), hit));
             if let Some(old) = split_old {
-                self.find.by_line.entry((line.0, Side::Old, *old)).or_default().push(hit);
+                entries.push((DiffLineKey::new(line.0, Side::Old, *old), hit));
             }
         }
-        crate::shrink_map_slack(&mut self.find.by_line, 16);
+        entries.sort_unstable_by_key(|&(key, hit)| (key, hit.hit_idx));
+        for (key, hit) in entries {
+            if self.find.line_keys.last() != Some(&key) {
+                let Ok(offset) = u32::try_from(self.find.line_hits.len()) else {
+                    break;
+                };
+                self.find.line_keys.push(key);
+                self.find.line_starts.push(offset);
+            }
+            self.find.line_hits.push(hit);
+        }
+        if !self.find.line_keys.is_empty() {
+            let end = u32::try_from(self.find.line_hits.len()).unwrap_or(u32::MAX);
+            self.find.line_starts.push(end);
+        }
+        crate::shrink_vec_slack(&mut self.find.line_keys, 16);
+        crate::shrink_vec_slack(&mut self.find.line_starts, 16);
+        crate::shrink_vec_slack(&mut self.find.line_hits, 32);
         self.find.rev = self.find.rev.wrapping_add(1);
         self.state.invalidate_highlights();
     }

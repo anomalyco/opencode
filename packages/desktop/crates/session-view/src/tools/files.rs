@@ -639,8 +639,8 @@ fn change_badge(p: &Pal, kind: Kind, counts: (u64, u64)) -> Option<El> {
                     .dir(rune::Direction::Ltr)
                     .gap(8.0)
                     .center_y()
-                    .children((a > 0).then(|| text(format!("+{a}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.add_text)))
-                    .children((d > 0).then(|| text(format!("-{d}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.del_text)))
+                    .children((a > 0).then(|| rune::el::text_fmt(format_args!("+{a}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.add_text)))
+                    .children((d > 0).then(|| rune::el::text_fmt(format_args!("-{d}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.del_text)))
             })
         }
     }
@@ -686,11 +686,10 @@ fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], fi
         .py(8.0)
         .fill(p.danger_bg);
     for d in iter {
-        let at = format!("[{}:{}]", d.line + 1, d.character + 1);
         box_ = box_.child(
             row().w_full().gap(6.0)
                 .child(text("ERROR").font(label).color(p.danger))
-                .child(text(at).font(font).color(p.danger))
+                .child(rune::el::text_fmt(format_args!("[{}:{}]", d.line + 1, d.character + 1)).font(font).color(p.danger))
                 .child(readable(p, text(d.message.to_string()).font(font).color(p.danger).wrap_anywhere().max_lines(3)).shrink().min_w(0.0)),
         );
     }

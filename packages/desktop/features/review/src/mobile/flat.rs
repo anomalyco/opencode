@@ -13,13 +13,14 @@ use opencode_code_view::{CodeLook, DiffViewer, LINE_H};
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, col, el, memo};
 
+pub(super) use self::plan::NarrowPlan;
 use self::plan::{
-    FlatEntry, NarrowMode, NarrowPlan, diff_viewer_key, encode_file_key, estimate_flat_row,
-    extract_narrow_selection, finish_virtual_list, format_row_key, on_expand_unwrapped,
-    emit_flat_row_key, prepare_unwrapped_list, read_narrow_diff, read_narrow_diff_mut,
-    unwrapped_diff_container, unwrapped_item_frame, unwrapped_more_button_face,
-    unwrapped_open_button_face, unwrapped_row_limit, unwrapped_rows_base, unwrapped_window_footer,
-    virtual_list_base, wrap_unwrapped_content,
+    FlatEntry, NarrowMode, diff_viewer_key, emit_flat_row_key, encode_file_key, estimate_flat_row,
+    extract_narrow_selection, finish_virtual_list, on_expand_unwrapped, prepare_unwrapped_list,
+    read_narrow_diff, read_narrow_diff_mut, unwrapped_diff_container, unwrapped_item_frame,
+    unwrapped_more_button_face, unwrapped_open_button_face, unwrapped_row_limit,
+    unwrapped_rows_base, unwrapped_window_footer, virtual_list_base, with_row_key,
+    wrap_unwrapped_content,
 };
 use super::{list_container, summary, trigger};
 use crate::{ReviewHost, SessionReview};
@@ -64,7 +65,7 @@ fn list_virtual<H: ReviewHost + 'static>(
 ) -> El {
     let scroll_key = format!("narrow-review-scroll-{id}");
     let touch = opencode_ui::style::touch_controls();
-    let plan = Rc::new(NarrowPlan::build(sr, touch));
+    let plan = sr.narrow.plan(sr, touch);
     let look = Rc::new(CodeLook::new(p));
     let pal = *p;
     let total_rows = plan.total_rows;
@@ -102,22 +103,27 @@ fn list_virtual<H: ReviewHost + 'static>(
                     return el();
                 };
                 let density = if touch { "t" } else { "m" };
-                let row_key =
-                    format_row_key('h', &build_plan.slots[file_pos].encoded, Some(density));
-                memo(
-                    &row_key,
-                    (
-                        build_sid.as_str(),
-                        look.version,
-                        m.path.as_str(),
-                        m.additions,
-                        m.deletions,
-                        open,
-                        last,
-                        prev_open,
-                        touch,
-                    ),
-                    || trigger::<H>(&pal, &build_sid, m, open, last, prev_open, touch),
+                with_row_key(
+                    b"nr:h:",
+                    &build_plan.slots[file_pos].encoded,
+                    Some(density),
+                    |row_key| {
+                        memo(
+                            row_key,
+                            (
+                                build_sid.as_str(),
+                                look.version,
+                                m.path.as_str(),
+                                m.additions,
+                                m.deletions,
+                                open,
+                                last,
+                                prev_open,
+                                touch,
+                            ),
+                            || trigger::<H>(&pal, &build_sid, m, open, last, prev_open, touch),
+                        )
+                    },
                 )
             }
             FlatEntry::Summary { file_pos, meta_idx } => {
@@ -125,21 +131,26 @@ fn list_virtual<H: ReviewHost + 'static>(
                     return el();
                 };
                 let density = if touch { "t" } else { "m" };
-                let row_key =
-                    format_row_key('s', &build_plan.slots[file_pos].encoded, Some(density));
-                memo(
-                    &row_key,
-                    (
-                        build_sid.as_str(),
-                        look.version,
-                        opencode_i18n::locale().id(),
-                        m.path.as_str(),
-                        m.status,
-                        m.additions,
-                        m.deletions,
-                        touch,
-                    ),
-                    || summary::<H>(&pal, m, touch),
+                with_row_key(
+                    b"nr:s:",
+                    &build_plan.slots[file_pos].encoded,
+                    Some(density),
+                    |row_key| {
+                        memo(
+                            row_key,
+                            (
+                                build_sid.as_str(),
+                                look.version,
+                                opencode_i18n::locale().id(),
+                                m.path.as_str(),
+                                m.status,
+                                m.additions,
+                                m.deletions,
+                                touch,
+                            ),
+                            || summary::<H>(&pal, m, touch),
+                        )
+                    },
                 )
             }
             FlatEntry::DiffRow {

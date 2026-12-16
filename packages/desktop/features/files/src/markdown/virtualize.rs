@@ -19,6 +19,7 @@ use opencode_ui::style::markdown_mark;
 use rune::{El, GrowthSpec, Tx, col, el, memo};
 use rustc_hash::FxHashSet;
 
+pub(super) use self::copy::format_plain_range;
 use self::copy::truncated_copy_fallback;
 use super::cache::{self, HeightTable, PreparedDoc, VirtualSlot};
 use super::index::fences::FenceSyntaxCache;
@@ -278,6 +279,7 @@ struct PreparedRow {
     row_memo_key: String,
     memo_stamp: u64,
     row_pictures: Option<super::FilePictures>,
+    diagram_shown: Option<u64>,
 }
 
 #[inline(never)]
@@ -318,15 +320,13 @@ fn prepare_virtual_row(
     // pieces get none: Rune's Markdown draws only an image that is its own block, and an image
     // in a table cell stays its alt text in a short document's table too (`lift_image` in
     // rune-kit's `markdown/parser/builder.rs`).
-    let row_pictures = (vdoc.images
-        && row_meta.table_piece().is_none()
-        && row_meta.fence_piece().is_none()
-        && vdoc
-            .body_str(doc.text())
-            .and_then(|body| body.get(row_meta.src_range()))
-            .is_some_and(super::index::writes_image))
-    .then(|| super::FilePictures::new(host, &ctx.sid))
-    .flatten();
+    let row_slice = (row_meta.table_piece().is_none() && row_meta.fence_piece().is_none())
+        .then(|| vdoc.body_str(doc.text()).and_then(|body| body.get(row_meta.src_range())))
+        .flatten();
+    let row_pictures = (vdoc.images && row_slice.is_some_and(super::index::writes_image))
+        .then(|| super::FilePictures::new(host, &ctx.sid))
+        .flatten();
+    let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
     let row_memo_key = vdoc.row_key(row_idx);
     let mut h = DefaultHasher::new();
     (
@@ -342,7 +342,10 @@ fn prepare_virtual_row(
         active_in_row,
         (
             fence_syntax_state,
-            row_pictures.as_ref().map(super::FilePictures::version),
+            row_pictures
+                .as_ref()
+                .map(|p| (p.version(), p.viewing_for(&ctx.sid, &ctx.path))),
+            diagram_shown,
         ),
     )
         .hash(&mut h);
@@ -353,6 +356,7 @@ fn prepare_virtual_row(
         row_memo_key,
         memo_stamp: h.finish(),
         row_pictures,
+        diagram_shown,
     })
 }
 
@@ -526,6 +530,8 @@ fn render_virtual_row<H: FilesHost + 'static>(
                     inherited_dir: prep.row_meta.inherited_dir(),
                     join_outer_selection: true,
                     pictures: prep.row_pictures,
+                    row: row_idx,
+                    diagram_shown: prep.diagram_shown,
                 },
             )
         },
@@ -634,8 +640,11 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
     virtual_slot: Option<&VirtualSlot>,
     page: bool,
 ) -> El {
+    let scope_key = virtual_slot.map_or_else(|| super::flat_scope_key(sid, path), |slot| slot.doc.list_key());
+    let vdoc = virtual_slot.map(|slot| Rc::clone(&slot.doc));
     if page {
         let (key, pane, gutter, viewport, content) = prepare_page_scroller(sid, path, body);
+        let scroll_key = key.clone();
         // `scrollbar-gutter: stable` (`document-surface.css:23-26`): the bar's 8 pt gutter is there
         // whether or not the document overflows, inside the sheet's right edge.
         let build = |vp, ct| {
@@ -649,16 +658,19 @@ pub(super) fn wrap_scroller<H: FilesHost + 'static>(
             }
             None => build(viewport, content),
         };
+        let scroll = super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc);
         return finish_page_scroller(p, pane, gutter, scroll);
     }
     let (key, viewport, content) = prepare_panel_scroller(p, sid, path, body);
+    let scroll_key = key.clone();
     let build = |vp, ct| opencode_ui::scroller::scroller(key).build::<H>(p, vp, ct);
-    match virtual_slot {
+    let scroll = match virtual_slot {
         Some(slot) => {
             cache::attach_scroll_recall::<H>(sid, path, slot, page, viewport, content, build)
         }
         None => build(viewport, content),
-    }
+    };
+    super::quote::attach::<H>(scroll, sid, path, &scroll_key, scope_key, vdoc)
 }
 
 /// The rendered file's top edge: text scrolled up under the toolbar (or a page's sheet edge)

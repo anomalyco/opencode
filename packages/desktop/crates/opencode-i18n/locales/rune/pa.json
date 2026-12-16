@@ -270,6 +270,8 @@
   "rune.terminal.paste.title": "ٹرمینل وچ {{count}} لائناں پیسٹ کرنیاں نیں؟",
   "rune.terminal.paste.titleOne": "ٹرمینل وچ کنٹرول کریکٹر پیسٹ کرنے نیں؟",
   "rune.textRendering.default.mac": "ڈیفالٹ (اینٹی ایلیاسڈ)",
+  "rune.tips.mobile.description": "ਦੁਨੀਆ ਵਿੱਚ ਕਿਤੋਂ ਵੀ ਆਪਣੇ ਫ਼ੋਨ 'ਤੇ OpenCode ਵਰਤੋ।",
+  "rune.tips.mobile.title": "ਆਪਣੇ ਫ਼ੋਨ 'ਤੇ ਜਾਰੀ ਰੱਖੋ",
   "rune.toast.renameFailed": "سیشن دا ناں نئیں بدلیا جا سکیا",
   "rune.toast.renameNoAnswer": "سرور نے نویں سرخی دی ویلے سر تصدیق نئیں کیتی، ایس لئی آخری منی ہوئی سرخی واپس آ گئی اے۔ تھوڑی دیر بعد فیر کوشش کرو۔",
   "rune.tool.failed": "{{tool}} ناکام ہویا",

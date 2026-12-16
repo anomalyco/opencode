@@ -278,7 +278,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 return true;
             }
             let host = access(s);
-            let out = host.forward_key(tab_id, ev, true);
+            let out = host.forward_key(tab_id, ev, true, tx);
             if !is_popup && !matches!(out, KeyForward::Ignored) && let Some(t) = host.tab_mut(tab_id) {
                 t.prompts.record_document_input();
             }
@@ -303,7 +303,7 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                 tx.live_only();
                 return true;
             }
-            match access(s).forward_key(tab_id, ev, false) {
+            match access(s).forward_key(tab_id, ev, false, tx) {
                 KeyForward::Ignored => false,
                 KeyForward::Forwarded | KeyForward::PasteHost => {
                     tx.live_only();
@@ -658,11 +658,11 @@ impl BrowserHost {
 
     /// Forwards a keyboard event to an embedded surface from an auxiliary window and reports
     /// whether it was consumed or requires a host clipboard paste.
-    pub fn embed_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool) -> EmbedKeyOutcome {
+    pub fn embed_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> EmbedKeyOutcome {
         if self.tab(tab_id).is_none() {
             return EmbedKeyOutcome::Ignored;
         }
-        match self.forward_key(tab_id, ev, down) {
+        match self.forward_key(tab_id, ev, down, tx) {
             KeyForward::Ignored => EmbedKeyOutcome::Ignored,
             KeyForward::Forwarded | KeyForward::StateChanged => EmbedKeyOutcome::Handled,
             KeyForward::PasteHost => EmbedKeyOutcome::PasteHost,

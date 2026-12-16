@@ -16,7 +16,7 @@ use session_view::session_chips::SessionRef;
 use crate::{App, Route, Source};
 
 pub(crate) static MENTIONS: Slot<Mentions> = Slot::new();
-static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
+pub(crate) static SESSION_REFS: Slot<refs::Lookups> = Slot::new();
 
 /// Approximate heap bytes retained by [`MENTIONS`] and [`SESSION_REFS`], deduplicating shared
 /// session interner handles via `seen_bytes`.
@@ -117,6 +117,27 @@ impl MentionsHost for App {
             tabs_version: rune::Tracked::version(&self.tabs),
             tabs_len: self.tabs.len(),
         }
+    }
+
+    fn context_stamp(&self) -> (u64, u64, u64) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let (side_id, side_ver) = crate::panels::structural_version(self);
+        let mut h = DefaultHasher::new();
+        (side_id, side_ver, self.kernel.slots.untracked(&crate::panels::SIDE).resolved_gen()).hash(&mut h);
+        if let Some(region) = self.resolve_side_region() {
+            (1u8, region.session_id.as_str(), region.active.as_deref(), region.strip.len()).hash(&mut h);
+            for entry in &region.strip {
+                entry.key.as_str().hash(&mut h);
+            }
+        } else {
+            0u8.hash(&mut h);
+        }
+        let attach = self.composer_ext.attach.queue_tracked();
+        (
+            h.finish().max(1),
+            rune::Tracked::id(attach) ^ rune::Tracked::version(attach).rotate_left(17),
+            rune::Tracked::id(&self.composer) ^ rune::Tracked::version(&self.composer).rotate_left(17),
+        )
     }
 
     fn side_tab_keys(&self) -> Option<(Vec<String>, Option<String>)> {
@@ -269,6 +290,11 @@ impl App {
     /// The highlighted row.
     pub fn mention_active(&self) -> Option<String> {
         active(self)
+    }
+
+    /// The popover's rows (`contextList`), shared without deep-cloning cached items.
+    pub fn mention_items_shared(&self) -> std::rc::Rc<[Item]> {
+        mention_items_shared(self)
     }
 
     /// The popover's rows (`contextList`).

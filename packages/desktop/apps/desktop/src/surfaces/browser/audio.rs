@@ -35,7 +35,11 @@ impl App {
         use std::hash::{Hash, Hasher};
         let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
         let mut h = std::hash::DefaultHasher::new();
-        host.tabs().iter().filter(|t| host.tab_heard(t.id)).for_each(|t| t.id.hash(&mut h));
+        for tab in host.tabs() {
+            if tab.audio.sound == TabSound::Playing && tab.audio.heard(host.audio_prefs(), host.visible_tabs().contains(&tab.id)) {
+                tab.id.hash(&mut h);
+            }
+        }
         let stamp = h.finish();
         if *self.kernel.slots.untracked(&crate::view::sidebar::pins::HEARD) == stamp {
             return false;
@@ -46,7 +50,7 @@ impl App {
 
     /// The first page of session `sid` you hear now, for the sidebar's speaker.
     pub fn session_browser_heard(&self, sid: &str) -> Option<u64> {
-        let b = &self.workspace_panes.browser;
+        let b = rune::Tracked::untracked(&self.workspace_panes.browser);
         b.session_tabs.get(sid)?.iter().copied().find(|&id| b.host.tab_heard(id))
     }
 
@@ -62,11 +66,14 @@ impl App {
         });
     }
 
-    /// Mutes or unmutes every page of session `sid`.
+    /// Unmute only pages showing a muted speaker; leave silent agent pages alone.
     pub fn set_session_browser_muted(&mut self, sid: &str, muted: bool) {
         let Some(ids) = self.workspace_panes.browser.session_tabs.get(sid).cloned() else { return };
         for id in ids {
-            self.workspace_panes.browser.host.set_tab_muted(id, muted);
+            let host = &mut self.workspace_panes.browser.host;
+            if muted || host.tab(id).is_some_and(|t| t.audio.mark() == browser_pane::audio::AudioMark::Muted) {
+                host.set_tab_muted(id, muted);
+            }
         }
     }
 

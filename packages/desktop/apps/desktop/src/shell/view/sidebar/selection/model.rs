@@ -276,13 +276,13 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
                     let away = sr.session.archived || sr.archived;
                     let hide = (!away).then(|| HideAction::UntilReply {
                         server: sr.session.server.clone(),
-                        session_id: sr.session.id.clone(),
+                        session_id: sr.session.id.to_string(),
                         uid: sr.uid().to_owned(),
                         activity: sr.session.activity,
                     });
                     push(SelectableItem {
                         server: Some(sr.session.server.clone()),
-                        session_id: Some(sr.session.id.clone()),
+                        session_id: Some(sr.session.id.to_string()),
                         archived: Some(away),
                         archivable: sr.can_archive(),
                         can_mute: true,

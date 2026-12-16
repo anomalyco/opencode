@@ -165,6 +165,25 @@ impl App {
             crate::servers::runtime::switch(self, &first.key());
         }
         self.forget_server_queues(key);
+        if rune::Tracked::untracked(&self.location).has_server(key) {
+            self.location.forget_server(key);
+        }
+        if rune::Tracked::untracked(&self.sidebar_inbox.branches).has_server(key) {
+            self.sidebar_inbox.branches.forget_server(key);
+        }
+        for (_, _, half) in &mut self.checkout.slot.parked {
+            if rune::Tracked::untracked(&half.branches).has_server(key) {
+                half.branches.forget_server(key);
+            }
+        }
+        if self
+            .kernel
+            .slots
+            .try_untracked(&crate::add_menu::ADD_MENU)
+            .is_some_and(|m| m.slash.has_server(key))
+        {
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
+        }
     }
 }
 

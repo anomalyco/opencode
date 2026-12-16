@@ -231,6 +231,7 @@ function panel(env, view, props) {
     const snap = analyze.load(env, env.state.db, sid, session);
     const derived = getDerived(env.state, snap);
 
+    const isMobile = props.placement === "mobile";
     const width = props.width || 440;
     const padX = width < 380 ? 14 : 20;
     const innerW = Math.max(210, Math.floor(width - padX * 2));
@@ -255,7 +256,7 @@ function panel(env, view, props) {
     const refreshErr = snap.source !== "error" ? analyze.refreshError(env.state.db, sid) : null;
 
     // Outer memo short-circuits the entire panel in 1 hit when an update only touched `rawDialog`.
-    const outerVer = `${snap.rev}:${refreshErr || ""}:${pal.key}:${localeId}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
+    const outerVer = `${snap.rev}:${refreshErr || ""}:${pal.key}:${localeId}:${isMobile ? 1 : 0}:${padX}:${innerW}:${sel || ""}:${hov || ""}:${timeMode}:${env.state.showAllRev}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}:${sheenImg || 0}:${hatchImg || 0}:${dotImg || 0}:${totalImg || 0}`;
     const contentNode = view.Memo("ctx-panel-content", outerVer, () => {
         const { smallSet, showCache, cacheLow } = derived;
         const focusKey = hov || sel;
@@ -270,9 +271,13 @@ function panel(env, view, props) {
             `${snap.rev}:${sid ? 1 : 0}:${pal.key}:${localeId}:${narrowTok ? 1 : 0}:${inlineCache ? 1 : 0}:${cacheActive ? 1 : 0}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}`,
             () => {
                 const pctNum = snap.usagePct != null ? snap.usagePct : 0;
-                const heroHelp = snap.limit
-                    ? `${fmtNum(env, snap.measured)} / ${fmtNum(env, snap.limit)} tokens`
-                    : `${fmtNum(env, snap.measured)} tokens`;
+                const tokCount = snap.limit
+                    ? `${fmtNum(env, snap.measured)} / ${fmtNum(env, snap.limit)}`
+                    : fmtNum(env, snap.measured);
+                const tokensLine = `${env.I18n.T("usage.tokens")}: ${tokCount}`;
+                const heroHelp = snap.usagePct != null
+                    ? `${env.I18n.T("usage.contextUsed")}: ${snap.usagePct}%\n${tokensLine}`
+                    : tokensLine;
                 const warnTag = snap.overflow ? ui.text("Over limit", { ...MICRO, color: "status-danger-strong", noWrap: true }) : null;
                 const hGap = (w) => ui.box({ w, h: 1, shrink: false });
                 const tokLabel = snap.limit
@@ -399,7 +404,18 @@ function panel(env, view, props) {
             })
             : null;
 
-        const header = ui.col({ key: "u-head", w: "full", gap: stackCache ? 6 : 8 }, compact([headTop, railNode, headCache]));
+        const mobileHdr = isMobile
+            ? view.Memo("ctx-mobile-hdr", `${pal.key}:${localeId}:${showMap ? 1 : 0}:${snap.usagePct != null ? 1 : 0}`, () =>
+                ui.row({ w: "full", align: "center" }, [
+                    ui.text(
+                        !showMap && snap.usagePct != null ? env.I18n.T("usage.contextUsed") : env.I18n.T("tab.title"),
+                        { ...SUB, color: "text-muted", noWrap: true }
+                    ),
+                ])
+            )
+            : null;
+
+        const header = ui.col({ key: "u-head", w: "full", gap: stackCache ? 6 : 8 }, compact([mobileHdr, headTop, railNode, headCache]));
 
         // 2. LOADING / ERROR / EMPTY / CONTENT
         const body = [];
@@ -443,7 +459,7 @@ function panel(env, view, props) {
                 );
             }
             if (showMap) {
-                body.push(charts.buildMap(env, view, pal, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg));
+                body.push(charts.buildMap(env, view, pal, localeId, snap, innerW, smallSet, sel, hov, sheenImg, hatchImg));
             } else if (derived.suppressed) {
                 body.push(
                     view.Memo("ctx-mismatch", `${snap.rev}:${pal.key}`, () =>
@@ -490,7 +506,7 @@ function panel(env, view, props) {
         );
     });
 
-    return ui.col({ key: "context-tab", w: "full", h: "full", pt: props.placement === "mobile" ? 0 : 6 }, [
+    return ui.col({ key: "context-tab", w: "full", h: "full", pt: isMobile ? 0 : 6 }, [
         ui.col({ key: "context-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [contentNode]),
     ]);
 }

@@ -1023,7 +1023,8 @@ function call(seq: number, plugin: Plugin, request: Json) {
     } else if (request.type === "reply") {
       const reply = plugin.replies.get(request.id)
       plugin.replies.delete(request.id)
-      reply?.resolve(request.result)
+      // A completed fetch carries the carrier's result inside the ABI reply. A host refusal is the reply itself.
+      reply?.resolve(request.result.Ok ?? request.result)
     }
     if (result instanceof Promise) result.catch((error) => fail(plugin, `${request.type} rejected: ${thrown(error)}`))
     for (const run of plugin.afterCall) run()

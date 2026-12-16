@@ -8,7 +8,7 @@ pub(super) mod sync;
 
 pub(super) use self::reap::adopt_card_reload;
 pub use self::signals::fire_named;
-use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing};
+use self::signals::{VmDispatchCtx, dispatch_vm_work, fire_disposing, half_matches_any_event};
 
 use rune::Tx;
 use rune_psychoscript::{ErrorKind, LogLevel, Script};
@@ -606,7 +606,7 @@ pub fn poll(app: &mut App, fresh: bool, transcript_fresh: bool, watched_stamp: u
             let procs_pending = false;
             let has_work = run_watches || procs_pending || half.watchers.has_pending()
                 || half.sockets.has_pending() || has_catch_up
-                || (!events.is_empty() && !half.events.borrow().is_empty())
+                || half_matches_any_event(half, vm, &events, active_srv.as_deref())
                 || video_changes.iter().any(|(id, _)| *id == *half.id)
                 || audio_levels.iter().any(|lv| lv.plugin == *half.id && lv.vm == Some(vm))
                 || embed_messages.iter().any(|(id, mvm, _, _)| *id == half.id && *mvm == Some(vm));

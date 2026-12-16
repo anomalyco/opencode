@@ -5,7 +5,7 @@ mod state;
 pub(crate) use state::CodeWrapState;
 
 use opencode_kit::client::Request;
-use opencode_kit::model::{Inbox, Transcript};
+use opencode_kit::model::{Inbox, Message, ModelRef, Transcript};
 use rune::Tx;
 
 use crate::app::{AGENT_HOVER, CODE_WRAP};
@@ -15,6 +15,39 @@ use crate::{
     palette, pickers, plugin_host, popup, queue, quote, rewind, send_failed, settings, speech,
     tool_open, working,
 };
+
+#[derive(Hash)]
+pub(super) enum ForkSourceRef<'a> {
+    Known { id: &'a str, title: &'a str },
+    Unloaded { id: &'a str },
+    Missing,
+}
+
+pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_lookup: bool) -> Option<ForkSourceRef<'a>> {
+    let source_id = app.session_untracked(session).filter(|i| i.parent.is_none())?.fork_source().filter(|&id| id != session)?;
+    if crate::session_state::is_missing(app, source_id) {
+        return Some(ForkSourceRef::Missing);
+    }
+    let srv = crate::servers::runtime::active(app);
+    let find = |id: &str| {
+        app.session_untracked(id)
+            .or_else(|| app.inbox_archived().iter().find(|a| a.id == id))
+            .or_else(|| app.kernel.slots.untracked(&crate::mentions::MENTIONS).found_session(srv, id))
+    };
+    if let Some(parent) = find(source_id) {
+        return Some(ForkSourceRef::Known { id: source_id, title: &parent.title });
+    }
+    let Source::Live { requests, .. } = rune::Tracked::untracked(&app.source) else {
+        return Some(ForkSourceRef::Missing);
+    };
+    if trigger_lookup
+        && let Some(r) = requests
+        && app.kernel.slots.untracked(&crate::mentions::SESSION_REFS).mark_asked_with(source_id, |old| find(old).is_some())
+    {
+        r.send(Request::Lookup(source_id.to_owned())).ok();
+    }
+    Some(ForkSourceRef::Unloaded { id: source_id })
+}
 
 impl session_view::TimelineHost for App {
     fn knobs(&self) -> &rune_knobs::Knobs {
@@ -182,6 +215,9 @@ impl session_view::TimelineHost for App {
     fn active_session_id(&self) -> Option<&str> {
         state::active_session_id(self)
     }
+    fn displayed_session_id(&self) -> Option<&str> {
+        state::active_displayed_session(self)
+    }
     fn is_timeline_visible(&self) -> bool {
         super::super::session_timeline_visible(self)
     }
@@ -261,6 +297,19 @@ impl session_view::TimelineHost for App {
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
     }
+    fn session_fork(&self, session: &str) -> Option<(i64, Option<usize>)> {
+        let info = self.session_untracked(session).filter(|i| i.parent.is_none())?;
+        let source_id = info.fork_source()?;
+        (source_id != session).then(|| (info.created, self.kernel.slots.untracked(&crate::fork::FORK).fixture_cut(session)))
+    }
+    fn fork_source(&self, session: &str) -> Option<session_view::timeline::ForkSource> {
+        let _paused = rune::tracked::Paused::new();
+        Some(match resolve_fork_source(self, session, true)? {
+            ForkSourceRef::Known { id, title } => session_view::timeline::ForkSource::Known { id: id.to_owned(), title: title.to_owned() },
+            ForkSourceRef::Unloaded { id } => session_view::timeline::ForkSource::Unloaded { id: id.to_owned() },
+            ForkSourceRef::Missing => session_view::timeline::ForkSource::Missing,
+        })
+    }
     fn for_each_tracked_session(&self, f: impl FnMut(&str)) {
         state::for_each_tracked_session(self, f);
     }
@@ -313,6 +362,12 @@ impl session_view::TimelineHost for App {
         self.settings.fold_user
     }
     fn open_link(&mut self, url: &str, tx: &mut Tx) {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            if tx.button() != rune::PointerButton::Middle {
+                crate::deep_links::open_message_session(self, id, tx);
+            }
+            return;
+        }
         let click = match self.settings.file_links {
             settings::FileLinks::SidePanel => crate::files::ReplyFileClick::SidePanel,
             settings::FileLinks::FileManager => crate::files::ReplyFileClick::FileManager,
@@ -333,10 +388,17 @@ impl session_view::TimelineHost for App {
         true
     }
     fn reply_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        if let Some(id) = crate::deep_links::message_session(url) {
+            self.open_session_chip_menu(id, press, tx);
+            return true;
+        }
         crate::files::reply::menu(self, url, press, tx)
     }
     fn transcript_media(&self) -> bool {
         self.settings.transcript_media()
+    }
+    fn sources_enabled(&self) -> bool {
+        self.settings.sources()
     }
     fn reply_video_source(&self, session: &str, url: &str) -> Option<String> {
         crate::files::reply::video(self, session, url)
@@ -380,7 +442,18 @@ impl session_view::TimelineHost for App {
         state::code_links_version(self, session)
     }
     fn reply_media_version(&self, session: &str) -> u64 {
-        crate::files::reply::media_version(self, session)
+        crate::files::reply::media_version(self, session) ^ crate::session::media::version(self, session).rotate_left(32)
+    }
+    fn reply_media_width(&self) -> f32 {
+        let width = self.content_width();
+        if self.narrow() || !self.side_open() { return width; }
+        let window = self.kernel.slots.untracked(&crate::panels::SIDE).laid_w.get();
+        if window <= 0.0 { return width; }
+        // The bento uses absolute frames, unlike prose which wraps to the available chat width.
+        width.min((self.chat_width(window) - 52.0).max(1.0))
+    }
+    fn reply_index(&self, session: &str) -> Option<&session_view::media::index::ReplyIndex> {
+        crate::session::media::index(self, session)
     }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::link_tip::tip(url, "")
@@ -447,6 +520,17 @@ impl session_view::TimelineHost for App {
         target: session_view::activity::events::SubagentTarget<'a>,
     ) -> Option<&'a str> {
         state::resolve_subagent(self, parent, target)
+    }
+    fn subagent_model_ref(&self, child: &str) -> Option<&ModelRef> {
+        let info = self.session_untracked(child)?;
+        info.model.as_deref().filter(|m| !m.id.is_empty()).or_else(|| {
+            // Fall back to the last assistant message's model (region.tsx:565-568).
+            let t = rune::Tracked::untracked(&self.transcripts).get(child)?;
+            t.messages.iter().rev().find_map(|msg| match msg {
+                Message::Assistant(a) => a.model.as_deref().filter(|m| !m.id.is_empty()),
+                _ => None,
+            })
+        })
     }
     fn subagent_run(
         &self,

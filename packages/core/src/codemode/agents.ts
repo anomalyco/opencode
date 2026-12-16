@@ -137,7 +137,10 @@ export interface AgentInput {
   readonly retries?: number
 }
 
-/** What a durable agent() call keeps across a suspend: the child session its wait reconnects to. */
+/**
+ * What a durable agent() call keeps across a suspend: the child session its wait reconnects to.
+ * Saved in Code Mode snapshots: any change must bump `RUN_STATE_FORMAT` (codemode/tool.ts).
+ */
 export type AgentData = {
   readonly childSessionID: string
 }

@@ -29,6 +29,19 @@ impl KeyMatch for FilesKeyMatch {
 /// Callback invoked when a popup/context menu closes with the picked item ID (or `None` when dismissed).
 pub type MenuPick = Box<dyn FnOnce(&mut dyn FilesHost, Option<&str>, &mut Tx)>;
 
+/// Selection update emitted by a rendered Markdown file view.
+pub enum MarkdownSelection<'a> {
+    Cleared,
+    Dragging,
+    Selected {
+        text: std::borrow::Cow<'a, str>,
+        truncated: bool,
+        backward: bool,
+        ident: Vec<(String, std::ops::Range<usize>)>,
+        marks: Vec<rune::TextMark>,
+    },
+}
+
 /// One external application entry offered by the host's "Open in" menus.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenInMenuOption {
@@ -152,6 +165,35 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     /// pictures land and decode.
     fn markdown_pictures(&self) -> Option<crate::markdown::Pictures> {
         None
+    }
+
+    /// Opens a rendered Markdown file's image in the app's image lightbox (`MEDIA_LIGHTBOX`).
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        let _ = (id, name, directory, src, image, tx);
+    }
+
+    /// The open file diagram's scoped id. Reply diagrams have no file id.
+    fn open_diagram_id(&self) -> Option<u64> {
+        None
+    }
+
+    /// Opens a Mermaid diagram full size from its keyed file card.
+    fn open_diagram(
+        &mut self,
+        id: u64,
+        source: std::rc::Rc<str>,
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        let _ = (id, source, style, tx);
     }
 
     /// Live OpenCode server handle when connected, or `None` in fixture mode.
@@ -427,11 +469,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
         false
     }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
-        false
-    }
 
     /// Ensures session `sid`'s review diff metadata is loaded (called when opening a file link).
     fn ensure_session_review(&mut self, sid: &str) {
@@ -448,4 +485,11 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn spawn_job(&mut self, job: FilesJob) {
         let _ = job;
     }
+
+    /// Selection update from rendered Markdown file `(sid, path)` in viewport `scroll_key`.
+    fn on_markdown_selection_change(&mut self, _sid: &str, _path: &str, _scroll_key: &str, _selection: MarkdownSelection<'_>, _tx: &mut Tx) {}
+    /// Whether `selected` prose from rendered Markdown file `(sid, path)` may be quoted now.
+    fn can_quote_markdown_selection(&self, _sid: &str, _path: &str, _selected: &str) -> bool { false }
+    /// Quotes `selected` prose from rendered Markdown file `(sid, path)` into the composer.
+    fn quote_markdown_selection(&mut self, _sid: &str, _path: &str, _selected: &str, _tx: &mut Tx) {}
 }

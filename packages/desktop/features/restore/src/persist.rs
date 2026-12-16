@@ -193,8 +193,8 @@ pub(crate) fn restore_stamp(host: &dyn RestoreHost) -> u64 {
         None => (composer.text.as_str(), host.composer_mode()),
     };
     host.last_project().hash(&mut h);
+    host.hash_route(&mut h);
     (
-        host.route(),
         host.sidebar_open(),
         host.sidebar_width().to_bits(),
         shown_text,
@@ -301,17 +301,7 @@ fn mark_debounce_flushed(r: &crate::Restore) {
 }
 
 fn route_recent_key(v: RestoreVersions) -> [u64; 9] {
-    [
-        v.route,
-        v.tabs,
-        v.home_return,
-        v.home_state,
-        v.settings_screen,
-        v.settings_pages,
-        v.sessions,
-        v.checkout,
-        v.launch,
-    ]
+    [v.route, v.tabs, v.home_return, v.home_state, v.settings_screen, v.settings_pages, v.sessions, v.checkout, v.launch]
 }
 
 fn composer_key(v: RestoreVersions) -> (u64, u64, u64, u64) {
@@ -644,40 +634,27 @@ pub fn clean_tick_next_due(
     {
         return None;
     }
+    fn tighten(next_due: &mut f64, now: f64, limit: f64) -> Option<()> {
+        if !limit.is_finite() || now >= limit { return None; }
+        *next_due = next_due.min(limit);
+        Some(())
+    }
     let mut next_due = f64::INFINITY;
     if !is_settings {
         if let PersistDebounce::Pending { due, wake_armed, .. } = r.debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
         if let RouteDraftDebounce::Pending { due, wake_armed, .. } = r.route_draft_debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
         if let DraftPersistDebounce::Pending { due, wake_armed, .. } = r.draft_debounce.get() {
-            let limit = due.min(wake_armed) - 1e-5;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
+            tighten(&mut next_due, now, due.min(wake_armed) - 1e-5)?;
         }
     }
     match r.preview_debounce.get() {
         PreviewRouteDebounce::Unseen => return None,
         PreviewRouteDebounce::Settled { .. } => {}
-        PreviewRouteDebounce::Waiting { due, .. } => {
-            let limit = due - 2e-4;
-            if !limit.is_finite() || now >= limit {
-                return None;
-            }
-            next_due = next_due.min(limit);
-        }
+        PreviewRouteDebounce::Waiting { due, .. } => tighten(&mut next_due, now, due - 2e-4)?,
     }
     Some(next_due)
 }

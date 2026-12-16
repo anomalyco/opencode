@@ -70,7 +70,7 @@ pub fn auto_archive_candidates(
             }
         }
         if eligible {
-            out.push((root.server.clone(), root.id.clone()));
+            out.push((root.server.clone(), root.id.to_string()));
         }
     }
     out

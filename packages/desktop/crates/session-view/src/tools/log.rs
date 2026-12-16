@@ -10,29 +10,6 @@ use rune::{Color, El, GrowthSpec, TextStyle, col, text};
 
 use crate::{TimelineHost, palette::Pal, style::readable};
 
-/// Formats an ASCII `"{prefix}{n}"` virtual-row key on the stack (zero heap allocation for any
-/// `usize`, `prefix.len() <= 3`) and passes the short-lived `&str` directly to Rune's
-/// `virtual_rows_key_with`.
-#[inline]
-pub(super) fn emit_index_key(prefix: &str, mut n: usize, emit: &mut dyn FnMut(&str)) {
-    let mut buf = [0u8; 24];
-    let mut pos = buf.len();
-    loop {
-        pos -= 1;
-        buf[pos] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    let p = prefix.as_bytes();
-    pos -= p.len();
-    buf[pos..pos + p.len()].copy_from_slice(p);
-    if let Ok(s) = std::str::from_utf8(&buf[pos..]) {
-        emit(s);
-    }
-}
-
 const LOG_CACHE_CAP: usize = 4;
 const LOG_CACHE_MAX_BYTES: usize = 4 << 20;
 const LOG_CACHE_MAINT_CAP: usize = 2;
@@ -284,7 +261,7 @@ pub fn visible<S: TimelineHost>(
 /// Let a folding command stretch its virtual list past the clip's trailing
 /// margin until the open section's width is available.
 pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Color, linked: bool, height: f32) -> El {
-    let show = move |p: &Pal, line: &str| {
+    render::<S>(p, raw, height, move |p, line| {
         let line = if linked {
             super::plain::clean(line)
         } else {
@@ -299,7 +276,18 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
                 .wrap_anywhere()
         };
         readable(p, el).w_full().min_h(height)
-    };
+    })
+}
+
+pub(super) fn error<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    let picked = rune::SelectionStyle::new(p.danger_bg).ink(p.text).inactive(p.danger_bg, Some(p.text));
+    render::<S>(p, raw, 20.0, move |p, line| {
+        let words = super::plain::linked::<S>(p, &super::plain::clean(line), crate::style::TOOL_CODE, p.danger);
+        readable(p, words).selection_style(picked).w_full().min_h(20.0)
+    }).w_full()
+}
+
+fn render<S: TimelineHost>(p: &Pal, raw: &str, height: f32, show: impl Fn(&Pal, &str) -> El + 'static) -> El {
     let raw = raw.strip_suffix('\n').unwrap_or(raw);
     if raw.len() < 2048 && raw.bytes().filter(|&b| b == b'\n').take(16).count() < 16 {
         return show(p, raw);
@@ -313,7 +301,7 @@ pub(super) fn rows<S: TimelineHost>(p: &Pal, raw: &str, font: TextStyle, ink: Co
         .virtual_rows_key_with(
             row_count,
             height * 4.0,
-            |_: &S, i, emit| emit_index_key("", i, emit),
+            |_: &S, i, emit| opencode_ui::virtual_key::emit_index_key("", i, emit),
             move |_: &S, i| {
                 let begin = if i == 0 { 0 } else { chunks.ends[i - 1] as usize };
                 let slice = &chunks.text[begin..chunks.ends[i] as usize];

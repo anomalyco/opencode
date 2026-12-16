@@ -190,7 +190,8 @@ fn draw_group<S: TimelineHost>(
         trigger = tracked;
     }
     let words = match heading {
-        Heading::Activity(a) => activity_words(s, p, session, key, a, live),
+        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+        Heading::Notice(n) => n.words(p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
     trigger = chrome::finish_group_trigger(p, trigger, words, open);
@@ -450,7 +451,7 @@ pub(super) fn step_foot<S: TimelineHost>(
     live: bool,
     steps: &[Step],
     after_ids: &std::collections::HashSet<&str>,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
 ) -> f32 {
     let Some(first) = steps.first() else {
         return TRIGGER_INSET;
@@ -506,7 +507,7 @@ fn step_item<S: TimelineHost>(
     live: bool,
     fade: f32,
     after_ids: &std::collections::HashSet<String>,
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> El {
     let Some(first) = steps.first() else {
         return col();

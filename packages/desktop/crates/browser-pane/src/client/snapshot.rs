@@ -98,7 +98,7 @@ impl BrowserHost {
             if engine_fav_changed || (!url_changed && !snap.loading) {
                 cache_url_favicon(url_favs, &snap.url, resolved_favicon.as_ref());
             }
-            let audio_changed = t.audio.on_snapshot(snap.document, snap.playing, snap.muted);
+            let audio_changed = t.audio.on_snapshot(snap.document, snap.playback, snap.muted);
             let non_cursor_changed = url_changed
                 || audio_changed
                 || t.title != resolved_title
@@ -226,7 +226,7 @@ impl BrowserHost {
         let residency = self.initial_residency(snap.tab_id);
         let tab_id = snap.tab_id;
         let mut audio = crate::audio::TabAudio::default();
-        audio.on_snapshot(snap.document, snap.playing, snap.muted);
+        audio.on_snapshot(snap.document, snap.playback, snap.muted);
         self.tabs.push(BrowserTab {
             id: snap.tab_id,
             url: snap.url,

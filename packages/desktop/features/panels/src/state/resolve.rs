@@ -32,8 +32,12 @@ pub fn resolve_side_region(host: &dyn PanelsHost) -> Option<Rc<ResolvedRegion>> 
     let view_sid = host.active_session_id();
     let view_dir = view_sid.and_then(|id| host.session_directory(id));
     let root_dir = if root_sid == view_sid { view_dir } else { root_sid.and_then(|id| host.session_directory(id)) };
-    let view_proj = view_sid.map(|id| host.session_project_id(id));
-    let root_proj = if root_sid == view_sid { None } else { root_sid.map(|id| host.session_project_id(id)) };
+    let view_proj = view_sid.and_then(|id| host.session_project_id_str(id));
+    let root_proj = if root_sid == view_sid {
+        view_proj
+    } else {
+        root_sid.and_then(|id| host.session_project_id_str(id))
+    };
     (
         host.plugin_surfaces_version(),
         opencode_i18n::locale().id(),
@@ -84,7 +88,12 @@ fn resolve_side_region_now(host: &dyn PanelsHost) -> Option<ResolvedRegion> {
     let view_session = host.active_session_id()?.to_owned();
     // A subagent whose own record a launch hasn't read yet works where its root does.
     let directory = host.session_directory(&view_session).or_else(|| host.session_directory(&session_id)).unwrap_or_default().to_owned();
-    let project_id = Some(host.session_project_id(&view_session)).filter(|p| !p.is_empty()).unwrap_or_else(|| host.session_project_id(&session_id));
+    let project_id = host
+        .session_project_id_str(&view_session)
+        .filter(|p| !p.is_empty())
+        .or_else(|| host.session_project_id_str(&session_id).filter(|p| !p.is_empty()))
+        .unwrap_or_default()
+        .to_owned();
     let empty_tabs = SessionTabs::default();
     let stored = host
         .side()

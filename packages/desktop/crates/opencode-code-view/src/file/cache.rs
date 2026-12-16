@@ -6,10 +6,9 @@
 //! shared off-UI background worker ([`crate::drop_off_ui`]).
 
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 use std::sync::Arc;
 
-use super::state::{CodeDocState, Content, Slab};
+use super::state::{CodeDocState, Content, FileMatch, Slab};
 use crate::highlight::{
     ChunkQuery, FileDocGuard, RefreshOutcome, SessionKey, has_job_for, next_content_id,
     queue_has_capacity, remove_file_doc, request_recovery, request_settle, settled_epoch,
@@ -56,24 +55,13 @@ impl CodeDocState {
     }
 
     /// Approximate heap bytes held by this document (path, source text, line index, line IDs,
-    /// cached highlight chunks, Find slab, active Find matches, per-line match buckets, and
-    /// sparse laid-out row heights).
+    /// cached highlight chunks, Find slab, active Find matches, and sparse laid-out row heights).
     pub fn resident_bytes(&self) -> usize {
         let line_id_bytes = self.line_ids.heap_bytes();
         let match_bytes = self
             .matches
             .capacity()
-            .saturating_mul(std::mem::size_of::<(u32, Range<usize>)>());
-        let by_line_bytes = self
-            .by_line_matches
-            .capacity()
-            .saturating_mul(std::mem::size_of::<(u32, Vec<(Range<usize>, bool)>)>() + 1)
-            .saturating_add(self.by_line_matches.values().fold(0usize, |acc, v| {
-                acc.saturating_add(
-                    v.capacity()
-                        .saturating_mul(std::mem::size_of::<(Range<usize>, bool)>()),
-                )
-            }));
+            .saturating_mul(std::mem::size_of::<FileMatch>());
         self.path
             .capacity()
             .saturating_add(self.source.estimated_bytes())
@@ -81,7 +69,6 @@ impl CodeDocState {
             .saturating_add(self.highlight_bytes())
             .saturating_add(self.find_slab_bytes())
             .saturating_add(match_bytes)
-            .saturating_add(by_line_bytes)
             .saturating_add(self.heights.estimated_bytes())
     }
 
@@ -108,8 +95,8 @@ impl CodeDocState {
         true
     }
 
-    /// Releases a ready or in-flight folded Find slab while keeping `matches` and
-    /// `by_line_matches` intact. Re-showing the file calls `prepare_slab` to refold off-UI;
+    /// Releases a ready or in-flight folded Find slab while keeping `matches` intact.
+    /// Re-showing the file calls `prepare_slab` to refold off-UI;
     /// editing the Find query also lazily rebuilds via `Slab::ready`. Returns `true` if dropped.
     pub fn drop_find_slab_off_ui(&mut self) -> bool {
         if matches!(self.slab, Slab::Absent) {
@@ -144,10 +131,7 @@ impl CodeDocState {
         let old_ids = std::mem::take(&mut self.line_ids);
         self.replaced_bands = 0..0;
         let old_slab = std::mem::replace(&mut self.slab, Slab::Absent);
-        let old_matches = (
-            std::mem::take(&mut self.matches),
-            std::mem::take(&mut self.by_line_matches),
-        );
+        let old_matches = std::mem::take(&mut self.matches);
         self.heights.clear();
         self.content = Content::Loading;
         if large {

@@ -11,7 +11,7 @@ use rune_theme_opencode::icons as ic;
 
 use super::super::super::transfer::CardFace;
 use super::super::reveal::{FlightOwner, RowBindings, RowRevealEntry, Shown};
-use super::super::{Preview, QueueRow, VIRTUAL_PAST, format_counts};
+use super::super::{Preview, QueueRow, fits, format_counts, ink_key};
 use super::RowState;
 
 /// The handle's width: its padding either side of two dot columns 2 apart.
@@ -162,7 +162,6 @@ pub(super) fn icon_button_face(
     glyph: &'static Icon,
     side: f32,
     size: f32,
-    ink_alpha: rune::live::Binding<f32>,
 ) -> El {
     row()
         .key(key.to_owned())
@@ -179,12 +178,12 @@ pub(super) fn icon_button_face(
                 .center()
                 .inert()
                 .a11y_hidden()
-                .live_opacity(ink_alpha)
                 .child(icon(glyph, size).color(p.icon_muted)),
         )
 }
 
 pub(super) struct QueueRowPrep {
+    pub ink_key: Option<String>,
     pub counts: String,
     pub label: String,
     pub hover_entry: Rc<RefCell<RowRevealEntry>>,
@@ -213,12 +212,13 @@ pub(super) fn prepare_queue_row(
         (false, true) => Shown::Never,
         (false, false) => Shown::OnHover,
     };
-    let has_card = st.card.is_some() && ids_len <= VIRTUAL_PAST;
-    let flying = st.transfer_flying || has_card;
+    let has_card = st.card.is_some() && fits(ids_len);
+    let ink = st.ink_flying && fits(ids_len);
+    let flying = ink || has_card || (st.transfer_flying && fits(ids_len));
     let (entry, reveal) = st.reveals.resolve(
         session,
         &st.key,
-        shown,
+        if ink { Shown::Never } else { shown },
         r.pending,
         st.editing,
         flying,
@@ -230,9 +230,10 @@ pub(super) fn prepare_queue_row(
     let rtl = r.text.lines().next().and_then(rune::Direction::of) == Some(rune::Direction::Rtl);
     // The queue shows a count, not a filename (packages/app/src/session/composer/queue-panel.tsx).
     // Morph the card into just that line, leaving the reorder handle and actions in the tray.
-    let pending_key = (st.transfer_flying && !session.is_empty() && !rtl)
+    let pending_key = (flying && st.transfer_flying && !session.is_empty() && !rtl)
         .then(|| format!("pending-words-{session}-{}", r.id));
     QueueRowPrep {
+        ink_key: ink_key(&st.key, r, ids_len),
         counts,
         label,
         hover_entry,
@@ -287,7 +288,6 @@ pub(super) fn steer_button_face(
     p: &Pal,
     busy: bool,
     index: usize,
-    actions_opacity: rune::live::Binding<f32>,
 ) -> El {
     let steer_label = if busy {
         opencode_i18n::t!("session.queue.steer")
@@ -301,7 +301,6 @@ pub(super) fn steer_button_face(
         .center_y()
         .inert()
         .a11y_hidden()
-        .live_opacity(actions_opacity)
         .child(icon(&ic::ARROW_UP, 16.0).color(p.icon_muted))
         .child(text(steer_label).font(UI_MED).color(p.faint));
     let steer = row()
@@ -338,7 +337,7 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
         .as_deref()
         .filter(|_| prep.has_card && prep.pending_key.is_none());
     let has_words = !r.text.is_empty() || r.preview.is_some();
-    let full_backing = if st.editing || st.lifted {
+    let full_backing = if st.ink_flying || !prep.flying || st.editing || st.lifted {
         p.bg_base.alpha(0.0)
     } else {
         p.bg_base
@@ -366,7 +365,10 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
         full_line_el(p, r, &prep.counts, full_inner, full_backing),
     );
     let mut full_launch = row()
-        .key(format!("full-words-{}", st.edit_gen))
+        .key(prep.ink_key.as_deref().unwrap_or("full-words"))
+        // A lifted launch ignores ancestor opacity through its subpixel tail.
+        .live_opacity(prep.reveal.full())
+        .inert()
         .transition(rune::Transition::none())
         .shrink()
         .min_w(0.0)
@@ -391,7 +393,6 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .inert()
         .a11y_hidden()
-        .live_opacity(prep.reveal.full())
         .child(full)
 }
 
@@ -466,13 +467,12 @@ pub(super) fn build_left_column(
 }
 
 #[inline(never)]
-pub(super) fn build_pending_actions(p: &Pal, actions_opacity: rune::live::Binding<f32>) -> El {
+pub(super) fn build_pending_actions(p: &Pal) -> El {
     row()
         .key("actions")
         .gap(4.0)
         .center_y()
         .inert()
-        .live_opacity(actions_opacity)
         .child(
             rune_kit::Loader::new()
                 .size(14.0)

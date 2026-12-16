@@ -341,6 +341,7 @@ fn finish_composer_box(
     box_el: El,
     secret: Option<El>,
     chips: Option<El>,
+    preview: Option<El>,
     editor: El,
     toolbar: Option<El>,
     below: Option<El>,
@@ -357,7 +358,8 @@ fn finish_composer_box(
                 .key("attachment-slot")
                 .w_full()
                 .clip_fade(0.0, 0.0, 0.0, 4.0)
-                .children(chips),
+                .children(chips)
+                .children(preview),
         )
         .child(editor)
         .children(toolbar)
@@ -517,18 +519,16 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                 scrolled,
             );
             let toolbar = (!docked || !shell).then(|| {
-                toolbar_frame(
-                    face_tr,
-                    flight.as_deref(),
-                    s.composer_toolbar_items(p, scope, busy && ready),
-                    s.composer_toolbar_trailing(p, scope),
-                    submit,
-                )
+                // `trailing` hands its resolved model/agent meta to `items` through a one-shot
+                // thread-local, so it must run first within this build.
+                let trailing_items = s.composer_toolbar_trailing(p, scope);
+                let items = s.composer_toolbar_items(p, scope, busy && ready);
+                toolbar_frame(face_tr, flight.as_deref(), items, trailing_items, submit)
             });
             let secret = (!shell).then(|| s.composer_secret_editor(p)).flatten();
             let chips = (!shell).then(|| attachments::chips(s, p)).flatten();
             let below = s.composer_below_toolbar(p);
-            finish_composer_box(box_el, secret, chips, editor, toolbar, below).on_press(
+            finish_composer_box(box_el, secret, chips, s.composer_before_editor(p), editor, toolbar, below).on_press(
                 |s: &mut S, tx: &mut rune::Tx| {
                     if !s.composer_edit().focused {
                         let end = s.composer_edit().text.len();

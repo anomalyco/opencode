@@ -1,12 +1,16 @@
 //! A page's sound as its tab shows it: whether its document has made sound and makes it now, the
 //! person's mute, and the mute the engine applies, which also covers the hidden-tab setting.
 
+use crate::protocol::Playback;
+
 /// What a page's current document has done with sound, reset by each new document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum TabSound {
     /// No sound since the document started.
     #[default]
     Silent,
+    /// Only Chromium's start signal: keep the local mute button, never advertise a jump.
+    Started,
     /// Sound plays now (muted or not).
     Playing,
     /// Sound played earlier in this document and stopped.
@@ -50,16 +54,17 @@ pub struct TabAudio {
 
 impl TabAudio {
     /// Takes an engine snapshot's sound; answers whether what the tab shows changed.
-    pub(crate) fn on_snapshot(&mut self, document: u64, playing: bool, engine_muted: bool) -> bool {
+    pub(crate) fn on_snapshot(&mut self, document: u64, playback: Playback, engine_muted: bool) -> bool {
         let before = (self.sound, self.engine_muted);
         if document != self.document {
             self.document = document;
             self.sound = TabSound::Silent;
         }
-        self.sound = match (self.sound, playing) {
-            (_, true) => TabSound::Playing,
-            (TabSound::Playing | TabSound::Played, false) => TabSound::Played,
-            (TabSound::Silent, false) => TabSound::Silent,
+        self.sound = match (self.sound, playback) {
+            (_, Playback::Playing) => TabSound::Playing,
+            (_, Playback::Started) => TabSound::Started,
+            (TabSound::Silent, Playback::Idle) => TabSound::Silent,
+            (_, Playback::Idle) => TabSound::Played,
         };
         self.engine_muted = engine_muted;
         before != (self.sound, self.engine_muted)
@@ -79,8 +84,8 @@ impl TabAudio {
     pub fn mark(&self) -> AudioMark {
         match (self.sound, self.muted) {
             (TabSound::Silent, _) | (TabSound::Played, false) => AudioMark::None,
-            (TabSound::Playing, false) => AudioMark::Playing,
-            (TabSound::Playing | TabSound::Played, true) => AudioMark::Muted,
+            (TabSound::Playing | TabSound::Started, false) => AudioMark::Playing,
+            (TabSound::Playing | TabSound::Started | TabSound::Played, true) => AudioMark::Muted,
         }
     }
 

@@ -279,29 +279,17 @@ impl VirtualDoc {
     /// Stack-formats `"mdr-{pane_tag:016x}-{row_idx}"` matching [`Self::row_key`] with zero heap
     /// allocation per virtual row.
     #[inline]
-    pub(super) fn emit_row_key(&self, mut row_idx: usize, emit: &mut dyn FnMut(&str)) {
+    pub(super) fn emit_row_key(&self, row_idx: usize, emit: &mut dyn FnMut(&str)) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut buf = [0u8; 48];
-        buf[..4].copy_from_slice(b"mdr-");
+        let mut prefix = [0u8; 21];
+        prefix[..4].copy_from_slice(b"mdr-");
         let tag = self.pane_tag;
-        for (i, slot) in buf[4..20].iter_mut().enumerate() {
+        for (i, slot) in prefix[4..20].iter_mut().enumerate() {
             *slot = HEX[((tag >> (60 - i * 4)) & 0xf) as usize];
         }
-        buf[20] = b'-';
-        let mut digits = [0u8; 20];
-        let mut pos = digits.len();
-        loop {
-            pos -= 1;
-            digits[pos] = b'0' + (row_idx % 10) as u8;
-            row_idx /= 10;
-            if row_idx == 0 {
-                break;
-            }
-        }
-        let dlen = digits.len() - pos;
-        buf[21..21 + dlen].copy_from_slice(&digits[pos..]);
-        if let Ok(s) = std::str::from_utf8(&buf[..21 + dlen]) {
-            emit(s);
+        prefix[20] = b'-';
+        if let Ok(p) = std::str::from_utf8(&prefix) {
+            opencode_ui::virtual_key::emit_index_key(p, row_idx, emit);
         }
     }
 

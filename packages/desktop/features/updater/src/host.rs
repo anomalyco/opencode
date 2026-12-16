@@ -11,7 +11,9 @@ use rune_update::policy::{self, Decision, StartInputs};
 use rune_update::service::{QuitDecision, QuitRequester, UpdaterService};
 
 use crate::requests::answer_waiting;
-use crate::state::{Lifecycle, LifecycleEffect, LifecycleEvent, StateView, step};
+use crate::state::{
+    DiagnosticSnapshot, Lifecycle, LifecycleEffect, LifecycleEvent, StateView, step, view_state,
+};
 use crate::{
     AUTO_CHECK_PREF, INSTALL_ON_QUIT_PREF, ISOLATED, UpdaterHost, config, config_os, store,
 };
@@ -206,6 +208,66 @@ pub fn is_suppressed() -> bool {
     !start_decision().allowed()
 }
 
+const fn decision_str(decision: Decision) -> &'static str {
+    match decision {
+        Decision::Normal => "normal",
+        Decision::Headless => "headless",
+        Decision::HarnessWindowSuppressed => "harness_window_suppressed",
+        Decision::ScratchRootSuppressed => "scratch_root_suppressed",
+        Decision::OptedIn => "opted_in",
+    }
+}
+
+/// Captures a read-only, privacy-safe snapshot of the updater's UI-thread state (zero disk I/O).
+///
+/// Explicitly omits feed URLs, `rolloutBucket`, raw error text, and filesystem paths.
+pub fn diagnostic_snapshot(s: &dyn UpdaterHost) -> DiagnosticSnapshot {
+    let decision = start_decision();
+    let suppressed = !decision.allowed();
+    let mut snap = DiagnosticSnapshot {
+        phase: if suppressed {
+            "disabled"
+        } else {
+            match s.updater().state {
+                Lifecycle::Idle => "unstarted",
+                Lifecycle::WaitingProfile => "waiting_profile",
+                Lifecycle::Running { .. } => "starting",
+            }
+        },
+        version: None,
+        staging_version: None,
+        stage: None,
+        progress: None,
+        bytes_downloaded: None,
+        total_bytes: None,
+        has_error: false,
+        start_decision: decision_str(decision),
+        suppressed,
+        auto_check: crate::auto_check_enabled(),
+        install_on_quit: crate::install_on_quit_enabled(),
+        supports_install_on_quit: cfg!(any(target_os = "macos", windows)),
+        custom_feed_configured: config::debug_feed().is_some(),
+    };
+    if let Some(service) = s.updater().service_ref() {
+        let service = service.borrow();
+        snap.supports_install_on_quit =
+            cfg!(any(target_os = "macos", windows)) || service.supports_install_on_quit();
+        let raw = service.snapshot();
+        if !matches!(raw.state, View::Starting) {
+            let view = view_state(&raw.state, raw, snap.supports_install_on_quit);
+            snap.phase = view.phase;
+            snap.version = view.version;
+            snap.staging_version = view.staging_version;
+            snap.stage = view.stage.map(rune_update::platform::StageStep::as_str);
+            snap.progress = view.progress;
+            snap.bytes_downloaded = view.bytes_downloaded;
+            snap.total_bytes = view.total_bytes;
+            snap.has_error = matches!(raw.state, View::Error(_));
+        }
+    }
+    snap
+}
+
 pub(crate) fn disabled_view() -> StateView {
     let isolated = matches!(
         start_decision(),
@@ -222,7 +284,7 @@ fn log_suppressed_once(decision: Decision) {
         _ => return,
     };
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        eprintln!(
+        opencode_kernel::diag_eprintln!(
             "updater: off ({reason}; set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in)"
         );
     }

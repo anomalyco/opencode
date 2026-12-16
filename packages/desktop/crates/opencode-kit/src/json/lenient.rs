@@ -1,12 +1,23 @@
-//! Zero-allocation streaming JSON scalar/key visitors (`Atom`, `KeyStr`, `Lenient*`) and lenient
-//! non-container visitor helpers/macros (`drain_seq`, `drain_map`, `lenient_arms!`, `map_visitor!`,
-//! `seq_visitor!`): unexpected field value types drain cleanly via `IgnoredAny` without aborting
-//! decoding, while JSON syntax errors still fail with `serde_json::Error`.
+//! Zero-allocation streaming JSON scalar/key visitors (`Atom`, `KeyStr`, `Lenient*`,
+//! `StrictIgnored`, `StrictLenient*`) and lenient non-container visitor helpers/macros
+//! (`drain_seq`, `drain_map`, `strict_drain_seq`, `strict_drain_map`, `lenient_arms!`,
+//! `map_visitor!`, `seq_visitor!`): unexpected field value types drain cleanly without aborting
+//! decoding, while JSON syntax errors still fail with `serde_json::Error`. The `Strict*` variants
+//! use `deserialize_any` rather than `IgnoredAny` so ignored values still reject unpaired UTF-16
+//! surrogate escapes (`\uD800`) and out-of-range numbers (`1e999`) identically to
+//! `serde_json::Value`.
+
+mod strict_containers;
 
 use std::borrow::Cow;
 use std::fmt;
 
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+pub use strict_containers::{
+    DataList, OptDataList, SeqElement, SeqItem, StrictOptSeq, StrictSeq, StrictStringItem,
+    strict_map,
+};
 
 /// Consumes all remaining elements of a JSON array without allocating a `Value`.
 pub fn drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
@@ -487,3 +498,179 @@ impl<'de> de::Deserialize<'de> for LenientString {
         d.deserialize_any(V)
     }
 }
+
+/// Consumes all remaining elements of a JSON array using [`StrictIgnored`] so nested lone
+/// surrogates (`\uD800`) and out-of-range numbers (`1e999`) are rejected identically to
+/// `serde_json::Value`.
+pub fn strict_drain_seq<'de, A: SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<StrictIgnored>()?.is_some() {}
+    Ok(())
+}
+
+/// Consumes all remaining entries of a JSON object using [`StrictIgnored`] so nested lone
+/// surrogates (`\uD800`) and out-of-range numbers (`1e999`) are rejected identically to
+/// `serde_json::Value`.
+pub fn strict_drain_map<'de, A: MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map.next_entry::<StrictIgnored, StrictIgnored>()?.is_some() {}
+    Ok(())
+}
+
+/// Zero-allocation strict JSON drain: uses `deserialize_any` so ignored values reject lone
+/// surrogates (`\uD800`) and out-of-range numbers (`1e999`) identically to `serde_json::Value`,
+/// unlike `serde::de::IgnoredAny`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StrictIgnored;
+
+impl<'de> de::Deserialize<'de> for StrictIgnored {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(StrictIgnored, StrictIgnored);
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(StrictIgnored)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(StrictIgnored)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+macro_rules! impl_strict_lenient {
+    ($lt:lifetime, $ty:ty, { $($arms:tt)* }) => {
+        impl<$lt> de::Deserialize<$lt> for $ty {
+            fn deserialize<D: Deserializer<$lt>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<$lt> Visitor<$lt> for V {
+                    type Value = $ty;
+                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        f.write_str("any JSON value")
+                    }
+                    $($arms)*
+                    fn visit_seq<A: SeqAccess<$lt>>(self, seq: A) -> Result<$ty, A::Error> {
+                        strict_drain_seq(seq)?;
+                        Ok(Default::default())
+                    }
+                    fn visit_map<A: MapAccess<$lt>>(self, map: A) -> Result<$ty, A::Error> {
+                        strict_drain_map(map)?;
+                        Ok(Default::default())
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+    };
+}
+
+/// Strictly validating lenient JSON boolean: accepts `bool`, draining any other JSON value via
+/// [`StrictIgnored`] into `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StrictLenientBool(pub Option<bool>);
+
+impl_strict_lenient!('de, StrictLenientBool, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(Some(v))) }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<StrictLenientBool, E> { Ok(StrictLenientBool(None)) }
+});
+
+/// Strictly validating lenient JSON unsigned 64-bit integer: accepts non-negative integers,
+/// draining any other JSON value via [`StrictIgnored`] into `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StrictLenientU64(pub Option<u64>);
+
+impl_strict_lenient!('de, StrictLenientU64, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(None)) }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(None)) }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(Some(v))) }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(u64::try_from(v).ok())) }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(None)) }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<StrictLenientU64, E> { Ok(StrictLenientU64(None)) }
+});
+
+/// Strictly validating lenient JSON signed 64-bit integer: accepts integers fitting in `i64`,
+/// draining any other JSON value via [`StrictIgnored`] into `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StrictLenientI64(pub Option<i64>);
+
+impl_strict_lenient!('de, StrictLenientI64, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(None)) }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(None)) }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(Some(v))) }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(i64::try_from(v).ok())) }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(None)) }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<StrictLenientI64, E> { Ok(StrictLenientI64(None)) }
+});
+
+/// Strictly validating lenient JSON number as `f64` (matching `serde_json::Value::as_f64`):
+/// accepts floats and integers, draining any other JSON value via [`StrictIgnored`] into `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StrictLenientF64(pub Option<f64>);
+
+impl_strict_lenient!('de, StrictLenientF64, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(None)) }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(None)) }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(Some(v as f64))) }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(Some(v as f64))) }
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(Some(v))) }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<StrictLenientF64, E> { Ok(StrictLenientF64(None)) }
+});
+
+/// Strictly validating lenient borrowed-or-owned JSON string: borrows unescaped strings directly
+/// from input and drains any non-string JSON value via [`StrictIgnored`] into `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StrictLenientStr<'de>(pub Option<Cow<'de, str>>);
+
+impl StrictLenientStr<'_> {
+    #[inline]
+    pub fn into_string(self) -> Option<String> {
+        self.0.map(Cow::into_owned)
+    }
+}
+
+impl_strict_lenient!('de, StrictLenientStr<'de>, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<StrictLenientStr<'de>, E> { Ok(StrictLenientStr(None)) }
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<StrictLenientStr<'de>, E> {
+        Ok(StrictLenientStr(Some(Cow::Borrowed(v))))
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<StrictLenientStr<'de>, E> {
+        Ok(StrictLenientStr(Some(Cow::Owned(v.to_owned()))))
+    }
+    fn visit_string<E: de::Error>(self, v: String) -> Result<StrictLenientStr<'de>, E> {
+        Ok(StrictLenientStr(Some(Cow::Owned(v))))
+    }
+});
+
+/// Strictly validating lenient owned JSON string: accepts JSON strings and drains any non-string
+/// JSON value via [`StrictIgnored`] into `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StrictLenientString(pub Option<String>);
+
+impl_strict_lenient!('de, StrictLenientString, {
+    fn visit_unit<E: de::Error>(self) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_none<E: de::Error>(self) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<StrictLenientString, E> { Ok(StrictLenientString(None)) }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<StrictLenientString, E> {
+        Ok(StrictLenientString(Some(v.to_owned())))
+    }
+    fn visit_string<E: de::Error>(self, v: String) -> Result<StrictLenientString, E> {
+        Ok(StrictLenientString(Some(v)))
+    }
+});

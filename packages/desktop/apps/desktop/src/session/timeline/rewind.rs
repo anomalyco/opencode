@@ -373,6 +373,11 @@ impl App {
         let committed = commit_staged_revert(self, session);
         if committed {
             self.pages.invalidate_cursors(session);
+            if self.kernel.slots.untracked(&crate::fork::FORK).fixture_cut(session).is_some()
+                && let Some(len) = self.transcripts.get(session).map(|t| t.messages.len())
+            {
+                self.kernel.slots.get_mut(&crate::fork::FORK).clamp_fixture_cut(session, len);
+            }
         }
         committed
     }

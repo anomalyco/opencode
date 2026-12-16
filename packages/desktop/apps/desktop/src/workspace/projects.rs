@@ -219,8 +219,7 @@ impl ProjectsHost for App {
         self.close_switcher(false);
         self.close_project_switcher(false);
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::pill_menu::dismiss(self);
         self.composer.focused = false;
         restore_composer
     }
@@ -261,13 +260,24 @@ impl ProjectsHost for App {
     fn open_draft_in(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
         let dir = clean_dir(directory);
         if let Route::Draft(id) = &*self.route
-            && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
+            && let Some(index) = self.tabs.iter().position(|t| t.id == *id)
         {
-            let draft_id = tab.id.clone();
-            tab.set_server(server.clone());
-            crate::servers::runtime::switch(self, server);
-            self.set_draft_dir(dir);
-            self.save_tabs();
+            let draft_id = id.clone();
+            let switching = self.tabs[index].server != *server;
+            if switching {
+                self.tabs[index].set_server(server.clone());
+            }
+            if crate::servers::runtime::active(self) != server {
+                crate::servers::runtime::switch(self, server);
+            }
+            if self.draft_dir() != dir {
+                self.set_draft_dir(dir);
+            } else if switching {
+                self.save_tabs();
+            }
+            if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+                self.composer.focused = true;
+            }
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;
         }

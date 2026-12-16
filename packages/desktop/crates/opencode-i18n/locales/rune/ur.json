@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ٹرمینل میں {{count}} سطریں چسپاں کریں؟",
   "rune.terminal.paste.titleOne": "ٹرمینل میں کنٹرول حروف چسپاں کریں؟",
   "rune.textRendering.default.mac": "طے شدہ (ہموار کنارے)",
+  "rune.tips.mobile.description": "دنیا میں کہیں سے بھی اپنے فون پر OpenCode تک رسائی حاصل کریں۔",
+  "rune.tips.mobile.title": "اپنے فون پر جاری رکھیں",
   "rune.toast.renameFailed": "سیشن کا نام تبدیل نہیں ہو سکا",
   "rune.toast.renameNoAnswer": "سرور نے نئے عنوان کی بروقت تصدیق نہیں کی، اس لیے آخری قبول شدہ عنوان واپس آ گیا ہے۔ تھوڑی دیر بعد دوبارہ کوشش کریں۔",
   "rune.tool.failed": "{{tool}} ناکام رہا",

@@ -375,6 +375,12 @@ pub(super) enum TileKey {
 pub(super) struct Upgrades(std::cell::RefCell<rustc_hash::FxHashSet<TileKey>>);
 
 impl Upgrades {
+    pub(super) fn watch(&self, key: impl FnOnce() -> TileKey, image: &Image) {
+        if !image.is_ready() {
+            self.0.borrow_mut().insert(key());
+        }
+    }
+
     pub(super) fn request(&self, key: impl FnOnce() -> TileKey, image: &mut Image, thumb: &mut Thumb, old: &Image, prior: &Thumb) {
         thumb.step(image, ResizeEvent::Request(old, prior));
         if matches!(thumb.resize, Resize::Replacing(_)) {
@@ -403,13 +409,14 @@ impl Upgrades {
                     (image, thumb)
                 }
             };
-            if matches!(thumb.resize, Resize::Direct) { return false; }
             if !image.is_ready() { return true; }
-            thumb.step(image, ResizeEvent::Completed);
+            if matches!(thumb.resize, Resize::Replacing(_)) {
+                thumb.step(image, ResizeEvent::Completed);
+            }
             changed = true;
             false
         });
-        // A memoized row holds the old Pixels; waking the window alone won't replace them.
+        // A memoized row holds the placeholder or old Pixels; waking the window alone won't replace them.
         if changed { store.media.bump_version(); }
         changed
     }

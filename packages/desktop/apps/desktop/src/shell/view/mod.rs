@@ -1,4 +1,4 @@
-//! Views: the shell (sidebar + panel), the home page and the session page. Values follow
+//! Views: the shell (sidebar + panel), session pages and settings. Values follow
 //! OpenCode Desktop's v2 styles (`packages/app`, `packages/session-ui`, `packages/ui` tokens).
 
 use crate::pickers::PickerHost as _;
@@ -50,7 +50,7 @@ mod window_slots;
 pub(crate) use chrome::*;
 pub(crate) use palette_sync::{WindowPalette, sync_window_palette};
 use regions::{
-    automations_region, draft_region, home_region, pin_to_main, project_servers_stamp,
+    automations_region, draft_region, pin_to_main, project_servers_stamp,
     settings_region, shell_region_stamp, sidebar_region,
 };
 pub(crate) use settings_window::window_title as settings_window_title;
@@ -59,7 +59,9 @@ pub(super) use window_slots::resolve_window_slots;
 pub use composer::*;
 pub(crate) use draft::*;
 pub(crate) use header::*;
-pub(crate) use home::{home, home_modifiers};
+pub(crate) use home::home_modifiers;
+#[cfg(feature = "stories")]
+pub(crate) use home::home;
 #[cfg(feature = "stories")]
 pub(crate) use home::session_row;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
@@ -447,9 +449,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
         s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
     }
     let win_w = if s.side_mounted() { measured_w } else { 0.0 };
-    let home_needs_panel = !s.settings_open() && *s.route == Route::Home && !s.project_navigation();
-    let need_panel_sz = home_needs_panel
-        || (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
+    let need_panel_sz = (!s.settings_open() && matches!(*s.route, Route::Draft(_) | Route::Automations))
         || s.composer_ext.attach.drop.present();
     let panel_sz = if need_panel_sz {
         cx.layout_size("panel").map_or((0.0, 0.0), |[w, h]| (w, h))
@@ -532,18 +532,7 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     };
     let panel_body = draft_handoff(s, panel_body)
         .child(if s.settings_open() { settings_region(s, p, settings_sz) } else { match &*s.route {
-            Route::Home => home_region(
-                s,
-                p,
-                [panel_sz.0, panel_sz.1],
-                if home_needs_panel {
-                    cx.layout_with("window-main", |r| home::quantize_window([r[2], r[3]]))
-                        .or_else(|| cx.layout_with("zoom", |r| home::quantize_window([r[2], r[3]])))
-                        .unwrap_or([0.0, 0.0])
-                } else {
-                    [0.0, 0.0]
-                },
-            ),
+            Route::Home => home::connection(s, p),
             Route::Automations => automations_region(s, p, [panel_sz.0, panel_sz.1]),
             Route::Session { id, .. } => session_page(s, p, id),
             Route::Draft(_) => draft_region(s, p, panel_sz),
@@ -705,5 +694,8 @@ pub(crate) fn title_of(s: &SessionInfo) -> String {
 }
 
 pub(crate) fn project_or_dir(project: Option<&model::Project>, dir: &str) -> String {
+    if opencode_kit::path::is_scratch(dir) {
+        return opencode_i18n::t!("navigation.section.noProject").to_owned();
+    }
     project.map(|p| p.name.clone()).unwrap_or_else(|| opencode_kit::path::basename(dir).to_owned())
 }

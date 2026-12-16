@@ -264,3 +264,34 @@ fn persian(days: i64) -> (i32, u32, u32) {
     let month = if day_of_year < 216 { day_of_year / 31 } else { (day_of_year - 6) / 30 };
     (year as i32, month as u32 + 1, (day_of_year - MONTH_START[month as usize] + 1) as u32)
 }
+
+/// The week's first day for the system's region (0 Sunday … 6 Saturday), as CLDR's `weekData`
+/// says (`localeWeekStart`, which asks `Intl.Locale`); Monday where the region doesn't tell.
+pub fn week_start() -> u32 {
+    static START: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        let languages = rune_i18n::system_languages();
+        let region = languages.first().and_then(|tag| {
+            tag.split(['-', '_']).skip(1).find(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+        });
+        region.map_or(1, |r| first_day(&r.to_ascii_uppercase()))
+    })
+}
+
+fn first_day(region: &str) -> u32 {
+    const SUNDAY: &[&str] = &[
+        "AG", "AS", "BD", "BR", "BS", "BT", "BW", "BZ", "CA", "CN", "CO", "DM", "DO", "ET", "GT", "GU", "HK", "HN", "ID",
+        "IL", "IN", "JM", "JP", "KE", "KH", "KR", "LA", "MH", "MM", "MO", "MT", "MX", "MZ", "NI", "NP", "PA", "PE", "PH",
+        "PK", "PR", "PT", "PY", "SA", "SG", "SV", "TH", "TT", "TW", "UM", "US", "VE", "VI", "WS", "YE", "ZA", "ZW",
+    ];
+    const SATURDAY: &[&str] = &["AE", "AF", "BH", "DJ", "DZ", "EG", "IQ", "IR", "JO", "KW", "LY", "OM", "QA", "SD", "SY"];
+    if SUNDAY.contains(&region) {
+        0
+    } else if SATURDAY.contains(&region) {
+        6
+    } else if region == "MV" {
+        5
+    } else {
+        1
+    }
+}

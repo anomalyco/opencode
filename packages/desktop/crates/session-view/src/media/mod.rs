@@ -6,6 +6,7 @@
 pub mod audio;
 pub mod bento;
 pub mod gallery;
+pub mod index;
 pub mod knobs;
 pub mod parse;
 pub mod tools;
@@ -369,7 +370,7 @@ pub(crate) fn inline_play_pill(
         .child(lead)
         .child(text(title).font(UI).color(p.text))
         .child(
-            text(format!("\u{b7} {shown_path}"))
+            rune::el::text_fmt(format_args!("\u{b7} {shown_path}"))
                 .font(UI_SMALL)
                 .color(p.muted)
                 .dir(Direction::Ltr)

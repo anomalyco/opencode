@@ -6,7 +6,7 @@ use opencode_kit::servers::TabKey;
 use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
-use crate::state::{ActiveDraftKey, digest_str};
+use crate::state::{ActiveDraftKey, Digest, digest_str};
 use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
@@ -137,16 +137,50 @@ pub(super) fn sync_active_draft(host: &mut dyn RestoreHost, key_ver: (u64, u64, 
     sync_active_draft_for(host, key_ver, None);
 }
 
+enum ActiveDraftAction {
+    Save { tab: TabKey, encoded: String, draft: String, digest: Digest },
+    Clear { tab: TabKey, encoded: String },
+}
+
+fn check_active_draft(
+    host: &dyn RestoreHost,
+    shown_key: &str,
+    tab: &TabKey,
+    encoded: &str,
+) -> Option<ActiveDraftAction> {
+    let r = host.restore();
+    match encode_shown_draft(host, shown_key) {
+        Some(draft) => {
+            let digest = digest_str(&draft);
+            (r.written.borrow().drafts.get(encoded) != Some(&digest)).then(|| ActiveDraftAction::Save {
+                tab: tab.clone(),
+                encoded: encoded.to_owned(),
+                draft,
+                digest,
+            })
+        }
+        None => r
+            .written
+            .borrow()
+            .drafts
+            .contains_key(encoded)
+            .then(|| ActiveDraftAction::Clear {
+                tab: tab.clone(),
+                encoded: encoded.to_owned(),
+            }),
+    }
+}
+
 fn sync_active_draft_for(
     host: &mut dyn RestoreHost,
     key_ver: (u64, u64, u64),
     server_override: Option<&opencode_kit::servers::ServerKey>,
 ) {
-    let target = if let Some(srv) = server_override {
-        let Some(k) = host.restore().shown.clone() else { return };
-        let tab = tab_key_for_server(srv.clone(), &k);
+    let action = if let Some(srv) = server_override {
+        let Some(k) = host.restore().shown.as_deref() else { return };
+        let tab = tab_key_for_server(srv.clone(), k);
         let encoded = tab.encode();
-        (k, tab, encoded)
+        check_active_draft(host, k, &tab, &encoded)
     } else {
         let hit = {
             let r = host.restore();
@@ -162,35 +196,18 @@ fn sync_active_draft_for(
         let r = host.restore();
         let cache = r.active_draft_key.borrow();
         let Some(entry) = cache.as_ref() else { return };
-        (entry.shown.clone(), entry.tab.clone(), entry.encoded.clone())
-    };
-    let (shown_key, tab, encoded) = target;
-    let action = {
-        let r = host.restore();
-        match encode_shown_draft(host, &shown_key) {
-            Some(draft) => {
-                let digest = digest_str(&draft);
-                (r.written.borrow().drafts.get(&encoded) != Some(&digest))
-                    .then(|| (tab, encoded, Some((draft, digest))))
-            }
-            None => r
-                .written
-                .borrow()
-                .drafts
-                .contains_key(&encoded)
-                .then(|| (tab, encoded, None)),
-        }
+        check_active_draft(host, entry.shown.as_str(), &entry.tab, entry.encoded.as_str())
     };
     match action {
-        Some((tab, encoded_key, Some((draft, digest)))) => {
+        Some(ActiveDraftAction::Save { tab, encoded, draft, digest }) => {
             doc::save_window_draft(host, &tab, Some(draft));
             let r = host.restore();
-            r.written.borrow_mut().drafts.insert(encoded_key, digest);
+            r.written.borrow_mut().drafts.insert(encoded, digest);
             r.drafts_stamp.set(None);
         }
-        Some((tab, encoded_key, None)) => {
+        Some(ActiveDraftAction::Clear { tab, encoded }) => {
             let r = host.restore();
-            r.written.borrow_mut().drafts.remove(&encoded_key);
+            r.written.borrow_mut().drafts.remove(&encoded);
             r.drafts_stamp.set(None);
             clear_persisted_draft(host, &tab);
         }

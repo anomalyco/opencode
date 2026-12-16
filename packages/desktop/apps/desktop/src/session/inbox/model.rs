@@ -113,11 +113,12 @@ impl App {
             Vec::new()
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
+            let marks = self.marks_snapshot();
             rune::Tracked::untracked(&self.sessions)
                 .iter()
                 .filter(|s| s.parent.is_none())
                 .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
-                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
+                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s), Some(&marks)))
                 .collect()
         };
         let listed = crate::servers::runtime::listed();
@@ -142,14 +143,20 @@ impl App {
         if server == here {
             return self.session_untracked(id)
                 .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
-                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s)));
+                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s), None));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
         rows.iter().find(|r| r.session.id == id).map(|r| r.entry(server))
     }
 
-    fn inbox_entry_with<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo, project: Option<&'a Project>) -> Entry<'a> {
-        let (status, since) = self.inbox_status(session);
+    fn inbox_entry_with<'a>(
+        &'a self,
+        server: &'a ServerKey,
+        session: &'a SessionInfo,
+        project: Option<&'a Project>,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> Entry<'a> {
+        let (status, since) = self.inbox_status_with(session, marks);
         Entry {
             server,
             session,
@@ -165,17 +172,27 @@ impl App {
     /// A root session's state and when its age counts from, on the server the window works
     /// against.
     pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
+        self.inbox_status_with(session, None)
+    }
+
+    fn inbox_status_with(
+        &self,
+        session: &SessionInfo,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> (InboxStatus, Option<i64>) {
         let root = session.id.as_str();
-        let (permission, form) = self.family_requests(root);
+        let (permission, form) = marks.map_or_else(|| self.family_requests(root), |m| m.family_requests(root));
+        let busy = || marks.map_or_else(|| self.family_busy(root), |m| m.family_busy(root));
+        let queued = || marks.map_or_else(|| self.family_queued(root), |m| m.family_queued(root));
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if self.family_busy(root) {
+        } else if busy() {
             InboxStatus::Working
         } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
-        } else if let count @ 1.. = self.family_queued(root) {
+        } else if let count @ 1.. = queued() {
             InboxStatus::Queued(count)
         } else {
             InboxStatus::Ready

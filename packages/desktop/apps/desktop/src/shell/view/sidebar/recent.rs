@@ -16,16 +16,18 @@ use rune_kit::shell::{TabItem, TabItemStatus, TabOrientation, TabStrip};
 
 mod cache;
 mod drafts;
+mod header;
 #[cfg(feature = "perf-monitor")]
 pub(crate) use cache::cache_bytes;
 pub(crate) use cache::rest_trim;
 use cache::{ConsolidatedCached, PartitionCached, StampKey, with_consolidated, with_partition};
 use drafts::{draft_tabs, drafts_section};
+use header::{GroupHeader, group_header};
 use super::recent_view::{self, GroupBy, RecentStatus, ViewGroup, ViewRow};
 use super::rows::{RECENT_ROW_GAP as ROW_GAP, RECENT_ROW_H as ROW_H, RECENT_TWO_LINE_H as TWO_LINE_H, RecentLine, section_title};
 use super::state::key;
 use super::*;
-use crate::popup::{self, Item, Menu, MenuButton as _};
+use crate::popup::{self, Item, Menu};
 use crate::session_menu::preferences::{self, Kind};
 use crate::session_menu::{Spot, Target};
 use opencode_i18n::t;
@@ -174,15 +176,6 @@ pub(crate) fn recent(s: &App, p: &Pal) -> El {
 /// The Recent group header button currently under the pointer (not its Group and sort button),
 /// so only hovering the heading button brightens the label (`recent-sessions.tsx:1201`, `opencode#66265`).
 pub(crate) static HOVERED_HEADER: opencode_kernel::Slot<Option<String>> = opencode_kernel::Slot::new();
-
-/// Explicit hover-header transition: returns `Some(next)` only when `HOVERED_HEADER` changes.
-fn next_hovered_header(cur: Option<&str>, key: &str, inside: bool) -> Option<Option<String>> {
-    match (inside, cur == Some(key)) {
-        (true, false) => Some(Some(key.to_owned())),
-        (false, true) => Some(None),
-        _ => None,
-    }
-}
 
 /// Visible UIDs for Consolidated List in exact top-to-bottom order
 /// (Drafts -> PinnedArea -> Recent groups), shared between `recent_consolidated()` and `App::nav_order()`.
@@ -368,9 +361,11 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
             let collapsed = view.is_collapsed(&g.key);
             let count = (view.metadata && collapsible).then_some(g.rows.len());
             let mark = hidden_group_mark(s, &view, g);
+            let hidden_draft = collapsed
+                && g.rows.iter().any(|r| !is_selected_session(s, &r.item.id) && super::pins::session_has_draft(s, &here, &r.item.id, false));
             lines.push(RecentLine::Header {
                 key: g.key.clone(),
-                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark },
+                data: GroupHeader { label: g.label.clone(), count, collapsible, collapsed, mark, hidden_draft },
             });
             let size = rows.len();
             for (i, info) in rows.iter().enumerate() {
@@ -388,103 +383,6 @@ pub(crate) fn recent_consolidated(s: &App, p: &Pal) -> El {
     }
     let scroll = session_view::scroller::scroller("recent-scroll").build::<App>(p, super::rows::recent_viewport(s), list);
     col().key("sidebar-recent").w_full().grow(1.0).shrink().min_h(0.0).child(scroll)
-}
-
-fn group_header(s: &App, p: &Pal, group_key: &str, g: &GroupHeader) -> El {
-    let (label, count, collapsible, collapsed, mark) = (g.label.as_str(), g.count, g.collapsible, g.collapsed, g.mark);
-    let trigger_key = format!("recent-view-trigger-{group_key}");
-    let menu_open = s.popup.open_at(&trigger_key);
-    let open_key = trigger_key.clone();
-    let sliders = super::super::home::projects::icon_button(p, &trigger_key, t!("sidebar.recent.view.options"), &ic::OUTLINE_SLIDERS, menu_open)
-        .focus_inset(p)
-        .menu_button(trigger_key.clone(), move |s: &mut App, tx: &mut Tx| recent_view::open_menu(s, open_key.clone(), tx));
-    let sliders = if menu_open { sliders } else { sliders.help(t!("sidebar.recent.view.options")) };
-    let sliders = el().pin(None, Some(2.0), Some(4.0), None).child(if menu_open { sliders } else { session_view::style::hover_reveal(sliders) });
-
-    let heading = if collapsible {
-        let toggle_key = group_key.to_owned();
-        let button_key = format!("recent-header-{group_key}");
-        let mut btn = row()
-            .key(button_key.clone())
-            .role("button")
-            .label(label.to_owned())
-            .expanded(!collapsed)
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(24.0)
-            .pl(8.0)
-            .pr(32.0)
-            .gap(4.0)
-            .center_y()
-            .radius(6.0)
-            .focus_inset(p)
-            // Commit without `tx.instant()` so the chevron rotates smoothly over 150 ms (`CHEVRON`,
-            // `recent-sessions.tsx:1222-1225`, `opencode#66265`).
-            .on_press(move |s: &mut App, _tx: &mut Tx| {
-                recent_view::toggle_collapsed(s, &toggle_key);
-            })
-            // Track pointer hover on the heading button itself so hovering the sibling Group and
-            // sort button keeps the heading label muted while keeping the chevron visible
-            // (`packages/app/src/shell/titlebar/recent-sessions.tsx:1201`, `opencode#66265`).
-            .on_hover_change({
-                let key = button_key.clone();
-                move |s: &mut App, inside: bool, tx: &mut Tx| {
-                    let next = next_hovered_header(s.kernel.slots.untracked(&HOVERED_HEADER).as_deref(), &key, inside);
-                    if let Some(next) = next {
-                        *s.kernel.slots.get_mut(&HOVERED_HEADER) = next;
-                        tx.instant();
-                    } else {
-                        tx.live_only();
-                    }
-                }
-            })
-            .child(
-                text(label.to_owned())
-                    .font(UI_MED)
-                    .color(if s.kernel.slots.get(&HOVERED_HEADER).as_deref() == Some(button_key.as_str()) { p.text } else { p.muted })
-                    .shrink()
-                    .truncate(),
-            );
-        if let Some(n) = count {
-            btn = btn.child(text(n.to_string()).font(UI_SMALL).color(p.faint));
-        }
-        if let Some(m) = mark {
-            let dot = if m == RecentStatus::Attention { session_view::style::Dot::Attention } else { session_view::style::Dot::Unread };
-            btn = btn.child(el().key("group-dot").child(session_view::style::status_dot(p, dot, session_view::style::DOT)));
-        }
-        // Under Consolidated the chevron shows with the pointer over the header or the keyboard's
-        // focus on the header's button, on a 150 ms fade (`recent-sessions.tsx:1222-1225`,
-        // `GroupHeader`'s `hoverReveal`, opencode#66265); otherwise it always shows.
-        btn.child(if s.settings.navigation_prototype() {
-            super::pinned_area::group_chevron(p, !collapsed, &button_key)
-        } else {
-            icon(&ic::FILL_TRIANGLE_DOWN, 14.0).color(p.icon_muted).icon_rotation(if collapsed { -std::f32::consts::FRAC_PI_2 } else { 0.0 }).mirror_in_rtl()
-        })
-    } else {
-        row()
-            .key(format!("recent-header-{group_key}"))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(24.0)
-            .pl(8.0)
-            .pr(32.0)
-            .center_y()
-            .child(text(label.to_owned()).font(UI_MED).color(p.muted).shrink().truncate())
-    };
-    // Only the pointer lights the header (`group-hover/header`): the Group and sort button shows
-    // for the header's hover or its own focus (`recent-sessions.tsx:1231`), not for focus on
-    // the header's button.
-    row().key(format!("recent-head-row-{group_key}")).w_full().h(24.0).center_y().hover_group_pointer().child(heading).child(sliders)
-}
-
-struct GroupHeader {
-    label: String,
-    count: Option<usize>,
-    collapsible: bool,
-    collapsed: bool,
-    mark: Option<RecentStatus>,
 }
 
 /// Virtualized session list inside `recent-scroll` (using Rune's native `.virtual_rows`, matching
@@ -563,6 +461,7 @@ fn session_row(
         .then(|| recent_view::meta_label(view, recent_status(s, here, id), info.created, rune::Tracked::untracked(&s.recent_page).time(info), s.now_minute_ms()))
         .flatten();
     let active = is_selected_session(s, id);
+    let has_draft = super::pins::session_has_draft(s, here, id, active);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target);
     let raw_mark = status(s, id, false);
     let mark = status(s, id, muted);
@@ -579,6 +478,7 @@ fn session_row(
             active,
             marked,
             muted,
+            has_draft,
             raw_mark,
             mark,
             subtitle,
@@ -610,7 +510,7 @@ fn session_row(
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (here.as_str(), vkey, id, &*info.title, project_key, subtitle.as_deref()),
             (pos, size, shortcut, active, marked, multi_selected),
-            (muted, raw_mark, mark, hide_avatars, show_hints, consolidated),
+            (muted, has_draft, raw_mark, mark, hide_avatars, show_hints, consolidated),
         )
             .hash(&mut h);
         h.finish()
@@ -632,6 +532,7 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
     let items = sessions.iter().enumerate().map(|(index, info)| {
         let target = Target::on(&here, &info.id, Spot::Row);
         let muted = preferences::muted(&here, &info.id);
+        let has_draft = super::pins::session_has_draft(s, &here, &info.id, selected.as_deref() == Some(info.id.as_str()));
         let raw_mark = status(s, &info.id, false);
         let shortcut = nav_order.iter().take(9).position(|u| crate::tabs::session_uid_eq(&here, &info.id, u)).map(|i| i + 1);
         let sel_key = format!("recent:{}", key(here.as_str(), &info.id));
@@ -641,12 +542,14 @@ fn pinned_strip(s: &App, p: &Pal, strip_key: &str, sessions: &[&SessionInfo], pi
             .closable(false)
             .marked(s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target) || multi_selected)
             .avatar(crate::icons::tab_badge(s, p, s.project_for_session(info), &info.title, shortcut, show_hints));
-        if let Some(field) = crate::session_menu_view::field(s, p, &target, UI_MED) {
+        let editing = crate::session_menu_view::field(s, p, &target, UI_MED);
+        let show_draft = has_draft && editing.is_none();
+        if let Some(field) = editing {
             item = item.editor(field);
         }
-        let (id, server, count) = (info.id.clone(), here.clone(), sessions.len());
+        let (id, server, count, pal) = (info.id.clone(), here.clone(), sessions.len(), *p);
         item.decorate(move |slot, _| {
-            let slot = if muted { super::pins::marked_slot(slot, super::pins::muted_mark(p), raw_mark) } else { slot };
+            let slot = super::pins::decorate_slot_marks(slot, &pal, muted, show_draft, raw_mark);
             let slot = if sel_mod { slot.press_on_down() } else { slot };
             slot.non_closable_tab::<App>().on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
                 if super::selection::handle_context_menu(s, &sel_key, press, tx) {

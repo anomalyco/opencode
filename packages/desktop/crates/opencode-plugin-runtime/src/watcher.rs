@@ -691,14 +691,15 @@ fn install_watcher(
     if !is_dir {
         #[cfg(target_os = "linux")]
         {
+            use std::io::Write as _;
             let budget = linux_inotify_budget();
             if !try_reserve_linux_slot(budget) {
-                eprintln!("WatchPath: inotify budget {budget} exhausted at {}", watch_dir.display());
+                writeln!(std::io::stderr(), "WatchPath: inotify budget {budget} exhausted at {}", watch_dir.display()).ok();
                 return;
             }
             if let Err(err) = rec.watch(&watch_dir, notify::RecursiveMode::NonRecursive) {
                 release_linux_slots(1);
-                eprintln!("WatchPath: cannot watch {}: {err}", watch_dir.display());
+                writeln!(std::io::stderr(), "WatchPath: cannot watch {}: {err}", watch_dir.display()).ok();
                 return;
             }
             slots.mark_watched();
@@ -710,6 +711,7 @@ fn install_watcher(
     } else {
         #[cfg(target_os = "linux")]
         {
+            use std::io::Write as _;
             // Walk non-ignored dirs so inotify does not burn handles on `.git`/`node_modules`.
             const MAX_LINUX_DIRS: usize = 4096;
             let budget = linux_inotify_budget();
@@ -721,11 +723,11 @@ fn install_watcher(
                     break;
                 }
                 if count >= MAX_LINUX_DIRS {
-                    eprintln!("WatchPath: inotify dir cap {MAX_LINUX_DIRS} at {}", dir.display());
+                    writeln!(std::io::stderr(), "WatchPath: inotify dir cap {MAX_LINUX_DIRS} at {}", dir.display()).ok();
                     break;
                 }
                 if !try_reserve_linux_slot(budget) {
-                    eprintln!("WatchPath: inotify budget {budget} exhausted at {}", dir.display());
+                    writeln!(std::io::stderr(), "WatchPath: inotify budget {budget} exhausted at {}", dir.display()).ok();
                     break;
                 }
                 match rec.watch(&dir, notify::RecursiveMode::NonRecursive) {
@@ -738,11 +740,11 @@ fn install_watcher(
                         let limit = matches!(&err.kind, notify::ErrorKind::MaxFilesWatch)
                             || matches!(&err.kind, notify::ErrorKind::Io(io) if io.raw_os_error() == Some(28));
                         if limit {
-                            eprintln!("WatchPath: inotify watch limit reached at {}", dir.display());
+                            writeln!(std::io::stderr(), "WatchPath: inotify watch limit reached at {}", dir.display()).ok();
                             break;
                         }
                         if !reported_error {
-                            eprintln!("WatchPath: cannot watch {}: {err}", dir.display());
+                            writeln!(std::io::stderr(), "WatchPath: cannot watch {}: {err}", dir.display()).ok();
                             reported_error = true;
                         }
                     }

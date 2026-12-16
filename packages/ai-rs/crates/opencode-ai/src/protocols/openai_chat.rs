@@ -57,6 +57,7 @@ pub type AssistantTransform<'a> =
 pub struct LoweringHooks<'a> {
     pub audio_data_url: bool,
     pub enable_cache_control: bool,
+    pub replay_reasoning_details: bool,
     pub explicit_cache: Option<ExplicitCacheCapability>,
     pub assistant_transform: Option<AssistantTransform<'a>>,
 }
@@ -895,13 +896,13 @@ fn lower_messages(
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
-                if replays_structured {
-                    if let Some(details_vec) = details {
-                        obj.insert("reasoning_details".into(), Value::Array(details_vec));
-                    }
-                    if let Some(op) = opaque {
-                        obj.insert("reasoning_opaque".into(), Value::String(op));
-                    }
+                if (replays_structured || hooks.replay_reasoning_details)
+                    && let Some(details_vec) = details
+                {
+                    obj.insert("reasoning_details".into(), Value::Array(details_vec));
+                }
+                if replays_structured && let Some(op) = opaque {
+                    obj.insert("reasoning_opaque".into(), Value::String(op));
                 }
                 if let (Some(f), Some(txt)) = (field, scalar_reasoning)
                     && f != "reasoning_details"

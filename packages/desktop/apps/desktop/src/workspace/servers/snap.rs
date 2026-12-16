@@ -324,34 +324,45 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         .filter(|t| !t.is_draft() && t.server == *key)
         .map(|t| t.id.clone())
         .collect();
-    for id in ids {
-        let status = s.tab_status(&id);
-        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.to_string(), i.directory.clone()))
+    for id in &ids {
+        if let Some((title, dir)) = s.session(id).map(|i| (i.title.to_string(), i.directory.clone()))
             && Tracked::untracked(&s.tabs)
                 .iter()
-                .any(|t| t.id == id && t.server == *key && (t.title != title || t.directory != dir))
-            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == *key)
+                .any(|t| t.id == *id && t.server == *key && (t.title != title || t.directory != dir))
+            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == *id && t.server == *key)
         {
             t.title = title;
             t.directory = dir;
             changed = true;
         }
-        let dir = Tracked::untracked(&s.tabs)
-            .iter()
-            .find(|t| t.id == id && t.server == *key)
-            .map(|t| t.directory.clone())
-            .unwrap_or_default();
-        let info = s.session(&id);
-        let project = share_snap_project(
-            s,
-            info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)),
-            &mut shared_projects,
-        );
-        let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
-        let marks = s.marks(s.root_of(&id));
-        let busy = synced && s.family_busy(&id);
-        let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
-        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu, busy });
+    }
+    let snaps: Vec<(String, Snap)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let marks_snap = s.marks_snapshot();
+        ids.into_iter()
+            .map(|id| {
+                let status = s.tab_status_with(&id, &marks_snap);
+                let dir = Tracked::untracked(&s.tabs)
+                    .iter()
+                    .find(|t| t.id == id && t.server == *key)
+                    .map_or("", |t| t.directory.as_str());
+                let info = s.session(&id);
+                let project = share_snap_project(
+                    s,
+                    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir)),
+                    &mut shared_projects,
+                );
+                let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
+                let marks = marks_snap.marks_for_root(s.root_of(&id));
+                let busy = synced && marks_snap.family_busy(&id);
+                let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
+                (id, Snap { status, project, known, read_menu, busy })
+            })
+            .collect()
+    };
+    for (id, snap) in snaps {
+        changed |= upsert_snap(s, key, id, snap);
     }
     // A draft's project is its folder's on its own server (official
     // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays

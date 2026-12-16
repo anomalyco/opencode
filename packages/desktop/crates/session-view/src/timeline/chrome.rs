@@ -89,12 +89,14 @@ pub(super) fn timeline_stack_base(fade_floor: f32) -> El {
 #[inline(never)]
 pub(super) fn update_visible_rows(
     marks: &crate::recall::Marks,
-    specs: &Projection,
+    specs: &std::rc::Rc<Projection>,
     shown: Range<usize>,
 ) {
     marks.set_at_top(shown.start == 0);
+    let shown = shown.start.min(specs.len())..shown.end.min(specs.len());
+    marks.remember_rows(specs, shown.clone());
     marks.shown(
-        (shown.start.min(specs.len())..shown.end.min(specs.len())).filter_map(|i| {
+        shown.filter_map(|i| {
             specs
                 .get(i)
                 .filter(|r| !matches!(r.content, RowContent::Gap { .. }))
@@ -194,7 +196,7 @@ pub(super) fn loading_error_row(p: &Pal, why: &str, retry_btn: El) -> El {
 #[inline(never)]
 pub(super) fn timeline_viewport_shell(
     marks: &crate::recall::Marks,
-    scroll_key: String,
+    scroll_key: std::rc::Rc<str>,
     top: f32,
     header: Option<El>,
     more_above: bool,
@@ -264,7 +266,8 @@ pub(super) fn row_message_in(rows: &Projection, t: &Transcript, key: &str) -> Op
         | RowContent::PendingFooter
         | RowContent::PendingNotice(..)
         | RowContent::CompactionQueued(_)
-        | RowContent::TurnDivider(_) => None,
+        | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_) => None,
     }
 }
 

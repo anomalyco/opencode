@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Wkleić {{count}} wierszy do terminala?",
   "rune.terminal.paste.titleOne": "Wkleić znaki sterujące do terminala?",
   "rune.textRendering.default.mac": "Domyślne (wygładzanie krawędzi)",
+  "rune.tips.mobile.description": "Korzystaj z OpenCode na telefonie z dowolnego miejsca na świecie.",
+  "rune.tips.mobile.title": "Kontynuuj na telefonie",
   "rune.toast.renameFailed": "Nie udało się zmienić nazwy sesji",
   "rune.toast.renameNoAnswer": "Serwer nie potwierdził nowego tytułu na czas, więc wrócił tytuł, który zaakceptował ostatnio. Spróbuj ponownie za chwilę.",
   "rune.tool.failed": "{{tool}}: błąd",

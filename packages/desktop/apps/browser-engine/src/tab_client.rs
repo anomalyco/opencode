@@ -19,6 +19,8 @@ pub struct TabNativeBridge {
     pub host_clipboard: bool,
     pub context_ready: Arc<AtomicBool>,
     pub snap: Arc<Mutex<crate::wire::TabSnapshot>>,
+    pub media_gate: Arc<crate::media_gate::TabMediaGate>,
+    pub events: std::sync::mpsc::Sender<crate::Event>,
     pub passkeys: Arc<crate::passkeys::TabPasskeyGate>,
     pub notification_gate: Arc<crate::notification_gate::TabNotificationGate>,
     pub clipboard_gate: Arc<crate::clipboard_gate::TabClipboardGate>,
@@ -211,8 +213,8 @@ wrap_command_handler! {
 
 // Chromium's own audible signal, which needs no script in the page: CEF asks for stream
 // parameters each time the tab becomes audible. Answering 0 declines the capture, so the sound
-// keeps playing through the speakers. Chromium reports no end without a capture, so
-// `TabMediaGate` (on armed tabs) or the next document clears `playing` again.
+// keeps playing through the speakers. This start-only signal permits a local mute control;
+// only sources that also report a stop may light up session rows or the jump command.
 wrap_audio_handler! {
     struct TabAudioHandler {
         snap: Arc<Mutex<crate::wire::TabSnapshot>>,
@@ -226,8 +228,8 @@ wrap_audio_handler! {
             _params: Option<&mut AudioParameters>,
         ) -> ::std::os::raw::c_int {
             let mut s = self.snap.lock().unwrap();
-            if !s.playing {
-                s.playing = true;
+            if s.playback == crate::wire::Playback::Idle {
+                s.playback = crate::wire::Playback::Started;
                 let _ = self.out_tx.send(crate::wire::EngineMsg::TabUpdate { tab: s.clone() });
             }
             0
@@ -332,6 +334,16 @@ wrap_client! {
             let Some(bridge) = self.native_bridge.as_ref() else {
                 return 0;
             };
+            if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::media_gate::PLAYBACK_MSG) {
+                if frame.is_valid() != 0 && let Some(args) = msg.argument_list()
+                    && args.size() == 1 && args.get_type(0) == ValueType::BOOL
+                {
+                    let id = CefString::from(&frame.identifier()).to_string();
+                    let outcome = bridge.media_gate.frame_playback(id, args.bool(0) != 0);
+                    outcome.publish(bridge.tab_id, &bridge.snap, &bridge.out_tx, &bridge.events);
+                }
+                return 1;
+            }
             if crate::notification_gate::cef_string_eq_ascii(&msg_name, crate::notification_gate::MSG_NOTIF) {
                 // Fail closed on all iframes/subframes so a sandboxed iframe with an `https://`
                 // URL can never spoof the top-level origin.

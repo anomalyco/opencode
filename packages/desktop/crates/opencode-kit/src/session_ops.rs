@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::client::{Prompt, Server, encode_component, export_filename};
+use crate::client::{Inline, Prepared, Prompt, Server, encode_component, export_filename};
 use crate::model::{self, Delivery, ModelRef, Pending, SessionInfo};
 use crate::wire_error::{WireError, WireKind};
 
@@ -133,7 +133,18 @@ impl Server {
 
     /// Pre-work for sending `prompt` from a staged revert (`composer/submit.ts`): switches agent,
     /// commits the staged revert, and switches model synchronously on the session lane.
-    pub(crate) fn prepare_from_revert(&self, session: &str, prompt: &Prompt) -> Result<(), WireError> {
+    pub(crate) fn prepare_from_revert(&self, session: &str, prompt: &Prompt) -> Result<Prepared, WireError> {
+        // The reverted message may be the last reference to its media. Read it before
+        // committing so the replacement carries its own bytes, like a fresh paste.
+        let mut restored = std::borrow::Cow::Borrowed(prompt);
+        for (index, file) in prompt.files.iter().enumerate() {
+            let Some(hash) = model::media_hash(&file.uri) else { continue };
+            restored.to_mut().files[index].inline = Some(Inline {
+                mime: file.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
+                bytes: self.media(hash)?.into(),
+            });
+        }
+        let request = self.prepare(session, &restored);
         if prompt.delivery != Some(Delivery::Queue)
             && let Some(agent) = &prompt.agent
         {
@@ -145,19 +156,14 @@ impl Server {
         {
             self.switch_model(session, m)?;
         }
-        Ok(())
+        Ok(request)
     }
 
     /// Sends `prompt` from a staged revert (`composer/submit.ts`): switches agent, commits the
     /// staged revert, switches model, then sends the prompt or command.
     pub fn send_from_revert(&self, session: &str, prompt: &Prompt) -> Result<Option<String>, WireError> {
-        self.prepare_from_revert(session, prompt)?;
-        if prompt.command.is_some() {
-            return self.write_bytes(&format!("/api/session/{session}/command"), prompt.command_body().to_string().into_bytes(), crate::client::Expect::Command).map(|_| None);
-        }
-        let prompt = self.with_mentions(None, session, prompt);
-        let v = self.write_bytes(&format!("/api/session/{session}/prompt"), prompt.body_bytes(), crate::client::Expect::Prompt(prompt.id.as_deref()))?;
-        Ok(v["data"]["id"].as_str().map(str::to_owned))
+        let request = self.prepare_from_revert(session, prompt)?;
+        self.post_prepared(session, prompt, request)
     }
 
     /// `session.compact` (`packages/app/src/session/commands/use-session-commands.tsx:256-261`,

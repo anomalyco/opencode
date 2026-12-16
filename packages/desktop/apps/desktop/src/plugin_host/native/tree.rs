@@ -108,9 +108,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         w.tree.select(&path);
                     }
                 } else if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid) {
-                    if sr.tree.reveal(&path, tx) {
-                        sr.bump_tree_rev();
-                    }
+                    sr.reveal_in_tree(&path, tx);
                     sr.stamp += 1;
                 }
             }));
@@ -372,7 +370,7 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             ROW_H,
             move |s: &App, i, emit| {
                 match s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_keys).and_then(|r| r.tree.row(i)) {
-                    Some((_, tr)) => crate::files::view::emit_prefixed_key("rt:", tr.id, emit),
+                    Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("rt:", tr.id, emit),
                     None => emit("rt:empty"),
                 }
             },
@@ -467,10 +465,10 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
     let keys = Rc::clone(&found);
     let sid_rows = sid.to_owned();
     let pal = *p;
-    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").virtual_rows_key_with(
+    let list = col().key("review-filter-rows").w_full().px(4.0).pb(8.0).growth(GrowthSpec::default()).role("listbox").label_static(opencode_i18n::t!("settings.timeline.row.turnDiffs.title")).virtual_rows_key_with(
         found.len(),
         LIST_ROW_H,
-        move |_s: &App, i, emit| crate::files::view::emit_prefixed_key("rf:", &keys[i], emit),
+        move |_s: &App, i, emit| opencode_ui::virtual_key::emit_prefixed_key("rf:", &keys[i], emit),
         move |s: &App, i| {
             let path = &found[i];
             let meta = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&sid_rows).and_then(|sr| sr.meta.iter().find(|m| &m.path == path));
@@ -509,10 +507,10 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
 fn counts(p: &Pal, adds: u32, dels: u32) -> El {
     let mut r = row().key("stats").gap(4.0).center_y();
     if adds > 0 {
-        r = r.child(text(format!("+{adds}")).dir(rune::Direction::Ltr).font(MONO_COUNT).color(p.success));
+        r = r.child(rune::el::text_fmt(format_args!("+{adds}")).dir(rune::Direction::Ltr).font(MONO_COUNT).color(p.success));
     }
     if dels > 0 {
-        r = r.child(text(format!("\u{2212}{dels}")).font(MONO_COUNT).color(p.danger));
+        r = r.child(rune::el::text_fmt(format_args!("\u{2212}{dels}")).font(MONO_COUNT).color(p.danger));
     }
     r
 }

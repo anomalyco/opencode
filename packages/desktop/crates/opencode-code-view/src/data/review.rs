@@ -382,17 +382,10 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
         return None;
     }
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(directory));
-    let vcs_val = server.get(&format!("/api/vcs?{loc}")).ok()?;
-    let branch = |k: &str| {
-        vcs_val["data"]["branch"][k]
-            .as_str()
-            .or_else(|| vcs_val["branch"][k].as_str())
-            .map(str::to_owned)
-    };
-    let (branch_current, branch_default) = (branch("current"), branch("default"));
-    let provider = vcs_val["data"]["provider"]
-        .as_str()
-        .or_else(|| vcs_val["provider"].as_str());
+    let vcs = server
+        .get_json_with(&format!("/api/vcs?{loc}"), opencode_kit::project::VcsHeadInfo::parse_json_bytes)
+        .ok()?;
+    let (branch_current, branch_default, provider) = (vcs.branch_current, vcs.branch_default, vcs.provider);
     // Before the server's first read of the repository `/api/vcs` has neither: the project list
     // or resolved `/api/location` `project.vcs` says whether the folder (including a cold Git
     // worktree outside `project.canonical`) has version control
@@ -405,18 +398,20 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
         if provider.is_some() || branch_current.is_some() {
             return Some(true);
         }
-        // Never hold `with_project_scope` across `server.get`, which may suspend on `wasm32` fibers.
-        let loc_val = server.get(&format!("/api/location?{loc}")).ok()?;
-        let data = loc_val.get("data").unwrap_or(&loc_val);
-        let project = &data["project"];
+        // Never hold `with_project_scope` across `server.get_json_with`, which may suspend on `wasm32` fibers.
+        let loc_vcs = server
+            .get_json_with(&format!("/api/location?{loc}"), opencode_kit::project::parse_location_vcs_bytes)
+            .ok()?;
         let has_vcs = opencode_kit::project::with_project_scope(scope, || {
-            let has_vcs = project["vcs"].as_str().is_some_and(|v| !v.is_empty())
-                || project["canonical"]
-                    .as_str()
+            let has_vcs = loc_vcs.vcs.as_deref().is_some_and(|v| !v.is_empty())
+                || loc_vcs
+                    .canonical
+                    .as_deref()
                     .and_then(opencode_kit::project::directory_vcs)
                     .unwrap_or(false)
-                || project["id"]
-                    .as_str()
+                || loc_vcs
+                    .id
+                    .as_deref()
                     .is_some_and(opencode_kit::project::project_git);
             opencode_kit::project::record_directory_vcs(directory, has_vcs);
             has_vcs

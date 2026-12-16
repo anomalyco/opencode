@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Да се залепат {{count}} линии во терминалот?",
   "rune.terminal.paste.titleOne": "Да се залепат контролни знаци во терминалот?",
   "rune.textRendering.default.mac": "Стандардно (изедначени рабови)",
+  "rune.tips.mobile.description": "Пристапете до OpenCode на телефонот од каде било во светот.",
+  "rune.tips.mobile.title": "Продолжете на телефонот",
   "rune.toast.renameFailed": "Преименувањето на сесијата не успеа",
   "rune.toast.renameNoAnswer": "Серверот не го потврди новиот наслов навреме, па се врати насловот што последно го прифати. Обидете се повторно за момент.",
   "rune.tool.failed": "{{tool}} не успеа",

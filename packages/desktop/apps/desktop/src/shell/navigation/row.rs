@@ -162,23 +162,37 @@ fn subagent_toggle(p: &Pal, sr: &SessionRow, view: SubagentView) -> El {
 }
 
 fn render_subagent_more(p: &Pal, nesting: Nesting, more: &SubagentMore, next_depth: usize) -> El {
-    let start = row_start(nesting, more.depth);
-    let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
-    let btn_key = more.element_key();
     let wrap_key = format!("nav-sub-more-wrap-{}-{}", more.parent_uid, more.depth);
-    let parent_key = more.parent_key.clone();
-    let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
-    el().key(wrap_key).w_full()
-        .child(
-            row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
-                .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
-                .on_press(move |s: &mut App, tx: &mut Tx| {
-                    tx.instant();
-                    super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
-                })
-                .child(text(label).font(UI_MED).color(p.faint).truncate()),
+    let ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        (
+            (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+            opencode_i18n::locale().id(),
+            session_view::scroller::device_scale().to_bits(),
+            (nesting as u8, more.parent_key.as_str(), more.parent_uid.as_str(), more.count, more.depth, more.expanded, next_depth),
         )
-        .children(guides(p, nesting, more.depth, next_depth, 6.0))
+            .hash(&mut h);
+        h.finish()
+    };
+    rune::memo(wrap_key.as_str(), ver, || {
+        let start = row_start(nesting, more.depth);
+        let label = if more.expanded { t!("ui.common.showLess").to_owned() } else { t!("navigation.subagents.viewAll", count = more.count) };
+        let btn_key = more.element_key();
+        let parent_key = more.parent_key.clone();
+        let view = if more.expanded { SubagentView::All } else { SubagentView::Preview };
+        el().key(wrap_key.clone()).w_full()
+            .child(
+                row().key(btn_key).role("button").label(label.clone()).expanded(more.expanded)
+                    .w_full().h(28.0).pl(start).pr(8.0).center_y().radius(6.0).hover(p.hover).focus_inset(p)
+                    .on_press(move |s: &mut App, tx: &mut Tx| {
+                        tx.instant();
+                        super::subagents::set(s, &parent_key, view.step(SubagentAction::ToggleLimit));
+                    })
+                    .child(text(label).font(UI_MED).color(p.faint).truncate()),
+            )
+            .children(guides(p, nesting, more.depth, next_depth, 6.0))
+    })
 }
 
 /// Pure line-count and avatar-position summary for a detailed row so parent guide stems can be
@@ -237,6 +251,7 @@ fn render_session_row(
     let target_mark = Target::on(&info.server, &info.id, Spot::Row);
     let marked = s.kernel.slots.get(&crate::session_menu::MENUS).on.as_ref() == Some(&target_mark);
     let muted = crate::session_menu::preferences::muted(&info.server, &info.id);
+    let has_draft = crate::view::sidebar::pins::session_has_draft(s, &info.server, &info.id, sr.selected);
     let sel_key = format!("nav:{}", sr.session.key);
     let multi_selected = crate::view::sidebar::selection::is_selected(s, &sel_key);
     let hover_none = session_view::style::hover_none();
@@ -254,6 +269,15 @@ fn render_session_row(
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = (detailed && !under_server && servers_multi)
         .then(|| items::server_name(s, servers, &info.server));
+    // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
+    // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
+    let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
+    let (drag_offset, drag_lifted) = if draggable {
+        let drag = s.kernel.slots.get(&super::pin_drag::PIN_DRAG);
+        (drag.offset(sr.uid()), drag.lifted(sr.uid()))
+    } else {
+        (0.0, false)
+    };
     let row_key = format!("nav-row-{}", sr.uid());
     let row_ver = {
         use std::hash::{Hash, Hasher};
@@ -271,8 +295,8 @@ fn render_session_row(
             (&*info.directory, info.project_id.as_deref(), &*info.project_name, project_key, info.branch.as_deref(), info.detached, info.worktree.as_deref()),
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
-            (pos, size, under_project, under_server, marked, muted, multi_selected),
-            s.session_browser_heard(&info.id),
+            (drag_offset.to_bits(), drag_lifted),
+            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, s.session_browser_heard(&info.id)),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
             .hash(&mut h);
@@ -340,6 +364,9 @@ fn render_session_row(
                     }
                     if line_idx == 0 {
                         if !line.contains(&RowItem::Title) { cells.push(el().grow(1.0).shrink().min_w(0.0)); }
+                        if has_draft {
+                            cells.push(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p)));
+                        }
                         if !in_slot && sr.status != Status::Idle && (include_spinner || sr.status != Status::Working)
                             && let Some(m) = status_mark(p, sr.status)
                         {
@@ -349,6 +376,9 @@ fn render_session_row(
                         }
                     }
                     if !cells.is_empty() { stack = stack.child(row().w_full().gap(6.0).center_y().children(cells)); }
+                }
+                if lines.is_empty() && has_draft {
+                    stack = stack.child(row().w_full().gap(6.0).center_y().child(el().grow(1.0).shrink().min_w(0.0)).child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))));
                 }
                 if sr.hidden_until_reply {
                     stack = stack.child(text(t!("navigation.archived.hidden")).font(SUB_META).color(p.faint).truncate());
@@ -364,9 +394,14 @@ fn render_session_row(
                 };
                 if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
             };
+            let with_draft = |extra: Option<El>| match (has_draft, extra) {
+                (true, Some(e)) => Some(row().gap(4.0).center_y().child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))).child(e)),
+                (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
+                (false, e) => e,
+            };
             if under_project || sr.depth > 0 {
                 let show_muted = muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
                 let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
             } else {
@@ -382,7 +417,8 @@ fn render_session_row(
                 let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
                 let show_muted = !has_trailing && muted && sr.status != Status::Working;
                 let slot = trailing_for(&|| {
-                    if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None }
+                    let extra = if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None };
+                    with_draft(extra)
                 });
                 row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
             }
@@ -391,6 +427,7 @@ fn render_session_row(
         let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
+        let uid_press = sr.uid().to_owned();
         let row_el = row()
             .key(row_key.clone())
             .role("button")
@@ -411,6 +448,9 @@ fn render_session_row(
             .hover(if highlighted { p.pressed } else { p.hover })
             .press(p.pressed)
             .on_press(move |s: &mut App, tx: &mut Tx| {
+                if draggable && super::pin_drag::take_press(s, &uid_press) {
+                    return;
+                }
                 if crate::view::sidebar::selection::handle_press(s, &sel_press, tx) {
                     return;
                 }
@@ -433,7 +473,8 @@ fn render_session_row(
             .children(crate::view::sidebar::pins::speaker_mark(s, p, &info.id))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
-        if muted {
+        let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+        if muted || has_draft {
             let tab_status = match sr.status {
                 Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
                 Status::Approval | Status::Question => Some(rune_kit::shell::TabItemStatus::Attention),
@@ -441,7 +482,7 @@ fn render_session_row(
                 Status::Unread => Some(rune_kit::shell::TabItemStatus::Unread),
                 Status::Idle => None,
             };
-            row_el.description(crate::view::sidebar::pins::muted_description(tab_status))
+            row_el.description(crate::view::sidebar::pins::row_description(tab_status, muted, has_draft))
         } else {
             row_el
         }
@@ -473,3 +514,24 @@ fn render_session_row(
         .children(guides(p, nesting, sr.depth, next, if detailed { 8.0 } else { 6.0 }))
         .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
+
+/// A pinned row reorders by dragging (`pin_drag.rs`): it reports where it lays out, follows the
+/// pointer above its neighbours while lifted, and steps aside as another passes it.
+fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
+    let (rect_uid, drag_uid) = (uid.to_owned(), uid.to_owned());
+    let row_el = row_el
+        .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
+            tx.live_only();
+            super::pin_drag::note_rect(s, &rect_uid, rect);
+        })
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::pin_drag::on_drag(s, &drag_uid, d, tx))
+        .offset(0.0, offset);
+    if lifted {
+        row_el.raise().offset_motion(rune::Anim::INSTANT)
+    } else {
+        row_el.offset_motion(PIN_GLIDE)
+    }
+}
+
+/// The spring rows step aside on (`view/sidebar/sections` `GLIDE`).
+const PIN_GLIDE: rune::Spring = rune::Spring::new(0.26, 0.0);

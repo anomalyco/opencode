@@ -270,7 +270,8 @@ fn audio_mark(app: &App, id: u64) -> &'static str {
 pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
     // Strip dots (`Asking`, `Unseen`, `Unnamed`), overlay spotlight (`OverlayAccent`), privacy,
     // and external-open capability (`packages/gui-plugins/src/browser/{model,machine,panel}.ts*`).
-    let bool_getters: [(&str, fn(&App, u64) -> bool); 6] = [
+    let bool_getters: [(&str, fn(&App, u64) -> bool); 7] = [
+        ("Heard", |a, id| a.workspace_panes.browser.host.tab_heard(id)),
         ("Asking", App::browser_tab_asking),
         ("Unseen", App::browser_tab_unseen),
         ("Unnamed", App::browser_tab_unnamed),

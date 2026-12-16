@@ -2,11 +2,42 @@
 //! (`session/timeline/search-machine.ts:30-33`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::machine::Effects;
 
-use crate::scan::{Answer, CopyKey, Copying, Indexing, Matching, Target};
+use crate::preview::{self, Preview, PreviewEffect, PreviewEvent};
+use crate::scan::{Answer, CopyKey, Copying, Indexing, Matching};
 use crate::transcript_index::{Index, Source};
+
+static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
+
+/// Explicit anchoring state for an open Find session (replaces `Target` + `reveal_on_land`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Anchor {
+    #[default]
+    Settled,
+    /// Typed/refined query waiting for `Answer::Complete` before probing viewport geometry.
+    /// Hold arrow moves until we know the global count and starting occurrence.
+    Query(i32),
+    /// Post-layout highlight probe `ticket` in flight for `Answer::Complete`.
+    Probing { ticket: u64, steps: i32 },
+    /// Off-screen match chosen by probe; committed on next frame's post-input poll.
+    PendingReveal,
+    /// Pre-input poll deferred `PendingReveal` until same-frame input handlers finish.
+    RevealAfterInput,
+    /// Opened from search results targeting `message`.
+    Message(String),
+}
+
+impl Anchor {
+    fn steps(&self) -> i32 {
+        match *self {
+            Self::Query(steps) | Self::Probing { steps, .. } => steps,
+            _ => 0,
+        }
+    }
+}
 
 /// Pipeline state owned by an open Find session; dropped structurally when Find closes.
 pub struct OpenFind {
@@ -21,10 +52,8 @@ pub struct OpenFind {
     pub(crate) answer: Answer,
     pub(crate) indexing: Indexing,
     pub(crate) matching: Matching,
-    pub(crate) target: Target,
-    /// Whether the next answer landing for the current query should scroll the active match into
-    /// view (`query.changed` seeks; `session.changed` settles without scrolling).
-    pub(crate) reveal_on_land: bool,
+    pub anchor: Anchor,
+    pub(crate) preview: Preview,
 }
 
 impl OpenFind {
@@ -39,8 +68,8 @@ impl OpenFind {
             answer: Answer::None,
             indexing: Indexing::Idle,
             matching: Matching::Idle,
-            target: Target::First,
-            reveal_on_land: false,
+            anchor: Anchor::Settled,
+            preview: Preview::Closed,
         }
     }
 }
@@ -63,14 +92,24 @@ pub enum Event<'a> {
     /// `open`: Find opens on `session`, or focuses and selects its query when it is open.
     Open { session: &'a str },
     Close,
-    /// `query.changed`: the first match lights.
-    QueryChanged,
+    /// `query.changed`: typed/refined query (`empty` clears without scrolling).
+    QueryChanged { empty: bool },
+    ClearTarget,
+    TargetMessage { message: &'a str },
     /// `move`: the lit match steps by `delta` of `count`, wrapping.
     Move { delta: i32, count: usize },
+    /// Explicitly commits match `index` from the match preview UI (`defer` waits for reindex).
+    JumpTo { index: usize, count: usize, defer: bool },
     /// `session.changed`: another session's timeline shows; Find stays open on its matches.
     SessionChanged { session: &'a str },
     /// `matches.synced`: the matches changed; `kept` is where the lit one is among them now.
     MatchesSynced { kept: Option<usize> },
+    StartProbe { preselect: usize },
+    DeferViewport { ticket: Option<u64> },
+    AnchorResolved { ticket: u64, active: usize, scroll: bool },
+    DeferReveal,
+    CommitReveal,
+    AnchorSettled { active: usize, scroll: bool },
     /// `disposed`: no session's timeline shows (Home), so Find closes.
     Left,
 }
@@ -83,16 +122,26 @@ pub enum Effect {
     BlurInput,
     /// Bring the lit match into view.
     Reveal,
+    /// Request a same-frame post-input follow-up poll before committing a deferred reveal.
+    RequestPoll,
     /// Cancel workers, clear input, and drop the closed pipeline off-thread.
     Release(Box<OpenFind>),
     /// Drop superseded session match results off-thread.
     RetireAnswer(RetiredAnswer),
+    /// Run a timer wake/cancel effect emitted by the match preview state machine.
+    Preview(PreviewEffect),
 }
 
 impl State {
     /// `transitionTimelineSearch`: pure transition over [`State`].
     pub fn step(&mut self, event: Event<'_>) -> Effects<Effect> {
         transition(self, event)
+    }
+}
+
+fn push_preview(open: &mut OpenFind, event: PreviewEvent, effects: &mut Effects<Effect>) {
+    for effect in preview::step(&mut open.preview, event) {
+        effects.push(Effect::Preview(effect));
     }
 }
 
@@ -107,47 +156,158 @@ pub fn transition(state: &mut State, event: Event<'_>) -> Effects<Effect> {
         // Already open: focus and select its query again.
         (State::Open(_), Event::Open { .. }) => Effects::one(Effect::FocusInput),
         (State::Open(_), Event::Close) => {
-            let State::Open(open) = std::mem::replace(state, State::Closed) else { unreachable!() };
-            Effects::two(Effect::Release(open), Effect::BlurInput)
+            let State::Open(mut open) = std::mem::replace(state, State::Closed) else { unreachable!() };
+            let mut effects = Effects::none();
+            push_preview(&mut open, PreviewEvent::Close, &mut effects);
+            effects.push(Effect::Release(open));
+            effects.push(Effect::BlurInput);
+            effects
         }
         (State::Open(_), Event::Left) => {
-            let State::Open(open) = std::mem::replace(state, State::Closed) else { unreachable!() };
-            Effects::one(Effect::Release(open))
+            let State::Open(mut open) = std::mem::replace(state, State::Closed) else { unreachable!() };
+            let mut effects = Effects::none();
+            push_preview(&mut open, PreviewEvent::Close, &mut effects);
+            effects.push(Effect::Release(open));
+            effects
         }
-        (State::Open(open), Event::QueryChanged) => {
+        (State::Open(open), Event::QueryChanged { empty }) => {
+            let mut effects = Effects::none();
+            if empty {
+                open.active = 0;
+                open.anchor = Anchor::Settled;
+                push_preview(open, PreviewEvent::Close, &mut effects);
+            } else {
+                open.anchor = Anchor::Query(0);
+            }
+            effects
+        }
+        (State::Open(open), Event::ClearTarget) => {
+            if matches!(open.anchor, Anchor::Message(_)) {
+                open.anchor = Anchor::Settled;
+            }
+            Effects::none()
+        }
+        (State::Open(open), Event::TargetMessage { message }) => {
             open.active = 0;
-            open.reveal_on_land = true;
-            Effects::one(Effect::Reveal)
+            open.anchor = Anchor::Message(message.to_owned());
+            Effects::none()
         }
         (State::Open(open), Event::Move { delta, count }) => {
+            // Provisional matches include only mounted rows. Never wrap within that subset.
+            match &mut open.anchor {
+                Anchor::Query(steps) | Anchor::Probing { steps, .. } => {
+                    *steps = steps.saturating_add(delta);
+                    return Effects::none();
+                }
+                _ if !matches!(open.answer, Answer::Complete { .. }) => return Effects::none(),
+                _ => {}
+            }
             if delta == 0 || count == 0 {
                 return Effects::none();
             }
             open.active = (open.active as i64 + i64::from(delta)).rem_euclid(count as i64) as usize;
-            open.reveal_on_land = false;
-            Effects::one(Effect::Reveal)
+            open.anchor = Anchor::Settled;
+            let mut effects = Effects::one(Effect::Reveal);
+            let event = PreviewEvent::Sync { index: open.active, total: count };
+            push_preview(open, event, &mut effects);
+            effects
+        }
+        (State::Open(open), Event::JumpTo { index, count, defer }) => {
+            let mut effects = Effects::none();
+            push_preview(open, PreviewEvent::Close, &mut effects);
+            if count == 0 || !matches!(open.answer, Answer::Complete { .. }) {
+                return effects;
+            }
+            open.active = index.min(count - 1);
+            open.anchor = if defer { Anchor::PendingReveal } else { Anchor::Settled };
+            if !defer {
+                effects.push(Effect::Reveal);
+            }
+            effects
         }
         (State::Open(open), Event::SessionChanged { session: next }) => {
+            let mut effects = Effects::none();
             if open.session != next {
                 next.clone_into(&mut open.session);
                 open.active = 0;
                 open.checked = None;
                 open.copying = Copying::Idle;
-                open.target = Target::First;
-                open.reveal_on_land = false;
+                open.anchor = Anchor::Settled;
                 open.matching = Matching::Idle;
+                push_preview(open, PreviewEvent::Close, &mut effects);
                 let old = std::mem::take(&mut open.answer);
                 if !matches!(old, Answer::None) {
-                    return Effects::one(Effect::RetireAnswer(RetiredAnswer(old)));
+                    effects.push(Effect::RetireAnswer(RetiredAnswer(old)));
                 }
             }
-            Effects::none()
+            effects
         }
         // The lit match keeps its place by identity, so a list that shrinks and grows again
         // never brings an old index back.
         (State::Open(open), Event::MatchesSynced { kept }) => {
             open.active = kept.unwrap_or(0);
+            if kept.is_none() && matches!(open.anchor, Anchor::PendingReveal | Anchor::RevealAfterInput) {
+                open.anchor = Anchor::Query(0);
+            }
             Effects::none()
+        }
+        (State::Open(open), Event::StartProbe { preselect }) => {
+            open.active = preselect;
+            open.anchor = Anchor::Probing {
+                ticket: NEXT_TICKET.fetch_add(1, Ordering::Relaxed),
+                steps: open.anchor.steps(),
+            };
+            Effects::none()
+        }
+        (State::Open(open), Event::DeferViewport { ticket }) => {
+            let matches_pending = ticket.map_or(
+                matches!(open.anchor, Anchor::Probing { .. } | Anchor::PendingReveal | Anchor::RevealAfterInput),
+                |t| matches!(open.anchor, Anchor::Probing { ticket, .. } if ticket == t),
+            );
+            if matches_pending {
+                open.anchor = Anchor::Query(open.anchor.steps());
+            }
+            Effects::none()
+        }
+        (State::Open(open), Event::AnchorResolved { ticket, active, scroll }) => {
+            if !matches!(open.anchor, Anchor::Probing { ticket: id, .. } if id == ticket) {
+                return Effects::none();
+            }
+            let steps = open.anchor.steps();
+            let Answer::Complete { results, .. } = &open.answer else { return Effects::none() };
+            if results.total == 0 {
+                open.anchor = Anchor::Settled;
+                return Effects::none();
+            }
+            let prev_active = open.active;
+            let total = results.total;
+            open.active = (active as i64 + i64::from(steps)).rem_euclid(total as i64) as usize;
+            open.anchor = if scroll || steps != 0 { Anchor::PendingReveal } else { Anchor::Settled };
+            let mut effects = Effects::none();
+            if open.preview.index() == Some(prev_active) {
+                let event = PreviewEvent::Sync { index: open.active, total };
+                push_preview(open, event, &mut effects);
+            }
+            effects
+        }
+        (State::Open(open), Event::DeferReveal) => {
+            if matches!(open.anchor, Anchor::PendingReveal) {
+                open.anchor = Anchor::RevealAfterInput;
+                return Effects::one(Effect::RequestPoll);
+            }
+            Effects::none()
+        }
+        (State::Open(open), Event::CommitReveal) => {
+            if matches!(open.anchor, Anchor::PendingReveal | Anchor::RevealAfterInput) {
+                open.anchor = Anchor::Settled;
+                return Effects::one(Effect::Reveal);
+            }
+            Effects::none()
+        }
+        (State::Open(open), Event::AnchorSettled { active, scroll }) => {
+            open.active = active;
+            open.anchor = Anchor::Settled;
+            if scroll { Effects::one(Effect::Reveal) } else { Effects::none() }
         }
     }
 }

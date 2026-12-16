@@ -14,9 +14,10 @@ use crate::style::UI;
 
 /// The open picker over everything: the model dialog, or a menu over a scrim that closes it.
 pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
-    // A narrow window picks from drawers (`composer.tsx:192`, `editor.tsx:1126`); a project
+    // Narrow viewports use drawers for composer pickers and touch composers open the agent
+    // picker in a drawer (`composer.tsx:192`, `editor.tsx:1126`, `opencode#62332`); a project
     // keeps its menu.
-    if crate::style::narrow() && s.pickers().open().is_some_and(|k| k != Kind::Project) {
+    if s.pickers().open().is_some_and(|k| s.picker_uses_drawer(k)) {
         let win_h = rune::memo::layout_with("zoom", |r| r[3]).unwrap_or(800.0);
         return super::drawer::layer(s, p, win_h);
     }
@@ -326,7 +327,7 @@ pub fn model_label_w(
 }
 
 #[inline(never)]
-fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
+fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, button: El) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
     let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
     if kind != Kind::Model {
@@ -336,8 +337,8 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
         button = button.fill(p.pressed).hover(Color::TRANSPARENT);
     }
     // Official wraps toolbar pickers in `<Tooltip placement="top">` with their shortcut keycaps,
-    // inactive while the menu is open or in narrow mobile drawers (`editor.tsx:498-524,1158-1166`).
-    if !open_here && !(crate::style::narrow() && kind != Kind::Project) {
+    // inactive while the menu is open or in narrow/touch drawers (`editor.tsx:498-524,1158-1166`).
+    if !open_here && !uses_drawer {
         button = button.help(kind.choose_label()).help_above();
         if let Some(bind) = match kind {
             Kind::Agent => Some(opencode_ui::keymap::Bind::Agent),
@@ -356,7 +357,7 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, button: El) -> El {
 /// list on a press.
 fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
     let open_here = s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, open_here, button)
+    let button = wrap_button_face(p, kind, open_here, s.picker_uses_drawer(kind), button)
         .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.

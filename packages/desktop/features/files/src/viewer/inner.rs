@@ -76,19 +76,12 @@ pub(super) fn files_crumb(
     doc: Option<&CodeDocState>,
     rendered: bool,
 ) -> El {
-    let sel_badge = doc
+    let sel_range = doc
         .filter(|_| !rendered)
         .and_then(|d| d.selection())
-        .map(|sel| {
-            let (a, b) = sel.ordered();
-            if a == b {
-                format!("L{a}")
-            } else {
-                format!("L{a}–{b}")
-            }
-        });
+        .map(|sel| sel.ordered());
     let (dir_part, base_name) = opencode_kit::path::split(path);
-    let dir_part = Some(dir_part.to_owned()).filter(|d| !d.is_empty());
+    let dir_part = (!dir_part.is_empty()).then_some(dir_part);
     let mut crumb = row()
         .key("files-crumb")
         .grow(1.0)
@@ -97,8 +90,20 @@ pub(super) fn files_crumb(
         .gap(3.0)
         .center_y();
     if !sidebar_open && dir_part.is_none() {
+        let mut proj_buf = [0u8; 128];
+        let proj_len = proj_title.len();
+        let proj_slash: std::borrow::Cow<'_, str> = if proj_len < proj_buf.len() {
+            proj_buf[..proj_len].copy_from_slice(proj_title.as_bytes());
+            proj_buf[proj_len] = b'/';
+            match std::str::from_utf8(&proj_buf[..proj_len + 1]) {
+                Ok(s) => std::borrow::Cow::Borrowed(s),
+                Err(_) => std::borrow::Cow::Owned(format!("{proj_title}/")),
+            }
+        } else {
+            std::borrow::Cow::Owned(format!("{proj_title}/"))
+        };
         crumb = crumb.child(
-            text(format!("{proj_title}/"))
+            text(proj_slash)
                 .font(UI_SMALL)
                 .color(p.faint)
                 .shrink()
@@ -117,14 +122,16 @@ pub(super) fn files_crumb(
         );
     }
     crumb = crumb.child(
-        text(base_name.to_owned())
+        text(base_name)
             .font(UI_MED)
             .color(p.text)
             .shrink()
             .min_w(0.0)
             .truncate_fade(),
     );
-    if let Some(lbl) = sel_badge {
+    if let Some((a, b)) = sel_range {
+        let mut badge_buf = [0u8; 32];
+        let lbl = format_sel_badge(a, b, &mut badge_buf);
         crumb = crumb.child(
             el().px(5.0)
                 .py(1.0)
@@ -134,6 +141,27 @@ pub(super) fn files_crumb(
         );
     }
     crumb
+}
+
+fn format_sel_badge(a: u32, b: u32, buf: &mut [u8; 32]) -> &str {
+    let mut pos = buf.len();
+    let push_num = |mut n: u32, buf: &mut [u8; 32], pos: &mut usize| loop {
+        *pos -= 1;
+        buf[*pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    };
+    if a != b {
+        push_num(b, buf, &mut pos);
+        pos -= 3;
+        buf[pos..pos + 3].copy_from_slice("–".as_bytes());
+    }
+    push_num(a, buf, &mut pos);
+    pos -= 1;
+    buf[pos] = b'L';
+    std::str::from_utf8(&buf[pos..]).unwrap_or("L0")
 }
 
 #[inline(never)]

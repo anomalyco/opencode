@@ -277,7 +277,7 @@ fn build_item_opt(
     let o = match &i.hint {
         // `ServerLabel`'s `gap-1`: 4 from the name.
         Some(hint) => o.after(
-            text(format!("· {hint}"))
+            rune::el::text_fmt(format_args!("· {hint}"))
                 .font(TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04))
                 .color(p.muted)
                 .ml(4.0 - MENU.gap),

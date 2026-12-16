@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_kit::client::Server;
-use opencode_kit::model::{self, OptTimestamp, Project, SessionInfo, SharedStr};
+use opencode_kit::model::{OptTimestamp, Project, SessionInfo, SharedStr};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::upsert_latest;
 use rune::{Latest, Tx};
@@ -437,12 +437,12 @@ fn run(r: &mut Remote, fx: rune::machine::Effects<search::Effect>, tx: &mut Tx) 
 /// (`session-search.tsx:34-42`). Err when the list failed and no id was found
 /// (`palette.ts:344-347`).
 pub(crate) fn found(server: &Server, q: &str, asked: Listed) -> Result<Vec<SessionInfo>, ()> {
-    let page = |archived: bool| server.get(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q))).map(|v| model::parse_sessions(&v)).map_err(|_| ());
-    let exact = || {
-        crate::parse_session_id(q)
-            .and_then(|id| server.get(&format!("/api/session/{}", encode(id))).ok())
-            .map(|v| model::parse_session(v.get("data").unwrap_or(&v)))
+    let page = |archived: bool| {
+        server
+            .fetch_sessions(&format!("/api/session?parentID=null&archived={archived}&limit=50&search={}", encode(q)))
+            .map_err(|_| ())
     };
+    let exact = || crate::parse_session_id(q).and_then(|id| server.fetch_session(id).ok());
     let (listed, exact) = match asked {
         Listed::Active => (page(false), exact()),
         Listed::Archived => (page(true), exact()),

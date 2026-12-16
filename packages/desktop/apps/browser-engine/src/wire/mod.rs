@@ -8,6 +8,16 @@ pub mod device;
 mod types;
 pub use types::*;
 
+/// Chromium reports starts even for sources without a corresponding stop signal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    #[default]
+    Idle,
+    Started,
+    Playing,
+}
+
 pub const MOD_SHIFT: u8 = 1 << 0;
 pub const MOD_CTRL: u8 = 1 << 1;
 pub const MOD_ALT: u8 = 1 << 2;
@@ -82,10 +92,8 @@ pub struct TabSnapshot {
     /// `TabMediaGate`) or active camera/microphone capture (`DisplayHandler::on_media_access_change`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub audible: bool,
-    /// Whether the page plays sound now (`HTMLMediaElement` / `AudioContext` via `TabMediaGate`),
-    /// without the camera or microphone capture `audible` also counts.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub playing: bool,
+    #[serde(default)]
+    pub playback: Playback,
     /// Whether the engine mutes the page's sound (`HostMsg::SetAudioMuted`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub muted: bool,

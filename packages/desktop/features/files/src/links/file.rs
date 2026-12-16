@@ -1,9 +1,10 @@
 //! Opening a file link in the viewer once the file is known to exist, at its lines or heading.
 
+use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
-use crate::{FilesHost, LinkOpen, markdown, ops};
+use crate::{FilesHost, LinkOpen, data, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
 /// `lines` or `heading`; says so when it doesn't.
@@ -84,6 +85,9 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         host.close_pdf_preview(sid, path);
     }
     if missing {
+        if let Some(target) = outside_symlink_target(host, sid, path) {
+            return open_file_link(host, sid, &target, link.lines, link.heading, tx);
+        }
         tx.instant();
         let title = if is_bare_word(path) {
             opencode_i18n::t!("rune.files.link.nowhere")
@@ -99,4 +103,20 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         markdown::scroll_to_heading(host, sid, path, &h, tx);
     }
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+}
+
+/// A workspace read returns 404 when a directory symlink leads outside the physical root.
+/// Only retry a clicked link, as an outside file, never a background or plugin document read.
+fn outside_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+    // Local PDF and video refusals also show as missing. Keep their stricter confinement.
+    if data::is_outside(path) || pdf::is_pdf(path) || video::is_video(path) || !host.live_server()?.is_local() {
+        return None;
+    }
+    let (parent, name) = path.rsplit_once('/')?;
+    let root = host.session_physical_directory(sid)?;
+    let folder = browser_policy::resolve_local_root(&path::absolute(&root, parent)).ok()?;
+    if path::contains(&root, &folder.path) {
+        return None;
+    }
+    browser_policy::verify_within_root(&path::absolute(&folder.path, name), &folder.path, true)
 }

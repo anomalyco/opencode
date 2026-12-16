@@ -81,21 +81,56 @@ if ($Mode -eq 'PackEngines') {
 }
 
 if ($Mode -eq 'UnpackDesktop') {
-  $data = @('opencode-cli.version','notification-icon.png','LICENSE','THIRD_PARTY_NOTICES.md')
+  $cliVer = $env:OPENCODE_VERSION
+  if ($cliVer -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { throw "Invalid OPENCODE_VERSION: '$cliVer'" }
+  $data = @('notification-icon.png','LICENSE','THIRD_PARTY_NOTICES.md')
+  $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
   foreach ($a in 'x64', 'arm64') {
+    $stage = Join-Path $env:RUNNER_TEMP "work\desktop-$a"
     & $PSCommandPath -Mode Unpack -Arch $a -BundleRoot '.' `
       -InputArchive (Join-Path $env:RUNNER_TEMP "in\build-desktop-windows-$a\unsigned-desktop-windows-$a.zip") `
-      -StageDir (Join-Path $env:RUNNER_TEMP "work\desktop-$a") `
-      -AllowPE @('opencode-desktop.exe','opencode-desktop.dll','opencode-cli.exe') `
+      -StageDir $stage -AllowPE @('opencode-desktop.exe','opencode-desktop.dll') `
       -RequireMinStackExe 'opencode-desktop.exe' -AllowData $data -AllowI18n
+    $cliTarget = if ($a -eq 'x64') { 'x64-baseline' } else { 'arm64' }
+    $tgz = Join-Path $env:RUNNER_TEMP "in\build-npm-windows\opencode-cli-windows-$cliTarget-$cliVer.tgz"
+    if (-not (Test-Path -LiteralPath $tgz -PathType Leaf)) { throw "Missing CLI tarball: $tgz" }
+    $entries = @(& $tarExe -tzf $tgz | Where-Object { $_ })
+    if ($LASTEXITCODE -ne 0 -or $entries.Count -eq 0) { throw "Failed to list CLI tarball: $tgz" }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $found = $false
+    foreach ($e in $entries) {
+      $n = $e.TrimEnd('/')
+      if ($e.StartsWith('/') -or $e.Contains('\') -or $e.Contains(':') -or ($n.Split('/') -contains '..') -or -not $seen.Add($n)) {
+        throw "Unsafe or duplicate tar entry in ${tgz}: $e"
+      }
+      if ($n -ceq 'package/bin/opencode.exe') { $found = $true }
+    }
+    if (-not $found) { throw "Missing package/bin/opencode.exe in $tgz" }
+    $psi = [Diagnostics.ProcessStartInfo]::new($tarExe)
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    foreach ($arg in '--fast-read', '-xzOf', $tgz, 'package/bin/opencode.exe') { [void]$psi.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::Start($psi); $ms = [IO.MemoryStream]::new()
+    try {
+      $errTask = $proc.StandardError.ReadToEndAsync(); $proc.StandardOutput.BaseStream.CopyTo($ms); $proc.WaitForExit()
+      if ($proc.ExitCode -ne 0) { throw "Failed to stream opencode.exe from ${tgz}: $($errTask.GetAwaiter().GetResult())" }
+      $b = $ms.ToArray()
+    } finally { $ms.Dispose(); $proc.Dispose() }
+    $off = if ($b.Length -ge 0x100) { [BitConverter]::ToInt32($b, 0x3C) } else { -1 }
+    $expectedMachine = if ($a -eq 'arm64') { [uint16]0xAA64 } else { [uint16]0x8664 }
+    if ($off -lt 0 -or ($off + 104) -gt $b.Length -or [BitConverter]::ToUInt32($b, $off) -ne 0x00004550 -or
+        [BitConverter]::ToUInt16($b, $off + 4) -ne $expectedMachine -or [BitConverter]::ToUInt16($b, $off + 24) -ne 0x20B) {
+      throw "Invalid or wrong-arch injected CLI PE for $a in $tgz"
+    }
+    [IO.File]::WriteAllBytes((Join-Path $stage 'opencode-cli.exe'), $b)
+    [IO.File]::WriteAllText((Join-Path $stage 'opencode-cli.version'), "$cliVer`n", [Text.UTF8Encoding]::new($false))
   }
   return
 }
 if ($Mode -eq 'PackDesktop') {
-  $out = Join-Path $env:RUNNER_TEMP 'out'
   foreach ($a in 'x64', 'arm64') {
     & $PSCommandPath -Mode Pack -BundleRoot '.' -StageDir (Join-Path $env:RUNNER_TEMP "work\desktop-$a") `
-      -OutTarZst "$out\opencode-desktop-win-$a.tar.zst" -OutZip "$out\opencode-desktop-win-$a.zip"
+      -OutTarZst "$env:RUNNER_TEMP\out-zst-$a\opencode-desktop-win-$a.tar.zst" `
+      -OutZip "$env:RUNNER_TEMP\out-zip\opencode-desktop-win-$a.zip"
   }
   return
 }
