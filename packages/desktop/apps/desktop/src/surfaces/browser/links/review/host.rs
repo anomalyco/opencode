@@ -123,11 +123,16 @@ impl App {
         changed
     }
 
-    pub(crate) fn is_browser_tab_currently_selected_and_open(&self, tab_id: u64) -> bool {
+    pub(crate) fn is_browser_tab_drawn_in_open_pane(&self, tab_id: u64) -> bool {
         !self.plugins.window_blurred.get()
-            && self.side_open()
+            && !self.narrow()
+            && !self.settings_open()
             && self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner))
-            && self.active_browser_tab_id() == Some(tab_id)
+            && self.side_tab_visible(&crate::panels::panel_key(PLUGIN, &tab_id.to_string()))
+    }
+
+    pub(crate) fn is_browser_tab_currently_selected_and_open(&self, tab_id: u64) -> bool {
+        self.is_browser_tab_drawn_in_open_pane(tab_id)
     }
 
     /// Tears down reviews whose tab closed/navigated/loaded/hid or window blurred, and
@@ -141,14 +146,29 @@ impl App {
             crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
             return true;
         }
-        let (side_open, active_tab, now) = (self.side_open(), self.active_browser_tab_id(), Instant::now());
+        let pane_open = !self.narrow() && !self.settings_open() && (self.side_open() || self.bottom_open());
+        // Evaluate pane visibility before borrowing `active_app_reviews` mutably because
+        // `side_tab_visible` resolves the side region without holding the RefCell guard.
+        let tab_ids: Vec<u64> = self.workspace_panes.browser.active_app_reviews.borrow().keys().copied().collect();
+        let states: Vec<(u64, bool, bool)> = tab_ids
+            .into_iter()
+            .map(|tab_id| {
+                let shows_owner = self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner));
+                let tab_visible = shows_owner && pane_open && self.is_browser_tab_drawn_in_open_pane(tab_id);
+                (tab_id, shows_owner, tab_visible)
+            })
+            .collect();
+        let now = Instant::now();
         let mut changed = false;
         let before = self.workspace_panes.browser.active_app_reviews.borrow().len();
         self.workspace_panes.browser.active_app_reviews.borrow_mut().retain(|&tab_id, r| {
             let Some(tab) = self.workspace_panes.browser.host.tab(tab_id) else { return false };
-            let shows_owner = self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner));
+            let (shows_owner, tab_visible) = states
+                .iter()
+                .find_map(|&(id, owner, vis)| (id == tab_id).then_some((owner, vis)))
+                .unwrap_or((false, false));
             let eff = step_review(r, ReviewEvent::SyncTab {
-                tab_url: &tab.url, loading: tab.loading, shows_owner, side_open, active: active_tab == Some(tab_id), now,
+                tab_url: &tab.url, loading: tab.loading, shows_owner, pane_open, active: tab_visible, now,
             });
             if eff == ReviewEffect::Changed { changed = true; }
             eff != ReviewEffect::Destroy

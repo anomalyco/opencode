@@ -15,6 +15,8 @@
 
 mod fetch;
 
+pub(crate) use fetch::has_pending_preview_work;
+
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -384,7 +386,7 @@ impl App {
             self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.unsupported");
             return;
         }
-        self.bind_preview_tab(id, sid);
+        self.revoke_preview_binding(id);
         if self.use_mock_browser() {
             let tag = spec.tag();
             let title = preview_title(display_url);
@@ -393,6 +395,7 @@ impl App {
         } else {
             self.workspace_panes.browser.host.reopen_tab_as_preview(id, display_url, spec);
         }
+        self.bind_preview_tab(id, sid);
     }
 
     /// Opens a locally refused tab WITHOUT sending any `HostMsg::OpenTab` to the engine.
