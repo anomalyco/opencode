@@ -245,6 +245,7 @@ describe("AutomationTools", () => {
       ).toMatchObject({
         id: "aut_1",
         name: "build",
+        sessionID,
         trigger: { type: "at", at: "in 20 minutes" },
         action: { type: "prompt", prompt: "check the build", to: { session: sessionID } },
         status: "active",
@@ -252,8 +253,9 @@ describe("AutomationTools", () => {
       })
       expect([...rows.values()][0]).toMatchObject({ sessionID })
 
+      // The creator session crosses to the model, so a code or shell automation is not ownerless.
       expect(yield* run(registry, "automation_list", {})).toMatchObject({
-        automations: [{ id: "aut_1", status: "active" }],
+        automations: [{ id: "aut_1", status: "active", sessionID }],
       })
       const update = spyOn(service, "update")
       expect(
@@ -368,7 +370,7 @@ describe("AutomationTools", () => {
           action: { type: "prompt", prompt: "check CI" },
         }),
       ).toBe(
-        `Created: aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `Created: aut_1 "ci": every 1 hour (America/New_York), active, created by ${sessionID}, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
       )
       yield* direct(registry, "automation_create", {
         name: "watch",
@@ -378,8 +380,8 @@ describe("AutomationTools", () => {
       yield* direct(registry, "automation_pause", { id: "aut_2" })
       const list = yield* direct(registry, "automation_list", {})
       expect(list?.split("\n").slice(1)).toEqual([
-        `aut_1 "ci": every 1 hour (America/New_York), active, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
-        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
+        `aut_1 "ci": every 1 hour (America/New_York), active, created by ${sessionID}, next 2026-10-27T09:20:00.000-04:00, prompt ${sessionID}: "check CI"`,
+        `aut_2 "watch": cron "0 9 * * 1-5" (America/New_York), paused, created by ${sessionID}, next 2026-10-27T09:20:00.000-04:00, code: "const t = await tools.slack.read_thread({})"`,
       ])
       expect(list).toStartWith("Now: ")
     }),
