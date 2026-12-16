@@ -116,8 +116,8 @@ impl History {
         }
         if now.is_home() {
             // Landing on Home without settling a traversal to a stored Home entry never records
-            // Home; when leaving Settings, drop it and any trailing Home placeholder behind it.
-            if self.stack[index].settings.is_some() {
+            // Home; when leaving Settings over Home, drop it and any trailing Home placeholder.
+            if self.stack[index].settings.is_some() && self.stack[index].route == Route::Home {
                 self.stack.truncate(index);
                 while self.stack.last().is_some_and(Place::is_home) {
                     self.stack.pop();
