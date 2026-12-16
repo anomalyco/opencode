@@ -527,11 +527,7 @@ pub(in crate::shell::view) fn composer_dock_with(
                     .transition(Transition::none())
                     .w_full()
                     .center()
-                    .retained(&slot.region, |s: &App, cx: &mut rune::Cx<App>| {
-                        let p = &crate::view::WindowPalette::sync_retained(s, cx);
-                        session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
-                        composer(s, p)
-                    })
+                    .child(composer_retained(s, p, &slot.region))
             } else {
                 let body_ver = (body_hash.unwrap_or(0), rune::Tracked::version(&s.composer));
                 let (mut body_buf, mut body_owned) = ([0u8; 160], String::new());
@@ -570,6 +566,21 @@ pub(in crate::shell::view) fn composer_dock_with(
 /// Timeline images dragged out of the page may only reattach on the composer.
 pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
     crate::dropzone::composer(session_view::composer::composer(s, p))
+}
+
+/// Like [`composer`], mounting only the inner prompt pad inside `region` so `.matched()`
+/// launch-flight wrappers, attachment chips, and toolbar controls stay outside the retained boundary.
+pub(in crate::shell::view) fn composer_retained(s: &App, p: &Pal, region: &RetainedRegion) -> El {
+    crate::dropzone::composer(session_view::composer::composer_with_region(
+        s,
+        p,
+        region,
+        |s: &App, cx: &mut rune::Cx<App>| {
+            let p = crate::view::WindowPalette::sync_retained(s, cx);
+            session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
+            p
+        },
+    ))
 }
 
 /// The composer, keyed `{scope}-composer` when `scope` isn't empty (copies on one stage).

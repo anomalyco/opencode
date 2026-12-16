@@ -129,16 +129,7 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         } else if !egg
             && let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION)
         {
-            col()
-                .key("draft-composer-body")
-                .transition(rune::Transition::none())
-                .w_full()
-                .max_w(880.0)
-                .retained(&slot.draft_region, |s: &App, cx: &mut rune::Cx<App>| {
-                    let p = &crate::view::WindowPalette::sync_retained(s, cx);
-                    session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
-                    composer(s, p).max_w(880.0)
-                })
+            composer_retained(s, p, &slot.draft_region).max_w(880.0)
         } else {
             composer(s, p).max_w(880.0)
         };

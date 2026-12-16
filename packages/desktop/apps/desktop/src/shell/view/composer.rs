@@ -16,7 +16,7 @@ pub(super) use dock::composer_dock;
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
 pub(super) use dock::{
-    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
     composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
