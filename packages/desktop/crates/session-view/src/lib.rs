@@ -265,8 +265,8 @@ pub trait TimelineHost: Sized + 'static {
         }
     }
 
-    fn output_save_failed(&mut self, reason: String) { eprintln!("save output: {reason}"); }
-    fn output_save_reporter(&mut self) -> Box<dyn FnOnce(String) + Send> { Box::new(|why| eprintln!("save output: {why}")) }
+    fn output_save_failed(&mut self, reason: String) { std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save output: {reason}\n")).ok(); }
+    fn output_save_reporter(&mut self) -> Box<dyn FnOnce(String) + Send> { Box::new(|why| { std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save output: {why}\n")).ok(); }) }
     fn session_title(&self, _session: &str) -> Option<String> {
         None
     }

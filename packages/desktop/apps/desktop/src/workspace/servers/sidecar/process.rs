@@ -204,10 +204,12 @@ mod win {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
     use windows_sys::Win32::System::Console::{
         AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
-        GetConsoleProcessList, GetConsoleWindow, SetConsoleCtrlHandler,
+        GetConsoleMode, GetConsoleProcessList, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
+        STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle, WriteConsoleW,
     };
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     use windows_sys::Win32::System::Threading::{
@@ -667,30 +669,58 @@ mod win {
             Some(other)
         };
 
+        let capture = |slot| {
+            let (mut mode, mut written, probe) = (0u32, 0u32, 0u16);
+            // SAFETY: inspects this process's own standard handle slot before console swaps.
+            unsafe {
+                let h = GetStdHandle(slot);
+                let is_console = !h.is_null()
+                    && h != INVALID_HANDLE_VALUE
+                    && GetFileType(h) == FILE_TYPE_CHAR
+                    && (GetConsoleMode(h, &raw mut mode) != 0
+                        || (slot != STD_INPUT_HANDLE
+                            && WriteConsoleW(h, &raw const probe, 0, &raw mut written, std::ptr::null()) != 0));
+                (slot, h, is_console)
+            }
+        };
+        let saved_std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(capture);
+        let restore_std = |keep_fresh_console: bool| {
+            for (slot, handle, is_console) in saved_std {
+                if is_console && keep_fresh_console {
+                    continue;
+                }
+                let target = if is_console { std::ptr::null_mut() } else { handle };
+                // SAFETY: restores non-console handles or clears stale/sidecar console slots.
+                unsafe { SetStdHandle(slot, target) };
+            }
+        };
+
         if restore_pid.is_some() {
             // SAFETY: detaches from our terminal console, which remains alive via `restore_pid`.
-            let _ = unsafe { FreeConsole() };
+            unsafe { FreeConsole() };
         }
 
         // SAFETY: attaches to the sidecar's private `CREATE_NO_WINDOW` console.
         let attached = unsafe { AttachConsole(pid) } != 0;
         let signaled = if attached {
+            restore_std(false);
             let sent = {
                 let mut guard = CtrlBreakGuard::arm();
                 send_ctrl_break_in_current_console(pid, true, &mut guard)
             };
             // SAFETY: detaches only from the sidecar console we just attached to, after
             // `CtrlBreakGuard` drained (if group 0 was used) and removed its control handler.
-            let _ = unsafe { FreeConsole() };
+            unsafe { FreeConsole() };
             sent
         } else {
             false
         };
 
-        if let Some(parent) = restore_pid {
+        let reattached = restore_pid.is_some_and(|parent| {
             // SAFETY: best-effort re-attach to our original terminal console.
-            let _ = unsafe { AttachConsole(parent) };
-        }
+            unsafe { AttachConsole(parent) != 0 }
+        });
+        restore_std(reattached);
         signaled
     }
 

@@ -366,7 +366,8 @@ pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (Queue<
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(e) = start_events(&server, idle, &inbox_tx, &wake) {
-        eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
     }
     #[cfg(target_arch = "wasm32")]
     read_events(&server, idle, &inbox_tx, &wake);

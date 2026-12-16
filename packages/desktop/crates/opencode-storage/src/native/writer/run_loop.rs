@@ -1,5 +1,6 @@
 //! Drives the storage thread: queued commands, timers, search work, and idle collection.
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -113,7 +114,7 @@ impl Writer {
                                 stats::record_search_tx();
                                 self.wal_unsynced(false);
                                 if work_us + commit_us >= 250_000 {
-                                    eprintln!("opencode-storage: indexing {key:?} for search took {work_us} us, its commit {commit_us} us");
+                                    writeln!(std::io::stderr(), "opencode-storage: indexing {key:?} for search took {work_us} us, its commit {commit_us} us").ok();
                                 }
                                 let _ = self.fire_due();
                                 continue;

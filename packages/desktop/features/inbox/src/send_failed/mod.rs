@@ -543,7 +543,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
         if sent.phase == Phase::Accepted {
             return true;
         }
-        eprintln!("opencode-rune: prompt send failed: {error}");
+        opencode_kernel::diag_eprintln!("opencode-rune: prompt send failed: {error}");
         let why = if error.is_skill_load_error() {
             error.message().map(str::to_owned).unwrap_or_else(|| reason::words(error).to_owned())
         } else {
@@ -669,7 +669,7 @@ fn apply_receipts(host: &mut dyn SendFailedHost, session: &str, batch: receipt::
             Ok(receipt::Receipt::Missing) => Found::Missing,
             Err(error) if error.status() == Some(404) => Found::NoSession,
             Err(error) => {
-                eprintln!("opencode-rune: prompt receipt unavailable: {error}");
+                opencode_kernel::diag_eprintln!("opencode-rune: prompt receipt unavailable: {error}");
                 Found::Unknown(reason::words(&error))
             }
         };

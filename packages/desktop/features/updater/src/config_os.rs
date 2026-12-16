@@ -45,7 +45,7 @@ impl Platform for LocalizedPlatform {
 
     fn check(&self) -> Result<Option<Target>, String> {
         self.inner.check().map_err(|why| {
-            eprintln!("updater: check failed: {why}");
+            opencode_kernel::diag_eprintln!("updater: check failed: {why}");
             opencode_i18n::t!("rune.updater.checkFailed").into()
         })
     }
@@ -77,7 +77,7 @@ impl Platform for LocalizedPlatform {
                 match win.hand_off_child(true) {
                     Ok(Some(_child)) => crate::host::mark_quit_install_handed_off(),
                     Ok(None) => {}
-                    Err(e) => eprintln!("updater: couldn't install and relaunch on quit: {e}"),
+                    Err(e) => opencode_kernel::diag_eprintln!("updater: couldn't install and relaunch on quit: {e}"),
                 }
                 return;
             }
@@ -87,7 +87,7 @@ impl Platform for LocalizedPlatform {
                         crate::host::mark_quit_install_handed_off();
                     }
                 }
-                Err(e) => eprintln!("updater: couldn't install and relaunch on quit: {e}"),
+                Err(e) => opencode_kernel::diag_eprintln!("updater: couldn't install and relaunch on quit: {e}"),
             }
             return;
         }
@@ -286,7 +286,7 @@ pub(crate) fn make_platform() -> Option<Arc<dyn Platform>> {
     let (exe, updates) = (std::env::current_exe().ok()?, crate::updates_dir()?);
     let service = active_service_url();
     if !allowed_update_url(&service) {
-        eprintln!("updater: off: refusing insecure feed URL {service}");
+        opencode_kernel::diag_eprintln!("updater: off: refusing insecure feed URL {service}");
         return None;
     }
     let mut cfg = build_updater_config();
