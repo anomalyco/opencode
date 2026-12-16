@@ -86,20 +86,20 @@ license = "MIT"
 # `web-video` are enabled in `apps/web/Cargo.toml` so `opencode-web` uses browser-native SVG/Canvas 2D
 # rasterization (with `rune-text`'s `web-browser` feature driving Canvas 2D icons via `rune-svg/svg`
 # without enabling `rune-image`'s native CPU `svg` rasterizer).
-rune = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false, features = ["cpu-boot", "devtools", "hunspell", "json", "media"] }
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false }
-rune-text = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false }
-rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-procwatch = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-mac = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-notify = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", features = ["ui"] }
-rune-register = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", default-features = false, features = ["cpu-boot", "devtools", "hunspell", "json", "media"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", default-features = false }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", default-features = false }
+rune-kit = { package = "rune-kit-core", git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-i18n = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-mac = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-perf-monitor = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", features = ["ui"] }
+rune-register = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20" }
+rune-update = { git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", default-features = false }
 base64 = "0.23"
 polling = "3.11"
 rustc-hash = "2"
@@ -115,18 +115,6 @@ url = "2"
 # distros (Fedora, Debian) without inheriting PR_SET_THP_DISABLE into child shells. Keep the version equal
 # to what `mimalloc` asks for.
 libmimalloc-sys = { path = "vendor/libmimalloc-sys" }
-# Rune's wgpu (wgpu 30.0.1 as published plus `vendor/wgpu.patch`: on Apple targets, `wgpu-core`,
-# `wgpu-hal`, and `smallvec` are optional so `custom`-only Apple Metal builds can omit them while
-# keeping non-Apple native, WebGPU/WebGL, and Apple `wgpu-metal-fallback` builds unchanged).
-# Keep the rev equal to the `rune` rev.
-wgpu = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-# Rune's wgpu-hal (wgpu-hal as published plus `dx12::Instance::expose_adapter`, partial presents, and
-# removed-device fence handling, `vendor/wgpu-hal` in the Rune repo), at the Rune rev pinned above.
-# Keep the rev equal to the `rune` rev.
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
-# Rune's naga (30.0.1 as published plus `vendor/naga.patch`: constant-folding an expression to an earlier
-# handle neither stretches nor inverts an `Emit` range, gfx-rs/wgpu#7793; rune#1815). Keep the rev equal to the `rune` rev.
-naga = { git = "https://github.com/anomalyco/rune", rev = "c3f06a50a57bc0b7cd6edc7335913e764c13f573" }
 
 # Keep workspace dev debuginfo to line tables: preserves file:line backtraces while cutting
 # DWARF/CodeView size and linker RAM across all workspace crates.

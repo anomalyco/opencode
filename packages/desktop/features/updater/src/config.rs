@@ -301,7 +301,7 @@ pub(crate) fn format_raw_apply_error(err: &str) -> Option<String> {
         opencode_i18n::t!(
             "rune.updater.applyFailed",
             version = version,
-            why = crate::plain_error(why)
+            why = crate::default_plain_error(why)
         )
         .to_string(),
     )
