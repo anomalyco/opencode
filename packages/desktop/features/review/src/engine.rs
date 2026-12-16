@@ -76,11 +76,9 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
     }
     if let Some((session_id, path, content)) = host.review().file_fetch.take() {
         let clear_session = host.review().file_fetch_session.as_deref() == Some(session_id.as_str());
-        if host.live_server().is_none() {
-            if clear_session {
-                host.review_mut().file_fetch_session = None;
-            }
-        } else if clear_session || host.review().sessions.contains_key(&session_id) {
+        if clear_session || host.review().sessions.contains_key(&session_id) {
+            // Without a live server, drop fetched text and fail waiting folds so they do not stall.
+            let content = content.filter(|_| host.live_server().is_some());
             let review = host.review_mut();
             if clear_session {
                 review.file_fetch_session = None;
