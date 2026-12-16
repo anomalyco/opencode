@@ -964,7 +964,8 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 </Callout>
 
 Instead of listing each model, a custom provider can read them from its gateway with `discovery`. `format` says what
-the gateway answers, and `path` where it answers, on the base URL's host:
+the gateway answers. Without `path`, the list is read next to the base URL, here
+`https://gateway.example.com/v1/models`:
 
 ```jsonc title="opencode.jsonc"
 {
@@ -975,7 +976,7 @@ the gateway answers, and `path` where it answers, on the base URL's host:
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": { "baseURL": "https://gateway.example.com/v1" },
       "identity": "acme",
-      "discovery": { "format": "openai", "path": "/v1/models" },
+      "discovery": { "format": "openai" },
     },
   },
 }
@@ -985,7 +986,17 @@ the gateway answers, and `path` where it answers, on the base URL's host:
 | --- | --- | --- |
 | `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
 | `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
-| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | `/v1/model/info` |
+| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+
+`path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
+`"baseURL": "https://gw.example.com/openai/v1"`:
+
+| `discovery` | Model list |
+| --- | --- |
+| `{ "format": "openai" }` | `https://gw.example.com/openai/v1/models` |
+| `{ "format": "litellm" }` | `https://gw.example.com/openai/v1/model/info` |
+| `{ "format": "openai", "path": "/models" }` | `https://gw.example.com/models` |
+| `{ "format": "openai", "path": "/openai/v1/models" }` | `https://gw.example.com/openai/v1/models`, the same as the default |
 
 Discovery authenticates as chat does: the [identity](/enterprise#company-sign-in)'s token, else the key saved in
 `/connect`, the provider's `env` variables or `settings.apiKey`, with the provider's `headers`. What the gateway
@@ -996,8 +1007,8 @@ discovered values.
 
 The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
 down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
-new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The `litellm`, `kong`, `portkey` and `bifrost` providers
-discover their models themselves and ignore `discovery`.
+new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
+`litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
 
 ## LiteLLM
 

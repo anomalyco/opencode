@@ -83,7 +83,7 @@ export class Discovery extends Schema.Class<Discovery>("Config.Provider.Discover
   path: Schema.String.check(Schema.isPattern(/^\/(?![/\\])[^\\\s]*$/u))
     .annotate({
       description:
-        "Path of the model list on the host of `settings.baseURL`, such as `/v1/models`. Defaults to the base URL's path plus `/models`, or `/v1/model/info` for `litellm`.",
+        "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`.",
     })
     .pipe(optional),
 }) {}

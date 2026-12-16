@@ -61,8 +61,8 @@ IT ships this in managed config or `/.well-known/opencode`:
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": { "baseURL": "https://ai.acme.com/v1" },
       "identity": "acme",
-      // New: read the model list from GET https://ai.acme.com/v1/models, an OpenAI-style list.
-      "discovery": { "format": "openai", "path": "/v1/models" },
+      // New: read the model list from GET https://ai.acme.com/v1/models, an OpenAI-style list next to the base URL.
+      "discovery": { "format": "openai" },
       // Only what discovery can't know: Acme's own fine-tune isn't on models.dev.
       "models": {
         "acme-coder": { "name": "Acme Coder", "limit": { "context": 131072, "output": 16384 } },
@@ -154,8 +154,9 @@ Plain OpenAI format: IDs only, no limits or capabilities.
       "discovery": {
         // Required. How to read the response; see Formats.
         "format": "openai",
-        // Optional. Path on the baseURL's host. Defaults to the format's usual path.
-        "path": "/v1/models",
+        // Optional. The URL path on the baseURL's host, not appended to its path: this is https://ai.acme.com/models.
+        // Defaults to a path next to the base URL, here https://ai.acme.com/v1/models.
+        "path": "/models",
       },
     },
   },
@@ -164,11 +165,14 @@ Plain OpenAI format: IDs only, no limits or capabilities.
 
 - `format` is required and has no default. The config says what it expects the gateway to answer, so a wrong format
   fails visibly (no models, an error in `/connect`) instead of quietly reading the wrong fields.
-- `path` starts with `/` and is joined to the origin of `settings.baseURL`: `https://ai.acme.com/v1` plus `/v1/models` is
-  `https://ai.acme.com/v1/models`. It may carry a query (`/v1/models?team=coding`). Discovery can't reach another host
+- `path` is the URL path on the host of `settings.baseURL`, not appended to the base URL's path: with
+  `https://ai.acme.com/v1`, `/models` is `https://ai.acme.com/models` and `/v1/models` is `https://ai.acme.com/v1/models`.
+  It starts with `/` and may carry a query (`/v1/models?team=coding`). Discovery can't reach another host
   by construction, so it never sends the provider's credential anywhere chat doesn't.
 - Without `path`, `openai` and `openrouter` use the baseURL's path plus `/models` (where OpenAI clients look), and
-  `litellm` uses `/v1/model/info`.
+  `litellm` the baseURL's path without a trailing `/v1`, plus `/v1/model/info`.
+- `path`, not `url`: a path keeps the login on the base URL's host and follows `baseURL` when it differs per
+  environment.
 - No `match` field. Details the gateway doesn't report always come from models.dev by model ID, as elsewhere in
   OpenCode: the ID with or without a `provider/` prefix, plus the provider-name aliases. Your `models` config overrides
   them.
@@ -186,7 +190,7 @@ Plain OpenAI format: IDs only, no limits or capabilities.
 | `true` as shorthand for `{ "format": "openai" }`     | One line for the commonest gateway                                        | Hides the format, which is the ambiguity the review raised. Adding a shorthand later is compatible; removing one isn't      | Not now; revisit once formats settle               |
 | Explicit object, `format` required                   | Every choice visible in config; grows by adding fields per format         | Slightly longer                                                                                                             | **Proposed**                                       |
 | Per-format keys: `discovery: { "litellm": { ... } }` | Per-format options; several formats at once                               | Two ways to say which format; a union on `format` already gives per-format fields                                           | No                                                 |
-| `url` instead of `path`                              | Can name a separate catalog service                                       | Can send the credential to another host; repeats the host, so it breaks when `baseURL` differs per environment              | `path`; see open question 3                        |
+| `url` instead of `path`                              | Can name a separate catalog service                                       | Can send the credential to another host; repeats the host, so it breaks when `baseURL` differs per environment              | **Decided**: `path`                                |
 | Own auth: `discovery.headers`, `discovery.identity`  | Admin-only endpoints, such as LiteLLM `/model/info` with a master key     | Lists models the person can't call; a second secret in config; breaks "authenticates like chat"                             | No                                                 |
 | `discovery.interval`                                 | Gateways whose list changes often                                         | More load from every client; the shared cache already dedups, and `opencode models --refresh` exists                        | Fixed 10 minutes; add if asked                     |
 | `include` / `exclude` globs                          | Hide embeddings or another team's aliases without listing each            | Another matching language; a gateway can already scope the list per key                                                     | Per-model `disabled: true` first; open question 10 |
@@ -197,11 +201,11 @@ Plain OpenAI format: IDs only, no limits or capabilities.
 A format is how OpenCode reads one gateway's answer: the request, the fields it trusts, and how it pages. Names are
 fixed in Core; see open questions 1 and 4.
 
-| `format`     | Default path                                              | Reads                                                                                                                                                                                 | Paging                 | Gateways                                                  |
-| ------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------- |
-| `openai`     | `{baseURL path}/models`                                   | `data[].id` only. Everything else comes from models.dev or defaults.                                                                                                                  | `has_more` + `last_id` | In-house proxies, Kong routes, Portkey, vLLM, most others |
-| `openrouter` | `{baseURL path}/models`                                   | `id`, `context_length`, `max_input_tokens`, `max_output_tokens`, `architecture.input_modalities` / `output_modalities`, `supported_parameters`, `pricing` (USD per token, as strings) | `next_page_token`      | OpenRouter-shaped lists: Bifrost, OpenRouter              |
-| `litellm`    | `/v1/model/info`, falling back to `{baseURL path}/models` | `model_name`, `model_info.mode`, limits, `supports_function_calling` / `_vision` / `_pdf_input` / `_reasoning`, per-token prices. Deployments sharing a name are grouped.             | None                   | LiteLLM                                                   |
+| `format`     | Default path                                                                        | Reads                                                                                                                                                                                 | Paging                 | Gateways                                                  |
+| ------------ | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | --------------------------------------------------------- |
+| `openai`     | `{baseURL path}/models`                                                             | `data[].id` only. Everything else comes from models.dev or defaults.                                                                                                                  | `has_more` + `last_id` | In-house proxies, Kong routes, Portkey, vLLM, most others |
+| `openrouter` | `{baseURL path}/models`                                                             | `id`, `context_length`, `max_input_tokens`, `max_output_tokens`, `architecture.input_modalities` / `output_modalities`, `supported_parameters`, `pricing` (USD per token, as strings) | `next_page_token`      | OpenRouter-shaped lists: Bifrost, OpenRouter              |
+| `litellm`    | `{baseURL path without /v1}/v1/model/info`, falling back to `{baseURL path}/models` | `model_name`, `model_info.mode`, limits, `supports_function_calling` / `_vision` / `_pdf_input` / `_reasoning`, per-token prices. Deployments sharing a name are grouped.             | None                   | LiteLLM                                                   |
 
 - A response is accepted when `data` is an array. Entries without a non-empty string `id` are skipped, duplicates
   collapsed. A body that isn't a list fails the load (Kong's catch-all routes answer some paths with HTML).
@@ -356,10 +360,8 @@ ProviderDiscovery.start(ctx, {
    (`fields: { context: "context_length" }`). Recommendation: a closed list now, with plugin-registered formats as the
    way to extend it. A mapping language is a lot of surface to support for gateways that can already emit one of three
    shapes.
-2. **Custom endpoints.** A Kong route serves its list under the route, LiteLLM under its root, an in-house gateway
-   wherever it likes. Options: `path` from the baseURL's origin; `path` relative to the baseURL; a full `url`.
-   Recommendation: `path` from the origin. It reads the same as the URL a person would curl, and it can't point
-   elsewhere.
+2. **Custom endpoints.** Decided: `path`, the URL path on the baseURL's host, not a full `url`, so the login can't go
+   to another host and the list follows `baseURL`.
 3. **Absolute vs relative URLs.** Options: relative only; absolute on the same origin, normalized to a path; any
    origin from trusted (managed) config only; any origin. Recommendation: relative only at first. Accept a same-origin
    absolute URL if people keep writing one. A cross-origin catalog only from managed config, never from a repository
