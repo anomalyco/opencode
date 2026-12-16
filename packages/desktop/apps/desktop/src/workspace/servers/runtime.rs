@@ -425,22 +425,18 @@ fn parked_half<'a>(s: &'a App, key: &ServerKey) -> Option<&'a Half> {
 }
 
 /// Resolves the canonical [`ServerKey`] owning session `sid`: open tab, active route, active
-/// store, parked stores, then cached `known` snapshots for listed or tabbed servers only.
+/// store, then parked stores and cached `known` snapshots for listed or tabbed servers only.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn server_for_session(s: &App, sid: &str) -> Option<ServerKey> {
     if let Some(tab) = s.tabs.iter().find(|t| t.id == sid && !t.is_draft()) { return Some(tab.server.clone()); }
     if let Route::Session { id, server } = &*s.route && id == sid { return Some(server.clone()); }
     if s.session(sid).is_some() { return Some(active(s).clone()); }
     let _ = &*s.checkout.state;
-    if let Some((k, ..)) = s.checkout.slot.parked.iter().find(|(_, _, h)| Tracked::untracked(&h.store).has_session(sid)) {
+    let alive = |k: &ServerKey| with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || s.tabs.iter().any(|t| t.server == *k);
+    if let Some((k, ..)) = s.checkout.slot.parked.iter().find(|(k, _, h)| Tracked::untracked(&h.store).has_session(sid) && alive(k)) {
         return Some(k.clone());
     }
-    s.checkout.state.snaps.iter().find_map(|((k, id), snap)| {
-        (id == sid
-            && snap.known
-            && (with_runtime_listed(|l, _| l.iter().any(|e| e.key == *k)) || s.tabs.iter().any(|t| t.server == *k)))
-            .then(|| k.clone())
-    })
+    s.checkout.state.snaps.iter().find_map(|((k, id), snap)| (id == sid && snap.known && alive(k)).then(|| k.clone()))
 }
 
 /// Alias for [`server_for_session`] kept for internal callers.
@@ -587,9 +583,12 @@ pub(crate) fn with_server_no_snap<R>(s: &mut App, key: &ServerKey, f: impl FnOnc
 
 fn with_server_inner<R>(s: &mut App, key: &ServerKey, run_snap: bool, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     if *key == s.checkout.slot.active {
-        return Some(f(s));
+        let r = f(s);
+        if run_snap { let _ = snap::prune_closed_snaps(s); }
+        return Some(r);
     }
     if !s.checkout.slot.parked.iter().any(|(k, ..)| k == key) {
+        if run_snap { let _ = snap::prune_closed_snaps(s); }
         return None;
     }
     let back = s.checkout.slot.active.clone();
@@ -681,6 +680,7 @@ static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::S
 
 /// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    let _ = snap::prune_closed_snaps(s);
     if !s.live() {
         return false;
     }
