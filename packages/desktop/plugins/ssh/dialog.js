@@ -33,6 +33,21 @@ function stageOf(snapshot) {
     return snapshot.item ? snapshot.item.stage : null;
 }
 
+function diagnosticDetail(raw) {
+    if (typeof raw !== "string") {
+        return null;
+    }
+    const text = raw
+        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*?OPENCODE_SSH_REGISTRATION_END/g, "")
+        .replace(/OPENCODE_SSH_REGISTRATION_BEGIN[\s\S]*$/, "")
+        .replace(/\r\n?/g, "\n")
+        .trim();
+    if (text.length === 0 || /^\{"exitCode":(?:-?\d+|null)\}$/.test(text)) {
+        return null;
+    }
+    return text;
+}
+
 // A call is in flight, or the dialog's own attempt connects.
 function isBusy(s, snapshot) {
     return (
@@ -180,6 +195,7 @@ dialog.view = function view(s, snapshot) {
     } else if (snapshot.item && snapshot.item.error) {
         err = `error.${snapshot.item.error}`;
     }
+    const detail = err !== null && snapshot.item ? diagnosticDetail(snapshot.item.detail) : null;
     let primary;
     if (challenge) {
         primary = {
@@ -201,6 +217,7 @@ dialog.view = function view(s, snapshot) {
         prompt: challenge ? challenge.prompt : null,
         waiting,
         error: err,
+        detail,
         primary,
     };
 };
@@ -284,17 +301,49 @@ dialog.render = function render(env, v) {
         body.push(ui.col({ w: "full", gap: 8 }, block));
     }
     if (view.error !== null) {
-        body.push(
-            ui.text(I18n.T(view.error), {
-                key: "ssh-error",
-                size: 11,
-                weight: "regular",
-                lineHeight: 16,
-                wrap: true,
-                color: "status-danger",
-                role: "status",
-            })
-        );
+        const errorText = ui.text(I18n.T(view.error), {
+            key: "ssh-error",
+            size: 11,
+            weight: "regular",
+            lineHeight: 16,
+            wrap: true,
+            color: "status-danger",
+            role: "status",
+        });
+        if (view.detail !== null) {
+            body.push(
+                ui.col({ w: "full", gap: 8 }, [
+                    errorText,
+                    ui.col(
+                        {
+                            key: "ssh-error-detail",
+                            w: "full",
+                            maxH: 120,
+                            scrollY: true,
+                            py: 8,
+                            px: 12,
+                            radius: 6,
+                            fill: "surface-3",
+                        },
+                        [
+                            ui.text(view.detail, {
+                                mono: true,
+                                size: 11,
+                                weight: "regular",
+                                lineHeight: 16,
+                                wrap: true,
+                                selectable: true,
+                                color: "text-muted",
+                                w: "full",
+                                dir: "auto",
+                            }),
+                        ]
+                    ),
+                ])
+            );
+        } else {
+            body.push(errorText);
+        }
     }
     return ui.col({ key: "ssh-dialog", w: "full" }, [
         ui.row({ w: "full", pad: 16, align: "center" }, [

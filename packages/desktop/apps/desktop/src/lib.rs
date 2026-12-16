@@ -507,6 +507,7 @@ pub fn run_native() {
     // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.
     #[cfg(windows)]
     servers::sidecar::trampoline::run_if_asked();
+    askpass::run_if_asked();
     stdio::sanitize_and_attach_console();
     // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -553,7 +554,6 @@ pub fn run_native() {
     }
     launch::trace::begin();
     telemetry::launched();
-    askpass::run_if_asked();
     init_features();
     #[cfg(windows)]
     updater::apply::run_if_asked();
