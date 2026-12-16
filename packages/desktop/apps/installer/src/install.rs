@@ -525,7 +525,15 @@ fn warm_image(exe: &Path) -> std::io::Result<()> {
 pub fn launch(root: &Path, args: &Args) -> i32 {
     let exe = root.join(EXE);
     let home = std::env::var_os("USERPROFILE").map_or_else(|| root.to_path_buf(), PathBuf::from);
-    match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).spawn() {
+    match Command::new(&exe)
+        .current_dir(home)
+        .env_remove("__COMPAT_LAYER")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+    {
         Ok(child) => {
             args.log(&format!("started {} (pid {})", exe.display(), child.id()));
             0

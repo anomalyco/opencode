@@ -10,6 +10,7 @@
 //!   document keys, frames, plugin overrides and trust. The UI never waits for it to paint.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
@@ -357,7 +358,7 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
         report.journal_replayed = false;
         match keep_damaged(&config.path, (config.clock)()) {
             Ok(kept) => {
-                eprintln!("opencode-storage: the database was damaged; kept as {} and started a new one", kept.display());
+                writeln!(std::io::stderr(), "opencode-storage: the database was damaged; kept as {} and started a new one", kept.display()).ok();
                 report.damaged = Some(kept);
                 result = stage_b(&config, &mut report, t0, if packet.is_some() { None } else { Some(send) }, &mut owe, &mut early, Lock::Wait);
                 if let Some(p) = owe.sent.take() {
@@ -370,11 +371,11 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
                 {
                     match adopt_shown(conn, p, (config.clock)()) {
                         Ok(()) => p.fill_cache(cache),
-                        Err(e) => eprintln!("opencode-storage: couldn't keep what the damaged file showed ({e})"),
+                        Err(e) => { writeln!(std::io::stderr(), "opencode-storage: couldn't keep what the damaged file showed ({e})").ok(); }
                     }
                 }
             }
-            Err(e) => eprintln!("opencode-storage: the database is damaged and couldn't be moved aside ({e})"),
+            Err(e) => { writeln!(std::io::stderr(), "opencode-storage: the database is damaged and couldn't be moved aside ({e})").ok(); }
         }
     }
     // The first frame showed the checkpoint (or a first run): the database the lock let go of is
@@ -415,7 +416,7 @@ fn run(mut config: StorageConfig, send: &dyn Fn(BootPacket), gate: &Gate) -> (St
                     send(boot_record::from_cache(&cache));
                 }
             }
-            eprintln!("opencode-storage: the database couldn't open ({}); this run keeps its changes in memory", report.error.as_deref().unwrap_or_default());
+            writeln!(std::io::stderr(), "opencode-storage: the database couldn't open ({}); this run keeps its changes in memory", report.error.as_deref().unwrap_or_default()).ok();
             (Storage::from_parts(super::shared(cache), Backend::memory()), report)
         }
     }

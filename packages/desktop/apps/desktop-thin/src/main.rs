@@ -246,8 +246,14 @@ mod thin {
     fn fail(message: &str) -> i32 {
         // SAFETY: asks for this process's own handle.
         let stream = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-        if !stream.is_null() && stream as isize != -1 {
-            eprintln!("opencode-desktop: {message}");
+        if !stream.is_null()
+            && stream as isize != -1
+            && std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("opencode-desktop: {message}\n"),
+            )
+            .is_ok()
+        {
             return 1;
         }
         // SAFETY: user32 by its system name, and `MessageBoxW` by its name and documented

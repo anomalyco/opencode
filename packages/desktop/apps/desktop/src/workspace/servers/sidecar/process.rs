@@ -207,7 +207,8 @@ mod win {
     use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, HWND, LPARAM, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Console::{
         AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent,
-        GetConsoleProcessList, GetConsoleWindow, SetConsoleCtrlHandler,
+        GetConsoleProcessList, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
     };
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
     use windows_sys::Win32::System::Threading::{
@@ -667,21 +668,42 @@ mod win {
             Some(other)
         };
 
+        let saved_std = restore_pid.is_none().then(|| {
+            // SAFETY: reads this process's own standard handles before attaching to the sidecar.
+            unsafe {
+                [
+                    (STD_INPUT_HANDLE, GetStdHandle(STD_INPUT_HANDLE)),
+                    (STD_OUTPUT_HANDLE, GetStdHandle(STD_OUTPUT_HANDLE)),
+                    (STD_ERROR_HANDLE, GetStdHandle(STD_ERROR_HANDLE)),
+                ]
+            }
+        });
+        let restore_std = |saved: Option<[(u32, *mut std::ffi::c_void); 3]>| {
+            if let Some(handles) = saved {
+                for (slot, handle) in handles {
+                    // SAFETY: restores the standard handle slot captured before `AttachConsole`.
+                    unsafe { SetStdHandle(slot, handle) };
+                }
+            }
+        };
+
         if restore_pid.is_some() {
             // SAFETY: detaches from our terminal console, which remains alive via `restore_pid`.
-            let _ = unsafe { FreeConsole() };
+            unsafe { FreeConsole() };
         }
 
         // SAFETY: attaches to the sidecar's private `CREATE_NO_WINDOW` console.
         let attached = unsafe { AttachConsole(pid) } != 0;
         let signaled = if attached {
+            restore_std(saved_std);
             let sent = {
                 let mut guard = CtrlBreakGuard::arm();
                 send_ctrl_break_in_current_console(pid, true, &mut guard)
             };
             // SAFETY: detaches only from the sidecar console we just attached to, after
             // `CtrlBreakGuard` drained (if group 0 was used) and removed its control handler.
-            let _ = unsafe { FreeConsole() };
+            unsafe { FreeConsole() };
+            restore_std(saved_std);
             sent
         } else {
             false

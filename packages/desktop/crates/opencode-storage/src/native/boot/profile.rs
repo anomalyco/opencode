@@ -21,6 +21,7 @@
 //! - **The file can't be made** (a read-only volume, a full disk): memory, saying why.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use super::{BootReport, Owe, ns};
@@ -69,7 +70,7 @@ pub(super) fn hold(config: &StorageConfig, report: &mut BootReport, t0: Instant,
         match lease::try_take(&config.path) {
             lease::Outcome::Held => break,
             lease::Outcome::Unsupported(e) => {
-                eprintln!("opencode-storage: this volume can't lock the profile ({e}); it opens without the lease");
+                writeln!(std::io::stderr(), "opencode-storage: this volume can't lock the profile ({e}); it opens without the lease").ok();
                 break;
             }
             lease::Outcome::Unavailable(e) => {
@@ -168,6 +169,6 @@ pub(super) fn in_memory(report: &mut BootReport, t0: Instant, send: &dyn Fn(Boot
             send(p);
         }
     }
-    eprintln!("opencode-storage: {}; this run keeps its changes in memory", report.error.as_deref().unwrap_or_default());
+    writeln!(std::io::stderr(), "opencode-storage: {}; this run keeps its changes in memory", report.error.as_deref().unwrap_or_default()).ok();
     (Storage::from_parts(crate::native::shared(cache), Backend::memory()), std::mem::take(report))
 }

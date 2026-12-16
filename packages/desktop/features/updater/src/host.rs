@@ -222,7 +222,7 @@ fn log_suppressed_once(decision: Decision) {
         _ => return,
     };
     if !LOGGED.swap(true, Ordering::Relaxed) {
-        eprintln!(
+        opencode_kernel::diag_eprintln!(
             "updater: off ({reason}; set OPENCODE_RUNE_ALLOW_HARNESS_UPDATES=1 or debug OPENCODE_RUNE_UPDATE_FEED to opt in)"
         );
     }

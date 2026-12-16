@@ -238,6 +238,9 @@ mod working { pub use session_view::working::*; }
 #[allow(unused_imports)]
 pub(crate) use opencode_platform::{askpass, telemetry, wall, wall_ms, web_fetch};
 
+#[path = "workspace/lifecycle/launch/boot/stdio.rs"]
+#[macro_use]
+mod stdio;
 mod app;
 mod dialogs;
 mod exports;
@@ -504,6 +507,7 @@ pub fn run_native() {
     // Short-lived Windows self-trampoline for detached server spawning: exits before any runtime init.
     #[cfg(windows)]
     servers::sidecar::trampoline::run_if_asked();
+    stdio::sanitize_and_attach_console();
     // Before anything else starts: a macOS/Linux update helper exits here before AppKit/runtime init.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     updater::apply::run_if_asked();
@@ -549,7 +553,6 @@ pub fn run_native() {
     }
     launch::trace::begin();
     telemetry::launched();
-    launch::attach_console();
     askpass::run_if_asked();
     init_features();
     #[cfg(windows)]

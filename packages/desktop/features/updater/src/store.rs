@@ -98,7 +98,7 @@ fn read_failed_apply_durable() -> Result<Option<FailedApply>, UpdateError> {
             Ok(bytes) => match serde_json::from_slice::<FailedApply>(&bytes) {
                 Ok(parsed) => return Ok(Some(parsed)),
                 Err(e) => {
-                    eprintln!("updater: quarantining corrupt {}: {e}", path.display());
+                    opencode_kernel::diag_eprintln!("updater: quarantining corrupt {}: {e}", path.display());
                     let corrupt = dir.join(FAILED_APPLY_CORRUPT_FILE);
                     if std::fs::rename(&path, &corrupt).is_ok() {
                         sync_parent_dir(&dir).ok();

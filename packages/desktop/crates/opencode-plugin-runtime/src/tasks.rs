@@ -312,7 +312,7 @@ mod native {
             .stack_size(WORKER_STACK_BYTES)
             .spawn(move || work(pool))
         {
-            eprintln!("{prefix} {id} didn't start: {e}");
+            { use std::io::Write as _; writeln!(std::io::stderr(), "{prefix} {id} didn't start: {e}").ok(); }
             let (notify, stranded) = {
                 let mut inner = pool.state.lock().unwrap_or_else(PoisonError::into_inner);
                 match step_pool(&mut inner.pool, PoolEvent::SpawnFailed, pool.spec.max_workers) {
@@ -330,7 +330,7 @@ mod native {
             }
             if !stranded.is_empty() {
                 drop(stranded);
-                eprintln!("{prefix} job dropped: no worker");
+                { use std::io::Write as _; writeln!(std::io::stderr(), "{prefix} job dropped: no worker").ok(); }
             }
         }
     }
@@ -398,11 +398,15 @@ mod native {
             match next_action(pool, &mut state) {
                 WorkerAction::Run(job) => {
                     if let Err(payload) = catch_unwind(AssertUnwindSafe(job)) {
-                        eprintln!(
-                            "{} job panicked: {}",
-                            pool.spec.prefix,
-                            panic_message(payload.as_ref()),
-                        );
+                        {
+                            use std::io::Write as _;
+                            writeln!(
+                                std::io::stderr(),
+                                "{} job panicked: {}",
+                                pool.spec.prefix,
+                                panic_message(payload.as_ref()),
+                            ).ok();
+                        }
                     }
                 }
                 WorkerAction::CollectIdle => {
@@ -467,7 +471,7 @@ pub use native::{configure_on_idle, configure_thread_tag};
 /// Writes a plugin host log line from a worker: stderr can block (redirected to a file, it
 /// held the app's thread for hundreds of milliseconds), so the app's thread never writes it.
 pub fn log(line: String) {
-    run(move || eprintln!("{line}"));
+    run(move || { use std::io::Write as _; writeln!(std::io::stderr(), "{line}").ok(); });
 }
 
 /// Runs background host work `job` on a worker: natively on the `plugin-worker` elastic pool;
@@ -476,7 +480,8 @@ pub fn log(line: String) {
 pub fn run(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
     if rune::task::spawn_background("plugin-job", job).is_err() {
-        eprintln!("plugin job dropped: no worker");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -492,7 +497,8 @@ pub fn run(job: impl FnOnce() + Send + 'static) {
 pub fn run_foreground(job: impl FnOnce() + Send + 'static) {
     #[cfg(target_arch = "wasm32")]
     if rune::task::spawn("plugin-job-fg", job).is_err() {
-        eprintln!("plugin job dropped: no worker");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "plugin job dropped: no worker").ok();
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

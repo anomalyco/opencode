@@ -528,7 +528,8 @@ impl EventHub {
         let stream = match start_events(&server, idle, &events, &wake) {
             Ok(stream) => Some(stream),
             Err(e) => {
-                eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
                 close_fan(&fan);
                 None
             }

@@ -18,6 +18,28 @@ pub mod slots;
 
 use std::fmt;
 
+/// Writes a formatted diagnostic line to stderr, ignoring I/O errors so a detached or broken
+/// standard error handle (such as on Windows GUI launches) never panics.
+#[doc(hidden)]
+#[inline]
+pub fn __diag_eprintln(args: fmt::Arguments<'_>) {
+    let mut out = std::io::stderr().lock();
+    if std::io::Write::write_fmt(&mut out, args).is_ok() {
+        std::io::Write::write_all(&mut out, b"\n").ok();
+    }
+}
+
+/// Writes a diagnostic line to stderr without panicking on broken or detached standard handles.
+#[macro_export]
+macro_rules! diag_eprintln {
+    () => {{
+        ::std::io::Write::write_all(&mut ::std::io::stderr(), b"\n").ok();
+    }};
+    ($($arg:tt)*) => {
+        $crate::__diag_eprintln(::std::format_args!($($arg)*))
+    };
+}
+
 pub use commands::{CommandEntry, CommandRegistry, CommandTitle, SlashComplete};
 pub use feature::Feature;
 pub use host::{AppEnv, AppFeedback, AppOverlays};
