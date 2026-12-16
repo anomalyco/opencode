@@ -426,6 +426,7 @@ pub(super) fn project_inner(
                 t,
                 open.first as usize,
                 open.reply.is_none() && open.last_step.is_none(),
+                tail_busy,
             );
             let reports = notices.len();
             out.bump_shells(at, reports + 1);
@@ -565,7 +566,7 @@ fn seal(
     if open.reply.is_none() && !open.aborted && !fading {
         return;
     }
-    let at = out.tail_at(t, open.first as usize, false);
+    let at = out.tail_at(t, open.first as usize, open.reply.is_none() && open.last_step.is_none(), false);
     out.bump_shells(at, 1);
     let anchor = open.reply.or(open.last_step).map_or(0, MsgIx::get_u32);
     let sources = !open.aborted
@@ -592,3 +593,4 @@ fn seal(
         },
     );
 }
+
