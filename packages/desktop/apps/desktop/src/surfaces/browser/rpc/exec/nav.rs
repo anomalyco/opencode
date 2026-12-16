@@ -304,7 +304,7 @@ fn start_tabs_open(
     let opened_in_background = !focus || !shows_on_request(app, &sid);
     let open = |app: &mut App| match preview {
         Some((display_url, spec)) => {
-            Some(app.open_resolved_preview_tab(Some(&sid), &display_url, spec, None, focus, Some(browser_pane::TabDriver::Agent)))
+            Some(app.open_resolved_preview_tab_for(Some(&att.server_key), Some(&sid), &display_url, spec, None, focus, Some(browser_pane::TabDriver::Agent)))
         }
         None => Some(app.open_new_agent_browser_tab_for_session(Some(&sid), &target_url, None, focus)),
     };
@@ -420,7 +420,7 @@ fn start_navigate(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now
     commit_base.target_blank = candidate.eq_ignore_ascii_case("about:blank");
     match app.resolve_preview_target_for(Some(&att.server_key), Some(&att.session_id), Some(att.location.directory.as_str()), &candidate, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
-            app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
+            app.reopen_resolved_preview_tab_for(host_id, Some(&att.server_key), Some(&att.session_id), &display_url, spec);
         }
         crate::browser::preview::PreviewTarget::Refused(code) => {
             return Err(Outcome::fail(failure_code::NAVIGATION_FAILED, preview_refusal_message(code)));
@@ -528,14 +528,14 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
         att.ensure_tab_cdp(app, hid);
         app.workspace_panes.browser.host.set_agent_driven(hid, true);
         let (prev_rejected, _) = tab_rejected_and_loading(app, hid);
-        app.reopen_resolved_preview_tab(hid, Some(&att.session_id), &display_url, spec);
+        app.reopen_resolved_preview_tab_for(hid, Some(&att.server_key), Some(&att.session_id), &display_url, spec);
         (hid, wid, None, prev_rejected)
     } else {
         let sid = att.session_id.clone();
         let opened_in_background = !shows_on_request(app, &sid);
         let open = |app: &mut App| {
-            Some(app.open_resolved_preview_tab(
-                Some(&sid),
+            Some(app.open_resolved_preview_tab_for(
+                Some(&att.server_key), Some(&sid),
                 &display_url,
                 spec,
                 None,
@@ -577,7 +577,7 @@ fn start_navigate_path(att: &mut SessionAttachment, app: &mut App, cmd: &Command
     let (display_url, spec) = resolve_workspace_preview(att, app, path)
         .map_err(|msg| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, msg))?;
     let (commit_base, prev_rejected) = prepare_agent_nav(att, app, host_id, false);
-    app.reopen_resolved_preview_tab(host_id, Some(&att.session_id), &display_url, spec);
+    app.reopen_resolved_preview_tab_for(host_id, Some(&att.server_key), Some(&att.session_id), &display_url, spec);
     att.agent_tab_id = Some(wire_id.to_owned());
     Ok(finish_mock_or_wait_load(
         att, app, host_id, wire_id.to_owned(), Some(path.to_owned()), None, commit_base,

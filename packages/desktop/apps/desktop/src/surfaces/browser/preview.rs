@@ -121,9 +121,9 @@ impl App {
     }
 
     /// Resolves `sid`'s workspace directory strictly on `owner` when provided (never calling
-    /// `session_server_key(sid)` on an explicit `ServerKey`), consulting `fallback_dir` (e.g. an
-    /// in-flight RPC attachment's `location.directory`) while `BROWSER_RPC.sessions` is temporarily
-    /// taken during poll dispatch.
+    /// `session_server_key(sid)` on an explicit `ServerKey` or falling back to `self.draft_dir()`),
+    /// consulting `fallback_dir` (e.g. an in-flight RPC attachment's `location.directory`) while
+    /// `BROWSER_RPC.sessions` is temporarily taken during poll dispatch.
     pub(crate) fn browser_session_directory_for(
         &self,
         owner: Option<&ServerKey>,
@@ -168,7 +168,7 @@ impl App {
             .or_else(|| fallback.map(str::to_owned))
             .or_else(|| tab_dir(active))
             .unwrap_or_else(|| {
-                if !self.live() || self.active_session_id() == Some(sid) {
+                if owner.is_none() && (!self.live() || self.active_session_id() == Some(sid)) {
                     self.draft_dir().to_owned()
                 } else {
                     String::new()
@@ -474,6 +474,13 @@ impl App {
         &mut self, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
         target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
     ) -> u64 {
+        self.open_resolved_preview_tab_for(None, sid, display_url, spec, target_pane, steal_focus, driver)
+    }
+
+    pub(crate) fn open_resolved_preview_tab_for(
+        &mut self, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
+        target_pane: Option<SessionPane>, steal_focus: bool, driver: Option<browser_pane::TabDriver>,
+    ) -> u64 {
         if !self.browser_preview_supported() {
             return self.open_refused_with_driver(sid, "browser.preview.unsupported", target_pane, steal_focus, driver);
         }
@@ -486,17 +493,23 @@ impl App {
         } else {
             self.workspace_panes.browser.host.open_preview_tab(display_url, spec, driver.is_some())
         };
-        self.bind_preview_tab(id, sid);
+        self.bind_preview_tab_for(id, owner, sid);
         self.finish_opened_browser_tab(sid, id, target_pane, steal_focus, driver)
     }
 
     pub(crate) fn reopen_resolved_preview_tab(&mut self, id: u64, sid: Option<&str>, display_url: &str, spec: PreviewSpec) {
+        self.reopen_resolved_preview_tab_for(id, None, sid, display_url, spec);
+    }
+
+    pub(crate) fn reopen_resolved_preview_tab_for(
+        &mut self, id: u64, owner: Option<&ServerKey>, sid: Option<&str>, display_url: &str, spec: PreviewSpec,
+    ) {
         if !self.browser_preview_supported() {
             self.revoke_preview_binding(id);
             self.workspace_panes.browser.host.set_mock_refusal(id, "browser.preview.unsupported");
             return;
         }
-        self.bind_preview_tab(id, sid);
+        self.bind_preview_tab_for(id, owner, sid);
         if self.use_mock_browser() {
             let tag = spec.tag();
             let title = preview_title(display_url);
