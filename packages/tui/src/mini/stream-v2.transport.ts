@@ -1432,8 +1432,9 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
           : undefined
       if (stepUsage) state.lastUsage = stepUsage
       if (event.data.cost > 0) state.fallbackCost = (state.fallbackCost ?? 0) + event.data.cost
+      // Never add step cost onto authoritative sessionCost (avoids double-counting when usage.updated arrives before step.ended).
       const nextCost =
-        state.sessionCost !== undefined ? state.sessionCost + event.data.cost : state.fallbackCost
+        state.sessionCost !== undefined ? Math.max(state.sessionCost, state.fallbackCost ?? 0) : state.fallbackCost
       if (!stepUsage) state.lastUsage = undefined
       write([], {
         usage:
