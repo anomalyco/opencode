@@ -13,9 +13,10 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -59,6 +60,7 @@ enum ResolveState {
 
 static CLI_STATE: OnceLock<Mutex<ResolveState>> = OnceLock::new();
 static BUNDLED_VERSION_FILE: OnceLock<Option<String>> = OnceLock::new();
+static STAGE_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Resolves the CLI executable (caching successes, retrying failures on the next call).
 pub(super) fn resolve(env: &BTreeMap<String, String>, isolated: bool) -> Result<ResolvedCli, String> {
@@ -490,16 +492,21 @@ fn is_valid_fingerprint(fp: &str) -> bool {
     fp.len() == STAGE_FINGERPRINT_BYTES * 2 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn hash_stream(file: &mut File, buf: &mut [u8]) -> std::io::Result<String> {
+fn copy_and_hash(src: &mut File, dst: &mut File, buf: &mut [u8]) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     loop {
-        match file.read(buf) {
+        match src.read(buf) {
             Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
+            Ok(n) => {
+                let chunk = &buf[..n];
+                hasher.update(chunk);
+                dst.write_all(chunk)?;
+            }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
         }
     }
+    dst.flush()?;
     Ok(hex_prefix(&hasher.finalize(), STAGE_FINGERPRINT_BYTES))
 }
 
@@ -554,59 +561,81 @@ fn write_stage_cache(cli_root: &Path, entry: &StageCache) {
     }
 }
 
-/// Returns a 12-hex-char SHA-256 prefix for `source`, caching large-binary digests under
-/// `<cli_root>/stage-cache.json` keyed by canonical path, metadata, and a 3-window 192 KiB sample.
-fn bundled_fingerprint(source: &Path, cli_root: &Path, version: &str) -> Result<String, String> {
-    let mut file = File::open(source).map_err(|e| format!("Failed opening bundled CLI: {e}"))?;
-    let meta = file.metadata().map_err(|e| format!("Failed reading bundled CLI metadata: {e}"))?;
-    let mut buf = vec![0u8; STAGE_HASH_CHUNK];
-    if meta.len() <= STAGE_SAMPLE_THRESHOLD {
-        return hash_stream(&mut file, &mut buf).map_err(|e| format!("Failed hashing bundled CLI: {e}"));
-    }
-    let key = stage_cache_key(source, &meta, &mut file, &mut buf);
-    if let Some(key_ref) = key.as_ref()
-        && let Some(cached) = read_stage_cache(cli_root)
-        && cached.key == *key_ref
-        && is_valid_fingerprint(&cached.fingerprint)
-        && stage_binary(cli_root, version, &cached.fingerprint).is_file()
-    {
-        return Ok(cached.fingerprint);
-    }
-    file.seek(SeekFrom::Start(0)).map_err(|e| format!("Failed seeking bundled CLI: {e}"))?;
-    let fingerprint = hash_stream(&mut file, &mut buf).map_err(|e| format!("Failed hashing bundled CLI: {e}"))?;
-    if let Some(key) = key {
-        write_stage_cache(cli_root, &StageCache { key, fingerprint: fingerprint.clone() });
-    }
-    Ok(fingerprint)
+fn same_file_meta(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let same = a.len() == b.len() && a.modified().ok() == b.modified().ok();
+    #[cfg(unix)]
+    let same = same && a.dev() == b.dev() && a.ino() == b.ino() && a.ctime() == b.ctime() && a.ctime_nsec() == b.ctime_nsec();
+    same
 }
 
-/// installCli (packages/desktop/src/main/service/desktop-cli.ts:132-155): atomically copies
-/// the bundled CLI to `<data>/cli/<version>-<arch>-<fingerprint>/opencode-cli[.exe]` so running
-/// servers never lock the app bundle during updates and same-version rebuilds stage separately.
+/// installCli (packages/desktop/src/main/service/desktop-cli.ts:132-155): atomically stages
+/// the bundled CLI to `<data>/cli/<version>-<arch>-<fingerprint>/opencode-cli[.exe]` via a
+/// single-pass copy+hash over one open handle (so concurrent replacements cannot mismatch the
+/// fingerprint), with a metadata + 192 KiB sample cache in `stage-cache.json` for large binaries.
 fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
     let data = crate::dirs::data().ok_or_else(|| "App data directory unavailable".to_owned())?;
     let cli_root = data.join("cli");
-    let fingerprint = bundled_fingerprint(source, &cli_root, version)?;
-    let directory = cli_root.join(stage_dir_name(version, &fingerprint));
-    let destination = directory.join(executable_name());
-    if destination.is_file() {
-        return Ok(destination);
-    }
-    fs::create_dir_all(&directory).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
-    let temp = directory.join(format!("{}.{}.tmp", executable_name(), std::process::id()));
-    fs::copy(source, &temp).map_err(|e| format!("Failed copying CLI to stage: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o755));
-    }
-    if let Err(e) = fs::rename(&temp, &destination) {
-        let _ = fs::remove_file(&temp);
-        // Another instance/window may have won the rename race.
-        if destination.is_file() {
-            return Ok(destination);
+    let mut file = File::open(source).map_err(|e| format!("Failed opening bundled CLI: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("Failed reading bundled CLI metadata: {e}"))?;
+    let mut buf = vec![0u8; STAGE_HASH_CHUNK];
+    let mut cache_key = None;
+    if meta.len() > STAGE_SAMPLE_THRESHOLD {
+        cache_key = stage_cache_key(source, &meta, &mut file, &mut buf);
+        if let Some(key_ref) = cache_key.as_ref()
+            && let Some(cached) = read_stage_cache(&cli_root)
+            && cached.key == *key_ref
+            && is_valid_fingerprint(&cached.fingerprint)
+        {
+            let destination = stage_binary(&cli_root, version, &cached.fingerprint);
+            if destination.is_file() {
+                return Ok(destination);
+            }
         }
-        return Err(format!("Failed staging CLI executable: {e}"));
+        file.seek(SeekFrom::Start(0)).map_err(|e| format!("Failed seeking bundled CLI: {e}"))?;
+    }
+    fs::create_dir_all(&cli_root).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
+    let seq = STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = cli_root.join(format!(".stage-tmp-{}-{seq}", std::process::id()));
+    let staged = (|| -> Result<(String, PathBuf), String> {
+        let fingerprint = {
+            let mut out = File::create(&temp).map_err(|e| format!("Failed creating CLI stage temp file: {e}"))?;
+            copy_and_hash(&mut file, &mut out, &mut buf).map_err(|e| format!("Failed copying CLI to stage: {e}"))?
+        };
+        let directory = cli_root.join(stage_dir_name(version, &fingerprint));
+        let destination = directory.join(executable_name());
+        if destination.is_file() {
+            let _ = fs::remove_file(&temp);
+            return Ok((fingerprint, destination));
+        }
+        fs::create_dir_all(&directory).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&temp, fs::Permissions::from_mode(0o755));
+        }
+        if let Err(e) = fs::rename(&temp, &destination) {
+            // Another instance/window may have won the rename race.
+            if destination.is_file() {
+                let _ = fs::remove_file(&temp);
+                return Ok((fingerprint, destination));
+            }
+            return Err(format!("Failed staging CLI executable: {e}"));
+        }
+        Ok((fingerprint, destination))
+    })();
+    let (fingerprint, destination) = match staged {
+        Ok(pair) => pair,
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+    };
+    if let Some(key) = cache_key
+        && file.metadata().is_ok_and(|after| same_file_meta(&meta, &after))
+    {
+        write_stage_cache(&cli_root, &StageCache { key, fingerprint });
     }
     Ok(destination)
 }
