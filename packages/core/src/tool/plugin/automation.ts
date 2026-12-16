@@ -120,8 +120,7 @@ export const Plugin = {
         })
         editor.add({
           name: "list",
-          description:
-            "List this project's automations, including ones created by other sessions, with their status, creator session and next run, and the current time.",
+          description: "List this project's automations.",
           input: Schema.Struct({}),
           output: ListOutput,
           options: { namespace: "automation", codemode: { idempotent: true } },
