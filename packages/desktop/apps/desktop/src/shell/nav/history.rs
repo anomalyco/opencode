@@ -81,14 +81,15 @@ impl History {
     /// Where the app is now.
     fn observe(&mut self, now: Place) {
         if let Cursor::Traversing { source, target } = self.cursor {
-            self.cursor = Cursor::Idle(if self.stack[target].same(&now) { target } else { source });
+            let resolved = if self.stack.get(target).is_some_and(|p| p.same(&now)) { target } else { source };
+            self.cursor = Cursor::Idle(resolved.min(self.stack.len().saturating_sub(1)));
         }
         if self.stack.is_empty() {
             self.stack.push(now);
             self.cursor = Cursor::Idle(0);
             return;
         }
-        let index = self.index();
+        let index = self.index().min(self.stack.len() - 1);
         if self.stack[index].same(&now) {
             self.stack[index] = now;
             return;
@@ -107,6 +108,11 @@ impl History {
             Event::Location(now) => { self.observe(now); return None; }
             Event::Forward => self.index() + 1,
             Event::Back(None) => self.index().checked_sub(1)?,
+            Event::Back(Some(to)) if self.stack.is_empty() => {
+                self.stack.push(to);
+                self.cursor = Cursor::Traversing { source: 0, target: 0 };
+                return self.stack.first().cloned();
+            }
             Event::Back(Some(to)) => match self.index().checked_sub(1) {
                 Some(i) => { self.stack[i] = to; i }
                 None => { self.stack.insert(0, to); source += 1; 0 }
@@ -155,7 +161,7 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 impl App {
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
-        if *self.route == Route::Home {
+        if *self.route == Route::Home && !self.settings_open() {
             return;
         }
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
