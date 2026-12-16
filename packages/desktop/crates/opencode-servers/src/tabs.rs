@@ -12,6 +12,14 @@ use opencode_kit::json::lenient::{
 use opencode_kit::servers::key::{Route, ServerKey, TabKey};
 use serde_json::{Map, Value, json, value::RawValue};
 
+fn valid_session_tab_ids(server: &str, session_id: &str) -> bool {
+    !server.is_empty() && !server.contains('\n') && !session_id.is_empty() && !session_id.contains(['/', '?'])
+}
+
+fn valid_draft_tab_ids(draft_id: &str, server: &str) -> bool {
+    !draft_id.is_empty() && !server.is_empty() && !server.contains('\n')
+}
+
 /// A session tab (`TabStorage.Session`, `schema.ts:9-15`). The route is kept only when it
 /// shows another session than the tab's own (a subagent), and its parent only with it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -61,8 +69,13 @@ impl SessionTab {
         if v["type"] != "session" {
             return None;
         }
+        let server = v["server"].as_str()?;
+        let session_id = v["sessionId"].as_str()?;
+        if !valid_session_tab_ids(server, session_id) {
+            return None;
+        }
         let text = |k: &str| v[k].as_str().map(str::to_owned);
-        Some(SessionTab::new(ServerKey::new(v["server"].as_str()?), text("sessionId")?).with_route(text("routeSessionId"), text("routeParentId")))
+        Some(SessionTab::new(ServerKey::new(server), session_id).with_route(text("routeSessionId"), text("routeParentId")))
     }
 }
 
@@ -100,10 +113,15 @@ impl DraftTab {
         if v["type"] != "draft" {
             return None;
         }
+        let draft_id = v["draftID"].as_str()?;
+        let server = v["server"].as_str()?;
+        if !valid_draft_tab_ids(draft_id, server) {
+            return None;
+        }
         let text = |k: &str| v[k].as_str().map(str::to_owned);
         Some(DraftTab {
-            draft_id: text("draftID")?,
-            server: ServerKey::new(v["server"].as_str()?),
+            draft_id: draft_id.to_owned(),
+            server: ServerKey::new(server),
             directory: text("directory")?,
             worktree: text("worktree"),
             branch: text("branch"),
@@ -431,6 +449,7 @@ impl<'de> Deserialize<'de> for WireSessionTab {
                 }
                 if kind == Some(TabKindTag::Session)
                     && let (Some(server), Some(session_id)) = (server, session_id)
+                    && valid_session_tab_ids(&server, &session_id)
                 {
                     return Ok(WireSessionTab(Some(
                         SessionTab::new(ServerKey::new(&server), session_id)
@@ -492,7 +511,9 @@ impl<'de> Deserialize<'de> for WireTab {
                         if let Some(raw_mcp) = mcp_raw {
                             serde_json::from_str::<StrictIgnored>(raw_mcp.get()).map_err(de::Error::custom)?;
                         }
-                        if let (Some(server), Some(session_id)) = (server, session_id) {
+                        if let (Some(server), Some(session_id)) = (server, session_id)
+                            && valid_session_tab_ids(&server, &session_id)
+                        {
                             return Ok(WireTab(Some(Tab::Session(
                                 SessionTab::new(ServerKey::new(&server), session_id)
                                     .with_route(route_session_id, route_parent_id),
@@ -500,7 +521,9 @@ impl<'de> Deserialize<'de> for WireTab {
                         }
                     }
                     Some(TabKindTag::Draft) => {
-                        if let (Some(draft_id), Some(server), Some(directory)) = (draft_id, server, directory) {
+                        if let (Some(draft_id), Some(server), Some(directory)) = (draft_id, server, directory)
+                            && valid_draft_tab_ids(&draft_id, &server)
+                        {
                             let mcp = match mcp_raw {
                                 Some(raw_mcp) => {
                                     serde_json::from_str::<StrictObjectValue>(raw_mcp.get())
