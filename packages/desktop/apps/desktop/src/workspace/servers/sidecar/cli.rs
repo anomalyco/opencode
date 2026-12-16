@@ -35,6 +35,8 @@ const STAGE_HASH_CHUNK: usize = 64 * 1024;
 const STAGE_SAMPLE_THRESHOLD: u64 = 256 * 1024;
 const STAGE_FINGERPRINT_BYTES: usize = 6;
 const STAGE_CACHE_FILE: &str = "stage-cache.json";
+const STAGE_TMP_PREFIX: &str = ".stage-tmp-";
+const STAGE_TMP_MAX_AGE: Duration = Duration::from_secs(300);
 
 /// Resolved (packages/desktop/src/main/service/desktop-cli.ts:19-23).
 #[derive(Clone, Debug)]
@@ -302,7 +304,7 @@ pub(super) fn spawn_clean_stages(
 
 /// cleanStages (packages/desktop/src/main/service/cli-stages.ts:6-31): removes old staged
 /// directories beside `staged_binary` except the current stage (and, when adopting an existing
-/// server, the stage directory backing that process).
+/// server, its backing stage), plus stale `.stage-tmp-*` files older than `STAGE_TMP_MAX_AGE`.
 pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, pid: u32, adopted_existing: bool) {
     let Some(current) = staged_binary.parent() else { return };
     let Some(root) = current.parent() else { return };
@@ -323,6 +325,12 @@ pub(super) fn clean_stages(staged_binary: &Path, running_version: Option<&str>, 
         let target = entry.path();
         if target.is_dir() {
             let _ = fs::remove_dir_all(&target);
+        } else if name_str.starts_with(STAGE_TMP_PREFIX)
+            && fs::symlink_metadata(&target).is_ok_and(|m| {
+                m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|age| age >= STAGE_TMP_MAX_AGE))
+            })
+        {
+            fs::remove_file(&target).ok();
         }
     }
 }
@@ -597,7 +605,7 @@ fn stage_cli(source: &Path, version: &str) -> Result<PathBuf, String> {
     }
     fs::create_dir_all(&cli_root).map_err(|e| format!("Failed creating CLI stage dir: {e}"))?;
     let seq = STAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let temp = cli_root.join(format!(".stage-tmp-{}-{seq}", std::process::id()));
+    let temp = cli_root.join(format!("{STAGE_TMP_PREFIX}{}-{seq}", std::process::id()));
     let staged = (|| -> Result<(String, PathBuf), String> {
         let fingerprint = {
             let mut out = File::create(&temp).map_err(|e| format!("Failed creating CLI stage temp file: {e}"))?;
