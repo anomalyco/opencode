@@ -1,11 +1,11 @@
 //! The lit model's flyout beside its row in the model dialog (`select-dialog.tsx:1057-1121`,
-//! `select-dialog.css:226-245`): each of its efforts, the one it would run with
+//! `select-dialog.css:226-245`): Default and each of its efforts, the one it would run with
 //! checked, then Favorite (or Unfavorite) with its shortcut, then what the model is. Resting on
 //! the row opens it ([`super::hover`]); picking an effort picks the model with it. It appears at
 //! once, 160 pt wide, 6 pt past the dialog's edge (`LIST.inset + 6 pt` from the row's end) with its first option level with the row
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
-use opencode_kit::model::effort_label;
+use opencode_kit::model::{effort_label, is_default_effort};
 use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
@@ -52,15 +52,18 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
     Some(el().key("effort-anchor").pin(Some(0.0), Some(-MENU.inset), Some(0.0), None).h(0.0).transition(Transition::none()))
 }
 
-/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-<variant>`
-/// or `effort-favorite`), wired as `active_descendant` on `#picker-search`
+/// Element key of the keyboard-highlighted option inside `#effort-flyout` (`effort-default`,
+/// `effort-<variant>`, or `effort-favorite`), wired as `active_descendant` on `#picker-search`
 /// so VoiceOver and UI Automation announce flyout navigation while focus remains in the search box.
 pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
     let pk = s.pickers();
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
     let model = pk.catalog.models.iter().find(|m| m.key.as_ref() == flyout)?;
-    Some(model.variants.get(i).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")))
+    Some(match i {
+        0 => "effort-default".to_owned(),
+        i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
+    })
 }
 
 /// The flyout, when one is open.
@@ -81,17 +84,19 @@ pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
     let measure = |text: &str, style| rune::text::measure(text, &[], style, None).0;
     let row_chrome = 2.0 * MENU.inset + MENU.pad_l + MENU.pad_r + 8.0;
     let mut flyout_w = W;
-    for effort in model.variants.iter().cloned() {
-        let label = effort_label(&effort);
+    // A model without efforts still lists Default, its only option.
+    for effort in std::iter::once(String::new()).chain(model.variants.iter().filter(|v| !is_default_effort(v)).cloned()) {
+        let default = is_default_effort(&effort);
+        let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&effort) };
         flyout_w = flyout_w.max(row_chrome + measure(&label, UI) + pop::SLOT);
-        let id = format!("effort-{effort}");
-        let is_checked = effort == now;
+        let id = format!("effort-{}", if default { "default" } else { effort.as_str() });
+        let is_checked = if default { is_default_effort(&now) } else { effort == now };
         let check = icon(&ic::CHECK, pop::SLOT).color(p.icon);
         let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then_some(check));
         let key = flyout.to_owned();
         list = list.child(item::<S>(p, lit, &id, "menuitemradio", Some(is_checked), &label, indicator, move |s: &mut S, tx: &mut Tx| s.choose_effort(&key, &effort, tx)));
     }
-    if !model.variants.is_empty() { list = list.child(separator(p, "effort-separator")); }
+    list = list.child(separator(p, "effort-separator"));
     let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
     let fav_caps = crate::keymap::Bind::Favorite.keycaps();
     flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + crate::keycap::chord_width(&fav_caps, crate::keycap::Size::Sm));

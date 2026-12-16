@@ -329,7 +329,7 @@ impl<'de> de::DeserializeSeed<'de> for WireVariantsSeed {
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
                 while let Some(v) = seq.next_element_seed(WireVariantSeed(self.0))? {
-                    if let Some(s) = v.filter(|s| !opencode_kit::model::is_default_effort(s)) { out.push(s); }
+                    if let Some(s) = v { out.push(s); }
                 }
                 Ok(out)
             }

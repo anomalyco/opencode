@@ -165,7 +165,7 @@ pub fn adjust_row<S: PickerHost>(
 
 pub fn set_effort<S: PickerHost>(s: &mut S, variant: String, apply_now: bool) {
     let info = active_row(s).and_then(|row| {
-        if !row.model.variants.contains(&variant) {
+        if !row.model.effort_levels().any(|v| v == variant) {
             return None;
         }
         Some((row.id, row.kind, row.preset))

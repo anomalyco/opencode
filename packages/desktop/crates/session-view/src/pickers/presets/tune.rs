@@ -99,7 +99,7 @@ fn tune_bar_frame(p: &Pal, buttons: Vec<El>, speed: Option<El>) -> El {
 }
 
 pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offered: &[Speed]) -> El {
-    let levels = effort_scale(row_item.model.variants.iter().map(String::as_str));
+    let levels = effort_scale(row_item.model.effort_levels());
     let crowded = levels.len() + if offered.is_empty() { 0 } else { 2 } > 8;
     let mut buttons = Vec::with_capacity(levels.len());
     for level in levels {
@@ -510,7 +510,7 @@ pub(super) fn hints_footer(
         .gap(14.0)
         .center_y()
         .fill(p.bg_base.alpha(0.4))
-        .children(active.filter(|r| !r.model.variants.is_empty()).map(|_| {
+        .children(active.filter(|r| r.model.effort_levels().next().is_some()).map(|_| {
             hint_item(p, "← →", opencode_i18n::t!("model.presets.hint.effort"))
         }));
 

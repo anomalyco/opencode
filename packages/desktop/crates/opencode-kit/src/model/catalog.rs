@@ -470,6 +470,7 @@ impl Model {
 
     pub fn with_default_variant(mut self, id: Option<&str>) -> Self {
         self.default_variant = id
+            .filter(|id| !super::is_default_effort(id))
             .and_then(|id| self.variants.iter().position(|v| v == id))
             .and_then(|i| NonZeroU16::new(u16::try_from(i + 1).ok()?));
         self
@@ -480,9 +481,14 @@ impl Model {
         self.variants.get(index).map(String::as_str)
     }
 
+    /// The preset picker excludes legacy placeholders without changing the classic catalog.
+    pub fn effort_levels(&self) -> impl Iterator<Item = &str> {
+        self.variants.iter().map(String::as_str).filter(|v| !super::is_default_effort(v))
+    }
+
     /// Resolve a saved choice against the levels the provider still offers.
     pub fn resolve_effort(&self, selected: Option<&str>) -> Option<&str> {
-        selected.and_then(|id| self.variants.iter().find(|v| v.as_str() == id).map(String::as_str))
+        selected.and_then(|id| self.effort_levels().find(|v| *v == id))
             .or_else(|| self.starting_effort())
     }
 

@@ -144,7 +144,16 @@ pub trait PickerHost: ComposerHost {
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
     /// `variant.current`).
     fn with_inherited(&self, pick: Selection) -> Selection {
-        self.pickers().resolve_selection(pick)
+        let mut pick = self.pickers().resolve_selection(pick);
+        // Only the Model favorites composer turns an implicit effort into a concrete choice.
+        // The classic picker (including provider-filtered opens) keeps its Default entry.
+        if opencode_kit::model::is_default_effort(&pick.model.variant)
+            && self.picker_uses_presets()
+            && let Some(level) = self.pickers().catalog.models.find_key(&pick.model.key()).and_then(|m| m.starting_effort())
+        {
+            level.clone_into(&mut pick.model.variant);
+        }
+        pick
     }
 
     /// What the next prompt switches the session to (`packages/app/src/composer/submit.ts`
@@ -202,8 +211,14 @@ pub trait PickerHost: ComposerHost {
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
+                if self.picker_uses_presets() {
+                    let levels = variants.into_iter().flat_map(|m| m.effort_levels());
+                    return PickerItems::from_vec(levels.map(|v| Item::new(v.to_owned(), effort_label(v))).collect());
+                }
                 PickerItems::from_vec(
-                    variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))).collect(),
+                    std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
+                        .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))))
+                        .collect(),
                 )
             }
             Kind::Speed => PickerItems::from_vec(
@@ -238,11 +253,12 @@ pub trait PickerHost: ComposerHost {
         Some(if effort == "default" { String::new() } else { effort })
     }
 
-    /// Cycle only the levels advertised by the model.
+    /// Moves the model `key`'s staged effort `step` along Default and its efforts; false when it
+    /// has none.
     fn step_effort(&mut self, key: &str, step: i64) -> bool {
         let Some(now) = self.model_effort(key) else { return false };
         let Some(m) = self.pickers().catalog.models.iter().find(|m| m.key.as_ref() == key) else { return false };
-        let options = &m.variants;
+        let options: Vec<String> = std::iter::once(String::new()).chain(m.variants.iter().cloned()).collect();
         let at = options.iter().position(|v| *v == now);
         let next = options[cycle(options.len(), at, step)].clone();
         self.pickers_mut().stage_effort(key, &next);
@@ -262,7 +278,8 @@ pub trait PickerHost: ComposerHost {
         pk.search.focused = focused;
     }
 
-    /// Whether the selected model has an effort to choose.
+    /// Whether the selected model has an effort to choose: Desktop shows the picker (with
+    /// "Default" for no choice) for any model that has variants.
     fn has_effort(&self) -> bool {
         let m = self.selection().model;
         self.pickers().catalog.models.iter().find(|x| x.id() == m.id && x.provider() == m.provider).is_some_and(|x| !x.variants.is_empty())
@@ -282,7 +299,7 @@ pub trait PickerHost: ComposerHost {
         match kind {
             Kind::Model => s.model.key(),
             Kind::Agent => s.agent,
-            Kind::Effort => s.model.variant,
+            Kind::Effort => if s.model.variant.is_empty() { "default".into() } else { s.model.variant },
             Kind::Speed => self.pickers().speed_of(&s.model.key()).unwrap_or("standard").to_owned(),
             Kind::Project => self.picker_project_current(),
         }
@@ -475,9 +492,10 @@ pub trait PickerHost: ComposerHost {
         if items.is_empty() { return; }
         let cur = self.picker_current(kind);
         let at = items.iter().position(|i| i.key == cur);
-        let next = match (kind, at, backwards) {
-            (Kind::Effort, None, false) => 0,
-            _ => cycle(items.len(), at, if backwards { -1 } else { 1 }),
+        let next = if kind == Kind::Effort && at.is_none() && !backwards && self.picker_uses_presets() {
+            0
+        } else {
+            cycle(items.len(), at, if backwards { -1 } else { 1 })
         };
         let next = items[next].key.clone();
         self.apply_selection_for(kind, &next);

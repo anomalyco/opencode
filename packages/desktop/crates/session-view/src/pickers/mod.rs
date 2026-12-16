@@ -266,10 +266,6 @@ impl Pickers {
     pub fn resolve_selection(&self, mut pick: Selection) -> Selection {
         if pick.effort == Effort::Inherited {
             pick.model.variant = self.inherited_effort(&pick.agent, &pick.model.key());
-        } else if normalized_variant(&pick.model.variant).is_empty()
-            && let Some(level) = self.catalog.models.find_key(&pick.model.key()).and_then(Model::starting_effort)
-        {
-            level.clone_into(&mut pick.model.variant);
         }
         pick
     }

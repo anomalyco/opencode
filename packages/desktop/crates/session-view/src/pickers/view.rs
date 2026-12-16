@@ -495,13 +495,13 @@ fn effort_trigger_wrap(button: El, shown: bool) -> El {
         .child(button)
 }
 
-/// An unresolved effort offers a neutral action only while the pointer is
+/// The effort's button. "Default", the absence of a choice, shows only while the pointer is
 /// over the composer, keyboard focus is on the effort button itself, or its list is open
 /// (`editor.css:87`); it keeps its room meanwhile without leaking on prompt keyboard focus.
 pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: bool) -> El {
     let default = is_default_effort(variant);
     let label = if default {
-        opencode_i18n::t!("model.presets.effort").to_owned()
+        opencode_i18n::t!("common.default").to_owned()
     } else {
         effort_label(variant)
     };

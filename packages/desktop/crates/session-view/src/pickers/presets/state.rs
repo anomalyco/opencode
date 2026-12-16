@@ -518,7 +518,7 @@ pub(super) fn model_row<'a>(
         Preset {
             provider_id: model.provider().to_owned(),
             model_id: model.id().to_owned(),
-            variant: (!eff.is_empty()).then_some(eff),
+            variant: model.resolve_effort(Some(&eff)).map(str::to_owned),
             speed,
         }
     });
