@@ -5,7 +5,9 @@
 use std::borrow::Cow;
 
 use super::paths::is_loopback_host;
-use super::{is_session_id_words, is_word_boundary_before, next_char_len, split_key_words};
+use super::{
+    is_ident_byte, is_session_id_words, is_word_boundary_before, next_char_len, split_key_words,
+};
 
 const MAX_KV_VALUE_SCAN: usize = 16 * 1024;
 
@@ -519,6 +521,55 @@ fn is_numeric_like(s: &str) -> bool {
         }
     }
     digits > 0
+}
+
+/// Scrubs bare `[pid <id>]` and `pid <id>` tokens (case-insensitive, 1+ ASCII spaces, decimal
+/// `1..=10` digits or `0x` hex `1..=8` digits, word boundary before `pid`, and trailing token
+/// boundary excluding `[A-Za-z0-9_.]`). Strictly linear `O(n)`.
+pub(super) fn scrub_bare_pids(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i + 4 < bytes.len() {
+        if matches!(bytes[i], b'p' | b'P')
+            && bytes[i..i + 3].eq_ignore_ascii_case(b"pid")
+            && is_word_boundary_before(bytes, i)
+            && bytes[i + 3] == b' '
+        {
+            let mut p = i + 4;
+            while p < bytes.len() && bytes[p] == b' ' {
+                p += 1;
+            }
+            let val_start = p;
+            let valid_len = if bytes.get(p) == Some(&b'0')
+                && matches!(bytes.get(p + 1), Some(b'x' | b'X'))
+            {
+                let hex_start = p + 2;
+                p = hex_start;
+                while p < bytes.len() && bytes[p].is_ascii_hexdigit() {
+                    p += 1;
+                }
+                (1..=8).contains(&(p - hex_start))
+            } else {
+                while p < bytes.len() && bytes[p].is_ascii_digit() {
+                    p += 1;
+                }
+                (1..=10).contains(&(p - val_start))
+            };
+            let trailing_ok = !bytes.get(p).is_some_and(|b| is_ident_byte(*b) || *b == b'.');
+            if valid_len && trailing_ok {
+                out.push_str(&input[copy_from..val_start]);
+                out.push_str("<REDACTED>");
+                copy_from = p;
+            }
+            i = p;
+            continue;
+        }
+        i += next_char_len(bytes, i);
+    }
+    out.push_str(&input[copy_from..]);
+    out
 }
 
 /// Scrubs known API key / credential prefixes and JWTs anywhere in text. Strictly linear `O(n)`.
