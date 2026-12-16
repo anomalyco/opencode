@@ -297,6 +297,8 @@ seq_visitor!('de, WireMetaAttachmentSeq<'de>, WireMetaAttachmentSeq(None), |seq|
 struct WireLineSelection {
     start_line: Option<u32>,
     end_line: Option<u32>,
+    side: Option<crate::quote::DiffSide>,
+    end_side: Option<crate::quote::DiffSide>,
 }
 
 map_visitor!('de, WireLineSelection, WireLineSelection::default(), |map| {
@@ -314,6 +316,18 @@ map_visitor!('de, WireLineSelection, WireLineSelection::default(), |map| {
                     .next_value::<Atom<'de>>()?
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok());
+            }
+            "side" => {
+                out.side = map
+                    .next_value::<Atom<'de>>()?
+                    .as_str()
+                    .and_then(crate::quote::DiffSide::from_wire);
+            }
+            "endSide" => {
+                out.end_side = map
+                    .next_value::<Atom<'de>>()?
+                    .as_str()
+                    .and_then(crate::quote::DiffSide::from_wire);
             }
             _ => {
                 map.next_value::<IgnoredAny>()?;
@@ -359,6 +373,8 @@ map_visitor!('de, WireOptComment, WireOptComment(None), |map| {
             "selection" => {
                 let sel = map.next_value::<WireLineSelection>()?;
                 f.lines = sel.start_line.zip(sel.end_line);
+                f.side = sel.side;
+                f.end_side = sel.end_side;
             }
             _ => {
                 map.next_value::<IgnoredAny>()?;

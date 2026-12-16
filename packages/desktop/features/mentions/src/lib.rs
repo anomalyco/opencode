@@ -39,7 +39,7 @@ pub use popover::view;
 pub use refs::{ContextMenuItem, ContextMenuSpec, open_session_chip_menu, session_ref_of};
 pub(crate) use search_runtime::parse_session_id_word;
 pub use search_runtime::{poll, sync_search};
-pub use wire::{Wire, context_input, mention_wire, wire};
+pub use wire::{Wire, context_input, mention_wire, whole_file_input, wire};
 
 use list::data_list;
 
