@@ -95,12 +95,10 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
                 revealed = Some(false);
             }
         }
-        if is_active {
+        if is_active && focus_pane {
             side.width_holds[actual_pane as usize].step(WidthHoldEvent::Release);
-            if focus_pane || (!side.background_open.is_active() && side.focus.is_focused()) {
-                side.focus.focus();
-                side.active_pane_focus = actual_pane;
-            }
+            side.focus.focus();
+            side.active_pane_focus = actual_pane;
         }
         side.adding.retain(|n| !(n.session_id == session_id && n.pane == actual_pane));
         prune_chosen_new_tab(side);
@@ -115,9 +113,7 @@ fn activate_placed_tab(host: &mut dyn PanelsHost, session_id: &str, key: &str, m
 
     // The tab's panel and the narrow window's view hear of the session on the page.
     let view = view_session(host, session_id);
-    if is_active {
-        focus_panel_tab(host, &view, key);
-    }
+    focus_panel_tab(host, &view, key, !is_active);
     // A background open (`keeping_keyboard`) keeps the narrow-screen view while leaving the pane
     // revealed for when the window widens (`packages/app/src/runtime/plugin/host-apis.tsx:793-806`).
     if !host.side().background_open.is_active() && host.place_narrow(&view, key, was) && shared {

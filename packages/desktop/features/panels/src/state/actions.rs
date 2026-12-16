@@ -70,11 +70,11 @@ fn animate_if_panes_moved(host: &dyn PanelsHost, was: (bool, bool), tx: &mut Tx)
     }
 }
 
-fn focus_panel_tab(host: &mut dyn PanelsHost, view: &str, key: &str) {
+fn focus_panel_tab(host: &mut dyn PanelsHost, view: &str, key: &str, restored: bool) {
     if let Some((plugin, tab_id)) = split_panel_key(key)
         && let Some(prov) = find_panel(host, plugin)
     {
-        prov.focus(host, view, tab_id, false);
+        prov.focus(host, view, tab_id, restored);
     }
 }
 
@@ -497,7 +497,7 @@ pub fn select_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     );
 
     let view = view_session(host, &sid);
-    focus_panel_tab(host, &view, key);
+    focus_panel_tab(host, &view, key, false);
     host.on_side_visibility_changed(tx);
 }
 

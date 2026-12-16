@@ -123,7 +123,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
     tx.instant();
     if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
-        focus_panel_tab(host, &view, active);
+        focus_panel_tab(host, &view, active, false);
     }
     host.on_side_visibility_changed(tx);
 }
