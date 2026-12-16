@@ -87,6 +87,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 

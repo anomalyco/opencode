@@ -2,7 +2,7 @@
 
 use rune::Tx;
 
-use crate::{FilesHost, code_paths, content, image, links, ops, trace};
+use crate::{FilesHost, code_paths, content, data, image, links, ops, trace};
 
 /// A read that came back (`content`): shown in place of what showed, keeping where the view is,
 /// unless a newer read superseded it. A refresh that fails keeps the text that shows, with no
@@ -43,6 +43,31 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
             },
         );
         return false;
+    }
+    if matches!(body, content::Body::Directory) {
+        let (link, close_pdf) = {
+            let pane = host.files_mut();
+            let Some(ws) = pane.sessions.get_mut(&sid) else {
+                return false;
+            };
+            let close_pdf = ws.invalidate_document(&path);
+            ws.remove_image(&path);
+            ws.pending_jump.remove(&path);
+            let link = ws.link_opens.remove(&path);
+            pane.maybe_drop_image_cache();
+            (link, close_pdf)
+        };
+        if close_pdf {
+            host.close_pdf_preview(&sid, &path);
+        }
+        if link.is_some() {
+            if data::is_outside(&path) {
+                links::reveal_outside_file(host, &path);
+            } else {
+                links::open_workspace_directory(host, &sid, &path, tx);
+            }
+        }
+        return true;
     }
     let swap = rune::time::Instant::now();
     let failed_msg = match &body {
@@ -123,7 +148,7 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
                         doc.set_failed(what, words);
                     }
                 }
-                content::Body::Pdf { .. } => unreachable!(),
+                content::Body::Pdf { .. } | content::Body::Directory => unreachable!(),
             }
             cleared
         };
