@@ -88,6 +88,51 @@ fn join_untracked_subdir(root: &str, rel: &str) -> Option<String> {
     }
 }
 
+/// Re-fetches any untracked folder on the active session that stayed expanded after a
+/// non-live `ReadFolder` reply reset its listing to [`Listing::Unopened`].
+pub(crate) fn reopen_expanded(host: &mut dyn ReviewHost) -> bool {
+    if !host.route_matches_server() {
+        return false;
+    }
+    let Some(base) = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.is_empty()) else {
+        return false;
+    };
+    let Some(sid) = host.active_session_id() else { return false };
+    let r = host.review_untracked();
+    if r.waiting.contains(sid)
+        || (r.diff_fetch.is_pending() && r.asked.as_ref().is_some_and(|(id, ..)| id == sid))
+    {
+        return false;
+    }
+    let Some(sr) = r
+        .sessions
+        .get(sid)
+        .filter(|sr| sr.server_base == base && sr.load.ready() && !sr.folders.is_empty())
+    else {
+        return false;
+    };
+    let needs_reopen = sr
+        .folders
+        .iter()
+        .any(|(p, l)| matches!(l, Listing::Unopened) && sr.tree.is_expanded(p));
+    if !needs_reopen || !host.review_surface_visible() {
+        return false;
+    }
+    let mut paths: Vec<String> = sr
+        .folders
+        .iter()
+        .filter_map(|(p, l)| {
+            (matches!(l, Listing::Unopened) && sr.tree.is_expanded(p)).then(|| p.clone())
+        })
+        .collect();
+    paths.sort();
+    let sid = sid.to_owned();
+    for path in paths {
+        expand_folder(host, &sid, &path, true);
+    }
+    true
+}
+
 /// Expands or collapses folder `path` in session `sid`'s change tree, issuing a server read
 /// when an untracked folder is opened for the first time.
 pub fn expand_folder(host: &mut dyn ReviewHost, sid: &str, path: &str, open: bool) {
@@ -174,15 +219,12 @@ pub(crate) fn apply_loaded(
     }
     if host.live_server().is_none_or(|s| s.base != server_base) {
         discard_loaded(result);
-        // Reset the matching parked listing so switching back can expand again and eviction
-        // is no longer pinned by a stale `Listing::Loading` entry.
+        // Reset the matching parked listing so eviction is no longer pinned by a stale
+        // `Listing::Loading` entry, while keeping tree expansion intact for `reopen_expanded`
+        // to re-fetch once this server is active again.
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
         if let Some(state) = sr.folders.get_mut(path) {
             *state = Listing::Unopened;
-        }
-        if sr.tree.is_expanded(path) {
-            sr.tree.set_expanded(path, false);
-            sr.bump_tree_rev();
         }
         sr.stamp += 1;
         host.on_review_changed(sid);

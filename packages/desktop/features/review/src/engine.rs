@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Refresh,
+    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load, Refresh,
     RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply,
     SessionReview,
 };
@@ -170,6 +170,10 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
         RefreshEffect::None | RefreshEffect::WakeNow => {}
     }
+    if folders::reopen_expanded(host) {
+        tx.instant();
+        changed = true;
+    }
     changed
 }
 
@@ -210,13 +214,7 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
         return false;
     }
     if !host.route_matches_server() {
-        let needs_rev_bump = match host.live_server().map(|s| s.base.as_str()) {
-            Some(base) if !base.is_empty() => needs_revision_bump(host.review_untracked(), Some(base)),
-            _ => false,
-        };
-        if needs_rev_bump {
-            host.review_mut().revision += 1;
-        }
+        invalidate_server(host);
         return false;
     }
     if host.is_live() && !event_matches_active(host, data) {
@@ -225,7 +223,7 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     let fs_live = ty == "filesystem.changed" && host.is_live();
     let visible = if fs_live { host.review_surface_visible() } else { host.review_shown() };
     if !visible {
-        if needs_revision_bump(host.review_untracked(), None) {
+        if needs_revision_bump(host.review_untracked()) {
             host.review_mut().revision += 1;
         }
         return false;
@@ -240,15 +238,49 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     }
 }
 
-fn needs_revision_bump(r: &ReviewPane, server_base: Option<&str>) -> bool {
+/// Marks sessions (and any matching in-flight diff read) bound to the currently checked-out
+/// non-routed server stale without bumping the shared [`ReviewPane::revision`], so live sessions
+/// on other servers stay valid.
+fn invalidate_server(host: &mut dyn ReviewHost) {
+    let Some(base) = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.is_empty()) else {
+        return;
+    };
+    let r = host.review_untracked();
     let rev = r.revision;
-    let on_server = |sr: &SessionReview| server_base.is_none_or(|base| sr.server_base == base);
-    r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
-        *asked_rev >= rev
-            && (server_base.is_none() || r.sessions.get(sid.as_str()).is_some_and(on_server))
-    }) || r.sessions.values().any(|sr| {
+    let on_server = |sr: &SessionReview| sr.server_base == base;
+    let stale_asked = r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
+        *asked_rev >= rev && r.sessions.get(sid.as_str()).is_some_and(on_server)
+    });
+    let stale_sessions = r.sessions.values().any(|sr| {
         on_server(sr) && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
-    })
+    });
+    if !stale_asked && !stale_sessions {
+        return;
+    }
+    let base = base.to_owned();
+    let review = host.review_mut();
+    let rev = review.revision;
+    if stale_asked {
+        review.clear_asked();
+    }
+    if stale_sessions {
+        for sr in review.sessions.values_mut() {
+            if sr.server_base == base
+                && let Load::Ready { revision, .. }
+                | Load::NoVcs { revision, .. }
+                | Load::Failed { revision, .. } = &mut sr.load
+                && *revision >= rev
+            {
+                *revision = 0;
+            }
+        }
+    }
+}
+
+fn needs_revision_bump(r: &ReviewPane) -> bool {
+    let rev = r.revision;
+    r.asked.as_ref().is_some_and(|(_, _, asked_rev, _)| *asked_rev >= rev)
+        || r.sessions.values().any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev))
 }
 
 fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
