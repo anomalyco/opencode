@@ -319,7 +319,7 @@ fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
 pub fn group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
     let open = s.timeline_detail().expanded(crate::detail::Category::Edit);
-    group_entries(s, p, cx, first, calls, calls.iter().flat_map(entries), open, (usize::MAX, false), (true, true), false)
+    group_entries(s, p, cx, first, calls, calls.iter().flat_map(entries), open, (usize::MAX, false), (true, true), FileGroup::Tools)
 }
 
 /// Consecutive diff-bearing script file changes (`ScriptChangeGroup`, `tool-renderer.tsx:1245`,
@@ -329,12 +329,13 @@ pub fn group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
 /// first change id.
 pub(super) fn stacked_script_changes<'a, S: TimelineHost>(
     s: &S, p: &Pal, cx: Ctx, items: &[(Call<'a>, &'a str, &'a opencode_kit::model::ToolFileSummary)], edges: (bool, bool),
+    deleted: &std::collections::BTreeSet<&str>,
 ) -> El {
     let Some((first, _, _)) = items.first() else { return col() };
     let calls: Vec<Call<'a>> = items.iter().map(|(c, _, _)| *c).collect();
     let entries = items.iter().map(|&(c, msg, f)| script_entry(c, msg, f));
     let open = s.timeline_detail().expanded(crate::detail::Category::Edit);
-    group_entries(s, p, cx, first, &calls, entries, open, (usize::MAX, false), edges, true)
+    group_entries(s, p, cx, first, &calls, entries, open, (usize::MAX, false), edges, FileGroup::Script(deleted))
 }
 
 /// Like [`group`] with each file shut until pressed directly over a borrowed slice of compact
@@ -346,7 +347,7 @@ pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files
     let empty = opencode_kit::model::ToolPayload::default();
     let call = Call::from_payload(call_id, "patch", &opencode_kit::model::ToolStatus::Completed, &empty);
     let single = [call];
-    group_entries(s, p, cx, &call, &single, files.iter().filter_map(|f| changed(&call, f)), false, (shown, closing), (true, true), false)
+    group_entries(s, p, cx, &call, &single, files.iter().filter_map(|f| changed(&call, f)), false, (shown, closing), (true, true), FileGroup::Turn)
 }
 
 /// Outer-corner and border-overlap shape for one row in a stacked file accordion.
@@ -355,6 +356,30 @@ pub(super) struct RowShape {
     pub(super) first: bool,
     pub(super) last: bool,
     pub(super) overlap: bool,
+}
+
+#[derive(Clone, Copy)]
+enum FileGroup<'a> {
+    Tools,
+    Script(&'a std::collections::BTreeSet<&'a str>),
+    Turn,
+}
+
+impl FileGroup<'_> {
+    fn action_target(self, item: &Item<'_>) -> Option<crate::ChangedFile> {
+        use crate::ChangedFile;
+        if item.kind() == Kind::Delete {
+            return None;
+        }
+        match self {
+            Self::Turn => Some(ChangedFile::Turn(item.path.to_owned())),
+            Self::Script(deleted) if deleted.contains(item.path) => None,
+            Self::Tools | Self::Script(_) => Some(ChangedFile::Edit {
+                path: item.path.to_owned(),
+                call: item.entries.last()?.call.id.to_owned(),
+            }),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,7 +393,7 @@ fn group_entries<'a, S: TimelineHost>(
     open: bool,
     split: (usize, bool),
     edges: (bool, bool),
-    per_item_key: bool,
+    group: FileGroup<'_>,
 ) -> El {
     let mut items: Vec<Item<'a>> = Vec::new();
     for e in entries {
@@ -404,13 +429,13 @@ fn group_entries<'a, S: TimelineHost>(
         keyed.push(owner.id);
         // In a script patch group, each file opens by the id of its first change so a later
         // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
-        let disc_group = if per_item_key { owner.id } else { first.id };
+        let disc_group = if matches!(group, FileGroup::Script(_)) { owner.id } else { first.id };
         let shape = RowShape {
             first: i == 0 && edges.0,
             last: (i + 1 == len && edges.1) || (closing && i + 1 == shown),
             overlap: i > 0 || !edges.0,
         };
-        let file = file_item(s, p, cx, disc_group, item, row_key, open, shape);
+        let file = file_item(s, p, cx, disc_group, item, row_key, open, shape, group.action_target(item));
         if i < shown {
             visible = visible.child(file);
         } else {
@@ -430,7 +455,7 @@ fn group_entries<'a, S: TimelineHost>(
 /// One row inside a stacked file accordion, and under it the change while open, and the file's
 /// errors.
 #[allow(clippy::too_many_arguments)]
-fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool, shape: RowShape) -> El {
+fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool, shape: RowShape, target: Option<crate::ChangedFile>) -> El {
     let shown = super::session_relative(s, cx.session, item.path);
     let mut k = String::new();
     write_file_disclosure_key(&mut k, group, shown);
@@ -501,8 +526,12 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
         .child(words)
         .children(change);
+    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
+    // a 6 pt gap beside the grabber without changing the height of a sticky header.
+    let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
     let marks = row()
         .key("marks")
+        .pl(if actions.is_some() { 30.0 } else { 0.0 })
         .h_full()
         .center_y()
         .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
@@ -542,7 +571,7 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     if open {
         header = header.sticky_top(cx.sticky);
     }
-    let header = header.child(trigger);
+    let header = header.child(trigger).children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     // A key holds no `/`, which separates the parts of a path.
     let mut out = col().key(format!("item-{}", shown.replace(['/', '\\'], ":"))).w_full();
     if shape.overlap {
