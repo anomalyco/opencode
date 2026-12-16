@@ -1472,6 +1472,7 @@ declare module "opencode:plugin" {
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
+      session_tools?: boolean
       all_flags?: boolean
       todo?: boolean
       media_blob?: boolean
@@ -1492,7 +1493,6 @@ declare module "opencode:plugin" {
       opencode_api?: boolean
       idle_compaction?: boolean
       compaction_jobs?: boolean
-      session_tools?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
