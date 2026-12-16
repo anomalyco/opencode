@@ -4,7 +4,6 @@
   "copy": "Copiar respuesta",
   "error": "No se pudo responder esa pregunta",
   "error.empty": "El modelo respondió sin texto.",
-  "error.timeout": "El modelo tardó demasiado en responder.",
   "modelVariant": "{{model}} ({{variant}})",
   "question.required": "Añade una pregunta después de /btw",
   "retry": "Reintentar",
