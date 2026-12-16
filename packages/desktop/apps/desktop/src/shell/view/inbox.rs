@@ -116,7 +116,7 @@ pub(crate) fn inbox(s: &App, p: &Pal, inset: (f32, f32)) -> El {
                 if order.group(Group::Working).is_empty() {
                     0
                 } else {
-                    working::shelf_bucket(h, working::shown_len(&order, ui.working_expanded))
+                    working::shelf_bucket(h)
                 }
             } else {
                 0

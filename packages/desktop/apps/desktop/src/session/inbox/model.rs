@@ -294,7 +294,7 @@ pub struct SidebarInboxState {
     /// The inbox's laid-out height: the Working shelf takes at most 40% of it. Kept behind `Cell`
     /// so vertical resize updates never dirty `Tracked<SidebarInboxState>` on every pixel.
     pub height: std::cell::Cell<f32>,
-    /// Last applied 8 pt-quantized Working-shelf `max_h` bucket (`0` when unclipped or hidden).
+    /// Last applied 8 pt-quantized Working-shelf `max_h` bucket (`0` when height is unset or hidden).
     pub shelf_max_bucket: std::cell::Cell<u16>,
     /// Last minute bucket drawn by the inbox; kept untracked so 1 Hz working-age ticks stay inside
     /// `view::inbox`'s isolated `RetainedRegion` without invalidating `"sidebar-contents"`.

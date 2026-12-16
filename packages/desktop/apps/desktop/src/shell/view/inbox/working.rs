@@ -6,30 +6,12 @@ use super::*;
 /// Maximum Working-shelf rows rendered eagerly before switching to `virtual_rows_key_with`.
 const VIRTUAL_THRESHOLD: usize = 6;
 
-/// Visible row count inside the Working shelf for `order` and `expanded` without allocating.
-pub(super) fn shown_len(order: &Order, expanded: bool) -> usize {
-    if expanded {
-        order.group(Group::Working).len()
-    } else {
-        usize::from(order.selected_working.is_some())
-    }
-}
-
-/// 8 pt-quantized Working-shelf `max_h` bucket (`0` when height is unset or the shelf fits within
-/// 40% of the inbox height without clipping).
-pub(super) fn shelf_bucket(height: f32, count: usize) -> u16 {
+/// 8 pt-quantized Working-shelf `max_h` bucket (`0` when height is unset).
+pub(super) fn shelf_bucket(height: f32) -> u16 {
     if !height.is_finite() || height <= 0.0 {
         return 0;
     }
-    let raw = ((height * 0.4) / 8.0).round().clamp(1.0, f32::from(u16::MAX)) as u16;
-    let cap = f32::from(raw) * 8.0;
-    // 7 pt top padding + 24 pt header (+ 8 pt gap + 54 pt cards with 2 pt gaps).
-    let natural = if count == 0 {
-        31.0
-    } else {
-        39.0 + count as f32 * CARD_H + count.saturating_sub(1) as f32 * 2.0
-    };
-    if natural > cap { raw } else { 0 }
+    ((height * 0.4) / 8.0).round().clamp(1.0, f32::from(u16::MAX)) as u16
 }
 
 /// A plain `overflow-y-auto` area, with `scrollbar.css`'s bar in the gutter it takes while it overflows.
@@ -51,7 +33,7 @@ pub(super) fn working(s: &App, p: &Pal, order: &Rc<Order>, inset: (f32, f32)) ->
         .child(el().key("inbox-working-rule").pin(Some(1.0 - inset.0), Some(0.0), Some(1.0 - inset.1 - 8.0), None).h(1.0).fill(p.border_muted))
         .child(working_header(s, p, order, open));
     let inbox = s.sidebar_inbox.state_untracked();
-    let bucket = shelf_bucket(inbox.height.get(), shown.len());
+    let bucket = shelf_bucket(inbox.height.get());
     inbox.shelf_max_bucket.set(bucket);
     if bucket > 0 { shelf = shelf.max_h(f32::from(bucket) * 8.0); }
     if !shown.is_empty() {
