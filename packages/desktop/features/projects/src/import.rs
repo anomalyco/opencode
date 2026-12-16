@@ -10,11 +10,12 @@ use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::{Route, ServerKey};
 use opencode_kit::wire_error::WireError;
+use opencode_servers::health::is_unauthorized;
 use rune::machine::{Attempt, Effects, Seq};
 use rune::{FileDialogOptions, Tx};
 use serde_json::{Value, json};
 
-use crate::host::ProjectsHost;
+use crate::host::{ProjectsHost, on_server};
 use crate::jobs::ProjectsJob;
 
 /// `ProjectImportTarget`: where the import was asked from.
@@ -68,7 +69,7 @@ pub enum Effect {
     /// `session.open`.
     Open { target: Target, session: SessionInfo },
     /// `session.remember`: the imported session joins the lists without switching tabs.
-    Remember { session: SessionInfo },
+    Remember { target: Target, session: SessionInfo },
 }
 
 impl Import {
@@ -107,7 +108,7 @@ impl Import {
             (State::Importing { attempt, target, toast }, Event::Imported { attempt: a, session, here }) if *attempt == a => {
                 let (target, toast) = (target.clone(), *toast);
                 self.state = State::Idle;
-                let land = if here == target.origin { Effect::Open { target, session: *session } } else { Effect::Remember { session: *session } };
+                let land = if here == target.origin { Effect::Open { target, session: *session } } else { Effect::Remember { target, session: *session } };
                 Effects::two(Effect::Dismiss(toast), land)
             }
             _ => Effects::none(),
@@ -160,13 +161,27 @@ pub fn step_host(host: &mut dyn ProjectsHost, event: Event, tx: &mut Tx) {
             Effect::Fail(why) => host.toast_fail(t!("common.requestFailed"), &why),
             Effect::Open { target, session } => {
                 let id = session.id.clone();
-                remember_session(host, session);
+                remember_session(host, &target.server, session);
                 host.open_session(&target.server, &id, tx);
             }
-            Effect::Remember { session } => remember_session(host, session),
+            Effect::Remember { target, session } => remember_session(host, &target.server, session),
         }
     }
     tx.instant();
+}
+
+/// Each poll: fails an in-flight import whose target server disappeared, signed out, or lost its
+/// live checkout (dropping the server-scoped job channel its reply would have arrived on).
+pub fn poll(host: &mut dyn ProjectsHost, tx: &mut Tx) -> bool {
+    let (attempt, server) = match &host.project_state().state_untracked().import.state {
+        State::Importing { attempt, target, .. } => (*attempt, target.server.clone()),
+        State::Idle | State::Picking { .. } => return false,
+    };
+    if target_server_alive(host, &server) {
+        return false;
+    }
+    step_host(host, Event::Failed { attempt, why: t!("common.requestFailed").to_owned() }, tx);
+    true
 }
 
 pub(crate) fn apply_uploaded(
@@ -182,12 +197,25 @@ pub(crate) fn apply_uploaded(
     step_host(host, event, tx);
 }
 
-fn remember_session(host: &mut dyn ProjectsHost, session: SessionInfo) {
-    if let Some(sessions) = host.sessions_mut()
-        && !sessions.iter().any(|x| x.id == session.id)
-    {
-        sessions.insert(0, session);
-    }
+fn target_server_listed(host: &dyn ProjectsHost, server: &ServerKey) -> bool {
+    host.server_is_listed_in_runtime(server) || (server.is_sidecar() && host.own_server_base().is_some())
+}
+
+fn target_server_alive(host: &mut dyn ProjectsHost, server: &ServerKey) -> bool {
+    host.is_live()
+        && target_server_listed(host, server)
+        && !is_unauthorized(host.server_health(server).as_ref())
+        && on_server(host, server, |h| h.live_server().is_some()).unwrap_or(false)
+}
+
+fn remember_session(host: &mut dyn ProjectsHost, server: &ServerKey, session: SessionInfo) {
+    let _ = on_server(host, server, |h| {
+        if let Some(sessions) = h.sessions_mut()
+            && !sessions.iter().any(|x| x.id == session.id)
+        {
+            sessions.insert(0, session);
+        }
+    });
 }
 
 /// Reads the export and imports it into `target`'s folder on a worker; what it reads that
@@ -196,16 +224,29 @@ fn upload_session(host: &mut dyn ProjectsHost, attempt: Attempt, target: Target,
     let parsed = std::fs::read_to_string(path)
         .map_err(|e| e.to_string())
         .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()));
-    let checked = match parsed {
-        Ok(Value::Object(map)) if host.can_write() => Ok(map),
-        Ok(Value::Object(_)) => Err(t!("rune.jobs.readOnly").to_owned()),
-        Ok(_) => Err(t!("rune.home.import.notExport").to_owned()),
-        Err(e) => Err(e),
-    };
-    let mut payload = match checked {
-        Ok(map) => map,
+    let mut payload = match parsed {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => return step_host(host, Event::Failed { attempt, why: t!("rune.home.import.notExport").to_owned() }, tx),
         Err(why) => return step_host(host, Event::Failed { attempt, why }, tx),
     };
+    if !host.is_live() {
+        return step_host(host, Event::Failed { attempt, why: t!("rune.jobs.readOnly").to_owned() }, tx);
+    }
+    if !target_server_listed(host, &target.server) || is_unauthorized(host.server_health(&target.server).as_ref()) {
+        return step_host(host, Event::Failed { attempt, why: t!("common.requestFailed").to_owned() }, tx);
+    }
     payload.insert("location".into(), json!({ "directory": target.directory }));
-    host.spawn_job(ProjectsJob::ImportSession { attempt, payload });
+    let queued = on_server(host, &target.server, |h| match (h.can_write(), h.live_server().is_some()) {
+        (true, true) => {
+            h.spawn_job(ProjectsJob::ImportSession { attempt, payload });
+            Ok(())
+        }
+        (false, true) => Err(t!("rune.jobs.readOnly").to_owned()),
+        (_, false) => Err(t!("common.requestFailed").to_owned()),
+    });
+    match queued {
+        Some(Ok(())) => {}
+        Some(Err(why)) => step_host(host, Event::Failed { attempt, why }, tx),
+        None => step_host(host, Event::Failed { attempt, why: t!("common.requestFailed").to_owned() }, tx),
+    }
 }
