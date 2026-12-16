@@ -83,6 +83,8 @@ export const ImageResult = Schema.Struct({
   cost: Money.USD.pipe(optional),
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),
+  /** What the caller should know about the result, such as images the provider withheld from a batch. */
+  warnings: Schema.Array(Schema.String).pipe(optional),
 }).annotate({ identifier: "Generate.ImageResult" })
 
 // ---------------------------------------------------------------------------
@@ -162,6 +164,57 @@ export type VideoJob = VideoRunning | VideoCompleted | VideoError
 export const VideoJob = Schema.Union([VideoRunning, VideoCompleted, VideoError]).annotate({
   identifier: "Generate.VideoJob",
 })
+
+// ---------------------------------------------------------------------------
+// Transcription
+// ---------------------------------------------------------------------------
+
+export interface TranscriptionRequest extends Schema.Schema.Type<typeof TranscriptionRequest> {}
+export const TranscriptionRequest = Schema.Struct({
+  model: Model.Ref,
+  audio: File,
+  language: Schema.String.pipe(optional).annotate(
+    description("Language spoken in the audio, such as en; unset lets the model detect it"),
+  ),
+  prompt: Schema.String.pipe(optional).annotate(
+    description("Context that guides the transcript, such as names and terms it contains"),
+  ),
+}).annotate({ identifier: "Generate.TranscriptionRequest" })
+
+export interface TranscriptionResult extends Schema.Schema.Type<typeof TranscriptionResult> {}
+export const TranscriptionResult = Schema.Struct({
+  text: Schema.String,
+  language: Schema.String.pipe(optional).annotate(
+    description("Language as the provider detected or echoed it, lowercased but not normalized (en, english)"),
+  ),
+  duration: Schema.Finite.pipe(optional).annotate(description("Length of the audio in seconds")),
+  cost: Money.USD.pipe(optional),
+  tokens: Usage.pipe(optional),
+  native: Native.pipe(optional),
+}).annotate({ identifier: "Generate.TranscriptionResult" })
+// Speech
+// ---------------------------------------------------------------------------
+
+export interface SpeechRequest extends Schema.Schema.Type<typeof SpeechRequest> {}
+export const SpeechRequest = Schema.Struct({
+  model: Model.Ref,
+  text: Schema.String.check(Schema.isNonEmpty()).annotate(
+    description("Text to speak; expressive models read inline tags such as [laughs]"),
+  ),
+  voice: Schema.String.pipe(optional).annotate(
+    description("The provider's voice: a name such as alloy or eve, or an ID such as an ElevenLabs voice ID"),
+  ),
+  format: Schema.String.pipe(optional).annotate(
+    description("Audio format such as mp3, wav, pcm or opus; the model's default, usually mp3, when unset"),
+  ),
+  speed: Schema.Finite.check(Schema.isGreaterThan(0))
+    .pipe(optional)
+    .annotate(description("Speaking rate, 1 for normal")),
+  language: Schema.String.pipe(optional).annotate(description("Language to speak, such as en")),
+  instructions: Schema.String.pipe(optional).annotate(
+    description("How to speak, for models that take instructions such as a tone"),
+  ),
+}).annotate({ identifier: "Generate.SpeechRequest" })
 
 // ---------------------------------------------------------------------------
 // Decisions

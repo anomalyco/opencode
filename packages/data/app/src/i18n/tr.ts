@@ -14,6 +14,9 @@ export const dict = {
   "nav.cacheRatio": "Önbellek Oranı",
   "nav.marketShare": "Pazar Payı",
   "nav.geoBreakdown": "Coğrafi Dağılım",
+  "nav.benchmarks": "Kıyaslamalar",
+  "nav.modelSpeed": "Model Hızı",
+  "nav.speed": "Hız",
   "nav.overview": "Genel Bakış",
   "nav.usage": "Kullanım",
   "nav.users": "Kullanıcılar",
@@ -110,6 +113,8 @@ export const dict = {
   "home.noMarketDescription": "Bu aralıkla eşleşen model satırı yok.",
   "home.marketChart": "Model yazarına göre pazar payı",
   "home.noData": "Veri yok",
+  "home.showAll": "Tümünü göster ({{count}})",
+  "home.showTop": "İlk {{count}} modeli göster",
   "home.geoTitle": "Coğrafi Dağılım",
   "home.noGeoTitle": "Coğrafi veri yok",
   "home.noGeoDescription": "Bu aralıkla eşleşen coğrafi satır yok.",
@@ -274,7 +279,8 @@ export const dict = {
   "methodology.retentionLabel": "Elde tutma",
   "methodology.retention": "Bir modelin bir haftadaki kullanıcılarından sonraki hafta onu yeniden kullananların payı.",
   "methodology.benchmarksLabel": "Kıyaslamalar",
-  "methodology.benchmarks": "models.dev kataloğundan yayımlanan puanlar; her görünümde tek bir kıyaslama sürümüyle eşleştirilir.",
+  "methodology.benchmarks":
+    "models.dev kataloğundan yayımlanan puanlar; her görünümde tek bir kıyaslama sürümüyle eşleştirilir.",
   "methodology.citeLabel": "Kaynak gösterme",
   "methodology.cite":
     "Kaynak olarak OpenCode Data (opencode.ai/data) ile sayfanın üst kısmında gösterilen güncelleme zamanını belirtin.",
@@ -317,6 +323,39 @@ export const dict = {
   "share.tokenCost.stat": "{{name}} için 1M çıktı token'ı başına",
   "share.cache.headline": "{{name}}, girdi token'larının {{ratio}} kadarını önbellekten sundu",
   "share.cache.stat": "{{name}} girdi token'larının önbellekten gelen kısmı",
+  "share.weights.open": "Açık ağırlıklar",
+  "share.weights.closed": "Kapalı ağırlıklar",
+  "share.benchmarks.headline": "{{name}}, {{benchmark}} testinde {{score}} ile lider",
+  "share.benchmarks.headline.open":
+    "{{name}}, {{benchmark}} testinde {{score}} ile açık ağırlıklı modeller arasında lider",
+  "share.benchmarks.headline.closed": "{{name}}, {{benchmark}} testinde {{score}} ile kapalı modeller arasında lider",
+  "share.benchmarks.stat": "{{name}} için {{benchmark}} puanı",
+  "share.speed.tps.range": "Saniye başına çıktı token'ı",
+  "share.speed.tps.headline": "{{name}}, {{value}} ile OpenCode'daki en hızlı model",
+  "share.speed.tps.headline.open": "{{name}}, {{value}} ile OpenCode'daki en hızlı açık ağırlıklı model",
+  "share.speed.tps.headline.closed": "{{name}}, {{value}} ile OpenCode'daki en hızlı kapalı model",
+  "share.speed.tps.stat": "{{name}} için çıktı hızı",
+  "share.speed.ttft.range": "İlk token'a kadar geçen süre",
+  "share.speed.ttft.headline": "{{name}}, {{value}} ile OpenCode'daki en kısa ilk token süresine sahip",
+  "share.speed.ttft.headline.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında en kısa ilk token süresine sahip",
+  "share.speed.ttft.headline.closed":
+    "{{name}}, {{value}} ile kapalı modeller arasında en kısa ilk token süresine sahip",
+  "share.speed.ttft.stat": "{{name}} için ilk token'a kadar geçen süre",
+  "share.benchmarks.place": "{{name}}, {{benchmark}} testinde {{score}} ile #{{rank}} sırada",
+  "share.benchmarks.place.open":
+    "{{name}}, {{benchmark}} testinde {{score}} ile açık ağırlıklı modeller arasında #{{rank}} sırada",
+  "share.benchmarks.place.closed":
+    "{{name}}, {{benchmark}} testinde {{score}} ile kapalı modeller arasında #{{rank}} sırada",
+  "share.speed.tps.place": "{{name}}, {{value}} ile OpenCode'da çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.tps.place.closed": "{{name}}, {{value}} ile kapalı modeller arasında çıktı hızında #{{rank}} sırada",
+  "share.speed.ttft.place": "{{name}}, {{value}} ile OpenCode'da ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.open":
+    "{{name}}, {{value}} ile açık ağırlıklı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
+  "share.speed.ttft.place.closed":
+    "{{name}}, {{value}} ile kapalı modeller arasında ilk token'a kadar geçen sürede #{{rank}} sırada",
   "share.market.headline": "{{lab}}, {{when}} OpenCode token'larının {{share}} kadarını sundu",
   "share.market.stat": "OpenCode token'larının {{lab}} modellerine giden kısmı, {{when}}",
   "share.geo.headline": "Son 2 ayda en çok OpenCode token'ını {{country}} gönderdi, toplamın {{share}} kadarı",
@@ -351,6 +390,8 @@ export const dict = {
   "share.lead": "Öne çıkar",
   "share.lead.top": "Lider model",
   "share.lead.total": "Toplam",
+  "share.highlight": "Vurgula",
+  "share.highlight.leader": "Lider",
   "share.chart": "Grafik",
   "share.chart.bars": "Çubuklar",
   "share.chart.race": "Yarış",

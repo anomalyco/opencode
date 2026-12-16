@@ -1,8 +1,8 @@
 import { Effect, Schema } from "effect"
+import { Api } from "../api.js"
 import { MediaProtocol } from "../route/media-protocol.js"
-import { MediaRoute } from "../route/media.js"
 import { mergeJsonRecords } from "../schema/index.js"
-import { SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
+import { type SpeechModel, type SpeechEvent, type SpeechRequest } from "../speech.js"
 import { GeminiGenerateContent } from "./utils/gemini-generate-content.js"
 import { SpeechStream } from "./utils/speech-stream.js"
 
@@ -82,7 +82,7 @@ const fromRequest = Effect.fn("GoogleSpeech.fromRequest")(function* (request: Me
               languageCode: request.language,
             },
           },
-          request.providerOptions,
+          request.native,
         ),
       },
       request.http?.body,
@@ -103,8 +103,8 @@ const step = Effect.fnUntraced(function* (state: State, frame: string) {
   )
   const next: State = { ...GeminiGenerateContent.track(state, chunk), mimeType: state.mimeType ?? audio[0]?.mimeType }
   const events = audio.flatMap((part) => SpeechStream.delta(next, part.data)[1])
-  const withheld = next.chunks.length === 0 ? GeminiGenerateContent.withheld(route.name, chunk, frame) : undefined
-  if (withheld !== undefined) return yield* withheld
+  const stopped = GeminiGenerateContent.stopped(route.name, chunk, frame, "")
+  if (stopped !== undefined) return yield* stopped
   return [next, events] as const
 })
 
@@ -122,7 +122,7 @@ const finish = (state: State, context: MediaProtocol.ResponseContext<Request>) =
   return SpeechStream.finish(route, state, {
     ...output,
     usage: GeminiGenerateContent.usage(state.usage),
-    providerMetadata: GeminiGenerateContent.providerMetadata(state),
+    native: GeminiGenerateContent.nativeMetadata(state),
     detail: `finish reason: ${state.finishReason}`,
   })
 }
@@ -140,18 +140,15 @@ export const protocol = MediaProtocol.stream<Request, SpeechEvent, string, State
   finish,
 })
 
-export const model = (input: MediaRoute.ModelInput) =>
-  SpeechModel.fromRoute<GoogleSpeechOptions, string, State>(
-    {
-      protocol,
-      baseURL: DEFAULT_BASE_URL,
-      // Only `gemini-3.1-flash-tts-preview` and later stream; earlier TTS models reject `streamGenerateContent`.
-      path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
-    },
-    input,
-  )
+/** The API any host of this format binds with its own base URL and auth. */
+export const api = Api.http({
+  name: "google-speech",
+  kind: "speech",
+  protocol,
+  path: ({ request }) => GeminiGenerateContent.path(request.model.id, request.mode),
+})
 
 export const GoogleSpeech = {
   protocol,
-  model,
+  api,
 } as const

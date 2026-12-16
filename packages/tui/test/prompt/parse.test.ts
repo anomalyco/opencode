@@ -17,18 +17,18 @@ test("preserves file line-range parsing semantics", () => {
     parseFileLineRange("#notes.md#3"),
     parseFileLineRange("src/app.ts"),
   ]).toEqual([
-    { base: "src/app.ts", lineRange: { startLine: 7, endLine: undefined } },
+    { base: "src/app.ts", lineRange: { startLine: 7, endLine: 7 } },
     { base: "src/app.ts", lineRange: { startLine: 12, endLine: 20 } },
     { base: "src/app.ts", lineRange: { startLine: 12, endLine: undefined } },
-    { base: "src/app.ts", lineRange: { startLine: 12, endLine: undefined } },
+    { base: "src/app.ts", lineRange: { startLine: 12, endLine: 12 } },
     { base: "src/app.ts#bad" },
     { base: "src/app.ts#" },
     { base: "report#2026.md" },
     { base: "#notes.md" },
     { base: "#3" },
-    { base: "report#2026.md", lineRange: { startLine: 3, endLine: undefined } },
+    { base: "report#2026.md", lineRange: { startLine: 3, endLine: 3 } },
     { base: "report#2026.md", lineRange: { startLine: 3, endLine: 10 } },
-    { base: "#notes.md", lineRange: { startLine: 3, endLine: undefined } },
+    { base: "#notes.md", lineRange: { startLine: 3, endLine: 3 } },
     { base: "src/app.ts" },
   ])
   expect([

@@ -17,4 +17,6 @@ if (process.versions.bun !== expectedBunVersion) {
   console.warn(`Warning: Bun version ${process.versions.bun} differs from expected ${expectedBunVersion}`);
 }
 '
+# CI fails on warn-level anti-slop rules in changed GUI files, which `oxlint` in `bun run check` lets through
+bun run lint:changed --committed
 bun run check

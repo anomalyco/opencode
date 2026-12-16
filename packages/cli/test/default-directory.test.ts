@@ -3,7 +3,7 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 
-describe("default command directory", () => {
+describe.concurrent("default command directory", () => {
   test("shows help instead of ENOENT for a missing directory", async () => {
     const result = await cli(["missing-directory-not-a-command"])
 

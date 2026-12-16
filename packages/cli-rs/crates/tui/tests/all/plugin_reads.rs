@@ -669,7 +669,7 @@ fn an_xlarge_panel_opens_xlarge() {
     h.wait_for("p0b w140 ");
     h.tui.keymap.dispatch("p0b.wide", None);
     h.wait_for("p0b wide body");
-    assert_eq!(h.tui.dialogs.size(), opencode_ui::dialog::DialogSize::XLarge);
+    assert_eq!(h.tui.dialogs.size(), opencode_tui_ui::dialog::DialogSize::XLarge);
 }
 
 #[cfg(unix)]

@@ -1,5 +1,6 @@
-// The TUI home against the fake server, as E.20/copy runs it, for the OpenTUI deviation scenarios.
-const config = JSON.stringify({ experimental: { "new-designs": true }, debug: { devtools: false } })
+// The TUI home against the fake server, as E.20/copy runs it, for the OpenTUI deviation scenarios. The TS CLI from source
+// has rich media on, which draws pasted images above the prompt; the Rust client follows a release (RM-flag-channel).
+const config = JSON.stringify({ experimental: { "new-designs": true, rich_media: false }, debug: { devtools: false } })
 
 export const home = {
   env: { OPENCODE_CLI_CONFIG_CONTENT: config },

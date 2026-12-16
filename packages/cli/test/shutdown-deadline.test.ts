@@ -16,17 +16,16 @@ posix("exits when teardown outlives the deadline and names what is pending", asy
 })
 
 posix("a second signal during teardown reports and exits without waiting for the deadline", async () => {
+  // A 60s deadline is past the test timeout, so a run that waits for it fails the test.
   await hang(60_000, async (proc, pid) => {
-    const start = Date.now()
     proc.kill("SIGTERM")
-    await Bun.sleep(200)
+    await readLine(proc.stdout, "SHUTDOWN_STARTED")
     proc.kill("SIGINT")
     const stderr = await new Response(proc.stderr).text()
     expect(stderr).toContain("received SIGINT again during shutdown")
     expect(stderr).toContain("layer test/Hung releasing")
     expect(stderr).toContain(`child ${pid} running:`)
     expect(await proc.exited).toBe(1)
-    expect(Date.now() - start).toBeLessThan(10_000)
   })
 })
 
@@ -50,16 +49,24 @@ async function hang(
   }
 }
 
+// Releases the reader rather than cancelling the stream, so a later call can read the fixture's next line.
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
+  const reader = stream.getReader()
   const decoder = new TextDecoder()
   const chunks: string[] = []
-  for await (const chunk of stream) {
-    chunks.push(decoder.decode(chunk, { stream: true }))
-    const line = chunks
-      .join("")
-      .split("\n")
-      .find((line) => line.startsWith(prefix))
-    if (line) return line
+  try {
+    while (true) {
+      const result = await reader.read()
+      if (result.done) return undefined
+      chunks.push(decoder.decode(result.value, { stream: true }))
+      const line = chunks
+        .join("")
+        .split("\n")
+        .find((line) => line.startsWith(prefix))
+      if (line) return line
+    }
+  } finally {
+    reader.releaseLock()
   }
 }
 

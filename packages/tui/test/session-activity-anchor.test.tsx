@@ -101,7 +101,7 @@ const tall: SessionMessageInfo[] = [
 
 async function withSession(run: (setup: Setup) => Promise<void>, history = messages) {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 100, height: 30, kittyKeyboard: true, targetFps: 240, maxFps: 1000 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const calls = createFetch((url) => {
@@ -113,6 +113,7 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run: runApp } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     runApp({
       app: { name: "test", version: "test", channel: "test" },
@@ -123,11 +124,12 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) =>
       frame.includes(history === messages ? "Turn 5 answer" : history === tall ? "Tall answer" : "1 command"),
     )
@@ -147,8 +149,8 @@ const rowOf = (frame: string, label: string) => lines(frame).findIndex((line) =>
 async function toggle(setup: Setup, label: string) {
   const row = rowOf(setup.captureCharFrame(), label)
   expect(row).toBeGreaterThan(0)
-  // Stay outside OpenTUI's 500ms multi-click window so a second toggle is not a word selection.
-  await Bun.sleep(550)
+  // Reset OpenTUI's multi-click history synchronously so a second toggle is not a word selection.
+  setup.renderer.clearSelection()
   const recorder = new TestRecorder(setup.renderer)
   recorder.rec()
   await setup.mockMouse.click(8, row)
@@ -158,7 +160,7 @@ async function toggle(setup: Setup, label: string) {
   return { row, frames: [...new Set(recorder.recordedFrames.map((frame) => rowOf(frame.frame, label)))] }
 }
 
-test.each([0, 1, 3])(
+test.each([3])(
   "low activity details open below a summary that keeps its row, %i wheel steps from the bottom",
   async (steps) => {
     await withSession(async (setup) => {

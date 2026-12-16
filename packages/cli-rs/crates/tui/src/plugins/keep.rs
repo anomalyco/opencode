@@ -11,3 +11,15 @@ pub(crate) fn kept(root: &str) -> Node {
 pub(crate) fn hidden(root: &str) -> Node {
     Node::column(Vec::new()).visible(false).with_id(root)
 }
+
+/// The read state of the sessions a sidebar section showed last, newest first: shown again for one of them, the section
+/// keeps what it read at the tail, also while that session's transcript is away from it.
+pub(crate) fn recent<T>(states: &mut Vec<T>, current: impl Fn(&T) -> bool, new: impl FnOnce() -> T) -> &mut T {
+    let state = match states.iter().position(current) {
+        Some(at) => states.remove(at),
+        None => new(),
+    };
+    states.insert(0, state);
+    states.truncate(8);
+    &mut states[0]
+}

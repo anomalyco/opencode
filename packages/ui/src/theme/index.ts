@@ -32,4 +32,6 @@ export { resolveThemeVariant, themeToCss } from "./resolve"
 
 export { resolveThemeVariantV2, resolveThemeV2, themeV2ToCss, generateV2Primitives } from "./v2/resolve"
 
+export { BUNDLED_THEME_SWATCHES, getBundledThemeSwatch, resolveThemeSwatch, type ThemeSwatchColors } from "./swatch"
+
 export { ThemeProvider, useTheme, type ColorScheme } from "./context"

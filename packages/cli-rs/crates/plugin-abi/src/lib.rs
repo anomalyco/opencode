@@ -519,7 +519,7 @@ pub struct Fence {
     /// [`Fenced::Lines`] or [`Fenced::Keep`], so a plugin can keep its own state for the block by key, and drop it in
     /// [`Setup::on_fence_gone`].
     pub key: u64,
-    /// The terminal's width in columns, for a plugin that lays out to fit it.
+    /// The columns the block has, for a plugin that lays out to fit them. The fence renders again when they change.
     #[serde(default)]
     pub width: u16,
 }
@@ -2638,7 +2638,10 @@ pub trait Read {
         Vec::new()
     }
     /// Calls `visit` with the loaded messages of session `id`, oldest first; empty when none are loaded. In process
-    /// the host lends its own list.
+    /// the host lends its own list. They hold no provider replay state: no `native` (a completed compaction's is
+    /// `{ "messages": true }` when the provider kept a window), `snapshot`, `rawFinish` or running tool `data`. A
+    /// user file the server keeps as a blob (`experimental.media_blob`) holds its `media:<hash>` ref in `data`;
+    /// `experimental_media_get` reads its bytes.
     fn messages(&self, _id: &str, visit: &mut dyn FnMut(&[SessionMessageInfo])) {
         visit(&[]);
     }
@@ -2646,6 +2649,11 @@ pub trait Read {
     /// place of one message reads what changed, not the session.
     fn message(&self, session: &str, message: &str, visit: &mut dyn FnMut(Option<&SessionMessageInfo>)) {
         self.messages(session, &mut |messages| visit(messages.iter().find(|item| item.id() == message)));
+    }
+    /// Whether the loaded messages of session `id` reach its newest one. They stop short of it while the reader pages
+    /// through older history (`Home`), so a view of the session's latest state keeps what it read before.
+    fn at_tail(&self, _id: &str) -> bool {
+        true
     }
     /// The models of `location`, or of the location the TUI works in for `None`; `None` while they are not loaded.
     fn models(&self, _location: Option<&LocationRef>) -> Option<std::sync::Arc<[ModelInfo]>> {
@@ -2801,8 +2809,13 @@ pub trait Read {
         Vec::new()
     }
     /// The user's setting `name`, one of the host's named settings ([`SETTINGS`]), as the TUI config (`tui.json`)
-    /// holds it; `None` when it holds none, and for a name the host does not name. A change of it is a change of the
-    /// host's own state ([`Changed::local`]).
+    /// holds it; `None` when it holds none, and for a name the host does not name. The host also answers
+    /// `session.footer_cost` with whether the user's setting shows the session's cost in the prompt footer. For the
+    /// built-in footer it answers `session.context_ring` with how this terminal can draw the context ring, and
+    /// `session.context_ring.image.<percent>.<#rrggbbaa>` with the id of the ring image it has sent to the terminal
+    /// for a Unicode placeholder, to the built-in footer only (a stopgap: that read sends the image). These are
+    /// read-only: [`Host::set_setting`] still refuses them. A change of any of them is a change of the host's own
+    /// state ([`Changed::local`]).
     fn setting(&self, _name: &str) -> Option<serde_json::Value> {
         None
     }
@@ -2829,8 +2842,9 @@ pub trait Read {
 }
 
 /// The user's settings a plugin reads ([`Read::setting`]) and writes ([`Host::set_setting`]), by name: the diff
-/// viewer's.
-pub const SETTINGS: [&str; 5] = ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single"];
+/// viewer's and the prompt footer's.
+pub const SETTINGS: [&str; 6] =
+    ["diffs.source", "diffs.view", "diffs.fullscreen", "diffs.tree", "diffs.single", "prompt.hints"];
 
 /// What a command or an event handler reads and asks of the host. An effect waits until the outermost plugin
 /// callback has returned, and effects run in the order they were asked for.

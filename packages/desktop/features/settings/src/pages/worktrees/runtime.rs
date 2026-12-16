@@ -1,0 +1,124 @@
+//! Runs the worktree deletes' machine: its effects, timers and the inventory sync.
+
+use opencode_i18n::t;
+use opencode_kit::path;
+use rune::Tx;
+
+use super::COLLAPSE;
+use super::delete::{self, Effect, Event, Skip};
+use super::inspect::messages;
+use super::list::sessions_in;
+use crate::WORKTREE_DELETE_OVERLAY_ID;
+use crate::host::SettingsHost;
+use crate::jobs::{SettingsJob, SettingsRequest};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Due {
+    Inspect(u64),
+    Delete(u64),
+    Collapse(u64),
+}
+
+/// Tells the deletes' machine `event` and runs what it asks for.
+pub fn dispatch(s: &mut dyn SettingsHost, event: Event) {
+    let was_confirming = s.settings_pages().worktrees.delete.confirming();
+    let state = std::mem::take(&mut s.settings_pages_mut().worktrees.delete);
+    let (next, effects) = delete::step(state, event);
+    let is_confirming = next.confirming();
+    s.settings_pages_mut().worktrees.delete = next;
+    if !was_confirming && is_confirming {
+        s.on_overlay_opened(WORKTREE_DELETE_OVERLAY_ID, None);
+    } else if was_confirming && !is_confirming {
+        s.on_overlay_closed(WORKTREE_DELETE_OVERLAY_ID);
+    }
+    for e in effects {
+        run(s, e);
+    }
+}
+
+/// Fires the machine's due timers; true when one fired.
+pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
+    if !s.settings_pages().worktrees.delete.removed.is_empty() {
+        let keys: Vec<String> = s
+            .projects()
+            .iter()
+            .flat_map(|p| s.project_worktrees(&p.id, &p.directory))
+            .map(|d| path::trim(&d).to_owned())
+            .collect();
+        if s.settings_pages().worktrees.delete.removed.iter().any(|k| !keys.contains(k)) {
+            dispatch(s, Event::InventorySynced { keys });
+        }
+    }
+    let now = s.now_ms();
+    if s.settings_pages().worktrees.timers.is_empty() {
+        return false;
+    }
+    let st = &mut s.settings_pages_mut().worktrees;
+    let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut st.timers).into_iter().partition(|(at, _)| *at <= now);
+    st.timers = later;
+    if let Some(next) = st.timers.iter().map(|(at, _)| *at).min() {
+        tx.wake_after(std::time::Duration::from_millis((next - now).max(0) as u64));
+    }
+    for (_, d) in &due {
+        let event = match *d {
+            Due::Inspect(attempt) => Event::InspectTimedOut { attempt },
+            Due::Delete(attempt) => Event::DeleteTimedOut { attempt },
+            Due::Collapse(attempt) => {
+                // Animate the empty-state wrapper opening when the last collapsed row leaves.
+                tx.motion_curve(COLLAPSE);
+                Event::CollapseCompleted { attempt }
+            }
+        };
+        dispatch(s, event);
+    }
+    !due.is_empty()
+}
+
+fn timer(s: &mut dyn SettingsHost, ms: i64, due: Due) {
+    let at = s.now_ms() + ms;
+    s.settings_pages_mut().worktrees.timers.push((at, due));
+}
+
+fn stop(s: &mut dyn SettingsHost, due: Due) {
+    s.settings_pages_mut().worktrees.timers.retain(|(_, d)| *d != due);
+}
+
+fn run(s: &mut dyn SettingsHost, effect: Effect) {
+    match effect {
+        Effect::InspectRun { attempt, directory, project_worktree, active } => {
+            timer(s, delete::INSPECT_TIMEOUT_MS, Due::Inspect(attempt));
+            let linked = !sessions_in(s, &directory).is_empty();
+            s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::InspectWorktree {
+                attempt,
+                directory,
+                project_worktree,
+                active,
+                linked,
+            }));
+        }
+        Effect::InspectStop { attempt } => stop(s, Due::Inspect(attempt)),
+        Effect::DeleteRun { attempt, target, force, active } => {
+            timer(s, delete::DELETE_TIMEOUT_MS, Due::Delete(attempt));
+            let linked = !sessions_in(s, &target.directory).is_empty();
+            s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DeleteWorktree {
+                attempt,
+                target,
+                force,
+                active,
+                linked,
+            }));
+        }
+        Effect::DeleteTimerStop { attempt } => stop(s, Due::Delete(attempt)),
+        Effect::CollapseStart { attempt } => timer(s, delete::COLLAPSE_MS, Due::Collapse(attempt)),
+        Effect::Finalize { target } => s.list_worktrees(&target.project),
+        Effect::ToastSkipped { reason } => {
+            let why = match reason {
+                Skip::Blocked(i) if i.active => t!("settings.workspaces.delete.blocked.active").to_owned(),
+                Skip::Blocked(i) => messages(i).into_iter().next().unwrap_or_default(),
+                Skip::Failed(Some(m)) => m,
+                Skip::Failed(None) | Skip::TimedOut => t!("common.requestFailed").to_owned(),
+            };
+            s.toast_say(t!("workspace.delete.failed.title").into(), why);
+        }
+    }
+}

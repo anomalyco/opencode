@@ -5,7 +5,7 @@
  "directory": "/tmp/opencode/packages/tui",
  "config": {
   "tabs": {"mode":"off"},
-  "experimental": {"new-designs":true,"session-find":true},
+  "experimental": {"new-designs":true,"session-find":true,"compaction_fold":true},
   "animations": false,
   "theme": {"name":"opencode"}
  },

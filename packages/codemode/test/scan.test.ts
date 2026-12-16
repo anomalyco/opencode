@@ -17,6 +17,13 @@ describe("CodeMode.scanTools", () => {
     }
   })
 
+  test("reads programs with type annotations", () => {
+    const scanned = CodeMode.scanTools(
+      `const read = (path: string) => tools.files.read({ path })\nreturn read("a" as string)`,
+    )
+    expect(Result.isSuccess(scanned) && scanned.success).toEqual(["files.read"])
+  })
+
   test("ignores shadowed local tools bindings", () => {
     const scanned = CodeMode.scanTools(`
       function helper(tools) {
@@ -29,6 +36,16 @@ describe("CodeMode.scanTools", () => {
       return helper({ [dynamicKey]: () => ({ wake: false }) })
     `)
     expect(scanned).toEqual(Result.succeed([]))
+  })
+
+  test("ignores tools shadowed by a block-scoped loop variable", () => {
+    for (const code of [
+      "for (const tools of [[]]) tools[dynamicKey]()\nreturn []",
+      "for (const tools in {}) tools[dynamicKey]()\nreturn []",
+      "for (let tools = 0; tools < 1; tools += 1) { tools[dynamicKey]() }\nreturn []",
+    ]) {
+      expect(CodeMode.scanTools(code)).toEqual(Result.succeed([]))
+    }
   })
 
   test("rejects empty code, syntax errors, dynamic bracket access, and aliasing tools", () => {

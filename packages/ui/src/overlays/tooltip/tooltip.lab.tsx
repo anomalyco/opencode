@@ -69,6 +69,23 @@ export const WithButton = {
   },
 }
 
+// Rows in a list that scrolls, so a row can slide under a pointer that stays put.
+export const ScrollingList = {
+  render: () => (
+    <div style={{ padding: "40px", display: "flex", "justify-content": "center" }}>
+      <div data-testid="tooltip-list" style={{ height: "128px", width: "200px", "overflow-y": "auto" }}>
+        {Array.from({ length: 12 }, (_, index) => (
+          <Tooltip value={`Row ${index + 1} tooltip`} placement="right">
+            <div style={{ height: "32px", width: "100%", display: "flex", "align-items": "center" }}>
+              Row {index + 1}
+            </div>
+          </Tooltip>
+        ))}
+      </div>
+    </div>
+  ),
+}
+
 export const Appearances = {
   render: () => (
     <div style={{ padding: "80px", display: "flex", gap: "32px", "justify-content": "center" }}>

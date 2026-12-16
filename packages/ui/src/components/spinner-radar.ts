@@ -40,8 +40,6 @@ export type RadarDot = {
   at: number
   /** The centre dot stays lit and never animates. */
   steady: boolean
-  /** Opacity for reduced motion: the sweep frozen a fifth of the way into its loop. */
-  still: number
   /** Which of the opacity curves the dot runs. */
   curve: number
 }
@@ -91,8 +89,6 @@ function layout() {
 
   const dots = placed.map((dot, index): RadarDot => {
     const curve = Math.max(0, unique.indexOf(keys[index]!))
-    // The steady centre glows like the fresh trail, so the head stays the brightest dot.
-    const level = dot.steady ? trail[0]![1] : levelAt(curves[curve]!, frac(0.22 - dot.at) * 100)
 
     return {
       x: round(8 + dot.cell.gx * pitch - size / 2),
@@ -100,7 +96,6 @@ function layout() {
       size,
       at: round(dot.at),
       steady: dot.steady,
-      still: round(dim + (1 - dim) * level),
       curve,
     }
   })
