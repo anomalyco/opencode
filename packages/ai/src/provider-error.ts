@@ -300,7 +300,7 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   if (
     input.status === 401 ||
     input.status === 403 ||
-    codes.some((code) => AUTH_CODES.has(code)) ||
+    ((input.status === undefined || input.status < 500) && codes.some((code) => AUTH_CODES.has(code))) ||
     (input.status === 400 && AUTH_TEXT.test(text))
   )
     return new AIError.Authentication(details)
