@@ -37,13 +37,20 @@ fn finish_str_hash(hasher: &DefaultHasher) -> u64 {
 }
 
 #[inline]
-fn finalize_flags(mono: u16, has_mermaid: bool, has_display_dollar: bool) -> u16 {
+fn finalize_flags(
+    mono: u16,
+    has_mermaid: bool,
+    has_display_dollar: bool,
+    has_math_fence: bool,
+) -> u16 {
     let mut flags = mono & PUBLIC_MONO_MASK;
-    let math_fence = mono & FLAG_FENCE != 0 && mono & MONO_MATH_WORD != 0;
-    if mono & MONO_INLINE_MATH != 0 || math_fence {
+    if mono & MONO_INLINE_MATH != 0
+        || (mono & FLAG_FENCE != 0 && mono & MONO_MATH_WORD != 0)
+        || has_math_fence
+    {
         flags |= FLAG_MATH;
     }
-    if math_fence || has_display_dollar {
+    if has_display_dollar || has_math_fence {
         flags |= FLAG_DISPLAY_MATH;
     }
     if has_mermaid {
@@ -237,83 +244,317 @@ fn is_indented_fence_line(raw: &str) -> bool {
     }
 }
 
-fn is_standalone_dollar_line(raw: &str) -> bool {
-    let line = raw.strip_suffix('\r').unwrap_or(raw);
-    strip_container_prefix(line)
-        .strip_prefix('$')
-        .is_some_and(|rest| rest.trim_start().is_empty())
+const LANG_NONE: u8 = 0;
+const LANG_MATH: u8 = 1;
+const LANG_LATEX: u8 = 2;
+const LANG_TEX: u8 = 3;
+const LANG_ESCAPED: u8 = 4;
+
+/// Strictly forward `O(delta)` line-prefix state for standalone `$` lines and `math`/`latex`/`tex`
+/// (plus entity/backslash-escaped) fence openers. Fits inside `IncrementalCursor`'s padding.
+#[derive(Clone, Copy)]
+pub(super) enum LineState {
+    Prefix,
+    NeedSpace,
+    Digits,
+    AfterDollar,
+    FenceRun { mark: u8, count: u8 },
+    FenceWs { backtick: bool },
+    FenceLang { backtick: bool, kind: u8, pos: u8 },
+    FenceMatched,
+    Other,
 }
 
-/// Scans lines in `body[old_last_nl..]` for mermaid/indented fence openers and standalone `$`
-/// display-math lines, searching only the newly appended slice `body[prev_len..]` for the
-/// latest `\n`. Completed lines latch into `mono_flags`; the trailing incomplete line stays
-/// non-monotonic so streaming `"$"` followed by `"5"` never sticks `FLAG_DISPLAY_MATH`.
+#[inline]
+fn fence_lang_complete(kind: u8, pos: u8) -> bool {
+    matches!((kind, pos), (LANG_MATH, 4) | (LANG_LATEX, 5) | (LANG_TEX, 3) | (LANG_ESCAPED, _))
+}
+
+#[inline]
+fn start_fence_lang(backtick: bool, b: u8) -> LineState {
+    let (kind, pos) = match b {
+        b'm' | b'M' => (LANG_MATH, 1),
+        b'l' | b'L' => (LANG_LATEX, 1),
+        b't' | b'T' => (LANG_TEX, 1),
+        b'&' | b'\\' => (LANG_ESCAPED, 1),
+        _ => (LANG_NONE, 0),
+    };
+    LineState::FenceLang { backtick, kind, pos }
+}
+
+/// Advances `state` strictly forward over `delta` (`O(delta)` worst case, never re-scanning an
+/// unfinished line). Completed standalone `$` lines and `math`/`latex`/`tex` fences latch into
+/// `mono_flags`; trailing incomplete lines return `(trailing_dollar, trailing_math_fence)`.
+fn advance_display_line(
+    delta: &str,
+    has_nl: bool,
+    mono_flags: &mut u16,
+    state: &mut LineState,
+) -> (bool, bool) {
+    if *mono_flags & FLAG_DISPLAY_MATH != 0 {
+        return (false, false);
+    }
+    let bytes = delta.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        match *state {
+            LineState::Other => match delta[i..].find('\n') {
+                Some(rel) => {
+                    i += rel + 1;
+                    *state = LineState::Prefix;
+                }
+                None => break,
+            },
+            LineState::FenceMatched => match delta[i..].find(['`', '\n']) {
+                Some(rel) => {
+                    let hit = bytes[i + rel];
+                    i += rel + 1;
+                    if hit == b'\n' {
+                        *mono_flags |= FLAG_DISPLAY_MATH | MONO_MATH_WORD;
+                        return (false, false);
+                    }
+                    *state = LineState::Other;
+                }
+                None => break,
+            },
+            LineState::Prefix => {
+                let b = bytes[i];
+                if b < 0x80 {
+                    i += 1;
+                    *state = match b {
+                        b'\n' | b' ' | b'\t' | b'>' => LineState::Prefix,
+                        b'-' | b'*' | b'+' => LineState::NeedSpace,
+                        b'0'..=b'9' => LineState::Digits,
+                        b'$' => LineState::AfterDollar,
+                        b'`' | b'~' => LineState::FenceRun { mark: b, count: 1 },
+                        _ => LineState::Other,
+                    };
+                } else {
+                    *state = LineState::Other;
+                }
+            }
+            LineState::NeedSpace => {
+                let b = bytes[i];
+                if b < 0x80 {
+                    i += 1;
+                    *state = match b {
+                        b'\n' | b' ' | b'\t' => LineState::Prefix,
+                        _ => LineState::Other,
+                    };
+                } else {
+                    *state = LineState::Other;
+                }
+            }
+            LineState::Digits => {
+                let b = bytes[i];
+                if b < 0x80 {
+                    i += 1;
+                    *state = match b {
+                        b'\n' => LineState::Prefix,
+                        b'0'..=b'9' => LineState::Digits,
+                        b'.' | b')' => LineState::NeedSpace,
+                        _ => LineState::Other,
+                    };
+                } else {
+                    *state = LineState::Other;
+                }
+            }
+            LineState::AfterDollar => {
+                let b = bytes[i];
+                if b == b'\n' {
+                    *mono_flags |= FLAG_DISPLAY_MATH;
+                    return (false, false);
+                } else if b < 0x80 {
+                    i += 1;
+                    if !(b as char).is_whitespace() {
+                        *state = LineState::Other;
+                    }
+                } else if let Some(ch) = delta[i..].chars().next() {
+                    i += ch.len_utf8();
+                    if !ch.is_whitespace() {
+                        *state = LineState::Other;
+                    }
+                } else {
+                    break;
+                }
+            }
+            LineState::FenceRun { mark, count } => {
+                let b = bytes[i];
+                if b == mark {
+                    i += 1;
+                    *state = LineState::FenceRun { mark, count: count.min(2) + 1 };
+                } else if count >= 3 {
+                    *state = LineState::FenceWs { backtick: mark == b'`' };
+                } else if b == b'\n' {
+                    i += 1;
+                    *state = LineState::Prefix;
+                } else {
+                    *state = LineState::Other;
+                }
+            }
+            LineState::FenceWs { backtick } => {
+                let b = bytes[i];
+                if b == b'\n' {
+                    i += 1;
+                    *state = LineState::Prefix;
+                } else if b == b' ' || b == b'\t' {
+                    i += 1;
+                } else if backtick && b == b'`' {
+                    i += 1;
+                    *state = LineState::Other;
+                } else if b < 0x80 {
+                    i += 1;
+                    *state = if (b as char).is_whitespace() || matches!(b, b',' | b'{') {
+                        LineState::Other
+                    } else {
+                        start_fence_lang(backtick, b)
+                    };
+                } else if let Some(ch) = delta[i..].chars().next() {
+                    i += ch.len_utf8();
+                    *state = if ch.is_whitespace() {
+                        LineState::Other
+                    } else {
+                        LineState::FenceLang { backtick, kind: LANG_NONE, pos: 0 }
+                    };
+                } else {
+                    break;
+                }
+            }
+            LineState::FenceLang { backtick, kind, pos } => {
+                let b = bytes[i];
+                if b == b'\n' {
+                    i += 1;
+                    if fence_lang_complete(kind, pos) {
+                        *mono_flags |= FLAG_DISPLAY_MATH | MONO_MATH_WORD;
+                        return (false, false);
+                    }
+                    *state = LineState::Prefix;
+                } else if backtick && b == b'`' {
+                    i += 1;
+                    *state = LineState::Other;
+                } else if b < 0x80 {
+                    i += 1;
+                    if (b as char).is_whitespace() || matches!(b, b',' | b'{') {
+                        if fence_lang_complete(kind, pos) {
+                            if !backtick {
+                                *mono_flags |= FLAG_DISPLAY_MATH | MONO_MATH_WORD;
+                                return (false, false);
+                            }
+                            *state = LineState::FenceMatched;
+                        } else {
+                            *state = LineState::Other;
+                        }
+                    } else if b == b'&' || b == b'\\' {
+                        *state = LineState::FenceLang { backtick, kind: LANG_ESCAPED, pos: 1 };
+                    } else {
+                        let next_kind = match kind {
+                            LANG_MATH if pos < 4 && b.eq_ignore_ascii_case(&b"math"[pos as usize]) => LANG_MATH,
+                            LANG_LATEX if pos < 5 && b.eq_ignore_ascii_case(&b"latex"[pos as usize]) => LANG_LATEX,
+                            LANG_TEX if pos < 3 && b.eq_ignore_ascii_case(&b"tex"[pos as usize]) => LANG_TEX,
+                            LANG_ESCAPED => LANG_ESCAPED,
+                            _ => LANG_NONE,
+                        };
+                        let next_pos = if matches!(next_kind, LANG_NONE | LANG_ESCAPED) { 0 } else { pos + 1 };
+                        *state = LineState::FenceLang { backtick, kind: next_kind, pos: next_pos };
+                    }
+                } else if let Some(ch) = delta[i..].chars().next() {
+                    i += ch.len_utf8();
+                    if ch.is_whitespace() {
+                        if fence_lang_complete(kind, pos) {
+                            if !backtick {
+                                *mono_flags |= FLAG_DISPLAY_MATH | MONO_MATH_WORD;
+                                return (false, false);
+                            }
+                            *state = LineState::FenceMatched;
+                        } else {
+                            *state = LineState::Other;
+                        }
+                    } else if kind != LANG_ESCAPED {
+                        *state = LineState::FenceLang { backtick, kind: LANG_NONE, pos: 0 };
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    let trailing_dollar = has_nl && matches!(*state, LineState::AfterDollar);
+    let trailing_math_fence = match *state {
+        LineState::FenceMatched => true,
+        LineState::FenceLang { kind, pos, .. } => fence_lang_complete(kind, pos),
+        _ => false,
+    };
+    (trailing_dollar, trailing_math_fence)
+}
+
+/// Scans lines in `body[old_last_nl..]` for mermaid and indented fence openers, searching only the
+/// newly appended slice `body[prev_len..]` for the latest `\n`.
 fn scan_fence_lines(
     body: &str,
     old_last_nl: usize,
     prev_len: usize,
     mono_flags: &mut u16,
     settled_mermaid: &mut bool,
-) -> (usize, bool, bool) {
+) -> (usize, bool) {
     let new_last_nl = body[prev_len..]
         .rfind('\n')
         .map_or(old_last_nl, |rel| prev_len + rel + 1);
-    let has_fence = *mono_flags & FLAG_FENCE != 0;
-    let want_mermaid = has_fence && !*settled_mermaid && (*mono_flags & MONO_MERMAID_WORD != 0);
-    let want_indent = has_fence && *mono_flags & FLAG_INDENT_FENCE == 0;
-    let want_dollar = *mono_flags & FLAG_DISPLAY_MATH == 0 && *mono_flags & MONO_INLINE_MATH != 0;
-    if !want_mermaid && !want_indent && !want_dollar {
-        return (new_last_nl, false, false);
+    if *mono_flags & FLAG_FENCE == 0 {
+        return (new_last_nl, false);
+    }
+    let want_mermaid = !*settled_mermaid && (*mono_flags & MONO_MERMAID_WORD != 0);
+    let want_indent = *mono_flags & FLAG_INDENT_FENCE == 0;
+    if !want_mermaid && !want_indent {
+        return (new_last_nl, false);
     }
     if old_last_nl < new_last_nl {
         for line in body[old_last_nl..new_last_nl - 1].split('\n') {
             if !*settled_mermaid && want_mermaid && is_mermaid_fence_line(line) {
                 *settled_mermaid = true;
             }
-            if want_indent && *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(line) {
+            if *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(line) {
                 *mono_flags |= FLAG_INDENT_FENCE;
             }
-            if want_dollar && *mono_flags & FLAG_DISPLAY_MATH == 0 && is_standalone_dollar_line(line) {
-                *mono_flags |= FLAG_DISPLAY_MATH;
-            }
-            if (*settled_mermaid || !want_mermaid)
-                && (!want_indent || *mono_flags & FLAG_INDENT_FENCE != 0)
-                && (!want_dollar || *mono_flags & FLAG_DISPLAY_MATH != 0)
-            {
+            if (*settled_mermaid || !want_mermaid) && *mono_flags & FLAG_INDENT_FENCE != 0 {
                 break;
             }
         }
     }
     let tail = &body[new_last_nl..];
-    let (trailing_mermaid, trailing_dollar) = if !tail.is_empty() {
-        if want_indent && *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(tail) {
+    let trailing_mermaid = if !tail.is_empty() {
+        if *mono_flags & FLAG_INDENT_FENCE == 0 && is_indented_fence_line(tail) {
             *mono_flags |= FLAG_INDENT_FENCE;
         }
-        (
-            !*settled_mermaid && want_mermaid && is_mermaid_fence_line(tail),
-            want_dollar
-                && new_last_nl > 0
-                && *mono_flags & FLAG_DISPLAY_MATH == 0
-                && is_standalone_dollar_line(tail),
-        )
+        !*settled_mermaid && want_mermaid && is_mermaid_fence_line(tail)
     } else {
-        (false, false)
+        false
     };
-    (new_last_nl, trailing_mermaid, trailing_dollar)
+    (new_last_nl, trailing_mermaid)
 }
 
-pub(super) fn compute_full_parts(body: &str) -> (TextScan, DefaultHasher, u16, bool, usize) {
+pub(super) fn compute_full_parts(
+    body: &str,
+) -> (TextScan, DefaultHasher, u16, bool, LineState, usize) {
     let mut mono_flags = scan_mono_bytes(body.as_bytes());
     let mut settled_mermaid = false;
-    let (last_nl, trailing_mermaid, trailing_dollar) =
+    let mut line_state = LineState::Prefix;
+    let (last_nl, trailing_mermaid) =
         scan_fence_lines(body, 0, 0, &mut mono_flags, &mut settled_mermaid);
+    let (trailing_dollar, trailing_math_fence) =
+        advance_display_line(body, last_nl > 0, &mut mono_flags, &mut line_state);
     let mut hasher = DefaultHasher::new();
     hasher.write(body.as_bytes());
     let scan = TextScan {
-        flags: finalize_flags(mono_flags, settled_mermaid || trailing_mermaid, trailing_dollar),
+        flags: finalize_flags(
+            mono_flags,
+            settled_mermaid || trailing_mermaid,
+            trailing_dollar,
+            trailing_math_fence,
+        ),
         hash: finish_str_hash(&hasher),
     };
-    (scan, hasher, mono_flags, settled_mermaid, last_nl)
+    (scan, hasher, mono_flags, settled_mermaid, line_state, last_nl)
 }
 
 #[inline]
@@ -328,6 +569,7 @@ pub(super) fn advance_incremental(
     hasher: &mut DefaultHasher,
     mono_flags: &mut u16,
     settled_mermaid: &mut bool,
+    line_state: &mut LineState,
     last_nl: &mut usize,
 ) -> TextScan {
     let delta = &body[prev_len..];
@@ -336,11 +578,18 @@ pub(super) fn advance_incremental(
         let win_start = prev_len.saturating_sub(MAX_OVERLAP);
         *mono_flags |= scan_mono_bytes(&body.as_bytes()[win_start..]);
     }
-    let (new_last_nl, trailing_mermaid, trailing_dollar) =
+    let (new_last_nl, trailing_mermaid) =
         scan_fence_lines(body, *last_nl, prev_len, mono_flags, settled_mermaid);
     *last_nl = new_last_nl;
+    let (trailing_dollar, trailing_math_fence) =
+        advance_display_line(delta, new_last_nl > 0, mono_flags, line_state);
     TextScan {
-        flags: finalize_flags(*mono_flags, *settled_mermaid || trailing_mermaid, trailing_dollar),
+        flags: finalize_flags(
+            *mono_flags,
+            *settled_mermaid || trailing_mermaid,
+            trailing_dollar,
+            trailing_math_fence,
+        ),
         hash: finish_str_hash(hasher),
     }
 }

@@ -84,7 +84,7 @@ impl Dependencies {
                                 deps.ui = crate::genui::may_have_ui(b, false);
                             }
                             if !deps.exact_width
-                                && ((math && super::may_display_math(b, fence))
+                                && (((math || fence) && super::may_display_math(b, fence))
                                     || (fence && super::has_indented_fence(b)))
                             {
                                 deps.exact_width = true;
