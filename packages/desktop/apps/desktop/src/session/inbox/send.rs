@@ -567,10 +567,11 @@ impl App {
         }
         self.composer.clear();
         if clear_draft {
-            self.cancel_pending_draft_blobs(&id);
             if let Some(prev) = prev_key.as_deref().filter(|p| *p != id) {
+                self.cancel_pending_draft_blobs(prev);
                 self.promote_draft_blobs(prev, &id);
             }
+            self.cancel_pending_draft_blobs(&id);
         }
         crate::plugin_host::services::composer_state::on_composer_edit(self);
         rune::marks::mark("send.landed");
