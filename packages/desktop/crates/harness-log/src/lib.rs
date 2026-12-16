@@ -99,6 +99,6 @@ pub fn reveal(path: &str) -> Result<browser_policy::VerifiedLocalPath, browser_p
 
 fn say_no_log() {
     if !SAID_NO_LOG.swap(true, Ordering::Relaxed) {
-        eprintln!("harness open log: recording is on but has no safe log path inside the run's root; external opens are dropped");
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("harness open log: recording is on but has no safe log path inside the run's root; external opens are dropped\n")).ok();
     }
 }

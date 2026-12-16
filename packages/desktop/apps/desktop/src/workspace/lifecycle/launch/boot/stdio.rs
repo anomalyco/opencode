@@ -69,16 +69,15 @@ macro_rules! print {
     };
 }
 
-/// Windows: validates inherited stdout/stderr handles before any crate writes to them, clearing
-/// invalid or unwritable handles to `NULL` so Rust `std` treats writes as `is_ebadf` (no-op)
-/// instead of panicking in `std::io::stdio::print_to`. For interactive launches without a stderr
-/// handle (never update/relaunch/handoff spawns), attaches to the parent terminal console and
-/// re-validates both standard handles afterwards.
+/// Windows: clears inherited stdout/stderr handles to `NULL` on updater/relaunch handoffs so an
+/// inherited pipe that breaks when the parent exits never panics any crate, and on interactive
+/// launches validates stdout/stderr handles (clearing invalid or unwritable ones to `NULL` so
+/// Rust `std` treats writes as `is_ebadf`) before optionally attaching to a parent console.
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 pub fn sanitize_and_attach_console() {
     use windows_sys::Win32::Foundation::{
-        GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, SetLastError,
+        GetHandleInformation, GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, SetLastError,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, FILE_TYPE_UNKNOWN, GetFileType, WriteFile,
@@ -139,7 +138,13 @@ pub fn sanitize_and_attach_console() {
                     zero_byte_write_ok(handle)
                 }
             }
-            FILE_TYPE_PIPE | FILE_TYPE_DISK => zero_byte_write_ok(handle),
+            FILE_TYPE_PIPE => {
+                let mut flags = 0u32;
+                // SAFETY: validates the pipe handle via metadata only; never sends a 0-byte
+                // `WriteFile` packet that could deliver a 0-byte read / EOF to a parent harness.
+                unsafe { GetHandleInformation(handle, &raw mut flags) != 0 }
+            }
+            FILE_TYPE_DISK => zero_byte_write_ok(handle),
             _ => true,
         }
     }
@@ -159,21 +164,35 @@ pub fn sanitize_and_attach_console() {
         }
     }
 
+    let relaunched = [
+        "RUNE_UPDATE_PREV_PID",
+        "OPENCODE_UPDATE_PREV_PID",
+        "RUNE_UPDATE_READY_FD",
+        "OPENCODE_UPDATE_READY_FD",
+        "RUNE_READY_DIR",
+        "RUNE_RELAUNCH_AFTER",
+        "RUNE_INSTANCE_HANDED",
+    ]
+    .into_iter()
+    .any(|name| std::env::var_os(name).is_some());
+    if relaunched {
+        for which in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: unconditionally detaches inherited stdout/stderr on updater and relaunch
+            // handoffs so a parent pipe that closes later never triggers a stdio panic.
+            unsafe { SetStdHandle(which, std::ptr::null_mut()) };
+        }
+        return;
+    }
+
     sanitize_std_handles();
 
-    let relaunched = ["RUNE_READY_DIR", "RUNE_RELAUNCH_AFTER", "RUNE_INSTANCE_HANDED"]
-        .into_iter()
-        .any(|name| std::env::var_os(name).is_some());
-    if !relaunched {
-        // SAFETY: checks whether stderr is null and attaches to a parent terminal console if
-        // present; fails harmlessly when launched without a parent console.
-        let attached = unsafe {
-            GetStdHandle(STD_ERROR_HANDLE).is_null()
-                && AttachConsole(ATTACH_PARENT_PROCESS) != 0
-        };
-        if attached {
-            sanitize_std_handles();
-        }
+    // SAFETY: checks whether stderr is null and attaches to a parent terminal console if present;
+    // fails harmlessly when launched without a parent console.
+    let attached = unsafe {
+        GetStdHandle(STD_ERROR_HANDLE).is_null() && AttachConsole(ATTACH_PARENT_PROCESS) != 0
+    };
+    if attached {
+        sanitize_std_handles();
     }
 }
 
