@@ -61,8 +61,7 @@ pub use requests::{check_with, forget_check, install_with, state_view, with_shar
 pub use state::{DiagnosticSnapshot, StateView};
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::{
-    FailedApplySummary, InstalledReleaseSummary, StoreDiagnostic, read_store_diagnostic,
-    read_store_diagnostic_with,
+    FailedApplySummary, InstalledReleaseSummary, StoreDiagnostic, read_store_diagnostic_with,
 };
 
 /// The `error` an `UpdaterState` in phase `disabled` carries when isolated (`RUNE_DIRS_ROOT`).

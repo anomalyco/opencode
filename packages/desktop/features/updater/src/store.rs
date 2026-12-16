@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -133,38 +133,6 @@ fn read_failed_apply_mirror() -> Option<FailedApply> {
     read_non_null(KEY_FAILED_APPLY).and_then(|v| serde_json::from_value::<FailedApply>(v).ok())
 }
 
-fn read_regular_bounded(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        // FILE_FLAG_OPEN_REPARSE_POINT (0x0020_0000): opens the link itself instead of following.
-        opts.custom_flags(0x0020_0000);
-    }
-    #[cfg(not(windows))]
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
-        return None;
-    }
-    let file = opts.open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.file_type().is_file() || meta.file_type().is_symlink() || meta.len() > max_bytes {
-        return None;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        if (meta.file_attributes() & 0x0000_0400) != 0 {
-            return None;
-        }
-    }
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(4096));
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .ok()?;
-    ((buf.len() as u64) <= max_bytes).then_some(buf)
-}
-
 /// Reads `failed-apply.json` without renaming or quarantining corrupt files, falling back to the
 /// `plugin.updater` KV mirror just like `read_failed_apply_durable`.
 fn read_failed_apply_readonly(read_file: fn(&Path, u64) -> Option<Vec<u8>>) -> Option<FailedApply> {
@@ -212,11 +180,6 @@ pub fn read_store_diagnostic_with(
         has_installed_bundle,
         failed_apply,
     })
-}
-
-/// Worker-thread-safe, non-mutating read of persisted updater store diagnostics.
-pub fn read_store_diagnostic() -> Option<StoreDiagnostic> {
-    read_store_diagnostic_with(read_regular_bounded)
 }
 
 fn read_failed_apply_durable() -> Result<Option<FailedApply>, UpdateError> {

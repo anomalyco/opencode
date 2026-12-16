@@ -127,11 +127,73 @@ fn collect_apply_log(
                 skipped.push(json!({ "file": ENTRY, "reason": "binary_excluded" }));
                 return;
             };
+            let cleaned = scrub_process_exit_pids(cleaned);
             out.files.push(UpdaterFile { entry_name: ENTRY, bytes: cleaned, truncated: was_truncated });
         }
         Ok(None) => skipped.push(json!({ "file": ENTRY, "reason": "non_regular_or_symlink" })),
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => skipped.push(json!({ "file": ENTRY, "error": redactor.redact_str(&e.to_string()) })),
+    }
+}
+
+const fn is_ascii_word(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Scrubs waited-on PIDs in `rune-update` supervisor lines (`process <N> exited` /
+/// `process <N> did not exit`), matching `1..=10` ASCII digits with ASCII word boundaries.
+///
+/// Strictly `O(n)`, preserves UTF-8 (all matched tokens are pure ASCII), and returns `cleaned`
+/// without allocating when nothing matches.
+fn scrub_process_exit_pids(cleaned: Vec<u8>) -> Vec<u8> {
+    const PREFIX: &[u8] = b"process ";
+    const SUFFIX_EXITED: &[u8] = b" exited";
+    const SUFFIX_NOT_EXIT: &[u8] = b" did not exit";
+    const REPLACEMENT: &[u8] = b"<REDACTED>";
+
+    let mut out: Option<Vec<u8>> = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while i + PREFIX.len() <= cleaned.len() {
+        if cleaned[i..].starts_with(PREFIX) && (i == 0 || !is_ascii_word(cleaned[i - 1])) {
+            let digits_start = i + PREFIX.len();
+            let mut digits_end = digits_start;
+            while digits_end < cleaned.len() && cleaned[digits_end].is_ascii_digit() {
+                digits_end += 1;
+            }
+            if (1..=10).contains(&(digits_end - digits_start)) {
+                let tail = &cleaned[digits_end..];
+                let suffix_len = if tail.starts_with(SUFFIX_EXITED) {
+                    Some(SUFFIX_EXITED.len())
+                } else if tail.starts_with(SUFFIX_NOT_EXIT) {
+                    Some(SUFFIX_NOT_EXIT.len())
+                } else {
+                    None
+                };
+                if let Some(slen) = suffix_len {
+                    let after = digits_end + slen;
+                    if after == cleaned.len() || !is_ascii_word(cleaned[after]) {
+                        let buf = out.get_or_insert_with(|| Vec::with_capacity(cleaned.len() + 32));
+                        buf.extend_from_slice(&cleaned[copied..digits_start]);
+                        buf.extend_from_slice(REPLACEMENT);
+                        copied = digits_end;
+                        i = after;
+                        continue;
+                    }
+                }
+            }
+            // Advance past scanned digits; `PREFIX` cannot begin on a digit or inside itself.
+            i = digits_end;
+            continue;
+        }
+        i += 1;
+    }
+    match out {
+        Some(mut buf) => {
+            buf.extend_from_slice(&cleaned[copied..]);
+            buf
+        }
+        None => cleaned,
     }
 }
 
