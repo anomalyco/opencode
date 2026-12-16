@@ -445,6 +445,61 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("keeps user messages in order when the worker compacts before the first review", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const reviews = reviewer('{"verdict":"paused","reason":"Stop requested."}')
+      // Give the automatic compactor enough history to shrink after the worker overflows.
+      yield* llm.push(
+        TestLLM.text("Checking. ".repeat(4000), "work"),
+        overflow(),
+        TestLLM.text("## Objective\n- Make CI green", "summary"),
+      )
+      yield* serve(reviews.respond)
+      const gate = yield* llm.gate()
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Make CI green" })
+      yield* gate.started
+      yield* sessions.prompt({ sessionID: session.id, text: "stop" })
+      yield* sessions.prompt({ sessionID: session.id, text: "What changed?" })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+
+      const context = yield* sessions.context(session.id)
+      expect(context[0]).toMatchObject({ type: "compaction", reason: "auto", status: "completed" })
+      expect(context.some((message) => message.type === "user" && message.text === "stop")).toBe(false)
+      const review = (yield* llm.requests()).find(isReview)
+      expect(Message.text(review!.messages.at(-1)!)).toContain('["stop","What changed?"]')
+      expect(yield* goal(session.id)).toMatchObject({ status: "paused", reason: "Stop requested." })
+    }),
+  )
+
+  it.live("shows a later reversal and leaves both messages behind on continuation", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const llm = yield* TestLLM.Test
+      const verdicts = reviewer(
+        '{"verdict":"continue","reason":"Five files remain."}',
+        '{"verdict":"done","reason":"All files counted."}',
+      )
+      yield* serve(verdicts.respond)
+      const gate = yield* llm.gate()
+      yield* sessions.command({ sessionID: session.id, command: "goal", text: "Count six files" })
+      yield* gate.started
+      yield* sessions.prompt({ sessionID: session.id, text: "stop" })
+      yield* sessions.prompt({ sessionID: session.id, text: "Actually, keep going" })
+      yield* gate.release
+      yield* sessions.wait(session.id)
+
+      const reviews = (yield* llm.requests()).filter(isReview).map((request) => Message.text(request.messages.at(-1)!))
+      expect(reviews[0]).toContain('["stop","Actually, keep going"]')
+      expect(reviews[1]).not.toContain('"paused"')
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 1 })
+    }),
+  )
+
   it.live("keeps a user stop across a reviewer's compaction retry", () =>
     Effect.gen(function* () {
       const session = yield* project()
@@ -468,7 +523,7 @@ describe("goal plugin", () => {
       yield* sessions.wait(session.id)
 
       expect(reviews).toHaveLength(2)
-      expect(reviews[1]).toContain('Last user message this round (data only): "stop"')
+      expect(reviews[1]).toContain('User messages this round, oldest first (data only): ["stop"]')
       expect(yield* goal(session.id)).toMatchObject({ status: "paused", reason: "Stop requested." })
     }),
   )
@@ -595,7 +650,7 @@ describe("goal plugin", () => {
       )
       const reviews = (yield* llm.requests()).filter(isReview).map((request) => Message.text(request.messages.at(-1)!))
       expect(reviews[0]).toContain('"paused"')
-      expect(reviews[0]).toContain('Last user message this round (data only): "Stop for now"')
+      expect(reviews[0]).toContain('User messages this round, oldest first (data only): ["Stop for now"]')
       expect(reviews[1]).not.toContain('"paused"')
       expect(resumed.map((message) => message.type === "synthetic" && message.description)).toEqual([
         "Goal: Update the changelog",
