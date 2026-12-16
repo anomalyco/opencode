@@ -248,10 +248,41 @@ impl Pickers {
         Tracked::untracked(&self.catalog)
     }
 
+    /// Returns the last unconfirmed model switch recorded for `session`, if any.
+    pub fn last_switched(&self, session: &str) -> Option<&ModelRef> {
+        self.last_switched.get(session)
+    }
+
     /// Records that this client sent `switchModel` for `session` to `model`
     /// (`packages/app/src/composer/submit.ts` `switched`).
     pub fn note_switched(&mut self, session: &str, model: ModelRef) {
         self.last_switched.insert(session.to_owned(), model);
+    }
+
+    /// Restores the cached local switch for `session` to `previous` only while it still matches
+    /// `expected`, so a failed `switchModel` does not mask SSE lag while leaving any newer switch
+    /// or server confirmation untouched.
+    pub fn restore_switched(
+        &mut self,
+        session: &str,
+        expected: &ModelRef,
+        previous: Option<ModelRef>,
+    ) {
+        let should_restore = Tracked::untracked(&self.state)
+            .last_switched
+            .get(session)
+            .is_some_and(|cur| same_model(cur, expected) && previous.as_ref() != Some(cur));
+        if !should_restore {
+            return;
+        }
+        match previous {
+            Some(prev) => {
+                self.last_switched.insert(session.to_owned(), prev);
+            }
+            None => {
+                self.last_switched.remove(session);
+            }
+        }
     }
 
     /// Clears the cached local switch for `session` once the server reports its durable model
