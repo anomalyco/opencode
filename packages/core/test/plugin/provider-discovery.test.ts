@@ -37,15 +37,15 @@ const gateway = Effect.acquireRelease(
         { id: "acme-coder", object: "model", owned_by: "acme" },
         { id: "text-embedding-3-small", object: "model", owned_by: "openai" },
       ] as unknown[],
-      replies: new Map<string, Reply>(),
+      replies: new Map<string, Reply | Promise<Reply>>(),
       requests: [] as { readonly url: URL; readonly headers: Headers }[],
     }
     const server = Bun.serve({
       port: 0,
-      fetch: (request) => {
+      fetch: async (request) => {
         const url = new URL(request.url)
         state.requests.push({ url, headers: request.headers })
-        const reply = state.replies.get(url.pathname)
+        const reply = await state.replies.get(url.pathname)
         if (reply) return Response.json(reply.body, { status: reply.status })
         if (url.pathname !== "/v1/models") return new Response(null, { status: 404 })
         const after = url.searchParams.get("after")
@@ -487,6 +487,53 @@ describe("GatewayDiscoveryPlugin", () => {
       acmeGateway.state.replies.delete("/v1/models")
       yield* connect("sk-new")
       yield* discovered("openai/gpt-6-astra")
+    }),
+  )
+
+  it.effect("publishes a healthy gateway's models while another request is still pending", () =>
+    Effect.gen(function* () {
+      const healthy = yield* gateway
+      const slow = yield* gateway
+      const pending = Promise.withResolvers<Reply>()
+      healthy.state.list = [{ id: "ready" }]
+      slow.state.replies.set("/v1/models", pending.promise)
+      yield* configure({ providers: { "acme-ai": acme(healthy.origin), slow: acme(slow.origin) } })
+      yield* install()
+
+      yield* eventually(modelIDs, (ids) => ids.includes("ready") && slow.state.requests.length === 1)
+      slow.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "late" }] } })
+      pending.resolve({ status: 503, body: {} })
+      yield* advance(() => slow.state.requests.length === 2)
+      const models = yield* Model.Service
+      yield* eventually(models.get(Provider.ID.make("slow"), Model.ID.make("late")), (model) => model !== undefined)
+      expect(yield* modelIDs).toEqual(["ready"])
+      expect(healthy.state.requests).toHaveLength(1)
+    }),
+  )
+
+  it.effect("ignores late lists after discovery changes or is removed", () =>
+    Effect.gen(function* () {
+      const old = yield* gateway
+      const current = yield* gateway
+      const pending = Promise.withResolvers<Reply>()
+      old.state.replies.set("/v1/models", pending.promise)
+      current.state.list = [{ id: "current" }]
+      yield* configure({ providers: { "acme-ai": acme(old.origin), other: acme(old.origin) } })
+      yield* install()
+      yield* eventually(
+        Effect.sync(() => old.state.requests.length),
+        (count) => count === 2,
+      )
+
+      yield* reconfigure({
+        providers: { "acme-ai": acme(current.origin), other: { settings: { baseURL: old.origin } } },
+      })
+      yield* discovered("current")
+      pending.resolve({ status: 200, body: { data: [{ id: "stale" }] } })
+      yield* drain
+      expect(yield* modelIDs).toEqual(["current"])
+      const models = yield* Model.Service
+      expect(yield* models.get(Provider.ID.make("other"), Model.ID.make("stale"))).toBeUndefined()
     }),
   )
 
