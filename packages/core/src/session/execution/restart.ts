@@ -1271,7 +1271,35 @@ export const layer = (options?: Options) =>
           // script can keep its own agent() children too.
           while (true) {
             const candidate = new Map([...deadSessions, ...orphanedWorkers])
-            const adopted = [...candidate.values()].filter(keptAgentChild)
+            // A descendant's own background jobs may be the only row naming it in the dead sweep.
+            for (const background of deadPending) {
+              const recovery = background.recovery
+              const owner = recovery.kind === "subagent" ? recovery.parentSessionID : recovery.sessionID
+              if (candidate.has(owner)) continue
+              const session = yield* store.get(owner)
+              if (session) candidate.set(owner, session)
+            }
+            const adopted: SessionSchema.Info[] = []
+            for (const session of candidate.values()) {
+              if (keptAgentChild(session)) {
+                adopted.push(session)
+                continue
+              }
+              // A non-marker SubagentTool descendant under a kept agent() child belongs to that child's live
+              // tree: adopt it too so the dead-worker sweep does not stop its work.
+              let current = session.parentID
+              const seen = new Set<SessionSchema.ID>()
+              while (current !== undefined && !seen.has(current)) {
+                seen.add(current)
+                const parent = candidate.get(current) ?? (yield* store.get(current))
+                if (parent === undefined) break
+                if (keptAgentChild(parent)) {
+                  adopted.push(session)
+                  break
+                }
+                current = parent.parentID
+              }
+            }
             if (adopted.length === 0) break
             const adoptedIDs = new Set(adopted.map((session) => session.id))
             for (const session of adopted) {
@@ -1385,24 +1413,30 @@ export const layer = (options?: Options) =>
           // Every script and child is classified and every shell is settled: a resumed script may now wait on its
           // agent() children. Start the deepest children first (recovery appends them after the parent that kept them),
           // so a kept child's call is settled before its parent's wait resumes that child.
-          yield* Effect.forEach(
-            [...resumableScripts].reverse(),
-            (script) =>
-              CodeModeJob.resume({
-                jobs,
-                notices,
-                output: script.output,
-                scope,
-                background: script.background,
-                sessionID: script.sessionID,
-                worker: script.worker,
-                closed: script.closed,
-                execute: script.execute,
-                started: script.started,
-                repl,
-              }),
-            { discard: true },
-          )
+          const resumeScript = (script: ResumableCodeModeScript) =>
+            CodeModeJob.resume({
+              jobs,
+              notices,
+              output: script.output,
+              scope,
+              background: script.background,
+              sessionID: script.sessionID,
+              worker: script.worker,
+              closed: script.closed,
+              execute: script.execute,
+              started: script.started,
+              repl,
+            })
+          // Under subagent_join a resumed script's wait reads surviving subagent jobs from state.jobs, so keep those
+          // scripts until recoverSubagent and SubagentJob.rehydrate have registered them. Flag-off scripts keep the
+          // original order.
+          const normalScripts: ResumableCodeModeScript[] = []
+          const joinScripts: ResumableCodeModeScript[] = []
+          for (const script of resumableScripts) {
+            if (yield* subagentJoinFor(script.sessionID)) joinScripts.push(script)
+            else normalScripts.push(script)
+          }
+          yield* Effect.forEach([...normalScripts].reverse(), resumeScript, { discard: true })
           const resumable: ResumableSubagent[] = []
           const heldSubagents: ResumableSubagent[] = []
           yield* Effect.forEach(
@@ -1480,6 +1514,7 @@ export const layer = (options?: Options) =>
             }),
             { discard: true },
           )
+          yield* Effect.forEach([...joinScripts].reverse(), resumeScript, { discard: true })
           const wakeHeld = (sessionID: SessionSchema.ID) =>
             Effect.gen(function* () {
               if (suspended.has(sessionID)) return
