@@ -302,7 +302,11 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 .rename({ sessionID: ctx.params.sessionID, title: ctx.payload.title })
                 .pipe(Effect.catchTag("Session.NotFoundError", missingSession))
             } else {
-              yield* SessionTitle.Service.use((title) => title.generate(ctx.params.sessionID)).pipe(
+              yield* SessionTitle.Service.use((title) => title.regenerate(ctx.params.sessionID)).pipe(
+                Effect.catchTag(
+                  "SessionTitle.GenerationError",
+                  (error) => Effect.fail(new ServiceUnavailableError({ message: error.message, service: "title" })),
+                ),
                 instances.provide(info),
                 locationErrors,
               )
