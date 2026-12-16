@@ -232,32 +232,75 @@ const TOOL_JS: &str = r#"return (function(enter, leaveSync, finish) {
   };
 });"#;
 
+/// Paired routed `target` and original `caller` session IDs for one live in-flight MCP tool call.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct ToolScope {
+    pub target: Option<String>,
+    pub caller: Option<String>,
+}
+
+/// Active `(target, caller)` scopes and all live in-flight MCP tool scopes from one VM snapshot.
+#[derive(Clone, Debug, Default)]
+pub struct ToolScopeSnapshot {
+    pub target: Option<Option<String>>,
+    pub caller: Option<Option<String>>,
+    pub in_flight: Vec<ToolScope>,
+}
+
+/// Result of resolving a requested session ID against live in-flight MCP tool callers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallerTarget<'a> {
+    NoMatch,
+    Unique(&'a str),
+    Conflict,
+}
+
+/// Maps `caller` to its routed target when every live in-flight entry matching `caller` agrees on
+/// one non-null target; returns `Conflict` if a matching entry lacks a target or disagrees.
+pub fn in_flight_caller_target<'a>(in_flight: &'a [ToolScope], caller: &str) -> CallerTarget<'a> {
+    let mut target: Option<&'a str> = None;
+    for entry in in_flight {
+        if entry.caller.as_deref() != Some(caller) {
+            continue;
+        }
+        let Some(entry_target) = entry.target.as_deref() else { return CallerTarget::Conflict };
+        match target {
+            None => target = Some(entry_target),
+            Some(prev) if prev == entry_target => {}
+            Some(_) => return CallerTarget::Conflict,
+        }
+    }
+    target.map_or(CallerTarget::NoMatch, CallerTarget::Unique)
+}
+
+/// Active and live in-flight paired `(target, caller)` MCP tool scopes in this VM, pruned against
+/// `TOOL_TIMEOUT` deadlines in a single snapshot.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_tool_scope(ctx: &HostCtx<'_>, caller_field: bool) -> (Option<Option<String>>, Vec<String>) {
+pub fn current_tool_scope_snapshot(ctx: &HostCtx<'_>) -> ToolScopeSnapshot {
     let Some(scopes) = ctx.get_user_data::<ToolScopes>() else {
-        return (None, Vec::new());
+        return ToolScopeSnapshot::default();
     };
     let now = rune::time::Instant::now();
     let mut state = scopes.0.borrow_mut();
     state.in_flight.retain(|_, entry| entry.deadline > now);
-    let pick = |e: &ToolScopeEntry| if caller_field { e.caller.clone() } else { e.target.clone() };
-    let current = state.active.last().and_then(|id| state.in_flight.get(id)).map(pick);
-    let in_flight = state.in_flight.values().filter_map(pick).collect();
-    (current, in_flight)
+    let active = state.active.last().and_then(|id| state.in_flight.get(id));
+    let target = active.map(|e| e.target.clone());
+    let caller = active.map(|e| e.caller.clone());
+    let in_flight = state
+        .in_flight
+        .values()
+        .map(|e| ToolScope { target: e.target.clone(), caller: e.caller.clone() })
+        .collect();
+    ToolScopeSnapshot { target, caller, in_flight }
 }
 
 /// Target session scope for the running JS execution: `(Some(sid), _)` inside an MCP tool call,
 /// else `(None, in_flight)` with any in-flight MCP tool target session IDs in this VM.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn current_tool_scope(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_scope(ctx, false)
-}
-
-/// Original calling MCP session ID (which may be a child subagent of the target tab) for the
-/// running JS execution, used for per-session `experimental.browser` suppression checks.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn current_tool_caller(ctx: &HostCtx<'_>) -> (Option<Option<String>>, Vec<String>) {
-    read_tool_scope(ctx, true)
+    let snap = current_tool_scope_snapshot(ctx);
+    (snap.target, snap.in_flight.into_iter().filter_map(|e| e.target).collect())
 }
 
 fn pin_wrapper(ctx: &mut HostCtx<'_>, chunk: &'static str, src: &'static str, args: &[Val]) -> JsResult<JsFn> {

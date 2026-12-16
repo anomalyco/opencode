@@ -14,7 +14,9 @@
 
 use opencode_plugin_runtime::js::HostCtx;
 
-use super::super::super::commands::{current_tool_caller, current_tool_scope};
+use super::super::super::commands::{
+    CallerTarget, ToolScope, current_tool_scope_snapshot, in_flight_caller_target,
+};
 use super::super::vmx_of;
 use crate::App;
 
@@ -23,9 +25,8 @@ pub(super) struct TabScope {
     pub is_builtin_browser: bool,
     pub plugin_id: String,
     pub tool_sid: Option<Option<String>>,
-    pub in_flight: Vec<String>,
+    pub in_flight: Vec<ToolScope>,
     pub tool_caller: Option<Option<String>>,
-    pub in_flight_callers: Vec<String>,
 }
 
 impl TabScope {
@@ -33,9 +34,14 @@ impl TabScope {
         let (is_builtin_browser, plugin_id) = vmx_of(ctx)
             .map(|vmx| (vmx.half.is_builtin("browser"), vmx.half.id.to_string()))
             .unwrap_or_default();
-        let (tool_sid, in_flight) = current_tool_scope(ctx);
-        let (tool_caller, in_flight_callers) = current_tool_caller(ctx);
-        Self { is_builtin_browser, plugin_id, tool_sid, in_flight, tool_caller, in_flight_callers }
+        let snap = current_tool_scope_snapshot(ctx);
+        Self {
+            is_builtin_browser,
+            plugin_id,
+            tool_sid: snap.target,
+            in_flight: snap.in_flight,
+            tool_caller: snap.caller,
+        }
     }
 
     /// Returns the controlling driver when this caller is an MCP tool (`Agent`) or a third-party
@@ -111,11 +117,11 @@ impl TabScope {
                         app,
                         server_key,
                         app.active_session_id(),
-                    ) || self.in_flight_callers.iter().any(|sid| {
+                    ) || self.in_flight.iter().filter_map(|e| e.caller.as_deref()).any(|sid| {
                         crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                             app,
                             server_key,
-                            Some(sid.as_str()),
+                            Some(sid),
                         )
                     })
                 }
@@ -158,7 +164,11 @@ impl TabScope {
                     true
                 } else {
                     app.panel_shows(owner)
-                        && (self.is_builtin_browser || self.in_flight.iter().all(|sid| sid == owner))
+                        && (self.is_builtin_browser
+                            || self.in_flight.iter().all(|entry| {
+                                entry.target.as_deref() == Some(owner)
+                                    || entry.caller.as_deref() == Some(owner)
+                            }))
                 }
             }
         };
@@ -190,10 +200,18 @@ impl TabScope {
                 .or_else(|| app.active_session_id().map(str::to_owned)),
             None => {
                 let active = app.active_session_id()?;
-                if requested.is_some_and(|req| req != active) {
+                let effective = match requested {
+                    Some(req) => match in_flight_caller_target(&self.in_flight, req) {
+                        CallerTarget::Unique(target) => Some(target),
+                        CallerTarget::NoMatch => Some(req),
+                        CallerTarget::Conflict => return None,
+                    },
+                    None => None,
+                };
+                if effective.is_some_and(|req| req != active) {
                     return None;
                 }
-                if !self.in_flight.iter().all(|sid| sid == active) {
+                if !self.in_flight.iter().all(|entry| entry.target.as_deref() == Some(active)) {
                     return None;
                 }
                 Some(active.to_owned())
