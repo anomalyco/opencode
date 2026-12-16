@@ -513,8 +513,34 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     effort_trigger_wrap(button, shown)
 }
 
+type PickerWidthKey = (u8, usize, u64, u64, u16);
+
 #[inline(never)]
 fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
+    if kind == Kind::Project {
+        return 240.0;
+    }
+    use std::cell::Cell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    thread_local! {
+        static CACHE: Cell<Option<(PickerWidthKey, f32)>> = const { Cell::new(None) };
+    }
+    let mut h = DefaultHasher::new();
+    for item in items {
+        item.label.hash(&mut h);
+    }
+    let key: PickerWidthKey = (
+        kind as u8,
+        items.len(),
+        h.finish(),
+        rune::text::font_epoch(),
+        opencode_ui::readability::stamp(),
+    );
+    if let Some((cached_key, width)) = CACHE.get()
+        && cached_key == key
+    {
+        return width;
+    }
     // The widest option with `gap` before its check, the row's padding and the surface's inset.
     let hug = |gap: f32| {
         let label = items
@@ -523,14 +549,16 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
-    match kind {
+    let width = match kind {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
-    }
+    };
+    CACHE.set(Some((key, width)));
+    width
 }
 
 #[inline(never)]

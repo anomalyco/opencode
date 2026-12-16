@@ -16,7 +16,7 @@ pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<
     if paths.is_empty() {
         return None;
     }
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx.layout_with("composer", |r| r[2].round()).unwrap_or(0.0);
     let rows = paths
         .into_iter()
         .map(|path| PopoverRow {

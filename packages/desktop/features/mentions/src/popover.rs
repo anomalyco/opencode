@@ -62,7 +62,7 @@ fn prepare_view(host: &dyn MentionsHost, p: &Pal, width: f32, boundary: Option<f
 /// description. It appears and goes at once.
 pub fn view<H: MentionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     s.mention_query()?;
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx.layout_with("composer", |r| r[2].round()).unwrap_or(0.0);
     let (spec, rows, active) = prepare_view(s, p, width, list::boundary(cx))?;
     Some(popup(p, spec, rows, active.as_deref(), |s: &mut H, key, tx| s.suggest_pointed(key, tx), |s: &mut H, key, tx| s.suggest_pick(key, tx)))
 }

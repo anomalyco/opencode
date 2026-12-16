@@ -463,7 +463,7 @@ fn open_history(host: &mut dyn SuggestionsHost, tx: &mut Tx) -> bool {
         let composer = host.composer();
         Saved { entry: Entry::of(composer), caret: composer.focus }
     };
-    let height = rune::memo::layout_size("composer").map(|[_, h]| h);
+    let height = rune::memo::layout_with("composer", |r| r[3]);
     let s = host.suggest_mut();
     s.search = TextEdit::new("");
     s.search.focused = true;

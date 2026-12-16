@@ -11,11 +11,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use opencode_kernel::Slot;
 use rune::{El, RetainedRegion, Transition, col};
 
-/// Per-window isolated [`RetainedRegion`] handle for the session composer body.
+/// Per-window isolated [`RetainedRegion`] handles for the session and draft composer bodies.
 #[derive(Default)]
 pub(crate) struct ComposerEditorRegion {
     pub(crate) region: RetainedRegion,
     pub(crate) last_chrome_stamp: Cell<Option<u64>>,
+    pub(crate) draft_region: RetainedRegion,
+    pub(crate) last_draft_chrome_stamp: Cell<Option<u64>>,
 }
 
 pub(crate) static COMPOSER_EDITOR_REGION: Slot<ComposerEditorRegion> = Slot::new();
@@ -186,7 +188,7 @@ pub(in crate::shell::view) fn composer_launch_token(s: &App) -> Option<&str> {
 /// chrome (`empty`, `blank`, `composing`, `focused`, `has_pills`, `has_newline`) rather than
 /// every raw character edit, so `"composer-dock-{id}"` hits cache across plain typing while
 /// `"composer-body"`'s [`rune::RetainedRegion`] refreshes the editor.
-pub(super) fn composer_chrome_stamp_hash(s: &App) -> u64 {
+pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let id = rune::Tracked::id(&s.composer);
     let e = rune::Tracked::untracked(&s.composer);
     let empty = e.text.is_empty();
@@ -355,6 +357,14 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
     )
         .hash(&mut h);
     h.finish()
+}
+
+/// Complete visual input hash for the `Route::Draft` composer body, pairing
+/// [`composer_chrome_stamp_hash`] and [`pending_requests_stamp`] with [`composer_body_hash`] so
+/// launch flights, attachments, model/agent selection, and composer controls invalidate the
+/// draft region while plain character edits hit cache.
+pub(in crate::shell::view) fn composer_draft_body_hash(s: &App, p: &Pal) -> u64 {
+    composer_body_hash(s, p, pending_requests_stamp(s), composer_chrome_stamp_hash(s))
 }
 
 /// Precomputed untracked inputs for `composer-dock`, shared with the enclosing `session` page
