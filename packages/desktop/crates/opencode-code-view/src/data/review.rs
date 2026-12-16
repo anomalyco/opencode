@@ -355,7 +355,7 @@ pub fn prepare_narrow_paths(paths: &[String], files: &[FileDiff]) -> Vec<(String
 /// Prepares one single-file inline narrow diff reusing an already-extracted `Side::New` `Arc<str>`
 /// from the main review `DiffSyntaxData` when available, preserving expandable context (`Sources`
 /// / `attached_texts`) and exact `sole_side` metrics without duplicating the full-file string body.
-fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) -> PreparedDiffDoc {
+pub fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) -> PreparedDiffDoc {
     let Some(shared) = shared else {
         return DiffDocState::inline_prepared(file);
     };
