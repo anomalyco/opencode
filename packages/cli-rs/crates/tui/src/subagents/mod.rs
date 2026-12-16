@@ -119,7 +119,6 @@ impl<'a> Family<'a> {
                 JobInfo::Subagent(job) => Some((job.child_session_id.as_str(), job.session_id.as_str())),
                 _ => None,
             })
-            .filter(|(child, _)| state.session(child).is_none_or(|info| info.parent_id.is_none()))
             .collect();
         Self { root, children, owners, unplaced }
     }

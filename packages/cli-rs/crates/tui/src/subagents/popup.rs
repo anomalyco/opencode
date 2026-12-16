@@ -864,7 +864,7 @@ impl Popup {
             let parent = row.parent.as_ref().map(|parent| format!("  in {}", cut(parent, 24))).unwrap_or_default();
             let room = |right: usize| inner.saturating_sub(right + 2 + prefix + width(&parent));
             // The model shows wherever the title keeps its room beside it: all of a short one, 24 cells of a long one.
-            let title = width(&row.title).min(24);
+            let title = width(&row.title).clamp(1, 24);
             let model = row.model.as_ref().filter(|model| room(total_badge_w + width(model) + 2) >= title);
             let right_width = total_badge_w + model.map_or(0, |model| width(model) + 2);
             let mut right = Vec::new();

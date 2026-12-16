@@ -424,9 +424,10 @@ fn space_folds_a_branch_and_ctrl_d_twice_stops_it_and_its_children() {
     let footer = |harness: &Harness| harness.app.text().lines().find(|line| line.contains("ctrl+a")).map(str::to_owned);
     let shown = footer(&harness).unwrap_or_default();
     assert!(shown.contains("ctrl+f failed  ctrl+a all") && shown.contains("space fold  ctrl+d stop"), "{shown}");
-    assert!(harness.app.text().contains("▾ "), "{}", harness.app.text());
+    assert!(!harness.app.text().contains("▾ ") && !harness.app.text().contains("▸ "), "{}", harness.app.text());
     harness.app.press("space");
-    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("▸ ")));
+    assert!(harness.wait(|harness| harness.rows() == ["Scan"] && harness.app.text().contains("1 agent")));
+    assert!(footer(&harness).unwrap_or_default().contains("space expand"), "{:?}", footer(&harness));
     harness.app.press("space");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Test"]));
     harness.app.press("ctrl+f");
@@ -495,7 +496,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
     assert!(harness.wait(|harness| harness.app.text().contains("1 shell")), "{}", harness.app.text());
     let text = harness.app.text();
     let pill = text.lines().find(|line| line.contains("1 shell")).unwrap();
-    assert!(!pill.contains("working") && !pill.contains('↓'), "{pill}");
+    assert!(!pill.contains("agent") && !pill.contains('↓'), "{pill}");
     let (x, y) = harness.at("1 shell").unwrap();
     harness.app.click(x, y);
     assert!(harness.wait(|harness| harness.app.text().contains("make watch")), "{}", harness.app.text());
@@ -508,7 +509,7 @@ fn the_footer_pill_opens_the_popup_on_its_tab() {
 fn down_opens_the_subagents_and_the_arrows_and_tab_switch_tabs() {
     let harness = mount_family();
     shell_started(&harness);
-    assert!(harness.wait(|harness| harness.app.text().contains("3 working")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("3 agents")), "{}", harness.app.text());
     assert!(!harness.app.text().contains("1 shell"));
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Scan", "Lint", "Test"]), "{}", harness.app.text());
@@ -703,16 +704,16 @@ fn a_finished_subagent_leaves_the_active_count_each_time_it_goes_idle() {
         assert!(harness.wait(|harness| harness.app.text().contains(expected)), "{}", harness.app.text());
     };
     let reads = listed(0);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     // Resumed, the child runs a new job under the same ID, which the reconnect lists.
     harness.emit("session.execution.started", "ses_c");
     harness.memory.emit(&json!({ "id": "evt_again", "type": "server.connected", "data": {} }));
     listed(reads);
-    count("2 working");
+    count("2 agents");
     harness.emit("session.execution.succeeded", "ses_c");
-    count("1 working");
+    count("1 agent");
     harness.app.press("down");
     assert!(harness.wait(|harness| harness.rows() == ["Lint"]), "{}", harness.app.text());
 }
@@ -826,11 +827,11 @@ fn popup_rows_show_live_subagent_cost_and_keep_title_truncation() {
     assert!(harness.wait(|harness| !harness.app.text().contains("$1.25") && harness.app.text().contains("  0:00")));
 }
 
-/// Quiet counts the background work as the session popup does, and without the experiment the pill counts it as
-/// before: a child that runs an agent whose own session is not loaded works, a child that only left a background
-/// command running is done for Quiet but working for the pill, and only running shells count.
+/// The pill and Quiet count every agent working below as the session popup does: an agent whose own session is not
+/// loaded yet counts once through its job, a child that only left a background command running does not, and only
+/// running shells count.
 #[test]
-fn quiet_counts_the_work_as_the_popup_and_the_pill_counts_it_as_before() {
+fn quiet_counts_the_work_as_the_popup_and_the_pill_matches() {
     let job = |kind: &str, id: &str, session: &str, extra: Value| {
         let mut job =
             json!({ "kind": kind, "id": id, "sessionID": session, "status": "running", "time": { "started": 1 } });
@@ -866,7 +867,7 @@ fn quiet_counts_the_work_as_the_popup_and_the_pill_counts_it_as_before() {
         "location": { "directory": "/project", "project": { "id": "proj_test", "directory": "/project" } },
         "data": { "info": exited },
     }));
-    assert!(harness.wait(|harness| harness.app.text().contains("2 working")), "{}", harness.app.text());
+    assert!(harness.wait(|harness| harness.app.text().contains("1 agent")), "{}", harness.app.text());
     let id = opencode_api::generated::SessionID("ses_a".into());
     let busy = |harness: &Harness| harness.tui.data.read(|state| opencode_tui::subagents::Busy::read(state, &id));
     let expected = opencode_tui::subagents::Busy { agents: 1, scripts: 0, shells: 1 };

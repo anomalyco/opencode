@@ -91,7 +91,7 @@ impl Footer {
             .is_some_and(|visible| visible.id() == message.id.as_str());
         let waiting = last && {
             let family = crate::subagents::Family::read(cx.state, cx.session);
-            family.working_below(cx.state, cx.session.as_str()) > 0
+            family.agents_below(cx.state, cx.session.as_str()) > 0
         };
         self.line_box.visible(!waiting);
     }

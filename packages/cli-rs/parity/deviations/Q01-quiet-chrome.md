@@ -37,7 +37,7 @@ E16-model-picker and X03-automations-dialog.
 - TypeScript: the footer parts its items by ` · `, progressively sheds lower-priority extras (`$X.XX sub`, then
   `X% cache`) before core context and cost, and tries keeping the palette hint while shedding extras before dropping
   the hint (`packages/tui/src/feature-plugins/prompt/footer.tsx:36-76, 174-195`).
-- Rust: two spaces part the items, as the row's own gap does: `⠖ 6 working  ◕ 694k  ctrl+p commands`
+- Rust: two spaces part the items, as the row's own gap does: `⠖ 6 agents  ◕ 694k  ctrl+p commands`
   (X04-subagents-view). The live work keeps its room, the palette hint takes what fits beside them, and the indicator gets the rest, so on
   a narrow screen the indicator's parts go before the hint (`crates/tui/src/plugins/prompt_footer.rs`, `view`).
   `shift+tab agents` shows while nothing else does and goes before the palette hint. With `prompt.hints` off, both
