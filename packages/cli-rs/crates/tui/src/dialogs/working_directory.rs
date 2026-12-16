@@ -52,7 +52,7 @@ pub fn copy_path(tui: &Tui, path: &str) -> bool {
 fn options(tui: &Rc<Tui>, path: &str, folder: Option<&str>, moves: bool) -> Vec<SelectOption<String>> {
     let action = |run: fn(&Tui, &str), value: &str| {
         let (weak, value) = (tui.weak(), value.to_owned());
-        bind!(weak, |tui, _: &opencode_ui::dialog::Dialogs| run(&tui, &value))
+        bind!(weak, |tui, _: &opencode_tui_ui::dialog::Dialogs| run(&tui, &value))
     };
     let mut options =
         vec![SelectOption::new("Copy path", "location.copy".to_owned()).description(path).on_select(action(
@@ -67,7 +67,7 @@ fn options(tui: &Rc<Tui>, path: &str, folder: Option<&str>, moves: bool) -> Vec<
         ))];
     if let Some(folder) = folder {
         options.push(
-            SelectOption::new("Open folder", "location.open".to_owned())
+            SelectOption::new("Reveal folder", "location.open".to_owned())
                 .description("in system file manager")
                 .on_select(action(
                     |tui, folder| {

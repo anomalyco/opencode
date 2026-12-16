@@ -7,7 +7,7 @@ use opencode_api::generated::{
 };
 use opencode_local::cli_config::{DiffView as ConfigDiffView, Permissions};
 use opencode_store::State;
-pub use opencode_ui::permission::{Presentation, always_lines, presentation};
+pub use opencode_tui_ui::permission::{Presentation, always_lines, presentation};
 use opentui::widget::{DiffView, Textarea};
 
 use crate::prelude::*;
@@ -105,7 +105,7 @@ impl Permission {
             .position(Edge::Bottom, 0)
             .z_index(2000)
             .visible(false);
-        opencode_ui::root::add(&tui.app, &overlay);
+        opencode_tui_ui::root::add(&tui.app, &overlay);
         let inner = Rc::new(Inner {
             tui: tui.weak(),
             session: session.clone(),
@@ -513,7 +513,7 @@ impl Inner {
             let cwd = std::env::current_dir().unwrap_or_default();
             let home = std::env::home_dir();
             presentation(&request.action, &request.resources, request.metadata.as_ref(), &input, &metadata, &|path| {
-                opencode_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref())
+                opencode_tui_ui::path::format(path, directory.as_deref(), &cwd, home.as_deref())
             })
         });
 
@@ -801,11 +801,11 @@ fn presentation_body(tui: &Tui, theme: &Theme, request: &PermissionRequest, curr
 
 fn edit_body(tui: &Tui, theme: &Theme, current: &Presentation) -> View {
     let app = &tui.app;
-    let syntax = opencode_ui::code::syntax_theme(theme);
+    let syntax = opencode_tui_ui::code::syntax_theme(theme);
     let config = crate::dialogs::scroll_config(&tui.settings.info());
     let scroll = || {
         let scroll = ScrollBox::new(app).height(Length::percent(100.0));
-        opencode_ui::scroll::apply(&scroll, config);
+        opencode_tui_ui::scroll::apply(&scroll, config);
         scroll
     };
     let column = View::new(app).column().gap(1).grow(1.0).basis(Length::Auto).min_height(0);
@@ -818,11 +818,11 @@ fn edit_body(tui: &Tui, theme: &Theme, current: &Presentation) -> View {
         };
         let file = current.file.as_deref().unwrap_or_default();
         let filetype = opentui::syntax::filetype_for_path(file);
-        let diff = opencode_ui::diff::view(app, theme, &syntax, diff, view, filetype, WrapMode::Word, 0);
+        let diff = opencode_tui_ui::diff::view(app, theme, &syntax, diff, view, filetype, WrapMode::Word, 0);
         return column.child(&scroll().child(&diff));
     }
     if let Some(patch) = &current.patch {
-        let code = opencode_ui::code::view(app, theme, &syntax, Some("diff"), patch).fg(theme.text.muted);
+        let code = opencode_tui_ui::code::view(app, theme, &syntax, Some("diff"), patch).fg(theme.text.muted);
         return column.child(&scroll().child(&code));
     }
     column.child(

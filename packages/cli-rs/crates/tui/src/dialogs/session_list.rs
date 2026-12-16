@@ -12,10 +12,10 @@ use opencode_api::generated::{
 use opencode_local::cli_config::TabsScope;
 use opencode_store::state::State as Store;
 use opencode_store::{Location, SessionStatus};
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::motion::Spinner;
-use opencode_ui::path::{Flavor, relative};
-use opencode_ui::select::{FooterHint, Gutter, Select, SelectAction};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::path::{Flavor, relative};
+use opencode_tui_ui::select::{FooterHint, Gutter, Select, SelectAction};
 use opencode_util::time::{self, Zone};
 
 use crate::prelude::*;
@@ -521,7 +521,7 @@ impl List {
 }
 
 pub fn dialog_theme(tui: &Tui) -> Theme {
-    tui.page().surface(opencode_ui::theme::Surface::Dialog)
+    tui.page().surface(opencode_tui_ui::theme::Surface::Dialog)
 }
 
 fn local_sessions(

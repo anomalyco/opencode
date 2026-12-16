@@ -10,7 +10,6 @@ import { bytesToBase64 } from "@opencode/util/base64"
 import { Hash } from "@opencode/util/hash"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "./bus.js"
-import { ModelsDevKill } from "./models-dev/kill.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
@@ -182,13 +181,18 @@ export type Snapshot = {
   readonly speeds?: readonly Model.Info[]
   readonly voices?: readonly VoiceModel[]
   readonly environment: readonly string[]
-  /** On `openai` only: the model IDs (modes included) each ChatGPT subscription sign-in can use; see `OPENAI_SUBSCRIPTIONS`. */
-  readonly subscriptions?: Readonly<Record<string, readonly string[]>>
+  /** On `openai` only: models and modes for each ChatGPT subscription sign-in. */
+  readonly subscriptions?: Readonly<Record<string, readonly SubscriptionModel[]>>
+}
+
+type SubscriptionModel = {
+  readonly id: string
+  readonly modalities?: Pick<Model.Capabilities, "input" | "output">
 }
 
 // Temporary stopgap until the official v2 models.dev API, which returns these by default: the ChatGPT subscription
 // sign-ins (Codex, Sign in with ChatGPT) serve a subset of OpenAI's models. models.dev lists each as a provider it hides
-// unless asked for. They never become providers here: their model IDs are attached to `openai`, for that sign-in's
+// unless asked for. They never become providers here: their models are attached to `openai`, for that sign-in's
 // plugin to read (see plugin/provider/openai-subscription-models.ts).
 const OPENAI_SUBSCRIPTIONS = ["openai-codex", "openai-chatgpt"]
 const Subscription = Schema.Struct({
@@ -196,13 +200,13 @@ const Subscription = Schema.Struct({
     Schema.String,
     Schema.Struct({
       id: Schema.String,
-      experimental: Schema.optional(
-        Schema.Struct({ modes: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }),
-      ),
+      modalities: Schema.optional(Schema.Unknown),
+      experimental: SourceModel.fields.experimental,
     }),
   ),
 })
 const decodeSubscription = Schema.decodeUnknownOption(Subscription)
+const decodeModalities = Schema.decodeUnknownOption(SourceModel.fields.modalities)
 
 type Route = {
   readonly protocol: string
@@ -248,11 +252,15 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
     OPENAI_SUBSCRIPTIONS.flatMap((id) => {
       const list = Option.getOrUndefined(decodeSubscription(source[id]))
       if (!list) return []
-      const ids = Object.values(list.models).flatMap((model) => [
-        model.id,
-        ...Object.keys(model.experimental?.modes ?? {}).map((mode) => `${model.id}-${mode}`),
-      ])
-      return [[id, ids]]
+      const models = Object.values(list.models).flatMap((model) => {
+        const values = Option.getOrUndefined(decodeModalities(model.modalities))
+        const modalities = values && modelModalities(values)
+        return [
+          { id: model.id, modalities },
+          ...Object.keys(model.experimental?.modes ?? {}).map((mode) => ({ id: `${model.id}-${mode}`, modalities })),
+        ]
+      })
+      return [[id, models]]
     }),
   )
   const snapshots = Object.values(source).flatMap((value) => {
@@ -757,8 +765,8 @@ function modality(value: string) {
   return kind === "text" || kind === "image" || kind === "audio" || kind === "video" ? kind : value
 }
 
-function modalities(values: readonly string[]) {
-  return [...new Set(values.map(modality))]
+function modelModalities(values: SourceModel["modalities"]) {
+  return { input: [...new Set(values.input.map(modality))], output: [...new Set(values.output.map(modality))] }
 }
 
 function modelInfo(
@@ -802,8 +810,7 @@ function modelInfo(
     capabilities: {
       tools: model.capabilities.tools.supported,
       ...(source.route.freeform && { freeform: source.route.freeform }),
-      input: modalities(model.modalities.input),
-      output: modalities(model.modalities.output),
+      ...modelModalities(model.modalities),
       temperature: model.capabilities.temperature,
     },
     variants: [...(input.variants ?? [])],
@@ -838,8 +845,6 @@ export interface Interface {
    */
   readonly get: (speeds?: boolean, promotions?: boolean) => Effect.Effect<readonly Snapshot[]>
   readonly refresh: (force?: boolean) => Effect.Effect<void>
-  /** The keys models.dev has killed, from the last successful response; empty when nothing is killed. */
-  readonly killed: () => Effect.Effect<ReadonlySet<string>>
 }
 
 export const Options = Schema.Struct({
@@ -995,27 +1000,12 @@ const bundledSnapshot = Effect.suspend(() => {
 })
 
 // Versioned so an entry cached for another catalog query or format is never read: v1 was the v1 API, v2 had no
-// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions.
+// realtime models, v3 no embedding or transcription models, v4 stored raw JSON bodies, v5 had no speeds, v6 no promotions,
+// v7 only stored subscription model IDs.
 const cacheKey = (source: string) =>
-  source === defaultSource ? "models-dev:v7:catalog" : `models-dev:v7:catalog:${Hash.fast(source)}`
+  source === defaultSource ? "models-dev:v8:catalog" : `models-dev:v8:catalog:${Hash.fast(source)}`
 
 export const bodyDigest = (text: string) => Hash.sha256(text)
-
-/** A successful catalog response: its kill switch, and the body and ETag when it wasn't a 304. */
-interface Fetched {
-  readonly killed: ReadonlySet<string>
-  readonly etag: string | undefined
-  readonly text: string | undefined
-}
-
-/** A response's `x-opencode-killed`: comma-separated keys, absent or empty when nothing is killed. */
-const parseKilled = (value: string | undefined) =>
-  new Set(
-    (value ?? "")
-      .split(",")
-      .map((key) => key.trim())
-      .filter(Boolean),
-  )
 
 const metaEntry = (updatedAt: number, version: string, digest?: string, etag?: string): typeof CacheMeta.Type => ({
   updatedAt,
@@ -1048,14 +1038,13 @@ export const layer = (options?: Options) =>
       const userAgent = App.useragent(app)
       const key = cacheKey(source)
       const metaKey = `${key}:meta`
-      const kill = yield* ModelsDevKill.Service
       const ttl = Duration.minutes(5)
       const lock = Semaphore.makeUnsafe(1)
 
       // Free the multi-MB rows cached under earlier keys.
       yield* Effect.forEach(
-        ["models-dev:", "models-dev:v2:", "models-dev:v3:", "models-dev:v4:", "models-dev:v5:", "models-dev:v6:"].map(
-          (prefix) => key.replace("models-dev:v7:", prefix),
+        ["", "v2:", "v3:", "v4:", "v5:", "v6:", "v7:"].map((version) =>
+          key.replace("models-dev:v8:", `models-dev:${version}`),
         ),
         (old) => Effect.andThen(kv.remove(old), kv.remove(`${old}:meta`)),
         { discard: true },
@@ -1113,16 +1102,13 @@ export const layer = (options?: Options) =>
             HttpClientRequest.setHeader("User-Agent", userAgent),
             HttpClientRequest.setHeaders(etag ? { "If-None-Match": etag } : {}),
             http.execute,
-            Effect.flatMap((res): Effect.Effect<Fetched, HttpClientError.HttpClientError> => {
-              const killed = parseKilled(res.headers["x-opencode-killed"])
-              // A 304 still carries the header, so a kill reaches clients that are only revalidating.
-              if (etag && res.status === 304) return Effect.succeed({ killed, etag: undefined, text: undefined })
-              return HttpClientResponse.filterStatusOk(res).pipe(
-                Effect.flatMap((ok): Effect.Effect<Fetched, HttpClientError.HttpClientError> =>
-                  Effect.map(ok.text, (text) => ({ killed, etag: ok.headers.etag, text })),
-                ),
-              )
-            }),
+            Effect.flatMap((res) =>
+              etag && res.status === 304
+                ? Effect.undefined
+                : HttpClientResponse.filterStatusOk(res).pipe(
+                    Effect.flatMap((ok) => Effect.map(ok.text, (text) => ({ text, etag: ok.headers.etag }))),
+                  ),
+            ),
             Effect.timeout("10 seconds"),
           )
         return yield* request(catalogPath).pipe(
@@ -1186,8 +1172,7 @@ export const layer = (options?: Options) =>
             const stored = (useKV ? consumePending() : undefined) ?? (yield* loadFromCache())
             if (stored) return stored
             const response = yield* fetchApi()
-            yield* kill.set(response.killed)
-            if (response.text === undefined) return []
+            if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
             if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
@@ -1216,16 +1201,15 @@ export const layer = (options?: Options) =>
                 return
               // Only revalidate with ETag when a digest backs the cached body, so a 304 can't preserve an empty cache.
               const response = yield* fetchApi(!force && stored?.digest ? stored.etag : undefined)
-              yield* kill.set(response.killed)
-              const digest = response.text === undefined ? undefined : bodyDigest(response.text)
+              const digest = response ? bodyDigest(response.text) : undefined
               // Skip invalidation and Refreshed for a byte-identical or 304 response.
-              if (!force && stored && (response.text === undefined || stored.digest === digest)) {
+              if (!force && stored && (!response || stored.digest === digest)) {
                 memory.pending = undefined
                 const entry = metaEntry(
                   yield* Clock.currentTimeMillis,
                   app.version,
                   stored.digest,
-                  response.etag ?? stored.etag,
+                  response?.etag ?? stored.etag,
                 )
                 if (memory.meta) {
                   memory.meta = entry
@@ -1234,7 +1218,7 @@ export const layer = (options?: Options) =>
                 yield* tryKV("Failed to cache models.dev metadata", kv.set(metaKey, entry))
                 return
               }
-              if (response.text === undefined || !digest) return
+              if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
               if (Object.keys(catalog).length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
@@ -1256,7 +1240,7 @@ export const layer = (options?: Options) =>
 
       if (background) yield* Effect.forkScoped(refresh().pipe(Effect.repeat(Schedule.spaced(ttl)), Effect.ignore))
 
-      return Service.of({ get, refresh, killed: () => kill.killed() })
+      return Service.of({ get, refresh })
     }),
   )
 
@@ -1264,7 +1248,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: layer(options),
-    deps: [FSUtil.node, Bus.node, App.node, KV.node, ModelsDevKill.node, httpClient],
+    deps: [FSUtil.node, Bus.node, App.node, KV.node, httpClient],
   })
 }
 

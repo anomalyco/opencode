@@ -195,11 +195,11 @@ fn removing_theme_from_cli_json_reverts_to_opencode() {
     // Removing only theme.name reverts the theme while keeping the pinned mode.
     replace("{\n  \"theme\": { \"name\": \"gruvbox\", \"mode\": \"light\" }\n}\n");
     assert!(app.wait_until(WAIT, || tui.theme.borrow().selected() == "gruvbox"), "gruvbox light never loaded");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
     let gruvbox_light_bg = tui.theme.borrow().theme().background.base;
 
     replace("{\n  \"theme\": { \"mode\": \"light\" }\n}\n");
     assert!(app.wait_until(WAIT, || tui.theme.borrow().selected() == "opencode"), "theme.name removal did not revert");
-    assert_eq!(tui.theme.borrow().mode(), opencode_ui::theme::ThemeMode::Light);
+    assert_eq!(tui.theme.borrow().mode(), opencode_tui_ui::theme::ThemeMode::Light);
     assert_ne!(tui.theme.borrow().theme().background.base, gruvbox_light_bg);
 }

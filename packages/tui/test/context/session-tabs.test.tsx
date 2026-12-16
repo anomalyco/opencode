@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import type { OpenCodeEvent } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { mkdirSync, watch } from "fs"
@@ -11,6 +11,7 @@ import { LocationProvider } from "../../src/context/location"
 import { RouteProvider, useRoute } from "../../src/context/route"
 import { TuiAppProvider } from "../../src/context/runtime"
 import { SessionTabsProvider, useSessionTabs } from "../../src/context/session-tabs"
+import { SessionTerminalsProvider, useSessionTerminals } from "../../src/context/session-terminals"
 import { NEW_SESSION_TAB_TITLE } from "../../src/context/session-tabs-model"
 import { StorageProvider, useStorage } from "../../src/context/storage"
 import { createApi, createEventStream, createFetch, directory, json } from "../fixture/tui-client"
@@ -25,6 +26,8 @@ async function renderSessionTabs(
   initialSessionID: string,
   options?: {
     state?: string
+    serverKey?: string
+    scope?: "global" | "cwd"
     title?: string
     home?: boolean
     persisted?: string[]
@@ -68,6 +71,7 @@ async function renderSessionTabs(
     Object.entries(options?.sessionTimes ?? {}).map(([sessionID, time]) => [sessionID, { ...time }]),
   )
   const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/experimental/session/shared/terminal") return json({ data: [{ id: "pty-1" }] })
     if (url.pathname === "/api/location") {
       const requested = url.searchParams.get("location[directory]") ?? directory
       locations.push(requested)
@@ -124,19 +128,21 @@ async function renderSessionTabs(
     }
   }
   let tabs!: ReturnType<typeof useSessionTabs>
+  let terminals!: ReturnType<typeof useSessionTerminals>
   let route!: ReturnType<typeof useRoute>
   let client!: ReturnType<typeof useClient>
   let data!: ReturnType<typeof useData>
   let storage!: ReturnType<typeof useStorage>
   let config!: ReturnType<typeof useConfig>
   let configuration = {
-    tabs: { mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const) },
+    tabs: { mode: options?.tabsEnabled === false ? ("off" as const) : ("on" as const), scope: options?.scope },
     experimental: options?.experimental,
     session: { new_location: options?.newLocation ?? "launch" },
   }
 
   function Probe() {
     tabs = useSessionTabs()
+    terminals = useSessionTerminals()
     route = useRoute()
     client = useClient()
     data = useData()
@@ -149,7 +155,7 @@ async function renderSessionTabs(
     () => (
       <TestTuiContexts paths={{ state }}>
         <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
-          <StorageProvider>
+          <StorageProvider serverKey={options?.serverKey}>
             <ConfigProvider
               config={createTuiResolvedConfig(configuration)}
               service={{
@@ -168,7 +174,9 @@ async function renderSessionTabs(
                   <DataProvider directory={options?.launchDirectory ?? directory}>
                     <LocationProvider>
                       <SessionTabsProvider>
-                        <Probe />
+                        <SessionTerminalsProvider>
+                          <Probe />
+                        </SessionTerminalsProvider>
                       </SessionTabsProvider>
                     </LocationProvider>
                   </DataProvider>
@@ -184,7 +192,9 @@ async function renderSessionTabs(
 
   await wait(() => client.connection.status() === "connected")
   return {
+    renderer: app.renderer,
     tabs,
+    terminals,
     route,
     data,
     sessions,
@@ -226,6 +236,47 @@ function admitted(sessionID: string, inboxID: string): OpenCodeEvent {
     },
   }
 }
+
+test.each(["global", "cwd"] as const)("isolates %s tab layouts between servers", async (scope) => {
+  await using tmp = await tmpdir()
+  const open = async (session: string, serverKey?: string, home = false) => {
+    const setup = await renderSessionTabs(session, { state: tmp.path, scope, serverKey, home })
+    try {
+      await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === session))
+      await setup.flush()
+      return setup.tabs.tabs().map((tab) => tab.sessionID)
+    } finally {
+      await setup.destroy()
+    }
+  }
+
+  expect(await open("local")).toEqual(["local"])
+  expect(await open("remote", "first")).toEqual(["remote"])
+  expect(await open("other", "second")).toEqual(["other"])
+  // Reopen on Home so only the persisted layout can supply these tabs.
+  expect(await open("remote", "first", true)).toEqual(["remote"])
+  expect(await open("local", undefined, true)).toEqual(["local"])
+})
+
+test("a selected terminal stays on its server even when both servers use the same IDs", async () => {
+  await using tmp = await tmpdir()
+  const local = await renderSessionTabs("shared", { state: tmp.path })
+  try {
+    await local.terminals.refresh("shared")
+    await local.terminals.selectTerminal("shared", "pty-1")
+    expect(local.terminals.get("shared").selectedTerminalID).toBe("pty-1")
+
+    const remote = await renderSessionTabs("shared", { state: tmp.path, serverKey: "remote" })
+    try {
+      await remote.terminals.refresh("shared")
+      expect(remote.terminals.get("shared").selectedTerminalID).toBeNull()
+    } finally {
+      await remote.destroy()
+    }
+  } finally {
+    await local.destroy()
+  }
+})
 
 test("loads persisted tab metadata concurrently on connect", async () => {
   let release!: () => void
@@ -308,6 +359,58 @@ test("loads location metadata when an open session moves", async () => {
     await wait(() => setup.data.session.get("first")?.location.directory === destination)
     await wait(() => setup.locations.includes(destination))
     await wait(() => setup.vcsLocations.includes(destination))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("program status follows only tabs visited in this terminal until they close", async () => {
+  const setup = await renderSessionTabs("root", {
+    home: true,
+    persisted: ["root", "other"],
+    sessionParents: { child: "root" },
+  })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await wait(() => setup.data.session.get("child") !== undefined)
+    setup.emit(admitted("root", "msg_1"))
+    await wait(() => setup.tabs.status("root").busy)
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "working" }))
+
+    setup.tabs.select("root")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "root" }))
+    setup.tabs.select("other")
+    setup.emit({
+      id: "evt_permission",
+      created: 2,
+      type: "permission.asked",
+      data: { id: "per_command", sessionID: "child", action: "shell", resources: ["bun run test"] },
+    })
+    await wait(() => setup.tabs.status("root").attention === "permission")
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "blocked", id: "root", kind: "permission" }))
+
+    setup.tabs.close("root")
+    await setup.flush()
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "root" })
+    report.mockClear()
+    setup.tabs.open("root")
+    await setup.flush()
+    expect(setup.tabs.status("root").attention).toBe("permission")
+    expect(report).not.toHaveBeenCalledWith(expect.objectContaining({ state: "blocked" }))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("program status follows the current session without tabs", async () => {
+  const setup = await renderSessionTabs("active", { tabsEnabled: false })
+  try {
+    using report = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    setup.emit(admitted("active", "msg_1"))
+    await wait(() => setup.tabs.status("active").busy)
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ state: "working", id: "active" }))
+    setup.route.navigate({ type: "home" })
+    expect(report).toHaveBeenCalledWith({ state: "clear", id: "active" })
   } finally {
     await setup.destroy()
   }
@@ -424,6 +527,82 @@ test("derives unread state from server session times", async () => {
   try {
     await wait(() => setup.tabs.status("second").unread === "activity")
     expect(setup.tabs.status("first").unread).toBeUndefined()
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test.each([
+  ["succeeded", "done"],
+  ["failed", "error"],
+] as const)("reports an unread %s result only until focus returns, even with tabs off", async (outcome, state) => {
+  const setup = await renderSessionTabs("first", {
+    tabsEnabled: false,
+    experimental: { "terminal-results": true },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: outcome },
+    title: "Build",
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    setup.blur()
+    expect(send).toHaveBeenCalledWith({ state, app: "opencode", id: "first", title: "Build" })
+    setup.focus()
+    expect(send).toHaveBeenCalledWith({ state: "clear", id: "first" })
+    expect(send).toHaveBeenLastCalledWith({ state: "idle", app: "opencode" })
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test.each([
+  ["succeeded", false],
+  ["interrupted", true],
+] as const)("keeps the terminal idle for %s with terminal-results %p", async (outcome, enabled) => {
+  const setup = await renderSessionTabs("first", {
+    experimental: { "terminal-results": enabled },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: outcome },
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    setup.blur()
+    expect(setup.tabs.status("first").unread).toBe("activity")
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ state: "done" }))
+  } finally {
+    await setup.destroy()
+  }
+})
+
+test("withholds an unread result while a background job can wake the session", async () => {
+  const setup = await renderSessionTabs("first", {
+    experimental: { "terminal-results": true },
+    sessionTimes: { first: { idle: 2 } },
+    sessionOutcomes: { first: "succeeded" },
+  })
+  try {
+    using send = spyOn(setup.renderer, "setProgramStatus").mockReturnValue(true)
+    await setup.data.session.sync("first")
+    const job = { id: "job_a", kind: "codemode", sessionID: "first", time: { started: 1 } } as const
+    setup.emit({
+      id: "evt_running",
+      created: 1,
+      type: "experimental.job.updated",
+      data: { info: { ...job, status: "running" } },
+    })
+    await wait(() => setup.data.job.list("first").length === 1)
+    setup.blur()
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ state: "done" }))
+    setup.emit({
+      id: "evt_ended",
+      created: 3,
+      type: "experimental.job.updated",
+      data: { info: { ...job, status: "completed" } },
+    })
+    await wait(() => setup.data.job.list("first").length === 0)
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ state: "done", id: "first" }))
   } finally {
     await setup.destroy()
   }

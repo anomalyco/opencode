@@ -73,6 +73,9 @@ const decodeListed = Schema.decodeUnknownOption(
   }),
 )
 const List = Schema.Struct({ data: Schema.Array(Schema.Unknown) })
+const decodeRejection = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
+)
 
 // LiteLLM's browser sign-in (`lite login --pkce`), published at `/.well-known/litellm-cli-auth` since v1.99.0.
 const Contract = Schema.Struct({
@@ -131,6 +134,16 @@ class Refusal extends Schema.TaggedError<Refusal>()("LiteLLM.Refusal", {
   }
 }
 
+/** LiteLLM refused the key or sign-in when listing models. */
+class Rejected extends Schema.TaggedError<Rejected>()("LiteLLM.Rejected", {
+  status: Schema.Number,
+  reason: Schema.optional(Schema.String),
+}) {
+  override get message() {
+    return `LiteLLM rejected the credential (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
+  }
+}
+
 /** LiteLLM refused a renewal, so the sign-in is over until the user signs in again. */
 class RenewalRefused extends Schema.TaggedError<RenewalRefused>()("LiteLLM.RenewalRefused", {
   reason: Schema.String,
@@ -142,6 +155,8 @@ class RenewalRefused extends Schema.TaggedError<RenewalRefused>()("LiteLLM.Renew
 
 type Discovered = {
   readonly id: string
+  // From `/v1/models`, which reports no capabilities.
+  readonly listed: boolean
   readonly claude: boolean
   readonly context: number | undefined
   readonly output: number | undefined
@@ -170,9 +185,22 @@ export const LiteLLMPlugin = define({
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const client = yield* HttpClient.HttpClient
-    const http = HttpClient.filterStatusOk(client)
     const readConfigured = Effect.fnUntraced(function* () {
-      return foldProvider(Option.isSome(config) ? yield* config.value.entries() : [], providerID)
+      const entries = Option.isSome(config) ? yield* config.value.entries() : []
+      return {
+        ...foldProvider(entries, providerID),
+        // The models config names, and the ones they point at.
+        models: new Set(
+          entries.flatMap((entry) =>
+            entry.type === "document"
+              ? Object.entries(entry.info.providers?.[providerID]?.models ?? {}).flatMap(([id, model]) => [
+                  id,
+                  model.modelID ?? id,
+                ])
+              : [],
+          ),
+        ),
+      }
     })
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
@@ -261,11 +289,12 @@ export const LiteLLMPlugin = define({
           resolved.failure.cause instanceof RenewalRefused
             ? resolved.failure.cause
             : undefined
-        if (connection && !named)
+        // Cleared once the connection's models load again.
+        if (connection && !named && refused)
           yield* ctx.integration.connection.status({
             integrationID,
             connection,
-            status: refused ? { status: "needs_auth", message: refused.message } : undefined,
+            status: { status: "needs_auth", message: refused.message },
           })
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
         if (
@@ -296,12 +325,38 @@ export const LiteLLMPlugin = define({
         // A sign-in's or identity's token changes on every renewal, but the user it names stays the same.
         const secret = named ? `identity:${named}` : credential?.type === "oauth" ? "sign-in" : fingerprint(apiKey)
         const key = `litellm:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
+        // Like a chat request: the provider's headers, then the key's Authorization over them.
+        const sent =
+          named && credential?.type === "key"
+            ? Identity.requestHeaders({
+                identity: named,
+                token: credential.key,
+                headers: request.headers,
+                filled: headers.success,
+              })
+            : apiKey
+              ? Identity.bearer(headers.success, apiKey)
+              : headers.success
         const previous = current?.key === key ? current : undefined
-        const models = yield* cache
-          .get({ key, ...options, load: fetchModels(http, root, { apiKey, headers: headers.success ?? {} }, ctx.app) })
-          .pipe(Effect.orElseSucceed(() => previous?.models))
-        if (!models) return { connection, value: previous, poll: true }
-        return { connection, value: { key, baseURL: `${root}/v1`, models }, poll: true }
+        const loaded = yield* cache
+          .get({
+            key,
+            ...options,
+            load: fetchModels(client, root, sent ?? {}, ctx.app),
+            keep: (error) => !(error instanceof Rejected),
+          })
+          .pipe(Effect.result)
+        // A rejected key asks for a new one in /connect; an unreachable proxy leaves the connection as it was.
+        const rejected = Result.isFailure(loaded) && loaded.failure instanceof Rejected ? loaded.failure : undefined
+        if (connection && !named && (Result.isSuccess(loaded) || rejected))
+          yield* ctx.integration.connection.status({
+            integrationID,
+            connection,
+            status: rejected ? { status: "needs_auth", message: rejected.message } : undefined,
+          })
+        // A rejected key's models go until a new one works.
+        if (Result.isFailure(loaded)) return { connection, value: rejected ? undefined : previous, poll: true }
+        return { connection, value: { key, baseURL: `${root}/v1`, models: loaded.success }, poll: true }
       }),
     })
 
@@ -316,13 +371,18 @@ export const LiteLLMPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs() }
+    const watched = { inputs: yield* inputs(), models: JSON.stringify([...configured.models]) }
     // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
     // each config change, so discovery follows the catalog as well as the config.
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
           Object.assign(configured, yield* readConfigured())
+          const models = JSON.stringify([...configured.models])
+          if (models !== watched.models) {
+            watched.models = models
+            yield* ctx.provider.reload()
+          }
           const next = yield* inputs()
           if (next === watched.inputs) return
           watched.inputs = next
@@ -361,12 +421,14 @@ export const LiteLLMPlugin = define({
         providers.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
           model.name = item.id
-          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image.
-          model.capabilities = {
-            tools: item.tools,
-            input: ["text", ...(item.vision ? ["image"] : []), ...(item.pdf ? ["pdf"] : [])],
-            output: ["text"],
-          }
+          // Tools and media stay off unless LiteLLM reports them, so a text-only model never receives an image. A model
+          // written in config keeps its own when LiteLLM can't report any, as it did before LiteLLM was built in.
+          if (!item.listed || !configured.models.has(item.id))
+            model.capabilities = {
+              tools: item.tools,
+              input: ["text", ...(item.vision ? ["image"] : []), ...(item.pdf ? ["pdf"] : [])],
+              output: ["text"],
+            }
           if (item.context) model.limit.context = item.context
           if (item.output) model.limit.output = item.output
           if (item.cost) model.cost = [item.cost]
@@ -382,7 +444,7 @@ export const LiteLLMPlugin = define({
 function fetchModels(
   http: HttpClient.HttpClient,
   root: string,
-  auth: { readonly apiKey: string | undefined; readonly headers: Readonly<Record<string, string>> },
+  headers: Readonly<Record<string, string>>,
   app: App.Info,
 ) {
   const get = (path: string) =>
@@ -391,12 +453,24 @@ function fetchModels(
         HttpClientRequest.get(`${root}${path}`).pipe(
           HttpClientRequest.acceptJson,
           HttpClientRequest.setHeader("User-Agent", App.useragent(app)),
-          // Like a chat request: the provider's headers, then the key's Authorization over them.
-          HttpClientRequest.setHeaders(auth.headers),
-          (request) => (auth.apiKey ? HttpClientRequest.bearerToken(request, auth.apiKey) : request),
+          HttpClientRequest.setHeaders(headers),
         ),
       )
-      .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(List)), Effect.timeout("15 seconds"))
+      .pipe(
+        Effect.flatMap(
+          Effect.fnUntraced(function* (response) {
+            if (response.status !== 401 && response.status !== 403)
+              return yield* HttpClientResponse.filterStatusOk(response)
+            const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
+            return yield* new Rejected({
+              status: response.status,
+              reason: Option.getOrUndefined(decodeRejection(text))?.error.message,
+            })
+          }),
+        ),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(List)),
+        Effect.timeout("15 seconds"),
+      )
   const listed = get("/v1/models").pipe(
     Effect.map((response) =>
       response.data.flatMap((raw) =>
@@ -412,12 +486,13 @@ function fetchModels(
         ),
       ),
     ),
+    Effect.map((deployments) => group(deployments, true)),
   )
   return get("/v1/model/info").pipe(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain model list.
-      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(deployments)
+      return deployments.length === 0 && response.data.length > 0 ? listed : Effect.succeed(group(deployments, false))
     }),
     // A key limited to inference routes can't read model info, but its model list still names what it can call. An
     // unreachable proxy fails both, so it is left to the shared cache's retries.
@@ -425,13 +500,12 @@ function fetchModels(
       (error) => !SharedCache.transient(error),
       () => listed,
     ),
-    Effect.map(group),
   )
 }
 
 // One model name can be several deployments that LiteLLM balances between, so a request may reach any of them: the
 // model gets the smallest limits and only the capabilities all of them report.
-function group(deployments: readonly Deployment[]): readonly Discovered[] {
+function group(deployments: readonly Deployment[], listed: boolean): readonly Discovered[] {
   return Array.from(Map.groupBy(deployments, (deployment) => deployment.model_name)).flatMap(([id, items]) => {
     const infos = items.map((item) => item.model_info ?? {})
     if (!infos.every((info) => !info.mode || chatModes.has(info.mode))) return []
@@ -441,6 +515,7 @@ function group(deployments: readonly Deployment[]): readonly Discovered[] {
     return [
       {
         id,
+        listed,
         claude: (items[0]?.litellm_params?.model ?? id).toLowerCase().includes("claude"),
         context: least(infos.map((info) => info.max_input_tokens)),
         output: least(infos.map((info) => info.max_output_tokens)),

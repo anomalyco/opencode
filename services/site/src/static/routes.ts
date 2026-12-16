@@ -13,6 +13,7 @@ export const staticPaths = [
   "/terminal",
   "/mobile",
   "/sdk",
+  "/ai",
   "/mini",
   "/legal",
   "/legal/privacy-policy",

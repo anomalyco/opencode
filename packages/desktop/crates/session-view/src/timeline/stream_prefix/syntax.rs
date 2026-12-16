@@ -1,0 +1,405 @@
+//! Pure CommonMark/GFM block-classification, margin, and hint helpers for [`super`].
+
+use crate::style::MarkdownHints;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockKind {
+    Para,
+    Heading(u8),
+    Code,
+    List,
+    Quote,
+    Rule,
+    Table,
+    Image,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ListMarker<'a> {
+    pub(super) col: usize,
+    pub(super) after: &'a str,
+    pub(super) kind: u8,
+    pub(super) indented_code: bool,
+    pub(super) can_interrupt_para: bool,
+}
+
+#[inline]
+pub(super) fn table_margin() -> [f32; 2] {
+    if opencode_ui::readability::table_look() == opencode_ui::readability::TableLook::LegacyTray {
+        [12.0, 16.0]
+    } else {
+        [16.0, 16.0]
+    }
+}
+
+/// Top/bottom margins matching `rune-kit-core/src/markdown/style.rs:244-249` and
+/// `crates/opencode-ui/src/style.rs:438, 525`.
+#[inline]
+fn block_margins(kind: BlockKind, tbl: [f32; 2]) -> (f32, f32) {
+    match kind {
+        BlockKind::Para => (0.0, 12.0),
+        BlockKind::Heading(1) => (28.0, 12.0),
+        BlockKind::Heading(2) => (24.0, 10.0),
+        BlockKind::Heading(_) => (20.0, 8.0),
+        BlockKind::Code => (12.0, 24.0),
+        BlockKind::List => (8.0, 12.0),
+        BlockKind::Quote => (16.0, 16.0),
+        BlockKind::Rule => (20.0, 20.0),
+        BlockKind::Table => (tbl[0], tbl[1]),
+        BlockKind::Image => (24.0, 24.0),
+    }
+}
+
+/// Collapsed vertical margin at a top-level block seam, matching
+/// `rune-kit-core/src/markdown/render/blocks/stack.rs:235-241` and `render.rs:198-238`.
+#[inline]
+pub(super) fn seam_margin(
+    prev: BlockKind,
+    prev_bottom: BlockKind,
+    next: BlockKind,
+    tbl: [f32; 2],
+) -> f32 {
+    let prev_mb = block_margins(prev, tbl)
+        .1
+        .max(block_margins(prev_bottom, tbl).1);
+    let (next_mt, _) = block_margins(next, tbl);
+    match next {
+        BlockKind::Heading(_) | BlockKind::Rule | BlockKind::Image => next_mt.max(prev_mb),
+        _ if matches!(prev, BlockKind::Heading(_)) => prev_mb,
+        _ => next_mt.max(prev_mb),
+    }
+}
+
+pub(super) fn leading_indent(line: &str) -> (usize, &str) {
+    let bytes = line.as_bytes();
+    let (mut cols, mut i) = (0usize, 0usize);
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' => {
+                cols += 1;
+                i += 1;
+            }
+            b'\t' => {
+                cols += 4 - (cols % 4);
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    (cols, &line[i..])
+}
+
+/// Matches `rune-kit-core/src/markdown/parser/tags.rs:43-47`: fence info tags split at both
+/// whitespace and commas (e.g. `diff,ignore` -> `"diff"`).
+pub(super) fn fence_open(rest: &str) -> Option<(u8, usize, Option<&str>)> {
+    let b = rest.as_bytes();
+    let ch = *b.first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let len = b.iter().take_while(|&&c| c == ch).count();
+    if len < 3 || (ch == b'`' && b[len..].contains(&b'`')) {
+        return None;
+    }
+    let lang = rest[len..]
+        .trim_start_matches([' ', '\t'])
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .filter(|s| !s.is_empty());
+    Some((ch, len, lang))
+}
+
+pub(super) fn fence_close(rest: &str, ch: u8, len: usize) -> bool {
+    let b = rest.as_bytes();
+    let run = b.iter().take_while(|&&c| c == ch).count();
+    run >= len && b[run..].iter().all(|&c| c == b' ' || c == b'\t')
+}
+
+pub(super) fn is_diff_lang(lang: Option<&str>) -> bool {
+    lang.is_some_and(|l| l.eq_ignore_ascii_case("diff") || l.eq_ignore_ascii_case("patch"))
+}
+
+pub(super) fn lang_range(
+    line_start: usize,
+    line: &str,
+    lang: Option<&str>,
+) -> Option<(usize, usize)> {
+    lang.map(|s| {
+        let start = line_start + (s.as_ptr() as usize - line.as_ptr() as usize);
+        (start, start + s.len())
+    })
+}
+
+pub(super) fn atx_heading_level(rest: &str) -> Option<u8> {
+    let b = rest.as_bytes();
+    let hashes = b.iter().take_while(|&&c| c == b'#').count();
+    ((1..=6).contains(&hashes) && b.get(hashes).is_none_or(|&c| c == b' ' || c == b'\t'))
+        .then_some(hashes.min(4) as u8)
+}
+
+pub(super) fn setext_level(rest: &str) -> Option<u8> {
+    let b = rest.trim_end_matches([' ', '\t']).as_bytes();
+    let ch = *b.first()?;
+    ((ch == b'=' || ch == b'-') && b.iter().all(|&c| c == ch)).then_some(if ch == b'=' {
+        1
+    } else {
+        2
+    })
+}
+
+pub(super) fn is_thematic_break(rest: &str) -> bool {
+    let (mut marker, mut count) = (0u8, 0usize);
+    for &c in rest.as_bytes() {
+        match c {
+            b' ' | b'\t' => {}
+            b'-' | b'*' | b'_' => {
+                if marker == 0 {
+                    marker = c;
+                } else if c != marker {
+                    return false;
+                }
+                count += 1;
+            }
+            _ => return false,
+        }
+    }
+    count >= 3
+}
+
+/// CommonMark §5.2 list marker (matching `pulldown-cmark`'s paragraph-interruption rule: only
+/// non-empty unordered markers or `1.`/`1)` can interrupt an open paragraph).
+pub(super) fn list_marker(line_indent: usize, rest: &str) -> Option<ListMarker<'_>> {
+    let b = rest.as_bytes();
+    let (marker_len, kind, ordered_one) = if let Some(&first) = b.first()
+        && matches!(first, b'-' | b'*' | b'+')
+        && b.get(1).is_none_or(|&c| c == b' ' || c == b'\t')
+    {
+        (1, first, true)
+    } else {
+        let digits = b.iter().take_while(|c| c.is_ascii_digit()).count();
+        if (1..=9).contains(&digits)
+            && let Some(&delim @ (b'.' | b')')) = b.get(digits)
+            && b.get(digits + 1).is_none_or(|&c| c == b' ' || c == b'\t')
+        {
+            (digits + 1, delim, digits == 1 && b[0] == b'1')
+        } else {
+            return None;
+        }
+    };
+    let (sp_cols, after) = leading_indent(&rest[marker_len..]);
+    let col = line_indent
+        + marker_len
+        + if after.is_empty() || sp_cols >= 5 {
+            1
+        } else {
+            sp_cols
+        };
+    Some(ListMarker {
+        col,
+        after,
+        kind,
+        indented_code: !after.is_empty() && sp_cols >= 5,
+        can_interrupt_para: !after.is_empty() && ordered_one,
+    })
+}
+
+pub(super) fn strip_blockquote_prefix(mut rest: &str) -> (usize, &str) {
+    let mut depth = 0usize;
+    loop {
+        let (sp, next) = leading_indent(rest);
+        let Some(after) = (sp <= 3).then(|| next.strip_prefix('>')).flatten() else {
+            return (depth, rest);
+        };
+        depth += 1;
+        rest = after
+            .strip_prefix(' ')
+            .or_else(|| after.strip_prefix('\t'))
+            .unwrap_or(after);
+    }
+}
+
+pub(super) fn strip_blockquote_exact(mut rest: &str, depth: usize) -> Option<&str> {
+    for _ in 0..depth {
+        let (sp, next) = leading_indent(rest);
+        let after = (sp <= 3).then(|| next.strip_prefix('>')).flatten()?;
+        rest = after
+            .strip_prefix(' ')
+            .or_else(|| after.strip_prefix('\t'))
+            .unwrap_or(after);
+    }
+    Some(rest)
+}
+
+pub(super) fn is_table_delimiter(rest: &str) -> bool {
+    let t = rest.trim_matches([' ', '\t']);
+    !t.is_empty()
+        && t.contains('-')
+        && t.contains('|')
+        && t.bytes()
+            .all(|b| matches!(b, b'|' | b'-' | b':' | b' ' | b'\t'))
+}
+
+/// CommonMark §4.6 HTML block openers (including `<!--`, `<?`, `<!DOCTYPE`, `<![CDATA[`, and
+/// container/raw tags that may span blank lines).
+pub(super) fn starts_with_html_block(rest: &str) -> bool {
+    if !rest.starts_with('<') {
+        return false;
+    }
+    if rest.starts_with("<!") || rest.starts_with("<?") {
+        return true;
+    }
+    let b = rest.as_bytes();
+    const TAGS: &[&[u8]] = &[
+        b"<pre",
+        b"<script",
+        b"<style",
+        b"<textarea",
+        b"<div",
+        b"<table",
+        b"<details",
+    ];
+    TAGS.iter().any(|tag| {
+        b.len() >= tag.len()
+            && b[..tag.len()].eq_ignore_ascii_case(tag)
+            && b.get(tag.len())
+                .is_none_or(|&c| matches!(c, b' ' | b'\t' | b'>' | b'/'))
+    })
+}
+
+fn child_bottom_kind(inner: &str, next_is_table: bool) -> BlockKind {
+    if inner.starts_with("![") {
+        BlockKind::Image
+    } else if is_thematic_break(inner) {
+        BlockKind::Rule
+    } else if is_table_delimiter(inner) || next_is_table {
+        BlockKind::Table
+    } else {
+        BlockKind::Para
+    }
+}
+
+pub(super) fn list_child_bottom(after: &str, next: Option<&str>) -> Option<BlockKind> {
+    if starts_with_html_block(after) {
+        return None;
+    }
+    if after.starts_with('>') {
+        let (qi, qr) = leading_indent(strip_blockquote_prefix(after).1);
+        if qi >= 4 || fence_open(qr).is_some() || starts_with_html_block(qr) {
+            return None;
+        }
+        return Some(BlockKind::Quote);
+    }
+    let next_tbl = next.is_some_and(|l| {
+        let (ni, nr) = leading_indent(l);
+        ni <= 3 && is_table_delimiter(nr)
+    });
+    Some(child_bottom_kind(after, next_tbl))
+}
+
+pub(super) fn quote_child_bottom(
+    rest: &str,
+    next: Option<&str>,
+    carry: Option<BlockKind>,
+) -> BlockKind {
+    let inner = leading_indent(strip_blockquote_prefix(rest).1).1;
+    // Trailing empty `>` lines preserve the previous quoted block's bottom margin (e.g. 24 pt Code).
+    if inner.is_empty() {
+        return carry.unwrap_or(BlockKind::Para);
+    }
+    let next_tbl = next.is_some_and(|l| {
+        let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1);
+        ni <= 3 && is_table_delimiter(nr)
+    });
+    child_bottom_kind(inner, next_tbl)
+}
+
+pub(super) fn nested_quote_bottom(
+    rest: &str,
+    next: Option<&str>,
+    carry: Option<BlockKind>,
+) -> BlockKind {
+    let qb = quote_child_bottom(rest, next, carry);
+    if block_margins(qb, [16.0, 16.0]).1 > 16.0 {
+        qb
+    } else {
+        BlockKind::Quote
+    }
+}
+
+fn is_plain_container_head(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with("![")
+        && atx_heading_level(s).is_none()
+        && !is_thematic_break(s)
+        && list_marker(0, s).is_none()
+        && !starts_with_html_block(s)
+}
+
+pub(super) fn is_plain_list_start(after: &str, next: Option<&str>) -> bool {
+    is_plain_container_head(after)
+        && !after.starts_with('>')
+        && fence_open(after).is_none()
+        && !next.is_some_and(|l| {
+            let r = leading_indent(l).1;
+            setext_level(r).is_some() || is_table_delimiter(r)
+        })
+}
+
+pub(super) fn is_plain_quote_start(inner_rest: &str, next: Option<&str>) -> bool {
+    is_plain_container_head(inner_rest)
+        && !next.is_some_and(|l| {
+            let (ni, nr) = leading_indent(strip_blockquote_prefix(l).1);
+            ni <= 3 && setext_level(nr).is_some()
+        })
+}
+
+pub(super) fn scan_hints(s: &str) -> MarkdownHints {
+    let b = s.as_bytes();
+    let has_img = s.contains("![");
+    MarkdownHints {
+        has_pipe: b.contains(&b'|'),
+        has_img,
+        has_link: has_img || b.contains(&b'[') || s.contains("://") || s.contains("www."),
+        has_ses_raw: s.contains("session-raw:"),
+        has_fence: s.contains("```") || s.contains("~~~"),
+    }
+}
+
+/// First strong directional character on a prose line (matching Unicode UAX #9 P2/P3) plus whether
+/// the line contains any RTL strong character.
+pub(super) fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
+    if s.is_ascii() {
+        return (
+            s.bytes()
+                .any(|b| b.is_ascii_alphabetic())
+                .then_some(rune::Direction::Ltr),
+            false,
+        );
+    }
+    let (mut first, mut has_rtl) = (None, false);
+    for ch in s.chars() {
+        let cp = ch as u32;
+        if (0x0590..=0x08FF).contains(&cp) || (0xFB1D..=0xFEFC).contains(&cp) {
+            has_rtl = true;
+            if first.is_none() {
+                first = Some(rune::Direction::Rtl);
+            }
+        } else if ch.is_alphabetic() && first.is_none() {
+            first = Some(rune::Direction::Ltr);
+        }
+    }
+    (first, has_rtl)
+}
+
+pub(super) fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
+    all.has_pipe |= add.has_pipe;
+    all.has_img |= add.has_img;
+    all.has_link |= add.has_link;
+    all.has_ses_raw |= add.has_ses_raw;
+    all.has_fence |= add.has_fence;
+}
+
+pub(super) fn clean(raw: &str) -> &str {
+    let line = raw.strip_suffix('\n').unwrap_or(raw);
+    line.strip_suffix('\r').unwrap_or(line)
+}

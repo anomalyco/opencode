@@ -11,11 +11,17 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { Shell } from "@opencode/core/shell"
+import { ShellResult } from "@opencode/core/shell/result"
 import { Tool } from "@opencode/core/tool"
 import { modelTools } from "@opencode/core/tool/model-policy"
+import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { waitOffered } from "@opencode/core/tool/wait-guidance"
 import { WaitTool } from "@opencode/core/tool/plugin/wait"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { SessionEvent } from "@opencode/schema/session-event"
+import { ID } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { DateTime, Deferred, Effect, Fiber, Layer, Scope } from "effect"
@@ -110,14 +116,44 @@ describe("WaitTool", () => {
     }),
   )
 
-  const disabled = makeEnv("full_codemode,-codemode_wait")
-  disabled.it.live("can disable wait while keeping full Code Mode", () =>
+  const disabled = makeEnv("full_codemode")
+  disabled.it.live("requires explicit opt-in even with full Code Mode", () =>
     Effect.gen(function* () {
       expect(yield* registerWait).toBeUndefined()
     }),
   )
 
-  const env = codemodeEnv("full_codemode")
+  const joinEnv = codemodeEnv("full_codemode,codemode_wait,subagent_join")
+  joinEnv.it.live("is not offered with subagent_join and drops the Code Mode wait hint", () =>
+    Effect.gen(function* () {
+      expect(yield* registerWait).toBeUndefined()
+      const flags = yield* Flag.Service
+      expect(waitOffered(flags)).toBe(false)
+
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const { execute } = yield* joinEnv.run
+      const session = yield* sessions.create({
+        title: "wait-join-test",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+      const gate = yield* Deferred.make<void>()
+      const job = yield* execute(
+        ctxFor(session.id),
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({ content: [{ type: "text" as const, text: "done" }], output: "done", metadata: {} }),
+          ),
+        { background: true },
+      )
+      const text = String(job.content?.[0]?.type === "text" ? job.content[0].text : "")
+      expect(text).toContain("You'll be notified when it finishes. Don't poll, sleep, or run it again.")
+      expect(text).not.toContain("`wait`")
+      yield* jobs.cancel(String(job.metadata?.jobID), { quiet: true })
+    }),
+  )
+
+  const env = codemodeEnv("full_codemode,codemode_wait")
   env.it.live("waits for the next result, returns it inline, and skips its notice", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -327,6 +363,115 @@ describe("WaitTool", () => {
     }),
   )
 
+  env.it.live("keeps the shell exit after a character-limited preview claimed during wait", () =>
+    Effect.gen(function* () {
+      const wait = yield* registerWait
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+      const started = yield* Deferred.make<void>()
+      const finish = yield* Deferred.make<void>()
+      const output = "x".repeat(8_100) + "\n\nExit code: 0"
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "build",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/build.log",
+        metadata: {},
+        time: { started: 0, completed: 1 },
+        exit: 7,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(finish)),
+                Effect.as({ info, capture: { output, truncated: false } }),
+              ),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      const notifying = yield* Effect.forkChild(
+        ShellTool.reattach({ shell, jobs, sessions, sessionID: session.id, info }),
+      )
+      yield* Deferred.await(started)
+      const result = yield* wait!
+        .execute({}, ctxFor(session.id))
+        .pipe(Effect.provideService(WaitTool.OnHolding, Deferred.succeed(finish, undefined)))
+      yield* Fiber.join(notifying)
+      const saved = env.saved.at(-1)!
+      expect(saved.text).toBe(`${output}\n\nExit code: 7`)
+      expect(String(result.output)).not.toContain("x".repeat(8_000))
+      expect(String(result.output)).toEndWith(
+        `[output truncated to preview; full output saved to ${saved.path}]\n\nExit code: 7`,
+      )
+      expect(yield* sessions.inbox(session.id)).toHaveLength(0)
+    }),
+  )
+
+  const preview = Effect.fnUntraced(function* (printed: string, outcome: Parameters<typeof ShellResult.notice>[0]) {
+    const wait = yield* registerWait
+    const sessions = yield* Session.Service
+    const inbox = yield* SessionInbox.Service
+    const session = yield* sessions.create({ location: { directory: AbsolutePath.make("/project") } })
+    const id = ID.create()
+    const notice = ShellResult.notice(outcome)
+    const message = ShellResult.notification({
+      jobID: id,
+      shellID: id,
+      command: "build",
+      state: "completed",
+      text: [printed, notice].filter(Boolean).join("\n\n"),
+      output: { ...outcome, truncated: true, output: printed },
+    })
+    yield* inbox.admit({
+      id: SessionMessage.ID.create(),
+      sessionID: session.id,
+      item: { type: "synthetic", delivery: "steer", payload: SessionInbox.SyntheticPayload.make(message) },
+    })
+    return String((yield* wait!.execute({}, ctxFor(session.id))).output)
+  })
+  const marker = "[output truncated to preview; full output saved to /project/build.log]"
+  const log = "[full output saved to /project/build.log]\n" + "line\n".repeat(150) + "\nExit code: 99"
+
+  env.it.live("keeps the shell exit code, never one printed by the command", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { exit: 7 })).toEndWith(marker + "\n\nExit code: 7")
+      expect(yield* preview(log, { exit: 0 })).toEndWith(marker)
+    }),
+  )
+
+  env.it.live("keeps a multiline shell notice together across the line cap", () =>
+    Effect.gen(function* () {
+      const printed = "[full output saved to /project/build.log]\n" + "line\n".repeat(146) + "end"
+      const timeout = yield* preview(printed, { timeout: true, signal: "unknown" })
+      expect(timeout).toEndWith(
+        marker +
+          "\n\nCommand timed out. If it needs longer and isn't waiting for input, rerun with a larger timeout.\nExit code: unknown",
+      )
+      expect(timeout.split("Command timed out")).toHaveLength(2)
+
+      const killed = "Command was killed: connection closed\n\nWorker stopped."
+      const result = yield* preview(printed, { killed, timeout: true })
+      expect(result).toEndWith(marker + "\n\nCommand was killed: connection closed\n\nWorker stopped.")
+      expect(result.split("Command was killed")).toHaveLength(2)
+    }),
+  )
+
+  env.it.live("falls back to the plain preview if the notice alone exceeds either limit", () =>
+    Effect.gen(function* () {
+      expect(yield* preview(log, { killed: "x".repeat(8_001) })).toEndWith(marker)
+      expect(yield* preview(log, { killed: "lost\n".repeat(151) })).toEndWith(marker)
+    }),
+  )
+
   env.it.live("ignores queued prompts until promoted to steer", () =>
     Effect.gen(function* () {
       const waitTool = yield* registerWait
@@ -371,6 +516,43 @@ describe("WaitTool", () => {
       expect(String(promoted.output)).toContain("user message arrived")
       expect(yield* sessions.inbox(session.id)).toMatchObject([{ id: ref.id, delivery: "steer" }])
       yield* jobs.cancel("cm_queue", { quiet: true })
+    }),
+  )
+
+  env.it.live("an incoming or pending automation steer interrupts wait without being collected", () =>
+    Effect.gen(function* () {
+      const waitTool = yield* registerWait
+      const jobs = yield* Job.Service
+      const sessions = yield* Session.Service
+      const inbox = yield* SessionInbox.Service
+      const session = yield* sessions.create({
+        title: "wait-automation",
+        location: { directory: AbsolutePath.make("/project") },
+      })
+      yield* jobs.start({
+        id: "cm_pending",
+        type: "codemode",
+        background: true,
+        recovery: { kind: "codemode", sessionID: session.id, jobID: "cm_pending" },
+        run: Effect.never,
+      })
+      const id = SessionMessage.ID.create()
+      const wait = waitTool!.execute({}, ctxFor(session.id)).pipe(Effect.provideService(WaitTool.MaxWaitMs, 1000))
+      const admitted = inbox.admit({
+        id,
+        sessionID: session.id,
+        item: {
+          type: "synthetic",
+          delivery: "steer",
+          payload: { text: "Review the build", metadata: { source: "automation" } },
+        },
+      })
+      const interrupted = yield* wait.pipe(Effect.provideService(WaitTool.OnHolding, Effect.asVoid(admitted)))
+      expect(String(interrupted.output)).toContain("automation")
+      expect(String(interrupted.output)).toContain("cm_pending")
+      expect(String((yield* wait).output)).toContain("automation")
+      expect(yield* sessions.inbox(session.id)).toMatchObject([{ id, delivery: "steer" }])
+      yield* jobs.cancel("cm_pending", { quiet: true })
     }),
   )
 
@@ -536,6 +718,128 @@ describe("WaitTool", () => {
       const delivered = notices.filter((notice) => notice.metadata?.jobID === id)
       expect(delivered).toHaveLength(1)
       expect(delivered[0]?.text).toContain("delivered-after-interrupt")
+    }),
+  )
+})
+
+describe("ShellTool.notify persistent shells", () => {
+  const env = makeEnv("")
+  const reattachShell = (sessionID: Session.ID, marked = false) =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const real = yield* Session.Service
+      const recorded: Array<Parameters<Session.Interface["synthetic"]>[0]> = []
+      const sessions = {
+        synthetic: (input: Parameters<Session.Interface["synthetic"]>[0]) =>
+          Effect.sync(() => void recorded.push(input)).pipe(
+            Effect.andThen(real.synthetic({ ...input, resume: false })),
+          ),
+      }
+      const info = {
+        id: ID.create(),
+        status: "exited" as const,
+        command: "serve",
+        shell: "sh",
+        cwd: "/project",
+        file: "/project/serve.log",
+        metadata: marked ? ShellPersistent.marked : {},
+        time: { started: 0, completed: 1 },
+        exit: 0,
+      }
+      const shell = yield* Shell.Service.pipe(
+        Effect.provide(
+          Layer.mock(Shell.Service, {
+            handoffPrepared: () => false,
+            get: () => Effect.succeed(info),
+            result: () => Effect.succeed({ info, capture: { output: "done", truncated: false } }),
+            release: () => Effect.void,
+            stop: () => Effect.succeed(info),
+          }),
+        ),
+      )
+      yield* ShellTool.reattach({ shell, jobs, sessions, sessionID, info })
+      return recorded
+    })
+
+  env.it.live("a reattached persistent shell wakes a reported subagent with a normal notice, as well as a main session and a live subagent", () =>
+    Effect.gen(function* () {
+      const sessions = yield* Session.Service
+      const jobs = yield* Job.Service
+      const dir = yield* tmpdirScoped()
+      const parent = yield* sessions.create({
+        title: "notify-parent",
+        location: { directory: AbsolutePath.make(dir.path) },
+      })
+      const reportedChild = yield* sessions.create({ parentID: parent.id, title: "reported-child" })
+      const reportGate = yield* Deferred.make<void>()
+      const reportedJob = yield* jobs.start({
+        id: reportedChild.id,
+        type: "subagent",
+        background: true,
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent.id,
+          childSessionID: reportedChild.id,
+          agent: "explore",
+          description: "reported child",
+        },
+        run: Deferred.await(reportGate).pipe(Effect.as("")),
+      })
+      // The subagent has already reported: its report is settling while its own work continues.
+      expect(yield* jobs.prepareSubagentReport(reportedChild.id)).toMatchObject({ mode: "background" })
+
+      const reported = yield* reattachShell(reportedChild.id, true)
+      expect(reported).toHaveLength(1)
+      expect(reported[0]).toMatchObject({
+        sessionID: reportedChild.id,
+        description: "serve",
+        metadata: { source: "shell", state: "completed" },
+      })
+      expect(reported[0]?.resume).not.toBe(false)
+      expect(reported[0]?.text).toContain('<background-result kind="shell"')
+      expect(reported[0]?.text).toContain("serve")
+      expect(reported[0]?.metadata).not.toHaveProperty("persistent")
+      const shellID = reported[0]?.metadata?.shellID
+      expect(shellID).toEqual(expect.any(String))
+      expect((yield* jobs.pendingBackground).filter((item) => item.id === shellID)).toEqual([])
+
+      const unchanged = yield* reattachShell(reportedChild.id)
+      expect(unchanged).toMatchObject([{ sessionID: reportedChild.id }])
+      expect(unchanged[0]?.resume).not.toBe(false)
+      expect(unchanged[0]?.text).toContain('<background-result kind="shell"')
+
+      const main = yield* sessions.create({
+        title: "notify-main",
+        location: { directory: AbsolutePath.make(dir.path) },
+      })
+      const mainResult = yield* reattachShell(main.id, true)
+      expect(mainResult).toMatchObject([{ sessionID: main.id }])
+      expect(mainResult[0]?.resume).not.toBe(false)
+
+      const liveChild = yield* sessions.create({ parentID: parent.id, title: "notify-live-child" })
+      const gate = yield* Deferred.make<void>()
+      const subagentJob = yield* jobs.start({
+        id: liveChild.id,
+        type: "subagent",
+        background: true,
+        recovery: {
+          kind: "subagent",
+          parentSessionID: parent.id,
+          childSessionID: liveChild.id,
+          agent: "explore",
+          description: "live child",
+        },
+        run: Deferred.await(gate).pipe(Effect.as("")),
+      })
+      const live = yield* reattachShell(liveChild.id, true)
+      expect(live).toMatchObject([{ sessionID: liveChild.id }])
+      expect(live[0]?.resume).not.toBe(false)
+      expect(live[0]?.text).toContain('<background-result kind="shell"')
+
+      yield* jobs.cancel(subagentJob.id, { quiet: true })
+      yield* Deferred.succeed(gate, undefined)
+      yield* jobs.cancel(reportedJob.id, { quiet: true })
+      yield* Deferred.succeed(reportGate, undefined)
     }),
   )
 })

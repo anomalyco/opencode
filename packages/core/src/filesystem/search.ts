@@ -215,7 +215,7 @@ export const makeFffLayer = (create: CreatePicker) =>
             return items
               .sort((a, b) => b.score - a.score || a.path.length - b.path.length)
               .map((item) => {
-                const relative = item.path.replaceAll("\\", "/").replace(/\/$/, "")
+                const relative = (path.sep === "\\" ? item.path.replaceAll("\\", "/") : item.path).replace(/\/$/, "")
                 return FileSystem.Entry.make({
                   path: RelativePath.make(relative + (item.type === "directory" ? path.sep : "")),
                   type: item.type,

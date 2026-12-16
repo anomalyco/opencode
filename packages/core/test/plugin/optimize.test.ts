@@ -20,6 +20,7 @@ import PROMPT_KIMI from "../../src/plugin/system-prompt/kimi.txt"
 import PROMPT_GPT from "../../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../../src/plugin/system-prompt/gpt-astra.txt"
+import PROMPT_ASTRA_6_3 from "../../src/plugin/system-prompt/gpt-astra-6.3.txt"
 import PROMPT_TRINITY from "../../src/plugin/system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
 
@@ -72,6 +73,14 @@ describe("OptimizePlugin", () => {
           "gpt-6-2-sol",
           "openai-gpt-62-sol",
           "gpt-6.2-astra",
+          "gpt-6.1-astra",
+          "gpt-astra-latest",
+          "~openai/gpt-astra-latest",
+          "gpt-6.3-astra",
+          "gpt-6.4-astra",
+          "gpt-7-astra",
+          "openai/gpt-6-3-astra-fast",
+          "gateway-gpt-63-astra",
           "gpt-sol-latest",
           "gpt-latest",
           "gpt-6.3-sol",
@@ -110,6 +119,14 @@ describe("OptimizePlugin", () => {
         ["gpt-6-2-sol", PROMPT_GPT_6_2],
         ["openai-gpt-62-sol", PROMPT_GPT_6_2],
         ["gpt-6.2-astra", PROMPT_GPT_6_2],
+        ["gpt-6.1-astra", PROMPT_ASTRA],
+        ["gpt-astra-latest", PROMPT_ASTRA_6_3],
+        ["~openai/gpt-astra-latest", PROMPT_ASTRA_6_3],
+        ["gpt-6.3-astra", PROMPT_ASTRA_6_3],
+        ["gpt-6.4-astra", PROMPT_ASTRA_6_3],
+        ["gpt-7-astra", PROMPT_ASTRA_6_3],
+        ["openai/gpt-6-3-astra-fast", PROMPT_ASTRA_6_3],
+        ["gateway-gpt-63-astra", PROMPT_ASTRA_6_3],
         ["gpt-sol-latest", PROMPT_GPT_6_2],
         ["gpt-latest", PROMPT_GPT_6_2],
         ["gpt-6.3-sol", PROMPT_GPT],
@@ -459,6 +476,51 @@ describe("OptimizePlugin", () => {
         SessionSystemPrompt.render(PROMPT_GPT, Object.keys(unknown.tools)),
         IdentityPlugin.identity({ name: "unknown-gpt-5", ref: unknown.model }),
       ])
+    }),
+  )
+
+  it.effect("gates question guidance on question tool availability across override and append prompts", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const hooks = yield* PluginHooks.Service
+      const pluginHost = yield* makeHost
+      const ids = [
+        "gpt-5",
+        "gpt-6.2-sol",
+        "gpt-6-astra",
+        "gpt-6.3-astra",
+        "trinity",
+        "claude-sonnet-4",
+        "kimi-k2",
+        "meta/muse-spark-1.1",
+        "muse-ember-1.1",
+      ]
+      yield* catalog.transform((editor) => {
+        for (const id of ids) editor.models.update(Provider.ID.make("test"), Model.ID.make(id), () => {})
+      })
+      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
+
+      const withTools = (id: string, toolNames: string[]): SessionHooks["context"] => ({
+        ...context(id, SessionSystemPrompt.make(toolNames)),
+        tools: Object.fromEntries(toolNames.map((name) => [name, { description: name, input: { type: "object" } }])),
+      })
+
+      yield* Effect.forEach(
+        ids,
+        (id) =>
+          Effect.gen(function* () {
+            const withQuestion = withTools(id, ["execute", "question"])
+            yield* hooks.trigger("session", "context", withQuestion)
+            expect(withQuestion.system[0]?.text).toContain("use the `question` tool instead of asking in plain text")
+            expect(withQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+
+            const withoutQuestion = withTools(id, ["execute"])
+            yield* hooks.trigger("session", "context", withoutQuestion)
+            expect(withoutQuestion.system[0]?.text).not.toMatch(/`?question`? tool/i)
+            expect(withoutQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
+          }),
+        { discard: true },
+      )
     }),
   )
 })

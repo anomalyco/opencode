@@ -172,7 +172,8 @@ OpenCode saves the credential once and doesn't run the command again. When the k
 ### Behavior
 
 - The config applies only while the developer is logged in. `opencode auth logout https://ai.company.example` drops
-  it, and it returns at the first successful fetch after they log in again.
+  it, and it returns at the first successful fetch after they log in again. Without an interactive terminal, also pass
+  the account's label or credential ID from `opencode auth list`.
 - OpenCode fetches the remote config after each login, and fetches the manifest and remote config again about every
   10 minutes.
 - If a refresh fails, the last config OpenCode resolved stays in effect.
@@ -282,6 +283,9 @@ provider works; [Okta](#okta) below is a tested setup.
 Deliver it like any other configuration: in the system configuration file or with MDM (see [Deploy](#deploy)), or in
 the `config` of your manifest (see [Serve config from your domain](#serve-config-from-your-domain)).
 
+Azure and Vertex don't need an identity; see [Azure](/providers#azure) and [Vertex](/providers#vertex). You can still
+name one on them.
+
 ### Signing in
 
 - In `/connect`, each provider that uses the identity offers only **Sign in with Acme SSO**. A remote MCP server that
@@ -336,6 +340,7 @@ without one.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -415,11 +420,12 @@ the team ID and the models that group may use:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- After signing in, OpenCode lists only the models of the person's teams. A request for another model fails with
-  LiteLLM's `team_model_access_denied`.
+- After signing in, OpenCode lists the models of the person's team. For someone in several teams, LiteLLM lists one
+  team's models, but requests can use the models of any of their teams. A request for a model none of their teams has
+  fails with LiteLLM's `team_model_access_denied`.
 - LiteLLM creates the user on first use and counts spend for the user and the team.
 - Give every group that signs in a team. When none of a person's groups matches a team, LiteLLM lists every model but
   refuses requests to all of them.
@@ -644,12 +650,15 @@ The Console rule that limits members to approved MCP servers covers only the ser
 
 ## Versions
 
-| Action                                                                         | Requires     |
-| ------------------------------------------------------------------------------ | ------------ |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3        |
-| `websearch.use`                                                                | 2.2.6        |
-| `tool.use` for the built-in browser                                            | 2.4.0        |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4        |
-| `experimental.server.pair`                                                     | Next release |
+| Feature                                                                                                                   | Requires     |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                            | 2.2.3        |
+| `websearch.use`                                                                                                           | 2.2.6        |
+| `tool.use` for the built-in browser                                                                                       | 2.4.0        |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                  | 2.4.4        |
+| `experimental.server.pair`                                                                                                | 2.4.6        |
+| [Company sign-in](#company-sign-in) with `identities`                                                                     | Next release |
+| [LiteLLM](#litellm) and [Kong AI Gateway](#kong-ai-gateway)                                                               | Next release |
+| [Portkey](/providers#portkey) and [Bifrost](/providers#bifrost), behind `experimental.portkey` and `experimental.bifrost` | Next release |
 
-Older clients ignore these statements.
+Older clients ignore these statements and settings.

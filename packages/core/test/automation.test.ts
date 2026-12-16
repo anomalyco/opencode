@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
 import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Automation } from "@opencode/core/automation"
@@ -49,6 +49,7 @@ import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { testEffect } from "./lib/effect"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
 import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { imagePassthrough } from "./lib/image"
@@ -383,7 +384,8 @@ const pending = Database.Service.use(({ db }) =>
   db
     .select({ id: SessionInboxTable.id, sessionID: SessionInboxTable.session_id })
     .from(SessionInboxTable)
-    .where(eq(SessionInboxTable.type, "user"))
+    // Run IDs distinguish handoffs from pause notices, which are also synthetic.
+    .where(sql`${SessionInboxTable.id} glob 'msg_aut_*'`)
     .all()
     .pipe(Effect.orDie),
 )
@@ -429,9 +431,16 @@ describe("Automation", () => {
       expect(wakes).toEqual([sessionID])
       const { db } = yield* Database.Service
       expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
-        type: "user",
+        type: "synthetic",
         delivery: "steer",
-        payload: { text: "check the build", metadata: { automation: { id: automation.id, name: "build", run: 1 } } },
+        payload: {
+          description: 'Automation "build"',
+          text: "check the build",
+          metadata: {
+            source: "automation",
+            automation: { trigger: "schedule", id: automation.id, name: "build", run: 1, dueAt: 300_000, late: false },
+          },
+        },
       })
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "done",
@@ -510,6 +519,10 @@ describe("Automation", () => {
       const ran = yield* automations.runNow(automation.id)
       expect(ran).toMatchObject({ status: "active", runCount: 1, lastOutcome: "fired" })
       expect(iso(ran.nextDueAt)).toBe(iso(automation.nextDueAt))
+      const { db } = yield* Database.Service
+      expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
+        payload: { metadata: { automation: { trigger: "manual" } } },
+      })
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
 
       yield* automations.pause(automation.id)
@@ -817,7 +830,7 @@ describe("Automation", () => {
         model,
         title: "triage",
       })
-      yield* sessions.prompt({ sessionID: child, id: messageID(automation, 1), text: "once", resume: false })
+      yield* sessions.synthetic({ sessionID: child, id: messageID(automation, 1), text: "once", resume: false })
 
       yield* automations.tick
       expect(yield* pending).toEqual([{ id: messageID(automation, 1), sessionID: child }])
@@ -1389,6 +1402,60 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("does not admit a timer into a worker closed after scheduling", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const timer = yield* automations.create({
+        sessionID,
+        name: "check",
+        trigger: every("1 minute"),
+        action: prompt("check"),
+      })
+      yield* sessions.setMetadata({ sessionID, metadata: CodeModeAgents.closedMetadata(sessionID, undefined) })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* sessions.inbox(sessionID)).toEqual([])
+      expect(wakes).toEqual([])
+      expect(yield* automations.get(timer.id)).toMatchObject({
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining("closed and read-only"),
+      })
+    }),
+  )
+
+  it.effect("keeps a timer notice behind a staged revert, including on coalesce and leader takeover", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const bus = yield* Bus.Service
+      const boundary = yield* sessions.prompt({ sessionID, text: "boundary", resume: false })
+      yield* deliver
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      const timer = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* automations.get(timer.id)).toMatchObject({ runCount: 1, lastOutcome: "skipped" })
+      const runner = yield* Effect.forkChild(automations.run, { startImmediately: true })
+      yield* TestClock.adjust("1 second")
+      yield* Fiber.interrupt(runner)
+      expect(wakes).toEqual([])
+      expect((yield* sessions.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      expect(yield* pendingIDs).toEqual([messageID(timer, 1)])
+    }),
+  )
+
   it.effect("does not duplicate a prompt admitted before a crash", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -1401,7 +1468,7 @@ describe("Automation", () => {
       })
       yield* TestClock.adjust("1 minute")
       // The previous process admitted run 1 and died before advancing the row.
-      yield* sessions.prompt({ sessionID, id: messageID(automation, 1), text: "once", resume: false })
+      yield* sessions.synthetic({ sessionID, id: messageID(automation, 1), text: "once", resume: false })
 
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
@@ -1466,7 +1533,12 @@ describe("Automation", () => {
         lastOutput: "The session that authorized this automation's tools no longer exists",
       })
       const sessions = yield* Session.Service
-      expect((yield* sessions.inbox(otherID)).filter((item) => item.type === "synthetic")).toMatchObject([
+      const notices = yield* sessions.inbox(otherID)
+      expect(notices.find((item) => item.id === messageID(elsewhere, 1))).toMatchObject({
+        type: "synthetic",
+        payload: { text: "go", description: 'Automation "elsewhere"' },
+      })
+      expect(notices.filter((item) => item.id !== messageID(elsewhere, 1))).toMatchObject([
         {
           type: "synthetic",
           payload: {
@@ -1810,7 +1882,7 @@ describe("Automation", () => {
         sessionID,
         name: "stuck",
         trigger: { type: "at", at: "in 1 minute" },
-        action: prompt("stuck"),
+        action: code("return"),
       })
       const other = yield* automations.create({
         sessionID,
@@ -1875,6 +1947,20 @@ describe("Automation", () => {
       const fixed = yield* cron(automations, "30 1 * * *")
       yield* setTime("2026-11-01T05:30:00Z")
       yield* automations.tick
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(sessionID)).toMatchObject([
+        {
+          id: messageID(fixed, 1),
+          type: "synthetic",
+          delivery: "steer",
+          payload: {
+            text: "30 1 * * *",
+            description: 'Automation "30 1 * * *"',
+            metadata: { automation: { trigger: "schedule" } },
+          },
+        },
+      ])
+      expect(wakes).toEqual([sessionID])
       expect(iso((yield* automations.get(fixed.id)).nextDueAt)).toBe("2026-11-02T06:30:00.000Z")
       expect(yield* Effect.flip(cron(automations, "0 0 31 2 *"))).toMatchObject({ _tag: "Automation.InvalidError" })
     }),
@@ -2335,9 +2421,13 @@ describe("Automation", () => {
         expect(wakes).toEqual([sessionID, sessionID])
         const { db } = yield* Database.Service
         expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({
-          type: "user",
+          type: "synthetic",
           delivery: "steer",
-          payload: { text: "All checks passed", metadata: { automation: { id: automation.id, run: 3 } } },
+          payload: {
+            text: "All checks passed",
+            description: 'Automation "checks"',
+            metadata: { source: "automation", automation: { trigger: "schedule", id: automation.id, run: 3 } },
+          },
         })
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "done",
@@ -2638,7 +2728,7 @@ describe("Automation", () => {
         const child = Session.ID.make(`ses_${automation.id}_1`)
         // The first admission was consumed but the scheduler never recorded the run.
         yield* sessions.create({ id: child, parentID: sessionID, agent: Agent.ID.make("helper") })
-        yield* sessions.prompt({
+        yield* sessions.synthetic({
           sessionID: child,
           id: messageID(automation, 1),
           text: "Triage the failure",

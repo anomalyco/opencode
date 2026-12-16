@@ -18,6 +18,7 @@ import type { Instruction } from "@opencode/schema/instruction"
 import type { Session } from "@opencode/schema/session"
 import type { CompactionPayload, MovePayload, SyntheticPayload } from "@opencode/schema/session-inbox"
 import type { RevertV1 } from "@opencode/schema/session-revert"
+import type { SessionAsset } from "@opencode/schema/session-asset"
 import type { Schema } from "effect"
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
@@ -244,5 +245,47 @@ export const BlobRefTable = sqliteTable(
     primaryKey({ columns: [table.session_id, table.message_id, table.blob_id] }),
     index("blob_ref_v2_blob_idx").on(table.blob_id),
     index("blob_ref_v2_session_seq_idx").on(table.session_id, table.seq),
+  ],
+)
+
+/**
+ * The session asset index: one row per appearance of an image, video, audio file or document in a session's transcript, written
+ * by `SessionAsset` after the messages are projected. `key` is shared by every appearance of one file, and `time_created`
+ * is its message's. `message_id`
+ * has no foreign key: a committed revert removes the rows of the messages it deleted itself, so it can report them.
+ */
+export const SessionAssetTable = sqliteTable(
+  "session_asset",
+  {
+    id: text().primaryKey(),
+    session_id: text()
+      .$type<SessionSchema.ID>()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    message_id: text().$type<SessionMessage.ID>().notNull(),
+    seq: integer().notNull(),
+    position: integer().notNull(),
+    call_id: text(),
+    source: text().$type<SessionAsset.Source>().notNull(),
+    type: text().$type<SessionAsset.Type>().notNull(),
+    mime: text().notNull(),
+    name: text(),
+    key: text().notNull(),
+    blob_id: text()
+      .$type<BlobStore.ID>()
+      .references(() => BlobV2Table.id, { onDelete: "set null" }),
+    path: text(),
+    environment_id: text(),
+    bytes: integer(),
+    width: integer(),
+    height: integer(),
+    duration_ms: integer(),
+    text: text(),
+    ...Timestamps,
+  },
+  (table) => [
+    index("session_asset_session_seq_idx").on(table.session_id, table.seq, table.position),
+    index("session_asset_session_key_idx").on(table.session_id, table.key),
+    index("session_asset_blob_idx").on(table.blob_id),
   ],
 )

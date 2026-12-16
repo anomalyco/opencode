@@ -155,7 +155,7 @@ OpenCode 只會儲存憑證一次，不會再次執行指令。金鑰到期後�
 
 ### 行為
 
-- 設定只會在開發者登入期間套用。`opencode auth logout https://ai.company.example` 會移除設定；再次登入後，第一次成功擷取時就會恢復。
+- 設定只會在開發者登入期間套用。`opencode auth logout https://ai.company.example` 會移除設定；再次登入後，第一次成功擷取時就會恢復。沒有互動式終端機時，還需要傳入 `opencode auth list` 中該帳號的標籤或憑證 ID。
 - OpenCode 會在每次登入後擷取遠端設定，之後大約每 10 分鐘再次擷取 manifest 與遠端設定。
 - 如果重新整理失敗，OpenCode 上次解析出的設定仍會生效。
 - 如果無法連線到 manifest，OpenCode 會使用上次擷取的 manifest，即使重新啟動後也是如此。
@@ -258,6 +258,8 @@ OpenCode 只會儲存憑證一次，不會再次執行指令。金鑰到期後�
 
 請像其他設定一樣傳遞：放入系統設定檔或使用 MDM（請參閱[部署](#deploy)），也可以放入 manifest 的 `config`（請參閱[從你的網域提供設定](#serve-config-from-your-domain)）。
 
+Azure 與 Vertex 不需要身分；請參閱 [Azure](/providers#azure) 與 [Vertex](/providers#vertex)。你仍可為它們指定身分。
+
 ### 登入
 
 - 在 `/connect` 中，每個使用該身分的供應商只會提供 **Sign in with Acme SSO**。使用該身分的遠端 MCP 伺服器也會在 `/mcps` 中提供相同的登入方式。
@@ -301,6 +303,7 @@ OpenCode 只會儲存憑證一次，不會再次執行指令。金鑰到期後�
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -373,10 +376,10 @@ general_settings:
 curl https://ai.company.example/team/new \
   -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"team_id": "platform", "models": ["platform-coder", "platform-vision"]}'
+  -d '{"team_id": "platform", "models": ["claude-sonnet-5-5", "gpt-6-astra"]}'
 ```
 
-- 登入後，OpenCode 只會列出該使用者所屬團隊的模型。請求其他模型會以 LiteLLM 的 `team_model_access_denied` 失敗。
+- 登入後，OpenCode 會列出該使用者所屬團隊的模型。若使用者屬於多個團隊，LiteLLM 只會列出其中一個團隊的模型，但請求可以使用其任一團隊的模型。請求其所有團隊都沒有的模型會以 LiteLLM 的 `team_model_access_denied` 失敗。
 - LiteLLM 會在第一次使用時建立使用者，並統計該使用者與團隊的費用。
 - 為每個可登入的群組建立 team。若使用者所屬的群組都不符合任何 team，LiteLLM 會列出所有模型，但拒絕對所有模型的請求。
 
@@ -562,12 +565,15 @@ OpenCode 隨後會拒絕配對連結、已配對的裝置與其他機器的連�
 
 ## 版本
 
-| 動作 | 需要 |
-| --- | --- |
-| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use` | 2.2.3 |
-| `websearch.use` | 2.2.6 |
-| 內建瀏覽器的 `tool.use` | 2.4.0 |
-| `experimental.tool.auto`、`experimental.permission.save` | 2.4.4 |
-| `experimental.server.pair` | 下一個版本 |
+| 功能                                                                                                                         | 需要       |
+| ---------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `integration.connect`、`integration.use`、`mcp.use`、`skill.use`、`plugin.use`                                               | 2.2.3      |
+| `websearch.use`                                                                                                              | 2.2.6      |
+| 內建瀏覽器的 `tool.use`                                                                                                      | 2.4.0      |
+| `experimental.tool.auto`、`experimental.permission.save`                                                                     | 2.4.4      |
+| `experimental.server.pair`                                                                                                   | 2.4.6      |
+| 使用 `identities` 的[公司登入](#company-sign-in)                                                                             | 下一個版本 |
+| [LiteLLM](#litellm) 和 [Kong AI Gateway](#kong-ai-gateway)                                                                   | 下一個版本 |
+| [Portkey](/providers#portkey) 和 [Bifrost](/providers#bifrost)，需透過 `experimental.portkey` 與 `experimental.bifrost` 啟用 | 下一個版本 |
 
-較舊的用戶端會忽略這些陳述式。
+較舊的用戶端會忽略這些陳述式和設定。

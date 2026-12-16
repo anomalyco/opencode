@@ -49,7 +49,12 @@ export type PluginFeatures = { server?: true; tui?: true; rpc?: true; gui?: true
 
 export type PluginState = { status: "active" } | { status: "failed"; error: string; ref?: string }
 
-export type PluginGuiBundle = { code: string; revision: string; options: { [x: string]: JsonValue } }
+export type PluginGuiBundle = {
+  directory: string
+  manifest: string
+  revision: string
+  options: { [x: string]: JsonValue }
+}
 
 export type SessionID = string
 
@@ -194,6 +199,20 @@ export type SessionContextUsageRawSlot = "system" | "tools" | "messages"
 
 export type SessionContextUsageRawRole = "system" | "tools" | "user" | "assistant" | "tool"
 
+export type SessionAssetSource = "user" | "tool" | "generated" | "reply" | "written"
+
+export type SessionAssetType = "image" | "video" | "audio" | "document"
+
+export type BlobID = string
+
+export type BlobSize = { width: number; height: number }
+
+export type SessionAssetTime = { created: number; updated: number }
+
+export type SessionAssetListCursor = string
+
+export type SessionAssetCounts = { image: number; video: number; audio: number; document: number }
+
 export type InstructionEntryKey = string
 
 export type EventID = string
@@ -256,11 +275,7 @@ export type GenerateNative = { [x: string]: JsonValue }
 
 export type GenerateVideoID = string
 
-export type BlobID = string
-
 export type BlobMetadata = { [x: string]: JsonValue }
-
-export type BlobSize = { width: number; height: number }
 
 export type GenerateVideoErrorReason = "failed" | "cancelled" | "expired" | "unknown"
 
@@ -856,6 +871,26 @@ export type SessionContextUsageItemRef = {
   toolName?: string
 }
 
+export type SessionAssetInfo = {
+  id: string
+  sessionID: SessionID
+  messageID: SessionMessageID
+  callID?: string
+  source: SessionAssetSource
+  type: SessionAssetType
+  mime: string
+  name?: string
+  key: string
+  blobID?: BlobID
+  path?: string
+  environmentID?: string
+  bytes?: number
+  size?: BlobSize
+  durationMs?: number
+  text?: string
+  time: SessionAssetTime
+}
+
 export type InstructionEntryInfo = { key: InstructionEntryKey; value: JsonValue }
 
 export type InstructionEntrySnapshot = Array<{ key: InstructionEntryKey; value: JsonValue; removed: boolean }>
@@ -932,29 +967,6 @@ export type GenerateTranscriptionResult = {
 
 export type GenerateVideoRunning = { id: GenerateVideoID; status: "running" }
 
-export type BlobAudio = {
-  type: "audio"
-  id: BlobID
-  sessionID?: SessionID | undefined
-  mime: string
-  bytes: number
-  name?: string | undefined
-  metadata?: BlobMetadata | undefined
-  time: { created: number; updated: number }
-  durationMs?: number | undefined
-}
-
-export type BlobFile = {
-  type: "file"
-  id: BlobID
-  sessionID?: SessionID | undefined
-  mime: string
-  bytes: number
-  name?: string | undefined
-  metadata?: BlobMetadata | undefined
-  time: { created: number; updated: number }
-}
-
 export type BlobImage = {
   type: "image"
   id: BlobID
@@ -978,6 +990,29 @@ export type BlobVideo = {
   time: { created: number; updated: number }
   size?: BlobSize | undefined
   durationMs?: number | undefined
+}
+
+export type BlobAudio = {
+  type: "audio"
+  id: BlobID
+  sessionID?: SessionID | undefined
+  mime: string
+  bytes: number
+  name?: string | undefined
+  metadata?: BlobMetadata | undefined
+  time: { created: number; updated: number }
+  durationMs?: number | undefined
+}
+
+export type BlobFile = {
+  type: "file"
+  id: BlobID
+  sessionID?: SessionID | undefined
+  mime: string
+  bytes: number
+  name?: string | undefined
+  metadata?: BlobMetadata | undefined
+  time: { created: number; updated: number }
 }
 
 export type GenerateVideoError = {
@@ -1137,6 +1172,7 @@ export type JobShell = {
   progress?: JobProgress
   shellID: string
   command: string
+  persistent?: boolean
 }
 
 export type JobSubagent = {
@@ -1544,6 +1580,12 @@ export type SessionContextUsageRawPart = {
   meta?: string
   ref?: SessionContextUsageItemRef
   text?: string
+}
+
+export type SessionAssetListResponse = {
+  data: Array<SessionAssetInfo>
+  cursor: { next?: SessionAssetListCursor | null }
+  counts?: SessionAssetCounts | null
 }
 
 export type SessionAgentSelected = {
@@ -2076,15 +2118,6 @@ export type ModelsDevRefreshed = {
   data: {}
 }
 
-export type ExperimentalModelsDevKilled = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "experimental.models-dev.killed"
-  location?: LocationRef
-  data: { killed: Array<string> }
-}
-
 export type CredentialUpdated = {
   id: EventID
   created: number
@@ -2399,6 +2432,33 @@ export type ArtifactUpdated = {
   type: "artifact.updated"
   location?: LocationRef
   data: {}
+}
+
+export type SessionAssetAdded = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.added"
+  location?: LocationRef
+  data: { sessionID: SessionID; asset: SessionAssetInfo }
+}
+
+export type SessionAssetUpdated = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.updated"
+  location?: LocationRef
+  data: { sessionID: SessionID; asset: SessionAssetInfo }
+}
+
+export type SessionAssetRemoved = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.asset.removed"
+  location?: LocationRef
+  data: { sessionID: SessionID; assetID: string }
 }
 
 export type EnvSecretUpdated = {
@@ -3104,12 +3164,14 @@ export type ConfigEntry =
           all_flags?: boolean
           todo?: boolean
           media_blob?: boolean
+          session_asset?: boolean
           artifacts?: boolean
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_wait?: boolean
+          subagent_join?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
@@ -3117,20 +3179,22 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
+          idle_compaction?: boolean
           compaction_jobs?: boolean
           session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
+          bifrost?: boolean
+          identity_status?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
-          go_onboarding?: boolean
-          desktop_go_onboarding_kill?: boolean
           video_generate?:
             | boolean
-            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string } }
+            | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
           part_rows?: boolean
           image_generate?:
             | boolean
@@ -3438,6 +3502,7 @@ export type IntegrationInfo = {
   metadata?: { [x: string]: any }
   methods: Array<IntegrationMethod>
   connections: Array<ConnectionInfo>
+  experimental?: { status?: ConnectionStatus }
 }
 
 export type SessionEventDurable =
@@ -3494,7 +3559,6 @@ export type SessionEventDurable =
 export type V2Event =
   | LocationShutdown
   | ModelsDevRefreshed
-  | ExperimentalModelsDevKilled
   | CredentialUpdated
   | CredentialSwitched
   | IntegrationUpdated
@@ -3582,6 +3646,9 @@ export type V2Event =
   | WebsearchUpdated
   | ExperimentalPushUpdated
   | ArtifactUpdated
+  | SessionAssetAdded
+  | SessionAssetUpdated
+  | SessionAssetRemoved
   | EnvSecretUpdated
   | SessionStatusUpdated
   | SessionIdle
@@ -4215,7 +4282,25 @@ export type SessionInboxUpdateInput = {
 
 export type SessionInboxUpdateOutput = void
 
-export type SessionGenerateInput = { readonly sessionID: string; readonly prompt: string }
+export type SessionGenerateInput = {
+  readonly sessionID: string
+  readonly prompt: string
+  readonly files?:
+    | ReadonlyArray<{
+        readonly uri: string
+        readonly source?: { readonly type: "inline" } | { readonly type: "uri"; readonly uri: string }
+        readonly name?: string
+        readonly description?: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+  readonly skills?:
+    | ReadonlyArray<{
+        readonly id: string
+        readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
+      }>
+    | undefined
+}
 
 export type SessionGenerateOutput = SessionGenerateResponse["data"]
 
@@ -4579,6 +4664,20 @@ export type ExperimentalSessionContextRawInput = {
 }
 
 export type ExperimentalSessionContextRawOutput = { data: SessionContextUsageRawInfo }["data"]
+
+export type ExperimentalSessionAssetInput = {
+  readonly sessionID: string
+  readonly type?: ReadonlyArray<"image" | "video" | "audio" | "document"> | undefined
+  readonly order?: ("asc" | "desc") | undefined
+  readonly counts?: boolean | undefined
+  readonly source?: ("user" | "tool" | "generated" | "reply" | "written") | undefined
+  readonly messageID?: string | undefined
+  readonly distinct?: boolean | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+}
+
+export type ExperimentalSessionAssetOutput = SessionAssetListResponse
 
 export type ExperimentalSessionInstructionsEntryListInput = { readonly sessionID: string }
 
@@ -5125,7 +5224,6 @@ export type EventSubscribeInput = {
     | ReadonlyArray<
         | "location.shutdown"
         | "models-dev.refreshed"
-        | "experimental.models-dev.killed"
         | "credential.updated"
         | "credential.switched"
         | "integration.updated"
@@ -5213,6 +5311,9 @@ export type EventSubscribeInput = {
         | "websearch.updated"
         | "experimental.push.updated"
         | "artifact.updated"
+        | "session.asset.added"
+        | "session.asset.updated"
+        | "session.asset.removed"
         | "env_secret.updated"
         | "session.status"
         | "session.idle"
@@ -5679,6 +5780,8 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

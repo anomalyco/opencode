@@ -396,6 +396,19 @@ test("a layer's commands without an id keep their names when it mounts again", (
   expect(ran).toEqual(["back 2", "j 2", "j again 2"])
 })
 
+test("the client uses the server's status and body even when the message looks like a transport error", async () => {
+  const fake = host()
+  const ctx = plugin("t.errors", fake)
+  const get = () => ctx.client.session.get({ sessionID: "ses_missing" })
+  const body = { _tag: "SessionNotFoundError", sessionID: "ses_missing", message: "Transport: offline" }
+  fake.fetch = async () => ({ Err: body.message, status: 404, body })
+  await expect(get()).rejects.toMatchObject({ name: body._tag, ...body })
+  fake.fetch = async () => ({ Err: body.message })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "Transport" })
+  fake.fetch = async () => ({ Err: "UnexpectedStatus: 502: offline" })
+  await expect(get()).rejects.toMatchObject({ name: "ClientError", reason: "UnexpectedStatus", cause: { status: 502 } })
+})
+
 test("client.rpc calls a plugin's own server RPC and hears its events", async () => {
   const fake = host()
   const fetched: Json[] = []

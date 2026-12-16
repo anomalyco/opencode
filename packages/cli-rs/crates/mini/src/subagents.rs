@@ -10,7 +10,7 @@ use opencode_api::generated::{
     SessionMessageAssistantToolTime, SessionMessageToolStateCompleted, SessionMessageToolStateError,
     SessionMessageToolStateRunning, SessionMessageToolStateStreaming, tag,
 };
-use opencode_ui::tool_info::{ToolKind, titlecase, tool_display_content, tool_output_text};
+use opencode_tui_ui::tool_info::{ToolKind, titlecase, tool_display_content, tool_output_text};
 
 use crate::footers::permission::Request;
 use crate::prelude::*;

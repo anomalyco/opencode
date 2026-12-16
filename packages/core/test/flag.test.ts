@@ -94,7 +94,7 @@ describe("Flag.resolve", () => {
       ])
   })
 
-  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "go_onboarding"] as const)(
+  test.each(["full_codemode", "codemode_repl", "sqlite_fts", "mcp_apps", "subagent_join"] as const)(
     "%s defaults to on in local and dev builds, off in releases, and follows overrides and wildcards",
     (key) => {
       expect(Flag.resolve({ entries: [], channel: "local" })[key]).toEqual({
@@ -231,7 +231,7 @@ describe("Flag.enabled", () => {
       yield* config.setEntries([document({ artifacts: false, full_codemode: true })])
       yield* bus.publish(Event.Updated, {})
       yield* drain
-      expect(changes).toEqual([new Set(["artifacts", "full_codemode", "codemode_wait"])])
+      expect(changes).toEqual([new Set(["artifacts", "full_codemode"])])
       expect(flags.current().full_codemode.enabled).toBe(true)
       yield* bus.publish(Event.Updated, {})
       yield* drain

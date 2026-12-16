@@ -27,8 +27,8 @@ use opencode_ai::{
     CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
     MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
     ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue,
-    Transport, TransportError, UserContentPart,
+    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, TransportError, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -564,6 +564,71 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
         replayed.body["messages"][0]["tool_plan"],
         json!("Look up the weather.")
     );
+}
+
+#[test]
+fn cohere_keeps_images_in_their_original_tool_results() {
+    let model = cohere::Cohere::from_env()
+        .api_key("fixture")
+        .model("command-a-plus-05-2026");
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let tool = |id: &str, value| {
+        Message::tool(ToolResultPart::new(
+            id,
+            "read",
+            ToolResultValue::Content { value },
+        ))
+    };
+    let url = "https://example.com/second.jpg";
+    let compiled = compiler()
+        .compile_request(&Request::messages(
+            model.clone(),
+            [
+                tool(
+                    "first",
+                    vec![
+                        ToolResultContentPart::Text {
+                            text: "Before".into(),
+                        },
+                        file("data:image/png;base64,AQID", "image/png"),
+                        ToolResultContentPart::Text {
+                            text: "After".into(),
+                        },
+                    ],
+                ),
+                tool("second", vec![file(url, "image/jpeg")]),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        compiled.body["messages"],
+        json!([
+            {"role": "tool", "tool_call_id": "first", "content": [
+                {"type": "text", "text": "Before"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+                {"type": "text", "text": "After"}
+            ]},
+            {"role": "tool", "tool_call_id": "second", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+        ])
+    );
+    let error = compiler()
+        .compile_request(&Request::messages(
+            model,
+            [tool(
+                "audio",
+                vec![file("data:audio/wav;base64,Zm9v", "audio/wav")],
+            )],
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        error.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
 }
 
 #[test]
@@ -1213,6 +1278,68 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
         no_details.body["messages"][0]
             .get("reasoning_content")
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn openrouter_replays_tool_call_details_with_a_scalar_reasoning_field() {
+    let model = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with(
+            "deepseek/deepseek-v4-pro",
+            ModelDefinition::default().compatibility(opencode_ai::Compatibility {
+                reasoning_field: Some("reasoning_content".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let details = json!([
+        { "type": "reasoning.text", "text": "Think", "index": 0 },
+        { "type": "reasoning.encrypted", "data": "opaque", "index": 1 }
+    ]);
+    let call = json!({ "id": "call_1", "type": "function", "function": { "name": "lookup", "arguments": "{}" } });
+    let (client, _) = MockTransport::fixed_sse(
+        vec![
+            chat_frame(
+                json!({ "reasoning": "Think", "reasoning_details": details, "reasoning_opaque": "other" }),
+                None,
+            ),
+            chat_frame(json!({ "tool_calls": [call] }), Some("tool_calls")),
+        ],
+        true,
+    );
+    let response = client
+        .generate(Request::prompt(model.clone(), "Look it up").tool(lookup_tool()))
+        .await
+        .unwrap();
+    let replay = client
+        .compile_request(&Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::Reasoning(ReasoningPart::new("Plain")),
+                    AssistantContentPart::Text(TextPart::new("Answer")),
+                ])),
+                Message::user("Look it up"),
+                Message::assistant(response.message),
+                Message::tool(ToolResultPart::new(
+                    "call_1",
+                    "lookup",
+                    ToolResultValue::text("Done"),
+                )),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.body["messages"][0],
+        json!({ "role": "assistant", "content": "Answer" })
+    );
+    assert_eq!(
+        replay.body["messages"][2],
+        json!({
+            "role": "assistant", "content": null, "tool_calls": [call],
+            "reasoning": "Think", "reasoning_details": details
+        })
     );
 }
 

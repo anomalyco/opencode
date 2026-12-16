@@ -256,10 +256,10 @@ describe("Mistral Chat", () => {
         ai.request({
           model,
           messages: [
-            Message.user({
-              type: "media",
-              media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }),
-            }),
+            Message.user([
+              { type: "media", media: Media.url("https://assets.example.test/input.png", { mediaType: "image/png" }) },
+              { type: "media", media: Media.base64("UklGRg==", "audio/wav") },
+            ]),
             Message.tool({
               id: "Ab12Cd34E",
               name: "inspect",
@@ -268,6 +268,7 @@ describe("Mistral Chat", () => {
                 { type: "text", text: "Result" },
                 { type: "file", mime: "image/jpeg", uri: "https://assets.example.test/output.jpg" },
                 { type: "file", mime: "application/pdf", uri: "cGRm" },
+                { type: "file", mime: "audio/mpeg", uri: "data:audio/mpeg;base64,SUQz" },
               ],
             }),
           ],
@@ -276,7 +277,10 @@ describe("Mistral Chat", () => {
       expect(prepared.body.messages).toEqual([
         {
           role: "user",
-          content: [{ type: "image_url", image_url: "https://assets.example.test/input.png" }],
+          content: [
+            { type: "image_url", image_url: "https://assets.example.test/input.png" },
+            { type: "input_audio", input_audio: "UklGRg==" },
+          ],
         },
         {
           role: "tool",
@@ -286,6 +290,7 @@ describe("Mistral Chat", () => {
             { type: "text", text: "Result" },
             { type: "image_url", image_url: "https://assets.example.test/output.jpg" },
             { type: "document_url", document_url: "data:application/pdf;base64,cGRm" },
+            { type: "input_audio", input_audio: "SUQz" },
           ],
         },
       ])

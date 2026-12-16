@@ -154,7 +154,7 @@ fn draw_plan(grid: &mut Grid, plan: &RenderPlan, ramp: bool) {
 }
 
 /// Draws with the source direction; a horizontal diagram wider than `max_width` folds to vertical when that is
-/// narrower.
+/// narrower and can be drawn.
 pub fn draw(source: &Diagram, max_width: Option<i32>) -> Result<Grid, DrawError> {
     super::routing::LABEL_CHECKS.set(super::routing::MAX_LABEL_CHECKS);
     let direction = source.direction;
@@ -168,7 +168,9 @@ pub fn draw(source: &Diagram, max_width: Option<i32>) -> Result<Grid, DrawError>
     if drawing.text_width(TRIM_BOTH) <= max_width.max(1) {
         return Ok(drawing);
     }
-    let folded = draw_with(source, fallback)?;
+    // Only the fold may fail quietly: a primary layout that fails to place isn't rotated, which could overlap
+    // composites and hide their transitions.
+    let Ok(folded) = draw_with(source, fallback) else { return Ok(drawing) };
     if folded.text_width(TRIM_BOTH) >= drawing.text_width(TRIM_BOTH) {
         return Ok(drawing);
     }

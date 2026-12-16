@@ -70,7 +70,8 @@ import { Session } from "./session.js"
 import { SessionExecution } from "./session/execution.js"
 import { SessionMessage } from "./session/message.js"
 import { SessionSchema } from "./session/schema.js"
-import { SessionInboxTable } from "./session/sql.js"
+import { requireOpen } from "./session/session.js"
+import { SessionInboxTable, SessionTable } from "./session/sql.js"
 import { SubagentDepth } from "./session/subagent-depth.js"
 import { ShellResult } from "./shell/result.js"
 
@@ -492,7 +493,7 @@ const layer = Layer.effect(
         if (!target) return yield* new InvalidError({ reason: `Target session ${to.session} no longer exists` })
         if (target.projectID !== record.projectID)
           return yield* new InvalidError({ reason: `Target session ${to.session} moved to another project` })
-        return target.id
+        return yield* requireOpen(target)
       }
 
       // The child hangs off the creating Session, so a run needs that Session.
@@ -530,7 +531,7 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: `Run child ${child.id} is no longer in the creator's location` })
       if (!isDeepStrictEqual(child.permissions, owner.permissions))
         return yield* new InvalidError({ reason: `Run child ${child.id} no longer matches the creator's permissions` })
-      return child.id
+      return yield* requireOpen(child)
     })
 
     const codeFailed = Effect.fnUntraced(function* (
@@ -654,19 +655,38 @@ const layer = Layer.effect(
           })
         })
 
-        const admit = (sessionID: SessionSchema.ID, text: string, result: Completion, done = false) => {
+        const admit = (target: SessionSchema.Info, text: string, result: Completion, done = false) => {
           // A code action's unsuffixed ID identifies its tool calls, not its returned prompt.
           const messageID = SessionMessage.ID.make(action.type === "code" ? `${id}_send` : id)
-          return sessions.prompt(
-            {
-              sessionID,
+          const trigger = run.trigger
+          return sessions
+            .synthetic({
+              sessionID: target.id,
               id: messageID,
               text,
+              description: AutomationEvent.description(record.name, trigger, event?.event.data),
               delivery: "steer",
-              metadata: { automation: { id: record.id, name: record.name, run: number, dueAt, late } },
-            },
-            complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done),
-          )
+              metadata: {
+                source: "automation",
+                automation: {
+                  id: record.id,
+                  name: record.name,
+                  run: number,
+                  dueAt,
+                  late,
+                  ...(trigger.type === "event"
+                    ? { trigger: "event", server: trigger.server, event: trigger.event }
+                    : { trigger: run.claim._tag === "Manual" ? "manual" : "schedule" }),
+                },
+              },
+            })
+            .pipe(
+              // A pause or trigger edit must not interrupt an accepted handoff before its checkpoint.
+              Effect.andThen(complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done)),
+              Effect.uninterruptible,
+              // Check the handoff location before accepting a run, even when the code ran elsewhere.
+              instances.provide(target),
+            )
         }
 
         switch (action.type) {
@@ -683,14 +703,14 @@ const layer = Layer.effect(
             // Only an unchanging timer prompt can be coalesced. Re-wake it in case the first wake was lost.
             const last = record.history.lastMessageID
             if (!event && action.to.session && last && (yield* pending(last))) {
-              yield* execution.wake(target)
+              if (!target.revert) yield* execution.wake(target.id)
               return yield* settle(record, run, {
                 ended: yield* Clock.currentTimeMillis,
                 updated: now,
                 note: { lastOutcome: "skipped" },
               })
             }
-            return yield* admit(target, text, { note: { lastOutput: deliverySummary(target, action.to.subagent) } })
+            return yield* admit(target, text, { note: { lastOutput: deliverySummary(target.id, action.to.subagent) } })
           }
 
           case "code": {
@@ -754,7 +774,7 @@ const layer = Layer.effect(
                     ...result,
                     note: {
                       lastOutput: AutomationCode.handoffOutput(
-                        deliverySummary(target, send.to?.subagent),
+                        deliverySummary(target.id, send.to?.subagent),
                         outcome.output,
                       ),
                     },
@@ -910,6 +930,8 @@ const layer = Layer.effect(
       .selectDistinct({ sessionID: SessionInboxTable.session_id })
       .from(AutomationTable)
       .innerJoin(SessionInboxTable, eq(SessionInboxTable.id, AutomationTable.last_message_id))
+      .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
+      .where(isNull(SessionTable.revert))
       .all()
       .pipe(
         Effect.orDie,
