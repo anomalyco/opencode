@@ -199,6 +199,10 @@ export const GatewayDiscoveryPlugin = define({
       const prepared = yield* Effect.forEach(
         yield* targets(),
         Effect.fnUntraced(function* (target) {
+          // An identity's connection changes on sign-in, but stays the same across token renewals.
+          const signIn = target.identity
+            ? yield* ctx.integration.connection.active(Identity.integrationID(target.identity))
+            : undefined
           const auth = yield* chatAuth(ctx, identities, target).pipe(Effect.result)
           // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
           // Any other failure fails chat too, so the list stays as it was.
@@ -214,7 +218,7 @@ export const GatewayDiscoveryPlugin = define({
           const key = [
             "gateway-discovery",
             target.providerID,
-            IntegrationConnection.key(auth.success.connection) ?? "settings",
+            IntegrationConnection.key(signIn ?? auth.success.connection) ?? "settings",
             auth.success.secret,
             fingerprint(JSON.stringify(target.headers)),
             target.source.format,

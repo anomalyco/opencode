@@ -1,5 +1,6 @@
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
 import { Identity } from "@opencode/core/identity"
@@ -209,7 +210,7 @@ describe("GatewayDiscoveryPlugin", () => {
     }),
   )
 
-  it.live("drops discovered models while the identity is signed out, keeping configured ones", () =>
+  it.live("keeps configured models on sign-out and discovers the next account's models on sign-in", () =>
     Effect.gen(function* () {
       const acmeGateway = yield* gateway
       const credentials = yield* Credential.Service
@@ -221,18 +222,21 @@ describe("GatewayDiscoveryPlugin", () => {
           "acme-ai": acme(acmeGateway.origin, { identity: "acme", models: { "team-model": { name: "Team model" } } }),
         },
       })
-      const signIn = credentials.create({
-        integrationID: Identity.integrationID("acme"),
-        value: Credential.OAuth.make({
-          type: "oauth",
-          methodID: Identity.METHOD,
-          access: "acme-jwt",
-          refresh: "acme-refresh",
-          expires: Date.now() + 3_600_000,
-          metadata: identity,
-        }),
-      })
-      const stored = yield* signIn
+      const signIn = (access: string) =>
+        credentials.create({
+          integrationID: Identity.integrationID("acme"),
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID: Identity.METHOD,
+            access,
+            refresh: "acme-refresh",
+            expires: 0,
+            metadata: identity,
+          }),
+        })
+      const stored = yield* signIn("acme-jwt")
+      const plugin = yield* Plugin.Service
+      yield* ConfigIdentityPlugin.Plugin.effect(yield* PluginHost.make(plugin, "test"))
       yield* install()
 
       yield* discovered("openai/gpt-6-astra")
@@ -241,8 +245,10 @@ describe("GatewayDiscoveryPlugin", () => {
       yield* integrations.connection.remove(stored.id)
       expect(yield* eventually(modelIDs, (ids) => ids.length === 1)).toEqual(["team-model"])
 
-      yield* signIn
-      yield* discovered("openai/gpt-6-astra")
+      acmeGateway.state.list = [{ id: "new-model" }]
+      yield* signIn("new-jwt")
+      expect(yield* eventually(modelIDs, (ids) => ids.length > 1)).toEqual(["new-model", "team-model"])
+      expect(acmeGateway.state.requests.at(-1)?.headers.get("authorization")).toBe("Bearer new-jwt")
     }),
   )
 
