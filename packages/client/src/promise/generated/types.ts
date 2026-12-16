@@ -5030,6 +5030,8 @@ export type ExperimentalMcpClientTokenInput = {
 
 export type ExperimentalMcpClientTokenOutput = { location: LocationPublicRef; data: PtyTicketConnectToken }
 
+export type CredentialListInput = { readonly reveal?: boolean | undefined }
+
 export type CredentialListOutput = { data: Array<CredentialEntry> }["data"]
 
 export type CredentialCreateInput = {
