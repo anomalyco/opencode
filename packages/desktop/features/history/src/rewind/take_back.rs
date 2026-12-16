@@ -115,6 +115,9 @@ fn recall_step_failure(host: &mut dyn RewindHost, session: &str, ty: &str, assis
     let Some(end) = end else {
         return false;
     };
+    if !host.owns_draft(session) {
+        return false;
+    }
     let server = host.rewind_server();
     let key = format!("{server}\0{session}:{assistant_id}:{created_ms}");
     {

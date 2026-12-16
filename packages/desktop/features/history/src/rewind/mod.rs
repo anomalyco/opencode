@@ -135,6 +135,8 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (server, f);
         false
     }
+    /// Whether `session`'s composer or parked draft slot belongs to `rewind_server()`.
+    fn owns_draft(&self, _session: &str) -> bool { true }
     /// Content fingerprint of an empty, restorable composer, including transient payloads.
     fn clear_draft_revision(&self, session: &str) -> Option<u64>;
     fn remember_prompt(&mut self, session: &str, draft: SavedDraft);
@@ -282,7 +284,8 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
     };
 
     let prior = session_revert_owned(host, session);
-    let prior_draft = host.capture_draft(session);
+    let owns = host.owns_draft(session);
+    let prior_draft = if owns { host.capture_draft(session) } else { SavedDraft::default() };
     let restored = draft_from_message(host, message_id, &body);
     let stopped = host.stop_running_family(session);
     let server = host.rewind_server().to_owned();
@@ -293,11 +296,10 @@ pub fn rewind_to(host: &mut dyn RewindHost, session: &str, message_id: &str, _tx
         host.clear_playback(session);
     }
     host.set_session_revert(session, Some(message_id.to_owned()));
-    host.exit_shell();
-    host.apply_draft(session, restored.clone());
+    if owns { host.exit_shell(); host.apply_draft(session, restored.clone()); }
     let toast = host.toast_rewound(UndoRewind { server, session: session.to_owned(), attempt });
 
-    let rollback = Rollback { revert: prior.clone(), stopped, draft: Some(prior_draft.clone()), left: Some(restored.clone()), toast: Some(toast) };
+    let rollback = Rollback { revert: prior.clone(), stopped, draft: owns.then(|| prior_draft.clone()), left: Some(restored.clone()), toast: Some(toast) };
     let operation = Operation::Rewind { message: message_id.to_owned(), prior, draft: prior_draft, restored, rollback };
     let now = host.clock();
     step_revert(host, session, Event::Requested { operation, now });
@@ -350,11 +352,8 @@ pub fn undo_rewind(host: &mut dyn RewindHost, undo: UndoRewind, _tx: &mut Tx) {
     };
     let UndoRewind { server, session, .. } = undo;
     let ran = on_server(host, &server, |h| {
-        let rollback = Rollback {
-            revert: session_revert_owned(h, &session),
-            draft: Some(h.capture_draft(&session)),
-            ..Rollback::default()
-        };
+        let draft = h.owns_draft(&session).then(|| h.capture_draft(&session));
+        let rollback = Rollback { revert: session_revert_owned(h, &session), draft, ..Rollback::default() };
         h.set_session_revert(&session, prior);
         let now = h.clock();
         step_revert(h, &session, Event::ToastUndo { attempt, now, rollback });
@@ -407,6 +406,7 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
                 // Only while the composer still holds what the press put there: words typed
                 // while waiting stay, as when a rolled-back rewind lands late.
                 if let Some(draft) = rollback.draft
+                    && host.owns_draft(session)
                     && rollback.left.as_ref().is_none_or(|left| host.capture_draft(session).same_words(left))
                 {
                     host.apply_draft(session, draft);
@@ -421,15 +421,15 @@ fn revert_effect(host: &mut dyn RewindHost, session: &str, effect: Effect) {
                 inbox.remove(&message);
             }
             model::set_user_files(&message, Vec::new());
-            host.exit_shell();
-            host.apply_draft(session, draft);
+            if host.owns_draft(session) { host.exit_shell(); host.apply_draft(session, draft); }
         }
-        Effect::RestoreDraft { draft } => host.apply_draft(session, draft),
+        Effect::RestoreDraft { draft } if host.owns_draft(session) => host.apply_draft(session, draft),
+        Effect::RestoreDraft { .. } => {}
         // The server holds the boundary of a rewind that was rolled back: it shows, and its
         // prompt comes back unless something was typed over the rolled-back draft since.
         Effect::Land { attempt, boundary, rolled_back, restored } => {
             host.set_session_revert(session, Some(boundary));
-            if host.capture_draft(session).same_words(&rolled_back) {
+            if host.owns_draft(session) && host.capture_draft(session).same_words(&rolled_back) {
                 host.exit_shell();
                 host.apply_draft(session, restored);
             }
