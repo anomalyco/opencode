@@ -72,12 +72,12 @@ async fn child_sessions(child_session_updates: bool, parent: Value, child: Value
     assert_matches(
         &json!(lock(&acp.permissions).clone()),
         &json!([
-            { "sessionId": acp.session_id, "toolCall": { "toolCallId": "ses_grandchild:call_read", "title": "Deeper: /workspace/src/index.ts", "_meta": grandchild } },
+            { "sessionId": acp.session_id, "toolCall": { "toolCallId": "ses_grandchild:call_read", "title": "Deeper: read /workspace/src/index.ts", "_meta": grandchild } },
             {
                 "sessionId": acp.session_id,
                 "toolCall": {
                     "toolCallId": "ses_background:perm_background",
-                    "title": "Research: /workspace/notes.md",
+                    "title": "Research: read /workspace/notes.md",
                     "_meta": { "opencode/child-session": { "id": "ses_background", "parentID": acp.session_id, "depth": 1, "title": "Research" } },
                 },
             },
