@@ -2270,7 +2270,7 @@ export type PermissionReplied = {
   metadata?: { [x: string]: any }
   type: "permission.replied"
   location?: LocationRef
-  data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply }
+  data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply | "withdrawn" }
 }
 
 export type PluginUpdated = {

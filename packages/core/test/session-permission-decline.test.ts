@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { eq } from "drizzle-orm"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
+import { StreamEvent } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -37,7 +38,7 @@ import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Layer, Stream } from "effect"
+import { Context, Deferred, Effect, Layer, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -271,6 +272,131 @@ describe("location reload during a model request", () => {
 })
 
 describe("declining a permission", () => {
+  for (const ended of [false, true])
+  e2e.live(`stops pending siblings when result delivery throws after stream ${ended ? "ends" : "waits"}`, () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const results: unknown[] = []
+      const streamed = yield* Deferred.make<void>()
+      yield* h.bus.subscribe(SessionEvent.Step.Streamed).pipe(
+        Stream.filter((event) => event.data.sessionID === h.parent.id),
+        Stream.runForEach(() => Deferred.succeed(streamed, undefined).pipe(Effect.asVoid)),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const replies: Array<{ sessionID: string; requestID: string; reply: string }> = []
+      yield* h.bus.subscribe(Permission.Event.Replied).pipe(
+        Stream.filter((event) => event.data.sessionID === h.parent.id),
+        Stream.runForEach((event) => Effect.sync(() => void replies.push(event.data))),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const invoke = (id: string) => StreamEvent.toolCall({ id, name: "shell", input: { command: "printf done" } })
+      const failing = Object.defineProperty(invoke("failing"), Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: () => {
+          throw new Error("delivery failed")
+        },
+      })
+      const sibling = Object.defineProperty(invoke("sibling"), Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: (result: unknown) => results.push(result),
+      })
+      yield* h.llm.push(ended ? Stream.fromIterable([failing, sibling]) : TestLLM.hangAfter(failing, sibling))
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run both" })
+      const siblingID = yield* Effect.gen(function* () {
+        const permission = yield* Permission.Service
+        const asks = yield* eventually(permission.forSession(h.parent.id), (requests) => requests.length === 2)
+        const first = asks.find((ask) => ask.source?.type === "tool" && ask.source.id === "failing")
+        const other = asks.find((ask) => ask.source?.type === "tool" && ask.source.id === "sibling")
+        if (!first || !other) return yield* Effect.die(new Error("Missing permission request"))
+        if (ended) yield* Deferred.await(streamed).pipe(Effect.timeout("5 seconds"))
+        yield* permission.reply({ requestID: first.id, reply: "once" })
+        return other.id
+      }).pipe(Effect.provide(h.services))
+      yield* h.sessions.wait(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      expect(results).toEqual([{ status: "interrupted" }])
+      expect(yield* Permission.Service.use((permission) => permission.forSession(h.parent.id)).pipe(Effect.provide(h.services))).toEqual([])
+      expect(replies).toContainEqual({ sessionID: h.parent.id, requestID: siblingID, reply: "withdrawn" })
+    }),
+  )
+
+  e2e.live("a pre-withdrawn call settles in the same stream without asking permission", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const results: unknown[] = []
+      const received = yield* Deferred.make<void>()
+      const part = StreamEvent.toolCall({ id: "stale", name: "shell", input: { command: "printf pending" } })
+      Object.defineProperty(part, Symbol.for("@opencode/plugin/tool-withdrawal"), { value: AbortSignal.abort() })
+      Object.defineProperty(part, Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: (result: unknown) => {
+          results.push(result)
+          Deferred.doneUnsafe(received, Effect.void)
+        },
+      })
+      yield* h.llm.push(
+        Stream.concat(
+          Stream.succeed(part),
+          Stream.unwrap(Deferred.await(received).pipe(Effect.as(Stream.fromIterable(TestLLM.text("done", "answer"))))),
+        ),
+      )
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run it" })
+      yield* h.sessions.wait(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      expect(results).toEqual([{ status: "error", message: "Tool call withdrawn by provider" }])
+      expect(yield* h.llm.requests()).toHaveLength(1)
+      expect(yield* row(h)).toMatchObject({ outcome: "succeeded" })
+    }),
+  )
+
+  e2e.live("returns a correction once to the waiting stream without a second model request", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const results: unknown[] = []
+      const received = yield* Deferred.make<void>()
+      const part = StreamEvent.toolCall({ id: "corrected", name: "shell", input: { command: "printf pending" } })
+      Object.defineProperty(part, Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: (result: unknown) => {
+          results.push(result)
+          Deferred.doneUnsafe(received, Effect.void)
+        },
+      })
+      yield* h.llm.push(
+        Stream.concat(
+          Stream.succeed(part),
+          Stream.unwrap(Deferred.await(received).pipe(Effect.as(Stream.fromIterable(TestLLM.text("done", "answer"))))),
+        ),
+      )
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run it" })
+      const [ask] = yield* pending(h)
+      yield* Permission.Service.use((permission) =>
+        permission.reply({ requestID: ask!.id, reply: "reject", message: "List files instead" }),
+      ).pipe(Effect.provide(h.services))
+      yield* h.sessions.wait(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      expect(results).toEqual([{ status: "error", message: "List files instead" }])
+      expect(yield* h.llm.requests()).toHaveLength(1)
+      expect(yield* row(h)).toMatchObject({ outcome: "succeeded" })
+    }),
+  )
+
+  e2e.live("declining an ordinary sibling releases a provider waiting on another call", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const results: unknown[] = []
+      const invoke = (id: string) => StreamEvent.toolCall({ id, name: "shell", input: { command: "printf pending" } })
+      const parked = Object.defineProperty(invoke("waiting"), Symbol.for("@opencode/plugin/tool-settlement"), {
+        value: (result: unknown) => results.push(result),
+      })
+      yield* h.llm.push(TestLLM.hangAfter(parked, invoke("ordinary")))
+      yield* h.sessions.prompt({ sessionID: h.parent.id, text: "Run both" })
+      yield* Effect.gen(function* () {
+        const permission = yield* Permission.Service
+        const asks = yield* eventually(permission.forSession(h.parent.id), (requests) => requests.length === 2)
+        const ordinary = asks.find((ask) => ask.source?.type === "tool" && ask.source.id === "ordinary")
+        if (!ordinary) return yield* Effect.die(new Error("Missing ordinary request"))
+        yield* permission.reply({ requestID: ordinary.id, reply: "reject" })
+      }).pipe(Effect.provide(h.services))
+      yield* h.sessions.wait(h.parent.id).pipe(Effect.timeout("5 seconds"))
+      expect(yield* row(h)).toMatchObject({ outcome: "interrupted" })
+      expect(results).toEqual([{ status: "interrupted" }])
+    }),
+  )
+
   e2e.live("settles as a user interruption and releases the execution claim", () =>
     Effect.gen(function* () {
       const h = yield* harness()

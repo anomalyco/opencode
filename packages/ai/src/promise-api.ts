@@ -1,6 +1,6 @@
 export * as Api from "./promise-api.js"
 
-import { Cause, Effect, Schema, Stream } from "effect"
+import { Cause, Context as EffectContext, Effect, Schema, Stream } from "effect"
 import { HttpBody, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Api } from "./api.js"
 import { fromWebRequest, runWeb, toWebResponse } from "./fetch-middleware.js"
@@ -12,6 +12,9 @@ import { encodeJson } from "./utils/json.js"
 import { isRecord } from "./utils/record.js"
 
 type PromiseLLMRequest = PromiseRequest<LLMRequest>
+const toolSettlement = EffectContext.Reference<boolean>("@opencode/ai/tool-settlement", {
+  defaultValue: () => false,
+})
 
 // `Api` for the Promise API: `stream` is an async generator of events given a `fetch`, not an Effect `Stream`.
 
@@ -28,6 +31,8 @@ export interface Context extends Api.Context {
   readonly fetch: Fetch
   /** Aborts when the call is interrupted or its events are no longer read. */
   readonly signal: AbortSignal
+  /** The stream consumer delivers local tool results before the stream ends. */
+  readonly toolSettlement?: boolean
 }
 
 /**
@@ -64,6 +69,7 @@ export const make = <const Name extends string>(input: {
       Stream.unwrap(
         Effect.gen(function* () {
           const services = yield* Effect.context<RequestExecutor.Http>()
+          const settlesTools = yield* toolSettlement
           const controller = yield* Effect.acquireRelease(
             Effect.sync(() => new AbortController()),
             (controller) => Effect.sync(() => controller.abort()),
@@ -116,7 +122,10 @@ export const make = <const Name extends string>(input: {
             Effect.try({
               try: () =>
                 Stream.fromAsyncIterable(
-                  input.stream(request as PromiseLLMRequest, { ...context, fetch, signal: controller.signal }),
+                  input.stream(
+                    request as PromiseLLMRequest,
+                    { ...context, fetch, signal: controller.signal, toolSettlement: settlesTools },
+                  ),
                   (error) => error,
                 ),
               catch: (error) => error,

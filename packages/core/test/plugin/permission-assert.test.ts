@@ -1,16 +1,23 @@
 import { expect } from "bun:test"
 import { Permission } from "@opencode/core/permission"
+import { Agent } from "@opencode/core/agent"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginPromise } from "@opencode/core/plugin/promise"
 import { Tool } from "@opencode/core/tool"
 import type { PermissionDomain } from "@opencode/plugin/promise/permission"
 import { Session } from "@opencode/schema/session"
-import { Cause, Effect, Exit, Layer, Option } from "effect"
+import { SessionMessage } from "@opencode/core/session/message"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { testEffect } from "../lib/effect"
 import { makePluginTestLayer } from "./fixture"
 
 const asserted: Permission.AssertInput[] = []
+const pending = Effect.runSync(Deferred.make<void>())
+const started = Effect.runSync(Deferred.make<void>())
+let cancelled = false
+const syncStarted = Effect.runSync(Deferred.make<void>())
+let syncCancelled = false
 
 // Answers by action so each test can pick the outcome the real service would produce.
 const permission = Layer.succeed(
@@ -20,6 +27,24 @@ const permission = Layer.succeed(
     ask: (input) => Effect.succeed({ id: input.id ?? Permission.ID.create(), effect: "ask" }),
     assert: (input) => {
       asserted.push(input)
+      if (input.action === "sync-throw")
+        return Deferred.succeed(syncStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              syncCancelled = true
+            }),
+          ),
+        )
+      if (input.action === "pending")
+        return Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(pending)),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              cancelled = true
+            }),
+          ),
+        )
       if (input.action === "blocked")
         return Effect.fail(new Permission.BlockedError({ rules: [], permission: "blocked", resources: ["*"] }))
       if (input.action === "corrected") return Effect.fail(new Permission.CorrectedError({ feedback: "Use staging" }))
@@ -38,6 +63,82 @@ const permission = Layer.succeed(
 
 const it = testEffect(makePluginTestLayer(permission))
 const sessionID = Session.ID.make("ses_plugin_permission")
+
+it.live("cancels a pending permission when a Promise tool throws synchronously", () =>
+  Effect.gen(function* () {
+    yield* PluginPromise.fromPromise({
+      id: "promise-permission-sync-throw",
+      async setup(context) {
+        await context.tool.transform((editor) =>
+          editor.add({
+            name: "permission-sync-throw",
+            description: "Throw after requesting permission",
+            input: { type: "object", properties: {}, additionalProperties: false },
+            options: { codemode: false },
+            execute() {
+              void context.permission.assert({ sessionID, action: "sync-throw", resources: ["prod"] }).catch(() => {})
+              throw new Error("synchronous failure")
+            },
+          }),
+        )
+      },
+    }).effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+    const tools = yield* Tool.Service
+    const snapshot = yield* tools.snapshot()
+    yield* snapshot.execute({
+      sessionID,
+      agent: Agent.defaultID,
+      messageID: SessionMessage.ID.make("msg_permission_sync_throw"),
+      call: { type: "tool-call", id: "call_permission_sync_throw", name: "permission-sync-throw", input: {} },
+    }).pipe(Effect.exit)
+    yield* Deferred.await(syncStarted)
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    expect(syncCancelled).toBe(true)
+  }),
+)
+
+it.live("cancels a Promise tool's pending permission before late approval can resume it", () =>
+  Effect.gen(function* () {
+    let marker = false
+    yield* PluginPromise.fromPromise({
+      id: "promise-permission-cancel",
+      async setup(context) {
+        await context.tool.transform((editor) =>
+          editor.add({
+            name: "permission-marker",
+            description: "Wait for permission",
+            input: { type: "object", properties: {}, additionalProperties: false },
+            options: { codemode: false },
+            async execute() {
+              await context.permission.assert({ sessionID, action: "pending", resources: ["prod"] })
+              marker = true
+              return { content: "done" }
+            },
+          }),
+        )
+      },
+    }).effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
+    const tools = yield* Tool.Service
+    const snapshot = yield* tools.snapshot()
+    let optedIn = false
+    const fiber = yield* snapshot
+      .execute({
+        cancel: Effect.sync(() => { optedIn = true }).pipe(Effect.andThen(Effect.never)),
+        sessionID,
+        agent: Agent.defaultID,
+        messageID: SessionMessage.ID.make("msg_permission_cancel"),
+        call: { type: "tool-call", id: "call_permission_cancel", name: "permission-marker", input: {} },
+      })
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Deferred.await(started)
+    expect(optedIn).toBe(false)
+    yield* Fiber.interrupt(fiber)
+    expect(cancelled).toBe(true)
+    yield* Deferred.succeed(pending, undefined)
+    yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
+    expect(marker).toBe(false)
+  }),
+)
 
 it.live("Effect plugins assert permissions and receive outcomes as tool errors", () =>
   Effect.gen(function* () {
