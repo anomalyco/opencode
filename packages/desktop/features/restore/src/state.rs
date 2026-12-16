@@ -467,7 +467,9 @@ impl Restore {
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
             self.drafts.remove(&key);
-            self.draft_owners.remove(&key);
+            if !self.parked.contains_key(&key) && !self.blobs.has_any_for(&key) {
+                self.draft_owners.remove(&key);
+            }
         } else {
             self.drafts.insert(key, DraftText::live(text));
         }
@@ -491,9 +493,9 @@ impl Restore {
     #[inline]
     pub fn draft_owner(&self, key: &str) -> Option<&ServerKey> { self.draft_owners.get(key) }
 
-    /// Records the display-only owning server for an existing-session draft already in `drafts`.
+    /// Records the owning server for an existing-session draft with text, parked parts, or blobs.
     pub fn set_draft_owner(&mut self, key: String, server: ServerKey) {
-        if !key.starts_with("draft_") && self.drafts.contains_key(&key) {
+        if !key.starts_with("draft_") && (self.drafts.contains_key(&key) || self.parked.contains_key(&key) || self.blobs.has_any_for(&key)) {
             self.draft_owners.insert(key, server);
         }
     }
@@ -536,13 +538,10 @@ impl Restore {
         changed
     }
 
-    /// Cancels in-flight reads on `from` and transfers any retained `unhydrated` stubs to `to`
-    /// when a draft tab promotes into a new session.
+    /// Transfers pending and unhydrated stubs from `from` to `to` and forwards in-flight blob
+    /// arrivals when a draft tab promotes into a session.
     pub fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        self.blobs.clear_pending(from);
-        if from != to {
-            self.blobs.move_unhydrated(from, to);
-        }
+        self.blobs.promote_draft(from, to);
         self.note_parked_drafts_changed();
     }
 
