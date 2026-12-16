@@ -413,13 +413,85 @@ module.exports = plugin.defineApp((ctx) => {
         dispatch({ type: "server.failed", distro: side.distro, attempt, message });
     }
 
-    // A distro's OpenCode server: find its CLI, pick a free port and a password, run `opencode
-    // serve` in the distro (its script on stdin, the Windows PATH left out), and poll
-    // `/api/info` until it answers.
+    function isHealthyInfo(answer) {
+        return (
+            answer !== null &&
+            answer !== undefined &&
+            answer.ok === true &&
+            answer.status === 200 &&
+            answer.json !== null &&
+            answer.json !== undefined &&
+            typeof answer.json === "object" &&
+            !Array.isArray(answer.json)
+        );
+    }
+
+    // Probes a shared WSL service over Windows loopback (with Basic auth when set) so we never
+    // attach to an unrelated server or another distro sharing the same forwarded port.
+    async function probeSharedService(attempt, url, password) {
+        const req = { url: `${url}/api/info`, timeout: runtime.SERVICE_PROBE_TIMEOUT };
+        if (typeof password === "string" && password.length > 0) {
+            req.basicAuth = { user: "opencode", password };
+        }
+        for (let i = 0; i < 3; i += 1) {
+            const side = sidecars[attempt];
+            if (!side || side.stops.length > 0) {
+                return false;
+            }
+            const answer = await Http.FetchAsync(req);
+            if (isHealthyInfo(answer)) {
+                return true;
+            }
+            // Auth rejection means another server owns this forwarded port; don't retry.
+            if (answer && (answer.status === 401 || answer.status === 403)) {
+                return false;
+            }
+            if (i < 2) {
+                await task.wait(0.2);
+            }
+        }
+        return false;
+    }
+
+    // Attaches to a healthy shared WSL `opencode service` registration and spawns a zero-CPU PID
+    // watcher so WSL2 stays awake while Desktop is open and exit transitions fire immediately
+    // without terminating the shared service when Desktop closes.
+    function attachSharedService(attempt, reg) {
+        const side = sidecars[attempt];
+        if (!side || side.stops.length > 0) {
+            return false;
+        }
+        const watchScript = runtime.watchPidScript(reg.pid);
+        if (!watchScript) {
+            return false;
+        }
+        side.mode = "shared";
+        side.url = reg.url;
+        side.password = reg.password;
+        side.ready = true;
+        const process = Process.Spawn({
+            program,
+            args: runtime.inDistro(["sh", "-c", watchScript], side.distro),
+            env: { WSL_UTF8: "1" },
+        });
+        side.process = process;
+        process.Exited.Connect((exit) => {
+            onExit(attempt, exit);
+        });
+        dispatch({ type: "server.spawned", distro: side.distro, attempt, url: side.url, password: side.password });
+        return true;
+    }
+
+    // A distro's OpenCode server: first attach to (or start) the distro's shared `opencode service`
+    // so Desktop and WSL CLI/TUI stay on one server and share live session events. Falls back to
+    // a private `opencode serve` sidecar if the shared service is disabled, unavailable, or
+    // unreachable over Windows loopback.
     async function spawnSidecar(distro, attempt) {
         log(false, `wsl sidecar starting ${distro}`);
         const side = {
             distro,
+            cli: "",
+            mode: "private",
             process: null,
             url: "",
             password: "",
@@ -427,10 +499,11 @@ module.exports = plugin.defineApp((ctx) => {
             started: System.Now(),
             tail: [],
             stops: [],
+            stopReason: null,
             failure: null,
         };
         sidecars[attempt] = side;
-        const [out, err] = await wsl(runtime.sh(runtime.DISCOVER_SCRIPT, distro), runtime.TIMEOUT);
+        const [out, err] = await wsl(runtime.sh(runtime.discoverServiceScript(), distro), runtime.TIMEOUT);
         // A stop that came before the process had started: it's gone now.
         if (side.stops.length > 0) {
             delete sidecars[attempt];
@@ -441,11 +514,51 @@ module.exports = plugin.defineApp((ctx) => {
             failStart(attempt, err || "");
             return;
         }
-        const path = runtime.firstLine(out.stdout);
+        const discovered = runtime.parseServiceDiscovery(out.stdout);
+        const path = discovered.cli;
         if (!path) {
             failStart(attempt, I18n.T("error.opencodeNotInstalled", { distro }));
             return;
         }
+        side.cli = path;
+
+        if (!discovered.disabled) {
+            let reg = discovered.registration;
+            if (!reg) {
+                const [startedOut] = await wsl(
+                    runtime.sh(runtime.startServiceScript(path), distro),
+                    runtime.HEALTH_TIMEOUT
+                );
+                if (side.stops.length > 0) {
+                    if (side.stopReason === "update") {
+                        await wsl(runtime.sh(runtime.stopServiceScript(path), distro), runtime.TIMEOUT);
+                    }
+                    delete sidecars[attempt];
+                    stopped(side);
+                    return;
+                }
+                if (startedOut && startedOut.ok) {
+                    reg = runtime.parseServiceDiscovery(startedOut.stdout).registration;
+                }
+            }
+            if (reg) {
+                const reachable = await probeSharedService(attempt, reg.url, reg.password);
+                if (side.stops.length > 0) {
+                    if (side.stopReason === "update") {
+                        await wsl(runtime.sh(runtime.stopServiceScript(path), distro), runtime.TIMEOUT);
+                    }
+                    delete sidecars[attempt];
+                    stopped(side);
+                    return;
+                }
+                if (reachable && attachSharedService(attempt, reg)) {
+                    log(false, `wsl attached to shared service ${distro} ${reg.url}`);
+                    return;
+                }
+                log(false, `wsl shared service ${distro} unreachable at ${reg.url}; falling back to private sidecar`);
+            }
+        }
+
         const port = System.FreePort();
         if (port === null || port === undefined) {
             failStart(attempt, I18n.T("error.failedPort"));
@@ -474,20 +587,41 @@ module.exports = plugin.defineApp((ctx) => {
         process.Exited.Connect((exit) => {
             onExit(attempt, exit);
         });
-        // Start the 30 s `/api/info` health budget after `DISCOVER_SCRIPT` and process spawn so
+        // Start the 30 s `/api/info` health budget after discovery and process spawn so
         // WSL cold-boot discovery does not eat into the server startup deadline.
         side.started = System.Now();
         await healthCheck(attempt);
     }
 
     // Stops start `server`'s server; `server.stopped` (with `attempt`) follows once it's gone.
-    function stopSidecar(distro, attempt, server) {
+    // For a shared service, only a CLI update stops the daemon itself; reconnect/remove detach the
+    // watcher so running CLI/TUI sessions in the distro stay alive.
+    function stopSidecar(distro, attempt, server, reason) {
         const side = sidecars[server];
         if (!side) {
             dispatch({ type: "server.stopped", distro, attempt });
             return;
         }
         side.stops.push(attempt);
+        if (reason === "update") {
+            side.stopReason = "update";
+        }
+        if (side.mode === "shared" && reason === "update" && side.cli) {
+            const cli = side.cli;
+            task.spawn(async () => {
+                await wsl(runtime.sh(runtime.stopServiceScript(cli), distro), runtime.TIMEOUT);
+                if (sidecars[server] !== side) {
+                    return;
+                }
+                if (side.process) {
+                    side.process.Kill();
+                } else {
+                    delete sidecars[server];
+                    stopped(side);
+                }
+            });
+            return;
+        }
         if (side.process) {
             side.process.Kill();
         }
@@ -510,7 +644,7 @@ module.exports = plugin.defineApp((ctx) => {
                 await spawnSidecar(effect.distro, effect.attempt);
             });
         } else if (t === "stop") {
-            stopSidecar(effect.distro, effect.attempt, effect.server);
+            stopSidecar(effect.distro, effect.attempt, effect.server, effect.reason);
         } else if (t === "check-cli") {
             task.spawn(async () => {
                 const [check, err] = await inspectCli(effect.distro);
