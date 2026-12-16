@@ -343,6 +343,7 @@ pub(crate) fn view(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     widgets::sized_modal("browse-projects", p, widgets::DialogSize::Normal, widgets::Fit::Anchored, widgets::dialog_window(cx, s.effective_zoom()), card)
 }
 
+enum Start<'a> { Loading, Add, Reconnect, Checkout(String), New(&'a model::Project) }
 enum Start<'a> { Loading, Add, Reconnect, NoProject, Directory(String), New(&'a model::Project) }
 
 fn target(s: &App) -> Start<'_> {
@@ -351,6 +352,8 @@ fn target(s: &App) -> Start<'_> {
     let view = home.servers.iter().find(|v| v.key == *server);
     let offline = s.live() && s.launch.phase(server.as_str()).is_some_and(crate::launch::Phase::offline);
     if view.is_some_and(|v| v.failed() || v.sign_in_required()) || offline { return Start::Reconnect; }
+    if let Some(directory) = crate::projects::home::selected_checkout(s) {
+        return Start::Checkout(directory);
     if crate::projects::home::is_verifying(s) { return Start::Loading; }
     let selected = || {
         let p = s.home_selected()?;
@@ -410,17 +413,21 @@ pub(crate) fn start(s: &mut App, tx: &mut Tx) {
         Start::Directory(dir) => s.new_session_in(&dir, tx),
         Start::Add => super::servers::choose_project(s, &runtime::active(s).clone(), tx),
         Start::Reconnect => s.open_settings_page(crate::settings::pages::Page::Servers, tx),
+        Start::Checkout(directory) => s.new_session_in(&directory, tx),
         Start::New(project) => { let dir = project.directory.clone(); s.new_session_in(&dir, tx); }
     }
 }
 
 pub(super) fn landing(s: &App, p: &Pal) -> El {
     let target = target(s);
+    let label = match target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::Checkout(_) | Start::New(_) => t!("command.session.new") };
     let label = match &target { Start::Loading => t!("common.loading"), Start::Add => t!("session.new.project.add"), Start::Reconnect => t!("project.start.reconnect"), Start::NoProject | Start::Directory(_) | Start::New(_) => t!("command.session.new") };
     let kit = &crate::palette::kit(p);
     let key = runtime::active(s);
     let server = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == *key).map(|v| v.label.as_str()).unwrap_or(key.as_str());
     let caption = match &target {
+        Start::Checkout(dir) => format!("{} · {server}", opencode_kit::path::basename(dir)),
+        Start::New(p) => format!("{} · {server}", p.name),
         Start::New(p) => format!("{} · {server}", p.name),
         Start::Directory(dir) => format!("{} · {server}", opencode_kit::path::basename(dir)),
         Start::NoProject => format!("{} · {server}", t!("navigation.section.noProject")),

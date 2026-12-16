@@ -748,6 +748,10 @@ impl App {
         if self.project_navigation() && home {
             return view::home::browse::start(self, tx);
         }
+        let here = if home {
+            crate::projects::home::selected_checkout(self).or_else(|| {
+                self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| p.directory.clone())
+            })
         if home && crate::projects::home::is_verifying(self) {
             return;
         }
