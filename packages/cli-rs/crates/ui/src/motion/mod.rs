@@ -1,10 +1,20 @@
+mod activity;
 mod curve;
+mod kitty_sprite;
+mod oklab;
 mod one_cell;
 mod scanner;
 mod spinner;
 mod text;
 
+pub use activity::{
+    ACTIVITY_FADE, ACTIVITY_MORPH, Activity, ActivityColors, ActivityFrame, ActivityLine, ActivityState, TargetFn,
+    balanced_opacity,
+};
 pub use curve::{clamp, coast, intensity_at, smootherstep};
+pub use kitty_sprite::{
+    ActivitySprites, KittyTarget, encode_kitty_command, placeholder_color, steady_image_id, transient_image_id,
+};
 pub use one_cell::{
     OneCellClip, OneCellFrame, OneCellMotion, Pace, WORK_SPINNER_NAMES, octant_glyph, one_cell_frame, seed_launch,
     seed_mono, work_spinner,
