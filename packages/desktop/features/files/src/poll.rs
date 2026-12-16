@@ -587,8 +587,15 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             } else {
                 ops::step_and_spawn_refresh(host, srv, &sid, directory, TreeRefreshEvent::Poll(now));
             }
-        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        } else {
+            let pane = host.files_mut();
+            if let Some(ws) = pane.sessions.get_mut(&sid) {
+                ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+            }
+            // Drop the cached binding so `on_tree_shown` runs once the server and directory return.
+            if pane.shown_tree.as_ref().is_some_and(|(s, _)| s == &sid) {
+                pane.shown_tree = None;
+            }
         }
     }
     if let Some(sid) = due_retry {
@@ -599,8 +606,14 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
                 tx.instant();
                 changed = true;
             }
-        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
-            ws.tree_load.step(TreeLoadEvent::ResetFailed);
+        } else {
+            let pane = host.files_mut();
+            if let Some(ws) = pane.sessions.get_mut(&sid) {
+                ws.tree_load.step(TreeLoadEvent::ResetFailed);
+            }
+            if pane.shown_tree.as_ref().is_some_and(|(s, _)| s == &sid) {
+                pane.shown_tree = None;
+            }
         }
     }
     changed
