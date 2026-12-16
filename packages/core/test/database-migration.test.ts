@@ -253,7 +253,7 @@ describe("DatabaseMigration", () => {
     )
   })
 
-  test("moves wake_on_restart marks to doorbells on unreverted sessions", async () => {
+  test("backfills wake_on_restart marks into doorbells and retains the column", async () => {
     await run(
       Effect.gen(function* () {
         const db = yield* makeDb
@@ -277,7 +277,11 @@ describe("DatabaseMigration", () => {
           (yield* db.all<{ name: string }>(sql`SELECT name FROM pragma_table_info('session_inbox')`)).map(
             (column) => column.name,
           ),
-        ).toEqual(["id", "session_id"])
+        ).toEqual(["id", "session_id", "wake_on_restart"])
+        expect(yield* db.all(sql`SELECT id, wake_on_restart FROM session_inbox ORDER BY id`)).toEqual([
+          { id: "msg_marked", wake_on_restart: 1 },
+          { id: "msg_reverted", wake_on_restart: 1 },
+        ])
       }),
     )
   })
