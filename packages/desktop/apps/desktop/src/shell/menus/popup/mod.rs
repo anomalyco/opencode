@@ -201,6 +201,9 @@ impl opencode_ui::popup::PopupHost for App {
     }
 
     fn menu_footer(&self, p: &Pal, menu: &Menu) -> Vec<El> {
+        if let Some(id) = menu.tag_str().and_then(|tag| tag.strip_prefix(crate::permission::MENU_TAG)) {
+            return crate::permission::rule_footer(self, p, id);
+        }
         let Some(rest) = menu.tag_str().and_then(|t| t.strip_prefix("session.message\0")) else {
             return Vec::new();
         };

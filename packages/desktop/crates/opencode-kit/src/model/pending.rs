@@ -3,13 +3,22 @@
 mod wire;
 
 use super::*;
+pub use wire::parse_permission;
+
+/// Code authorized up front to run unattended (`packages/core/src/automation/code.ts`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionAutomation {
+    pub name: String,
+    pub trigger: Option<AutomationTrigger>,
+    pub code: String,
+}
 
 /// Something a session is waiting on a person for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Pending {
     /// A tool wants to run: `action` on `resources`. `input` is the tool's arguments as
     /// `key: value` lines, when the request carries them (`metadata.input`, an MCP tool's).
-    /// `can_save` reflects a non-empty `save` list (`session-permission-dock.tsx:55`), and
+    /// `save` holds the proposed rules, which can be broader than `resources`, and
     /// `required` reflects `metadata.required === true` (`opencode#67687`).
     Permission {
         id: String,
@@ -18,7 +27,8 @@ pub enum Pending {
         resources: Vec<String>,
         message: String,
         input: Vec<String>,
-        can_save: bool,
+        save: Arc<[String]>,
+        automation: Option<Arc<PermissionAutomation>>,
         required: bool,
     },
     /// A form, such as the question tool's or a global MCP elicitation (`session == "global"`).
@@ -95,29 +105,6 @@ pub struct Field {
     pub required: bool,
     pub min_items: Option<usize>,
     pub max_items: Option<usize>,
-}
-
-/// `permission.asked`'s payload or one entry of `GET /session/:id/permission`.
-pub fn parse_permission(v: &Value) -> Option<Pending> {
-    let id = s(&v["id"]);
-    if id.is_empty() {
-        return None;
-    }
-    Some(Pending::Permission {
-        id,
-        session: s(&v["sessionID"]),
-        action: s(&v["action"]),
-        resources: v["resources"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_owned)).collect(),
-        message: s(&v["message"]),
-        input: v["metadata"]["input"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, item)| format!("{k}: {}", item.as_str().map_or_else(|| item.to_string(), str::to_owned)))
-            .collect(),
-        can_save: v["save"].as_array().is_some_and(|a| !a.is_empty()),
-        required: v["metadata"]["required"].as_bool() == Some(true),
-    })
 }
 
 /// `form.created`'s `form` or one entry of `GET /session/:id/form` / `GET /api/form`.

@@ -55,7 +55,7 @@ pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobListScope, JobLo
 pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
 pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
 pub use parts::Parts;
-pub use pending::{Field, FieldKind, FieldOption, Pending, parse_form, parse_permission};
+pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, parse_form, parse_permission};
 pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
 pub use plugin::{PluginFeatures, PluginGuiDescriptor, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugin_gui, parse_plugins, parse_skill, parse_skills, plugin_labels};
 pub use prose::{ProseText, ProseTopKind};
