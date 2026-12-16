@@ -33,16 +33,20 @@ const pluginHost = (service: Lsp.Interface) =>
     },
   })
 
-it.live("config disables and keeps language servers", () =>
+it.live("config registers and disables language servers", () =>
   Effect.gen(function* () {
     const service = yield* Lsp.Service
-    const info = decode({ lsp: { go: { disabled: true } } })
+    const info = decode({
+      lsp: {
+        fake: { command: ["fake-lsp"], extensions: [".fake"] },
+        off: { command: ["off-lsp"], disabled: true },
+      },
+    })
     yield* ConfigLspPlugin.Plugin.effect(pluginHost(service)).pipe(
       Effect.provide(Config.testLayer([new Document({ type: "document", info })])),
     )
     const names = service.status().map((server) => server.name)
-    expect(names).toContain("typescript")
-    expect(names).not.toContain("go")
+    expect(names).toEqual(["fake"])
   }),
 )
 

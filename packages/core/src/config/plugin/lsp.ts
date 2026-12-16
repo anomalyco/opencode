@@ -2,11 +2,9 @@ export * as ConfigLspPlugin from "./lsp.js"
 
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import type { Lsp as Schema } from "@opencode/schema/lsp"
 import { Effect } from "effect"
 import { Config } from "../../config.js"
 import { Lsp } from "../../lsp.js"
-import { make } from "../../lsp/builtins.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
 export const Plugin = define({
@@ -17,12 +15,10 @@ export const Plugin = define({
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, lsp.reload())
 
     yield* lsp.transform((editor) => {
-      const builtIns = make()
-      builtIns.forEach(editor.set)
       const configured = resolve(loaded.entries)
       if (configured === undefined || configured === true) return
       if (configured === false) {
-        builtIns.forEach((server) => editor.remove(server.name))
+        for (const server of editor.list()) editor.remove(server.name)
         return
       }
 
@@ -31,18 +27,13 @@ export const Plugin = define({
           editor.remove(name)
           continue
         }
-        const builtIn = builtIns.find((server) => server.name === name)
-        const current: Schema.Server = {
+        editor.set({
           name,
           command: entry.command,
-          extensions: entry.extensions ?? builtIn?.extensions ?? [],
-          markers: builtIn?.markers,
-          languageIds: builtIn?.languageIds,
-          refresh: builtIn?.refresh,
-          env: { ...builtIn?.env, ...entry.env },
-          initialization: { ...builtIn?.initialization, ...entry.initialization },
-        }
-        editor.set(current)
+          extensions: entry.extensions ?? [],
+          ...(entry.env ? { env: entry.env } : {}),
+          ...(entry.initialization ? { initialization: entry.initialization } : {}),
+        })
       }
     })
   }),

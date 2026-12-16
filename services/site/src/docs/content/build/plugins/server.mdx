@@ -743,9 +743,10 @@ const { text } = await ctx.experimental.generate.transcription({
 
 ### Language servers
 
-OpenCode starts a language server only when a plugin asks it something. The
-`lsp` domain lists configured servers, registers more, and queries diagnostics,
-definition, references, hover and raw requests.
+No language server ships by default. Define servers in the `lsp` config key or
+from a plugin. OpenCode starts a server only when a tool or plugin asks it
+something. The `lsp` domain lists configured servers, registers more, and
+queries diagnostics, definition, references, hover and raw requests.
 
 ```ts
 const servers = await ctx.lsp.status()

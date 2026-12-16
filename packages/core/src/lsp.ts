@@ -6,7 +6,6 @@ import { Lsp as Schema } from "@opencode/schema/lsp"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer } from "effect"
 import { Location } from "./location.js"
-import { make } from "./lsp/builtins.js"
 import { Client } from "./lsp/client.js"
 import { State } from "./state.js"
 
@@ -80,7 +79,7 @@ const layer = Layer.effect(
     const location = yield* Location.Service
     const state = State.create<Data, Editor>({
       name: "lsp",
-      initial: () => ({ servers: make() }),
+      initial: () => ({ servers: [] }),
       editor: (editor) => ({
         list: () => editor.servers,
         get: (name) => editor.servers.find((server) => server.name === name),
