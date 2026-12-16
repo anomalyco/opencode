@@ -496,12 +496,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         hash_json(nd, &mut ph);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let track_surface = (ctx.visible && !ctx.mobile).then(|| {
-        (
-            plugins.renders.get(),
-            crate::surfaces::browser::poll::begin_panel_surface_render(),
-        )
-    });
+    let _panel_slot = crate::surfaces::browser::view::begin_panel_render(ctx.pane, ctx.mobile);
+    #[cfg(not(target_arch = "wasm32"))]
+    let track_surface = (ctx.visible && !ctx.mobile)
+        .then(|| (plugins.renders.get(), crate::surfaces::browser::poll::begin_panel_surface_render()));
     let body = render_lazy(app, p, i, &surface, &f, ph.finish(), || {
         let inst_val = if is_instance { Data::String(ctx.tab.id.clone()) } else { Data::Nil };
         let mut data = map([
