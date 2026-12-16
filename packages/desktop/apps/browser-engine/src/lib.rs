@@ -293,6 +293,17 @@ fn in_autorelease_pool<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Runs `f` with synthetic macOS `-[OpenCodeCefApplication currentEvent]` enabled while outside
+/// AppKit's `sendEvent:` and drained in an inner autorelease pool; no-op on other platforms.
+#[cfg(target_os = "macos")]
+pub(crate) use mac_app::with_synthetic_current_event;
+
+#[cfg(not(target_os = "macos"))]
+#[inline]
+pub(crate) fn with_synthetic_current_event<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
 pub fn run_browser(
     sandbox_info: *mut std::ffi::c_void,
     main_args_override: Option<cef::MainArgs>,
