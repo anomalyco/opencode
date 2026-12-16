@@ -567,22 +567,52 @@ pub(in crate::shell::view) fn composer_dock_with(
     })
 }
 
+/// Retained palette guard paired with [`super::AttachQueueUntrackedGuard`] so the deferred
+/// prompt-pad build inside [`session_view::composer::composer_with_region`] also keeps
+/// attachment-queue reads untracked while the enclosing region is stamped by
+/// [`composer_attachments_stamp`].
+#[must_use]
+struct RetainedComposerPalette {
+    _untracked_attach: super::AttachQueueUntrackedGuard,
+    pal: crate::view::WindowPalette,
+}
+
+impl std::ops::Deref for RetainedComposerPalette {
+    type Target = Pal;
+    #[inline]
+    fn deref(&self) -> &Pal {
+        &self.pal
+    }
+}
+
 /// Timeline images dragged out of the page may only reattach on the composer.
+///
+/// Only called inside `region_with` blocks stamped by [`composer_attachments_stamp`], so
+/// `ComposerHost` attachment-queue reads stay untracked for the duration of the body build.
 pub(in crate::shell::view) fn composer(s: &App, p: &Pal) -> El {
+    let _untracked_attach = super::AttachQueueUntrackedGuard::enter();
     crate::dropzone::composer(session_view::composer::composer(s, p))
 }
 
 /// Like [`composer`], mounting only the inner prompt pad inside `region` so `.matched()`
 /// launch-flight wrappers, attachment chips, and toolbar controls stay outside the retained boundary.
+///
+/// Only called inside `region_with` blocks stamped by [`composer_attachments_stamp`], so
+/// `ComposerHost` attachment-queue reads stay untracked both synchronously and when the retained
+/// prompt pad expands.
 pub(in crate::shell::view) fn composer_retained(s: &App, p: &Pal, region: &RetainedRegion) -> El {
+    let _untracked_attach = super::AttachQueueUntrackedGuard::enter();
     crate::dropzone::composer(session_view::composer::composer_with_region(
         s,
         p,
         region,
         |s: &App, cx: &mut rune::Cx<App>| {
-            let p = crate::view::WindowPalette::sync_retained(s, cx);
+            let pal = crate::view::WindowPalette::sync_retained(s, cx);
             session_view::style::set_content_w(session_view::TimelineHost::content_width(s));
-            p
+            RetainedComposerPalette {
+                _untracked_attach: super::AttachQueueUntrackedGuard::enter(),
+                pal,
+            }
         },
     ))
 }
