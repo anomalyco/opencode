@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "{{count}} 行をターミナルに貼り付けますか？",
   "rune.terminal.paste.titleOne": "制御文字をターミナルに貼り付けますか？",
   "rune.textRendering.default.mac": "デフォルト（アンチエイリアス）",
+  "rune.tips.mobile.description": "世界中どこからでもスマートフォンで OpenCode にアクセスできます。",
+  "rune.tips.mobile.title": "スマートフォンで続ける",
   "rune.toast.renameFailed": "セッション名を変更できませんでした",
   "rune.toast.renameNoAnswer": "サーバーが新しいタイトルを時間内に確認しなかったため、最後に受け付けたタイトルに戻しました。少し待ってからもう一度お試しください。",
   "rune.tool.failed": "{{tool}} が失敗しました",

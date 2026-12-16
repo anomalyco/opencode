@@ -442,8 +442,17 @@ pub(super) fn cached_user_estimate(
     if len == 0 {
         return None;
     }
+    let user_md = crate::user_markdown::enabled();
+    if user_md && len > ESTIMATE_MAX_BYTES {
+        return None;
+    }
     let mentions = opencode_kit::mention::user_mentions(id);
     if !mentions.is_empty() {
+        return None;
+    }
+    if (len <= ESTIMATE_MAX_BYTES && text.may_have_session_id())
+        || (col_w * 0.82 < 342.0 && !opencode_kit::model::user_comments(id).is_empty())
+    {
         return None;
     }
     let key = UserEstKey {
@@ -453,7 +462,7 @@ pub(super) fn cached_user_estimate(
         width_px: col_w.to_bits(),
         bubble_max_px: crate::style::bubble_max().to_bits(),
         extras_gen: opencode_kit::model::prompt_extras_generation(),
-        flags: u8::from(fold_user) | (u8::from(crate::user_markdown::enabled()) << 1),
+        flags: u8::from(fold_user) | (u8::from(user_md) << 1),
     };
     let mut h = FxHasher::default();
     (id, key.len, key.width_px, key.bubble_max_px, key.flags, key.mentions_sig).hash(&mut h);
@@ -461,7 +470,32 @@ pub(super) fn cached_user_estimate(
     if let Some(hit) = USER_EST_CACHE.with_borrow(|c| c.lookup(idx, id, key)) {
         return hit;
     }
-    let est = text.with_str(|t_str| estimate_user(id, t_str, col_w, fold_user));
+    let cached_scan = user_md
+        .then(|| crate::user_markdown::scan_prose_cached(text))
+        .flatten();
+    let est = if cached_scan.is_some_and(crate::user_markdown::UserMarkdownScan::has_markdown) {
+        None
+    } else {
+        // Decode `ColdStr` at most once on cold misses, sharing `&str` across scan + estimate.
+        let text_cow = text.as_cow();
+        let is_md = user_md
+            && cached_scan.map_or_else(
+                || {
+                    let hash = if text.is_settled() {
+                        key.content_sig
+                    } else {
+                        crate::user_markdown::content_hash(&text_cow)
+                    };
+                    crate::user_markdown::scan_str_with_hash(&text_cow, hash).has_markdown()
+                },
+                crate::user_markdown::UserMarkdownScan::has_markdown,
+            );
+        if is_md {
+            None
+        } else {
+            estimate_user(id, &text_cow, col_w, fold_user)
+        }
+    };
     let need_hook = USER_EST_CACHE.with_borrow_mut(|c| c.insert(idx, id, key, est.unwrap_or(0.0)));
     if need_hook {
         ensure_rest_hook();

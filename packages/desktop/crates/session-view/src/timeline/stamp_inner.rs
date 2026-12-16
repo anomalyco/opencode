@@ -30,6 +30,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) assistive: bool,
     pub(super) springing: bool,
     pub(super) transcript_media: bool,
+    pub(super) sources_enabled: bool,
     pub(super) has_more_above: bool,
     pub(super) dynamic_hash: u64,
     pub(super) sticky: f32,
@@ -98,14 +99,14 @@ pub(super) fn build_row_ctx(
     let experiments_ver = crate::experiments::version_key(k);
     let table_knobs = TableKnobs::read(k, inp.reduced_motion, inp.render_tier);
     let (sources_enabled, sources_icons) = (
-        k.get(&crate::knobs::SOURCES_ENABLED) > 0.5,
+        inp.sources_enabled,
         k.get(&crate::knobs::SOURCES_ICONS) > 0.5,
     );
     let media_cfg = crate::media::Config::read(inp.transcript_media, k).stamp();
     let narrow = crate::style::narrow();
-    // Omit `latest_copy` and `last_text_part` from `ctx_hash`: they are validated per-row
-    // inside `spec_sig` (`TurnFooter` / `TurnText`) so opening or finishing a new assistant
-    // text part during multi-step streaming never clears all cached historical rows.
+    // Omit `latest_copy`, `last_text_part`, and global `springing` from `ctx_hash`: they are
+    // validated per-row inside `spec_sig` (`TurnFooter`, `TurnText`, and open/shutting disclosure
+    // rows) so streaming transitions or fold-motion toggles never evict settled historical rows.
     let mut h = DefaultHasher::new();
     (
         look,
@@ -114,13 +115,19 @@ pub(super) fn build_row_ctx(
         inp.detail,
         fold,
         fold_bounce_bits,
-        turn_flags,
+        [
+            inp.script_diffs,
+            inp.flatten_cm,
+            inp.wrap_code,
+            inp.reduced_motion,
+            inp.smooth_timeline,
+            inp.tiles,
+        ],
         (tile_knobs, working_shimmer_knobs),
         experiments_ver,
         [
             inp.fold_user,
             inp.assistive,
-            inp.springing,
             sources_enabled,
             sources_icons,
             narrow,

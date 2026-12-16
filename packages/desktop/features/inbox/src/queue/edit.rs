@@ -10,7 +10,7 @@ use rune::{Key, KeyEvent, Tx};
 
 use super::QueueHost;
 use super::machine::{Effect, Event, Queue, Row};
-use super::view::{row_key_id, row_label};
+use super::view::row_label;
 
 /// What the composer holds, or held before an edit opened (`EditStash`): its words and pills,
 /// caret, files, paths, context, quotes and mode.
@@ -169,12 +169,11 @@ fn edit_first_queued(host: &mut dyn QueueHost) -> bool {
     edit_queued(host, &id, &first.id)
 }
 
-/// Single destination mounted on Frame 0 when [`confirm_edit`] closes an open queue edit, so the
-/// caller launches one opaque-backed label into the timeline or back into the queue strip.
+/// The projected prompt after a queue edit, including any rewritten id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmedEdit {
     None,
-    Queued { target: String },
+    Queued { id: String },
     Steered { id: String },
 }
 
@@ -243,27 +242,13 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
         }
     }
     let current = rows(host, &session);
-    let Some((k, r)) = current.iter().enumerate().find(|(_, r)| {
+    let Some(row) = current.iter().find(|r| {
         r.id == original || first_new_id.as_deref().is_some_and(|nid| r.id == nid)
     }) else {
         return ConfirmedEdit::None;
     };
-    let row_id = r.id.clone();
-    let parked = !host.queue_can_wait(&session) && k == 0;
-    let lifted = host.queue_drag().lifted(&session, &row_id);
-    let edit_gen = host
-        .queue_ops_mut()
-        .entry(session.clone())
-        .or_default()
-        .bump_edit_gen(&row_id);
-    let row_key = row_key_id(host.queue_ops().get(&session), &row_id);
-    let use_words = host.queue_reveals().row_shows_words(&session, &row_key, parked, lifted);
-    let target = if use_words {
-        format!("{row_key}/left/words-slot/words-{edit_gen}")
-    } else {
-        format!("{row_key}/full-slot/full-{edit_gen}/full-words-{edit_gen}")
-    };
-    ConfirmedEdit::Queued { target }
+    host.queue_ops_mut().entry(session).or_default().bump_edit_gen(&row.id);
+    ConfirmedEdit::Queued { id: row.id.clone() }
 }
 
 /// Parks an open edit in `session` when its composer swaps out (`show_draft`).

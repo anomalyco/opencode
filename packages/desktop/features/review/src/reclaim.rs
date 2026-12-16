@@ -195,8 +195,8 @@ impl ReviewPane {
                 released = true;
             }
         }
-        if released && self.asked.as_ref().is_some_and(|(sid, ..)| sid.as_str() == session_id) {
-            self.asked = None;
+        if released {
+            self.clear_asked_for(session_id);
         }
         let drop_keys: Vec<ReviewCacheKey> = self
             .cache
@@ -449,9 +449,7 @@ impl ReviewPane {
             .cloned()
             .collect();
         for id in closed {
-            if self.asked.as_ref().is_some_and(|(sid, ..)| sid == &id) {
-                self.asked = None;
-            }
+            self.clear_asked_for(&id);
             if let Some(evicted) = self.sessions.remove(&id) {
                 evicted.drop_heavy_off_ui();
             }
@@ -468,9 +466,7 @@ impl ReviewPane {
                 .min_by_key(|(_, sr)| sr.last_used)
                 .map(|(k, _)| k.clone());
             let Some(id) = oldest else { break };
-            if self.asked.as_ref().is_some_and(|(sid, ..)| sid == &id) {
-                self.asked = None;
-            }
+            self.clear_asked_for(&id);
             if !kept_ids.contains(id.as_str()) && ctx.active_session != Some(id.as_str()) {
                 if let Some(evicted) = self.sessions.remove(&id) {
                     evicted.drop_heavy_off_ui();

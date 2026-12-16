@@ -85,9 +85,17 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = (project, dir);
         false
     }
-    /// Requests the worktree inventory for `project_id` on the currently checked-out server.
-    fn list_worktrees(&mut self, project_id: &str) {
+    /// Whether the worktree inventory for `project_id` has been loaded on the currently
+    /// checked-out server.
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
         let _ = project_id;
+        true
+    }
+    /// Requests the worktree inventory for `project_id` on the currently checked-out server,
+    /// returning `true` when an async request was queued.
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
+        let _ = project_id;
+        false
     }
     /// Re-sorts the host's projects list after project/session mutations.
     fn sort_projects(&mut self) {}
@@ -380,6 +388,12 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
 
     // --- Jobs ---
+
+    /// Weak token alive while the currently checked-out server half's job queue can still deliver
+    /// replies, or `None` when the host does not separate per-half queue lifetimes from jobs.
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        None
+    }
 
     /// Schedules an off-thread server request (session import upload or remote directory listing).
     fn spawn_job(&mut self, job: ProjectsJob) {

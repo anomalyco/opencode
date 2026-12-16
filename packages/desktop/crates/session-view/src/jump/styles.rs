@@ -244,7 +244,7 @@ fn capsule_surface(node: El, p: &Pal, knobs: &Knobs) -> El {
         let [far, near, ring, edge] = p.raised;
         let thin = |sh: Shadow| Shadow { color: sh.color.alpha(sh.color.a * solid), ..sh };
         let ring = Shadow { color: p.border_muted.mix(ring.color, knobs.get(&CAPSULE_RING)), ..ring };
-        el.box_shadow(thin(edge)).box_shadow(ring).box_shadow(thin(near)).box_shadow(thin(far))
+        el.box_shadow(thin(far)).box_shadow(thin(near)).box_shadow(ring).box_shadow(thin(edge))
     })
 }
 

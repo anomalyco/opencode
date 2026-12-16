@@ -190,7 +190,8 @@ fn draw_group<S: TimelineHost>(
         trigger = tracked;
     }
     let words = match heading {
-        Heading::Activity(a) => activity_words(s, p, session, key, a, live),
+        Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
+        Heading::Notice(n) => n.words(p),
         Heading::Used(l) => used_words(s, p, key, l, live),
     };
     trigger = chrome::finish_group_trigger(p, trigger, words, open);
@@ -223,7 +224,7 @@ fn draw_group<S: TimelineHost>(
                 s.diagrams().open_id(),
                 crate::diagram::shown_id(),
                 rune_kit::mermaid::web_ready_generation(),
-                crate::genui::diagram_width(s).to_bits(),
+                crate::genui::diagram_width_for(s, Some(session)).to_bits(),
             )
         });
         let version = chrome::hash_group_rows_version(
@@ -234,16 +235,16 @@ fn draw_group<S: TimelineHost>(
             plan.deps.media_stamp(s, session),
             diagram_ver,
             plan.deps.fallback.then(|| s.script_file_version(session)),
-            plan.deps.text_stamp(s),
+            plan.deps.text_stamp(s, session),
         );
         let (count, session, p, group_key) = (keys.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span, items) = (plan.clone(), turn, plan.clone());
         let group_marks = s.ends().recall.marks(&session);
         let list = chrome::group_rows_list_base(s.knobs(), win.settling_tail)
-            .virtual_rows(
+            .virtual_rows_key_with(
                 count,
                 36.0,
-                move |_: &S, j| row_keys.keys[skip + j].clone().into(),
+                move |_: &S, j, emit| emit(row_keys.keys[skip + j].as_str()),
                 move |s: &S, j| {
                     crate::style::set_sticky_top(top);
                     let _marks = crate::recall::enter(std::rc::Rc::clone(&group_marks));
@@ -450,7 +451,7 @@ pub(super) fn step_foot<S: TimelineHost>(
     live: bool,
     steps: &[Step],
     after_ids: &std::collections::HashSet<&str>,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>,
 ) -> f32 {
     let Some(first) = steps.first() else {
         return TRIGGER_INSET;
@@ -506,7 +507,7 @@ fn step_item<S: TimelineHost>(
     live: bool,
     fade: f32,
     after_ids: &std::collections::HashSet<String>,
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, crate::tools::script::ScriptOutputMeta>,
 ) -> El {
     let Some(first) = steps.first() else {
         return col();

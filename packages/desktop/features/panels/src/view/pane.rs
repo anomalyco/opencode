@@ -15,6 +15,22 @@ use crate::{PanelViewCtx, SessionPane};
 
 use super::strip::{is_pane_focused, tab_bar};
 
+/// Hashes an `Option<&rune::IconSource>` by exact glyph identity (static `Icon` address,
+/// name, viewBox, and SVG body slice, or dynamic `OwnedIcon::id`) so distinct static icons
+/// sharing a name (such as `console` vs `file:script.sh`) never collide in memo stamps.
+#[inline]
+pub(super) fn hash_icon_source(ic: Option<&rune::IconSource>, h: &mut impl Hasher) {
+    match ic {
+        None => 0u8.hash(h),
+        Some(rune::IconSource::Static(s)) => {
+            (1u8, std::ptr::from_ref(*s).addr(), s.name, s.view.to_bits(), s.body.as_ptr().addr(), s.body.len()).hash(h);
+        }
+        Some(rune::IconSource::Dynamic(d)) => {
+            (2u8, d.id()).hash(h);
+        }
+    }
+}
+
 pub(super) fn pane_slug(pane: SessionPane) -> &'static str {
     match pane {
         SessionPane::Side => "side",
@@ -123,9 +139,10 @@ pub(super) fn hash_side_region_stamp(
             .hash(&mut h);
         for e in entries.iter().copied().chain(held) {
             let active = shown_new.is_none() && active_key == Some(e.key.as_str());
+            hash_icon_source(e.tab.icon.as_ref(), &mut h);
             (
                 (&e.key, e.plugin, e.pane as u8, &e.tab.id, &e.tab.title),
-                (e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))), &e.tab.file, &e.tab.badge),
+                (&e.tab.file, &e.tab.badge),
                 (e.tab.group, e.tab.pinned, e.tab.first, e.tab.fallback, e.tab.closable as u8),
                 (e.tab.missing, e.tab.hidden, e.tab.transient, e.tab.draggable),
                 e.provider.lead_stamp(host, p, &e.tab, active && focused),
@@ -287,16 +304,9 @@ fn compute_bar_hash(
         .hash(&mut h);
     for e in entries {
         let active = shown_new.is_none() && pane_active == Some(e.key.as_str());
+        hash_icon_source(e.tab.icon.as_ref(), &mut h);
         (
-            (
-                &e.key,
-                e.plugin,
-                &e.tab.id,
-                &e.tab.title,
-                e.tab.icon.as_ref().map(|ic| (ic.name(), ic.as_dynamic().map(rune::OwnedIcon::id))),
-                &e.tab.file,
-                &e.tab.badge,
-            ),
+            (&e.key, e.plugin, &e.tab.id, &e.tab.title, &e.tab.file, &e.tab.badge),
             (
                 e.tab.pinned,
                 e.tab.first,

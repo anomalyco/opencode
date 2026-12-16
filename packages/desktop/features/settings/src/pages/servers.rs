@@ -11,6 +11,11 @@ pub mod unavailable;
 use std::collections::HashMap;
 
 use opencode_i18n::t;
+use opencode_kit::json::__serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use opencode_kit::json::lenient::{
+    KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientStr, StrictLenientString,
+    StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
+};
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
@@ -20,7 +25,6 @@ use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, rule, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
-use serde_json::Value;
 
 use super::{ghost_menu_button, header_with, page_with, select_cb};
 use crate::host::{HttpServer, SettingsHost};
@@ -83,16 +87,113 @@ pub fn load(s: &mut dyn SettingsHost) {
     }
 }
 
-/// The shell the global config sets: the last document's before the first folder's.
-pub fn global_shell(entries: &[Value]) -> String {
-    let end = entries.iter().position(|e| e["type"] == "directory").unwrap_or(entries.len());
-    entries[..end]
-        .iter()
-        .filter(|e| e["type"] == "document")
-        .filter_map(|e| e["info"]["shell"].as_str())
-        .next_back()
-        .unwrap_or_default()
-        .to_owned()
+struct WireShell(Option<(String, String, bool)>);
+
+impl SeqItem for WireShell {
+    type Out = (String, String, bool);
+    fn into_out(self) -> Option<Self::Out> {
+        self.0
+    }
+}
+
+strict_map!('de, WireShell, WireShell(None), |map| {
+    let (mut path, mut name, mut acceptable) = (None, None, None);
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "path" => path = map.next_value::<StrictLenientString>()?.0,
+            "name" => name = map.next_value::<StrictLenientString>()?.0,
+            "acceptable" => acceptable = map.next_value::<StrictLenientBool>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(WireShell(path.zip(name).map(|(p, n)| (p, n, acceptable.unwrap_or(true)))))
+});
+
+/// Streams `GET /api/config/shell` JSON bytes directly into `(path, name, acceptable)` rows without
+/// building a `serde_json::Value` DOM.
+pub fn parse_shells_bytes(bytes: &[u8]) -> Result<Option<Vec<(String, String, bool)>>, String> {
+    opencode_kit::json::from_slice::<StrictOptSeq<WireShell>>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
+}
+
+struct WireShellInfo(Option<String>);
+
+strict_map!('de, WireShellInfo, WireShellInfo(None), |map| {
+    let mut shell = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "shell" {
+            shell = map.next_value::<StrictLenientString>()?.0;
+        } else {
+            map.next_value::<StrictIgnored>()?;
+        }
+    }
+    Ok(WireShellInfo(shell))
+});
+
+enum WireShellConfigEntry {
+    Directory,
+    Document(Option<String>),
+    Other,
+}
+
+strict_map!('de, WireShellConfigEntry, WireShellConfigEntry::Other, |map| {
+    let mut ty = None;
+    let mut shell = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "type" => ty = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "info" => shell = map.next_value::<WireShellInfo>()?.0,
+            _ => {
+                map.next_value::<StrictIgnored>()?;
+            }
+        }
+    }
+    Ok(match ty.as_deref() {
+        Some("directory") => WireShellConfigEntry::Directory,
+        Some("document") => WireShellConfigEntry::Document(shell),
+        _ => WireShellConfigEntry::Other,
+    })
+});
+
+struct WireGlobalShell(Option<String>);
+
+impl<'de> Deserialize<'de> for WireGlobalShell {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireGlobalShell, WireGlobalShell(None));
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WireGlobalShell, A::Error> {
+                strict_drain_map(map)?;
+                Ok(WireGlobalShell(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WireGlobalShell, A::Error> {
+                let mut last: Option<String> = None;
+                while let Some(entry) = seq.next_element::<WireShellConfigEntry>()? {
+                    match entry {
+                        WireShellConfigEntry::Directory => {
+                            strict_drain_seq(seq)?;
+                            break;
+                        }
+                        WireShellConfigEntry::Document(Some(shell)) => last = Some(shell),
+                        WireShellConfigEntry::Document(None) | WireShellConfigEntry::Other => {}
+                    }
+                }
+                Ok(WireGlobalShell(Some(last.unwrap_or_default())))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// Streams `GET /api/config` JSON bytes directly into the global shell value without building a
+/// `serde_json::Value` DOM (returning `None` for non-array roots).
+pub fn parse_global_shell_bytes(bytes: &[u8]) -> Result<Option<String>, String> {
+    opencode_kit::json::from_slice::<WireGlobalShell>(bytes)
+        .map(|r| r.0)
+        .map_err(|e| e.to_string())
 }
 
 /// `createShellOptions`: Auto first, then each shell by its name (its path where two share one),

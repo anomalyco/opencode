@@ -66,6 +66,14 @@ struct RegisteredHandle {
 
 static HANDLES: Mutex<Vec<RegisteredHandle>> = Mutex::new(Vec::new());
 
+/// Approximate heap bytes retained by registered native menubar window handles (non-blocking).
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    HANDLES
+        .try_lock()
+        .map_or(0, |h| h.capacity().saturating_mul(size_of::<RegisteredHandle>()))
+}
+
 /// Whether periodic `app_half` menubar polling is active (macOS AppKit menu bar, or headless
 /// runs where scripts can dispatch menu items on any OS). On live Windows (custom titlebar,
 /// Win32 menu bar unattached), Linux, and web, `app_menu` builds on open instead.

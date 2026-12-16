@@ -22,7 +22,7 @@ mod reasoning;
 mod wrap;
 
 pub(crate) use self::reasoning::{
-    TRIGGER_INSET, ThoughtStreamMeta, reasoning_body, reasoning_in_row, thought_height_hint,
+    TRIGGER_INSET, ThoughtStreamMeta, reasoning_in_row, thought_height_hint,
 };
 pub use self::reasoning::{ThoughtPart, reasoning, reasoning_at};
 
@@ -107,7 +107,7 @@ fn shared_tips(chips: &[(String, String)]) -> Rc<[(String, String)]> {
 pub(crate) struct MarkdownExtras<H> {
     pub style: MarkdownStyle,
     pub highlights: Vec<H>,
-    pub copied: Vec<String>,
+    pub copied: Rc<[String]>,
     pub tips: Rc<[(String, String)]>,
     pub has_session_refs: bool,
     pub has_fence: bool,
@@ -253,7 +253,10 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         md.on_link_tx(
             |s: &mut S, url: &str, tx: &mut Tx| match session_of_link(url) {
                 Some(_) if tx.button() == rune::PointerButton::Middle => {}
-                Some(id) => s.open_session(id, tx),
+                Some(id) => {
+                    crate::session_chips::preview::dismiss(s, tx);
+                    s.open_session(id, tx);
+                }
                 None if session_of_raw_link(url).is_some() || url.starts_with(CODE_LINK) => {}
                 None => s.open_link(url, tx),
             },
@@ -266,7 +269,8 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
                 // window-open handler refuses its own pages).
                 Some(_) if tx.button() == rune::PointerButton::Middle => {}
                 Some(id) if !check_can_open_session || s.can_open_session() => {
-                    s.open_session(id, tx)
+                    crate::session_chips::preview::dismiss(s, tx);
+                    s.open_session(id, tx);
                 }
                 Some(_) => {}
                 None if session_of_raw_link(url).is_some() => {}
@@ -305,7 +309,9 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
     // NEVER suppress their hover URL.
     md = if code_links.is_none() && tips.is_empty() {
         md.link_help(|url| {
-            if session_of_raw_link(url).is_some() {
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
                 None
             } else {
                 S::reply_link_help(url)
@@ -319,7 +325,9 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
             {
                 return tip.clone();
             }
-            if session_of_raw_link(url).is_some() {
+            if session_of_raw_link(url).is_some()
+                || (S::HAS_CHIP_PREVIEW && session_of_link(url).is_some())
+            {
                 return None;
             }
             tips.iter()
@@ -341,6 +349,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
     md = if code_links.is_none() && message.is_none() {
         md.on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
             if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+                crate::session_chips::preview::dismiss(s, tx);
                 s.session_chip_menu(id, press, tx);
             } else if !url.starts_with(CODE_LINK) {
                 let _ = s.reply_link_menu(url, press, tx);
@@ -350,6 +359,7 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
         let code_menu = code_links.as_ref().map(Rc::clone);
         md.on_link_secondary(move |s: &mut S, url: &str, press, tx: &mut Tx| {
             if let Some(id) = session_of_link(url).or_else(|| session_of_raw_link(url)) {
+                crate::session_chips::preview::dismiss(s, tx);
                 s.session_chip_menu(id, press, tx);
             } else if (unverified_code_link(url, code_menu.as_deref())
                 || !s.reply_link_menu(url, press, tx))
@@ -366,6 +376,11 @@ fn configure_markdown_offset<S: TimelineHost, H: rune_kit::markdown::HighlightIt
             }
         })
     };
+    if S::HAS_CHIP_PREVIEW && has_session_refs {
+        md = md.on_link_hover(|s: &mut S, url, rect, tx| {
+            crate::session_chips::preview::on_link_hover(s, url, rect, tx);
+        });
+    }
     outline::apply_markdown_code_links(md, p, code_links)
 }
 
@@ -396,6 +411,11 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
     code_links: Option<CodeLinks>,
     code_wrap: CodeWrap,
 ) -> El {
+    let copied = if copied.is_empty() {
+        crate::copied::empty()
+    } else {
+        Rc::from(copied)
+    };
     markdown_styled_wrap_scanned::<S, H>(
         p,
         src,
@@ -405,7 +425,7 @@ pub fn markdown_styled_wrap<S: TimelineHost, H: rune_kit::markdown::HighlightIte
         style,
         highlights,
         copied,
-        None,
+        || None,
         || media,
         chips,
         tentative,
@@ -443,8 +463,8 @@ pub(crate) fn markdown_styled_wrap_scanned<
     animate: bool,
     style: MarkdownStyle,
     highlights: Vec<H>,
-    copied: Vec<String>,
-    message: Option<Rc<str>>,
+    copied: Rc<[String]>,
+    make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
@@ -465,7 +485,7 @@ pub(crate) fn markdown_styled_wrap_scanned<
         style,
         highlights,
         copied,
-        message,
+        make_message,
         make_media,
         chips,
         tentative,
@@ -489,8 +509,8 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
     animate: bool,
     style: MarkdownStyle,
     highlights: Vec<H>,
-    copied: Vec<String>,
-    message: Option<Rc<str>>,
+    copied: Rc<[String]>,
+    make_message: impl FnOnce() -> Option<Rc<str>>,
     make_media: impl FnOnce() -> Option<MdMedia>,
     chips: &[(String, String)],
     tentative: Option<rune::Direction>,
@@ -537,11 +557,21 @@ pub(crate) fn markdown_styled_wrap_split<S: TimelineHost, H: rune_kit::markdown:
         } else {
             None
         };
+        let may_have_any_link = has_img
+            || has_link
+            || code_links.is_some()
+            || md_src.contains("](")
+            || md_src.contains('<')
+            || md_src.contains("]:");
         let link_opts = MarkdownLinkOpts {
             check_can_open_session: false,
             instant_external: false,
             session: None,
-            message: message.or_else(|| media.as_ref().and_then(|m| m.message.clone())),
+            message: if may_have_any_link {
+                make_message().or_else(|| media.as_ref().and_then(|m| m.message.clone()))
+            } else {
+                None
+            },
         };
         let has_fence = hints.map_or_else(
             || md_src.contains("```") || md_src.contains("~~~"),

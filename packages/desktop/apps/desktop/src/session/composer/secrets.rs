@@ -3,6 +3,7 @@
 
 use opencode_i18n::t;
 use opencode_kit::model::{AttachedSecret, parse_secret_command_name};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::secret_bar::{self, BarState, ProjectOption};
 use rune::{El, Tx, el};
@@ -21,7 +22,7 @@ struct ScopedEntry {
 }
 
 /// Per-scope composer secret state stored in `App::kernel.slots`, keyed by the app's own
-/// `session:`/`dir:` scope keys (trusted internal strings, so `Fx` hashing).
+/// `session:`/`draft:`/`dir:` scope keys (trusted internal strings, so `Fx` hashing).
 #[derive(Default)]
 pub(crate) struct ComposerSecrets {
     entries: FxHashMap<String, ScopedEntry>,
@@ -49,12 +50,19 @@ impl ComposerSecrets {
         }
     }
 
+    fn prune_empty(&mut self, scope_key: &str) {
+        if self.entries.get(scope_key).is_some_and(|e| e.draft.is_none() && e.attached.is_empty()) {
+            self.entries.remove(scope_key);
+        }
+    }
+
     fn close(&mut self, scope_key: &str) {
         if let Some(entry) = self.entries.get_mut(scope_key)
             && let Some(mut old) = entry.draft.take()
         {
             old.clear_secret();
         }
+        self.prune_empty(scope_key);
     }
 
     fn attach(&mut self, scope_key: String, secret: AttachedSecret) {
@@ -67,28 +75,53 @@ impl ComposerSecrets {
         if let Some(entry) = self.entries.get_mut(scope_key) {
             entry.attached.retain(|item| item.name != name);
         }
+        self.prune_empty(scope_key);
     }
 
     fn clear_attached(&mut self, scope_key: &str) {
         if let Some(entry) = self.entries.get_mut(scope_key) {
             entry.attached.clear();
         }
+        self.prune_empty(scope_key);
+    }
+
+    fn take_attached(&mut self, scope_key: &str) -> Vec<AttachedSecret> {
+        let Some(entry) = self.entries.get_mut(scope_key) else { return Vec::new() };
+        let taken = std::mem::take(&mut entry.attached);
+        self.prune_empty(scope_key);
+        taken
     }
 
     fn restore(&mut self, scope_key: String, items: Vec<AttachedSecret>) {
         if items.is_empty() {
             return;
         }
-        let entry = self.entries.entry(scope_key).or_default();
-        entry.attached = items;
+        for secret in items {
+            self.attach(scope_key.clone(), secret);
+        }
     }
 }
 
-/// Scope key matching upstream `secretScopeKey(sessionID, directory)`.
+pub(crate) fn session_scope_key(server: &ServerKey, session_id: &str) -> String {
+    format!("session:{}\0{}", server.as_str(), session_id)
+}
+
+/// Scope key isolating composer secrets by server and session, draft tab, or directory.
 pub(crate) fn scope_key(s: &App) -> String {
     match &*s.route {
-        Route::Session { id, .. } => ["session:", id.as_str()].concat(),
-        _ => ["dir:", s.composer_directory().as_str()].concat(),
+        Route::Session { server, id } => session_scope_key(server, id),
+        Route::Draft(id) => {
+            let server = s
+                .tabs
+                .iter()
+                .find(|t| t.is_draft() && t.id == *id)
+                .map_or_else(|| crate::servers::runtime::active(s), |t| &t.server);
+            format!("draft:{}\0{}", server.as_str(), id)
+        }
+        Route::Home | Route::Automations => {
+            let server = crate::servers::runtime::active(s);
+            format!("dir:{}\0{}", server.as_str(), s.composer_directory())
+        }
     }
 }
 
@@ -230,6 +263,7 @@ fn save(s: &mut App, tx: &mut Tx) {
         bar.busy = true;
     }
     let scope_for_reply = key.clone();
+    let expected_server = crate::servers::runtime::active(s).clone();
     s.job(move |srv| {
         let result = srv
             .set_secret(&validated.name, &validated.value, validated.scope, validated.project_id.as_deref())
@@ -254,7 +288,9 @@ fn save(s: &mut App, tx: &mut Tx) {
                     let store = s.kernel.slots.get_mut(&COMPOSER_SECRETS);
                     store.attach(scope_for_reply.clone(), attached);
                     store.close(&scope_for_reply);
-                    restore_composer_focus(s, tx);
+                    if scope_key(s) == scope_for_reply && *crate::servers::runtime::active(s) == expected_server {
+                        restore_composer_focus(s, tx);
+                    }
                 }
                 Err(msg) => {
                     if let Some(bar) = s.kernel.slots.get_mut(&COMPOSER_SECRETS).draft_mut(&scope_for_reply) {
@@ -267,19 +303,53 @@ fn save(s: &mut App, tx: &mut Tx) {
     });
 }
 
-/// Captures attached secrets for the active composer scope (`composerSecrets.attached`).
-pub(crate) fn capture(s: &App) -> Vec<AttachedSecret> {
+/// Captures attached secrets for `key` (`composerSecrets.attached`).
+pub(crate) fn capture_for(s: &App, key: &str) -> Vec<AttachedSecret> {
     if !crate::session::meta::flags::env_secrets_for_composer(s) {
         return Vec::new();
     }
+    s.kernel.slots.get(&COMPOSER_SECRETS).attached(key).to_vec()
+}
+
+/// Captures attached secrets for the active composer scope (`composerSecrets.attached`).
+pub(crate) fn capture(s: &App) -> Vec<AttachedSecret> {
     let key = scope_key(s);
-    s.kernel.slots.get(&COMPOSER_SECRETS).attached(&key).to_vec()
+    capture_for(s, &key)
+}
+
+/// Whether `key` has attached secrets stored, regardless of the feature flag.
+pub(crate) fn has_attached_for(s: &App, key: &str) -> bool {
+    s.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|store| !store.attached(key).is_empty())
+}
+
+/// Drains and returns raw attached secrets for `key` regardless of the feature flag.
+pub(crate) fn take_attached_for(s: &mut App, key: &str) -> Vec<AttachedSecret> {
+    if !has_attached_for(s, key) {
+        return Vec::new();
+    }
+    s.kernel.slots.get_mut(&COMPOSER_SECRETS).take_attached(key)
+}
+
+/// Clears attached secrets for `key` after sending.
+pub(crate) fn clear_attached_for(s: &mut App, key: &str) {
+    if s.kernel.slots.untracked(&COMPOSER_SECRETS).attached(key).is_empty() {
+        return;
+    }
+    s.kernel.slots.get_mut(&COMPOSER_SECRETS).clear_attached(key);
 }
 
 /// Clears attached secrets for the active composer scope after sending.
 pub(crate) fn clear_attached(s: &mut App) {
     let key = scope_key(s);
-    s.kernel.slots.get_mut(&COMPOSER_SECRETS).clear_attached(&key);
+    clear_attached_for(s, &key);
+}
+
+/// Restores attached secrets into `key` (merging without duplicates).
+pub(crate) fn restore_for(s: &mut App, key: String, items: Vec<AttachedSecret>) {
+    if items.is_empty() {
+        return;
+    }
+    s.kernel.slots.get_mut(&COMPOSER_SECRETS).restore(key, items);
 }
 
 /// Restores attached secrets into the active composer scope (e.g. on failed send).
@@ -287,8 +357,7 @@ pub(crate) fn restore(s: &mut App, items: Vec<AttachedSecret>) {
     if items.is_empty() {
         return;
     }
-    let key = scope_key(s);
-    s.kernel.slots.get_mut(&COMPOSER_SECRETS).restore(key, items);
+    restore_for(s, scope_key(s), items);
 }
 
 fn bar_mut(s: &mut App) -> Option<&mut BarState> {

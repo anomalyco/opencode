@@ -200,6 +200,145 @@ impl ServerInfo {
             persistent_pty: v["capabilities"]["persistentPty"].as_bool().unwrap_or(false),
         })
     }
+
+    /// Streams `GET /api/info` JSON bytes directly into [`ServerInfo`] without building an
+    /// intermediate `serde_json::Value` DOM.
+    pub fn parse_json_bytes(bytes: &[u8]) -> Result<Option<ServerInfo>, String> {
+        use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+
+        use crate::json::lenient::{
+            KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, StrictLenientU64,
+            lenient_arms, strict_drain_map, strict_drain_seq,
+        };
+
+        struct StringSeq(Vec<String>);
+        impl<'de> Deserialize<'de> for StringSeq {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    lenient_arms!(StringSeq, StringSeq(Vec::new()));
+                    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                        strict_drain_map(map)?;
+                        Ok(StringSeq(Vec::new()))
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                        let mut out = Vec::new();
+                        while let Some(item) = seq.next_element::<StrictLenientString>()? {
+                            if let Some(s) = item.0 {
+                                out.push(s);
+                            }
+                        }
+                        Ok(StringSeq(out))
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+
+        struct PathsTmp(Option<String>);
+        impl<'de> Deserialize<'de> for PathsTmp {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    lenient_arms!(PathsTmp, PathsTmp(None));
+                    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                        strict_drain_seq(seq)?;
+                        Ok(PathsTmp(None))
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                        let mut tmp = None;
+                        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                            if &*k == "tmp" {
+                                tmp = map.next_value::<StrictLenientString>()?.0;
+                            } else {
+                                map.next_value::<StrictIgnored>()?;
+                            }
+                        }
+                        Ok(PathsTmp(tmp))
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+
+        struct Capabilities(bool);
+        impl<'de> Deserialize<'de> for Capabilities {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    lenient_arms!(Capabilities, Capabilities(false));
+                    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                        strict_drain_seq(seq)?;
+                        Ok(Capabilities(false))
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                        let mut persistent_pty = false;
+                        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                            if &*k == "persistentPty" {
+                                persistent_pty =
+                                    map.next_value::<StrictLenientBool>()?.0.unwrap_or(false);
+                            } else {
+                                map.next_value::<StrictIgnored>()?;
+                            }
+                        }
+                        Ok(Capabilities(persistent_pty))
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+
+        struct WireServerInfo(Option<ServerInfo>);
+        impl<'de> Deserialize<'de> for WireServerInfo {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                struct V;
+                impl<'de> Visitor<'de> for V {
+                    lenient_arms!(WireServerInfo, WireServerInfo(None));
+                    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                        strict_drain_seq(seq)?;
+                        Ok(WireServerInfo(None))
+                    }
+                    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                        let mut version = None;
+                        let mut pid = None;
+                        let mut hostname = None;
+                        let mut urls = Vec::new();
+                        let mut tmp = None;
+                        let mut persistent_pty = false;
+                        while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                            match &*k {
+                                "version" => version = map.next_value::<StrictLenientString>()?.0,
+                                "pid" => pid = map.next_value::<StrictLenientU64>()?.0,
+                                "hostname" => hostname = map.next_value::<StrictLenientString>()?.0,
+                                "urls" => urls = map.next_value::<StringSeq>()?.0,
+                                "paths" => tmp = map.next_value::<PathsTmp>()?.0,
+                                "capabilities" => persistent_pty = map.next_value::<Capabilities>()?.0,
+                                _ => {
+                                    map.next_value::<StrictIgnored>()?;
+                                }
+                            }
+                        }
+                        let Some(version) = version else {
+                            return Ok(WireServerInfo(None));
+                        };
+                        Ok(WireServerInfo(Some(ServerInfo {
+                            version,
+                            pid,
+                            hostname,
+                            urls,
+                            tmp,
+                            persistent_pty,
+                        })))
+                    }
+                }
+                d.deserialize_any(V)
+            }
+        }
+
+        crate::json::from_slice::<WireServerInfo>(bytes)
+            .map(|r| r.0)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Why a request didn't answer with JSON (`24 B` on 64-bit).
@@ -237,6 +376,30 @@ impl RequestError {
     }
 }
 
+impl From<crate::wire_error::WireError> for RequestError {
+    fn from(e: crate::wire_error::WireError) -> Self {
+        use crate::wire_error::WireKind;
+        match e.kind {
+            WireKind::TimedOut => RequestError::Timeout,
+            WireKind::Status { status, .. } => RequestError::Status(status),
+            WireKind::Unreachable(_)
+            | WireKind::Dropped(_)
+            | WireKind::Tls(_)
+            | WireKind::Other(_) => RequestError::transport(e.to_string()),
+            WireKind::Redirected { .. } => RequestError::intercepted(e.to_string()),
+            WireKind::NotOpenCode { status, ref what }
+                if (200..300).contains(&status) && what.contains("text/html") =>
+            {
+                RequestError::intercepted(e.to_string())
+            }
+            WireKind::NotOpenCode { .. }
+            | WireKind::TooLarge { .. }
+            | WireKind::PartialOutput { .. }
+            | WireKind::Shape(_) => RequestError::body(e.to_string()),
+        }
+    }
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<RequestError>() == 24);
 
@@ -255,7 +418,7 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
         if left.is_zero() {
             return ProbeResult::Unreachable;
         }
-        match get_json(http, "/api/info", left).map(|v| ServerInfo::from_json(&v)) {
+        match fetch_info(http, left) {
             Ok(Some(info)) => {
                 clear_intercepted(&http.url);
                 return ProbeResult::Healthy { version: Some(info.version), hostname: info.hostname };
@@ -284,23 +447,15 @@ pub fn probe_with(http: &HttpBase, timeout: Duration, retries: u32, delay: Durat
 
 /// `/api/info` itself, for a caller that wants more than health.
 pub fn info(http: &HttpBase, timeout: Duration) -> Result<ServerInfo, RequestError> {
-    let v = get_json(http, "/api/info", timeout)?;
-    ServerInfo::from_json(&v).ok_or_else(|| RequestError::body("no version"))
+    fetch_info(http, timeout)?.ok_or_else(|| RequestError::body("no version"))
 }
 
-/// `GET <url><path>` with Basic auth when the endpoint has a password, parsed as JSON.
-/// A redirect or an HTML login wall is [`RequestError::Intercepted`]; any other non-OpenCode
-/// answer is [`RequestError::Body`].
-pub(super) fn get_json(http: &HttpBase, path: &str, timeout: Duration) -> Result<Value, RequestError> {
-    use crate::wire_error::WireKind;
+/// `GET <url>/api/info` with Basic auth when the endpoint has a password, streamed directly into
+/// [`ServerInfo`] without building a `serde_json::Value` DOM.
+fn fetch_info(http: &HttpBase, timeout: Duration) -> Result<Option<ServerInfo>, RequestError> {
     let base = http.url.trim_end_matches('/');
     let server = http.apply_auth(crate::client::Server::anonymous(base));
-    server.get_json(path, None, timeout).map(|(v, _)| v).map_err(|e| match e.kind {
-        WireKind::TimedOut => RequestError::Timeout,
-        WireKind::Status { status, .. } => RequestError::Status(status),
-        WireKind::Unreachable(_) | WireKind::Dropped(_) | WireKind::Tls(_) | WireKind::Other(_) => RequestError::transport(e.to_string()),
-        WireKind::Redirected { .. } => RequestError::intercepted(e.to_string()),
-        WireKind::NotOpenCode { status, ref what } if (200..300).contains(&status) && what.contains("text/html") => RequestError::intercepted(e.to_string()),
-        WireKind::NotOpenCode { .. } | WireKind::TooLarge { .. } | WireKind::PartialOutput { .. } | WireKind::Shape(_) => RequestError::body(e.to_string()),
-    })
+    server
+        .get_json_within_with("/api/info", timeout, ServerInfo::parse_json_bytes)
+        .map_err(RequestError::from)
 }

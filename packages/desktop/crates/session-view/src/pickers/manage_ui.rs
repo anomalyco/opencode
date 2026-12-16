@@ -305,7 +305,7 @@ pub(super) fn empty_state(p: &Pal, searching: bool, query: &str) -> El {
         );
     if searching {
         status = status.child(
-            text(format!("\"{}\"", query.trim()))
+            rune::el::text_fmt(format_args!("\"{}\"", query.trim()))
                 .font(UI)
                 .color(p.faint),
         );

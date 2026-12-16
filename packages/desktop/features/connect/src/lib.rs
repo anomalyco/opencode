@@ -407,6 +407,21 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
             PickerList::Integrations => {}
         }
     }
+    /// Applies `list`'s compact UTF-8 JSON payload keyed by its globally unique non-zero
+    /// `content_id`, letting hosts stream directly from `&str` without materializing a
+    /// `serde_json::Value` DOM on cache miss.
+    fn apply_picker_list_str(&mut self, list: PickerList, content_id: u64, raw: &str) {
+        let value = serde_json::from_str(raw).unwrap_or_else(|_| Value::Array(Vec::new()));
+        self.apply_picker_list(list, content_id, &value);
+    }
+    /// Whether process-global `/api/config` side effects (such as plugin options) already reflect
+    /// `content_id`. Hosts without cross-server global config state may return `true`.
+    fn has_config_content_id(&self, _content_id: u64) -> bool {
+        true
+    }
+    /// Refreshes process-global `/api/config` side effects from `raw` without re-projecting the
+    /// host's per-server picker list when `content_id` is already active on this server.
+    fn sync_config_options_str(&mut self, _content_id: u64, _raw: &str) {}
     /// Finalizes a batch of [`Self::apply_picker_list`] calls (e.g. syncing `Model::group` once
     /// after `Providers` and `Models` swap together).
     fn finish_picker_batch(&mut self) {}

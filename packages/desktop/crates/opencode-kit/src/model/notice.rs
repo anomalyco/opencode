@@ -268,10 +268,11 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             }
             // Image, video, or unknown future `<background-result kind="...">` notices: tolerated
             // without crashing or dropping messages even when metadata/description are sparse.
+            // Only legacy notices without a source infer a job from the body of the message.
             let job_id = m["metadata"]["jobID"]
                 .as_str()
                 .filter(|id| !id.is_empty())
-                .or_else(|| bg.as_ref().and_then(super::BackgroundResult::target_id));
+                .or_else(|| bg.as_ref().filter(|_| source.is_none()).and_then(super::BackgroundResult::target_id));
             let state = m["metadata"]["state"].as_str().or_else(|| bg.as_ref().and_then(|b| b.state.as_deref()));
             let required = state == Some("error");
             if let Some(id) = job_id {

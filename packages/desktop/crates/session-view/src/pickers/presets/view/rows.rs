@@ -156,11 +156,8 @@ fn preset_row_inner(
     if d.host.is_none() {
         name_group = name_group.grow(1.0);
     }
-    if d.show_effort {
-        let eff = match d.r.preset.variant.as_deref() {
-            Some(v) => effort_label(v),
-            None => opencode_i18n::t!("common.default").to_owned(),
-        };
+    if d.show_effort && let Some(variant) = d.r.preset.variant.as_deref() {
+        let eff = effort_label(variant);
         name_group = name_group.child(text(eff).font(ROW_TEXT).color(p.faint));
     }
     if let Some(sp) = d.r.preset.speed.as_deref() {

@@ -15,6 +15,7 @@ use crate::detail::Category;
 use crate::disclosure::{Disclosure, Disclosures};
 use crate::palette::Pal;
 use crate::style::{ThoughtPart, ThoughtStreamMeta, reasoning_in_row};
+use crate::tools::script::ScriptOutputMeta;
 
 /// Between a script and its own file changes inside an open group: 16 (`--timeline-gap-s`).
 const SCRIPT_CHANGE_GAP: f32 = crate::timeline::rhythm::S;
@@ -102,9 +103,9 @@ pub fn file_run_head_is_card(steps: &[Step]) -> bool {
 
 /// Whether a run of `file_like` steps ends with a bordered card or a flat `Output` row (0 pt
 /// trigger bottom overhang).
-pub(super) fn file_run_foot_is_flush<S1: AsRef<str>, S2: AsRef<str>>(
+pub(super) fn file_run_foot_is_flush<Id>(
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (S1, S2)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> bool {
     let Some(last) = steps.last() else {
         return false;
@@ -114,9 +115,7 @@ pub(super) fn file_run_foot_is_flush<S1: AsRef<str>, S2: AsRef<str>>(
     } = last
         && !output_after.is_empty()
         && with_key(format_args!("{msg}-{script}-file-{index}"), |k| {
-            output_after
-                .get(k)
-                .is_some_and(|(_, t)| !t.as_ref().is_empty())
+            output_after.contains_key(k)
         })
     {
         return true;
@@ -183,14 +182,14 @@ pub(super) fn has_open_thought<S: TimelineHost>(s: &S, steps: &[Step]) -> bool {
 }
 
 /// Visual bottom overhang of a standalone `Block::Calls` row (`rhythm` expects `TRIGGER_INSET`).
-fn calls_foot<S: TimelineHost, S1: AsRef<str>, S2: AsRef<str>>(
+fn calls_foot<S: TimelineHost, Id>(
     s: &S,
     session: &str,
     live: bool,
     kind: Calls,
     steps: &[Step],
     after_changes: bool,
-    output_after: &std::collections::HashMap<String, (S1, S2)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> f32 {
     match kind {
         Calls::Reads => TRIGGER_INSET,
@@ -482,7 +481,7 @@ pub fn calls_row<S: TimelineHost>(
     steps: &[Step],
     live: bool,
     after_changes: bool,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<&str>>,
     pt: f32,
 ) -> El {
     let foot = calls_foot(s, session, live, kind, steps, after_changes, output_after);
@@ -528,7 +527,7 @@ pub fn calls<S: TimelineHost>(
     steps: &[Step],
     live: bool,
     after_changes: bool,
-    output_after: &std::collections::HashMap<String, (&str, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<&str>>,
 ) -> El {
     let cx = crate::tools::Ctx {
         session,
@@ -657,7 +656,7 @@ pub(super) fn file_runs_owned<S: TimelineHost>(
     p: &Pal,
     cx: crate::tools::Ctx,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (String, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta>,
 ) -> El {
     file_runs(s, p, cx, steps, output_after)
 }
@@ -667,7 +666,7 @@ fn file_runs<S: TimelineHost, Id: AsRef<str>>(
     p: &Pal,
     cx: crate::tools::Ctx,
     steps: &[Step],
-    output_after: &std::collections::HashMap<String, (Id, String)>,
+    output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
     let Some(first) = steps.first() else {
         return col();

@@ -1,6 +1,7 @@
 //! Stage layout and Chromium-style playback controls for a video open in the Files panel.
 
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::video_overlay::speed;
 use opencode_ui::widgets::button as ui_button;
 use rune::{
     Anim, Color, Curve, Cx, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, el,
@@ -91,8 +92,8 @@ fn stage_picture_face(v: &FileVideo, box_w: f32, box_h: f32, controls: Option<El
 fn stage_shell(p: &Pal, box_w: f32, box_h: f32, picture: El, expand: El, loading: bool) -> El {
     // Keep outer ring and drop shadow off the clipped video element so `clip_rounded` does not clip them.
     let frame = el().key("artifact-video-frame").w(box_w).h(box_h).radius(4.0).fill(Color::BLACK)
+        .box_shadow(Shadow { y: 12.0, blur: 32.0, spread: -12.0, color: Color::BLACK.alpha(if p.dark { 0.45 } else { 0.25 }), ..Shadow::default() })
         .box_shadow(Pal::ring_out(p.border))
-        .box_shadow(Shadow { y: 12.0, blur: 32.0, spread: -12.0, color: p.text.alpha(0.25), ..Shadow::default() })
         .child(picture)
         .child(expand);
     el().key("artifact-stage").grow(1.0).min_h(0.0).w_full().fill(p.layer1).center()
@@ -114,7 +115,7 @@ pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &st
     let controls_el = (!loading).then(|| controls::<H>(session_id, path, v, box_w, box_h, shown, false));
     let picture = stage_picture_face(v, box_w, box_h, controls_el)
         .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx));
-    let expand_shown = !loading && shown;
+    let expand_shown = !loading && shown && v.speed.get() == speed::State::Transport;
     let mut expand = expand_button::<H>(session_id, path, expand_shown).absolute(box_w - 96.0, box_h - 72.0);
     if !expand_shown {
         expand = expand.inert();
@@ -151,7 +152,7 @@ fn fullscreen_stage_shell(p: &Pal, path: &str, picture: El, loading: bool) -> El
         .children(loading.then(|| loading_overlay(p)))
 }
 
-/// Full-screen presentation of the active side-panel video, filling the host window over solid
+/// Full-screen presentation of the active file or reply video, filling the host window over solid
 /// black with playback controls and an exit-fullscreen button in the player's control bar.
 pub fn fullscreen_overlay<H: FilesHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some((sid, path, v)) = active_fullscreen(s) else {
@@ -168,7 +169,8 @@ pub fn fullscreen_overlay<H: FilesHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) ->
     let (hover_sid, hover_path) = (sid.to_owned(), path.to_owned());
     let controls_el = (!loading).then(|| controls::<H>(sid, path, v, win_w, win_h, shown, true));
     let picture = fullscreen_picture_face(v, controls_el)
-        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx));
+        .on_press(move |s: &mut H, tx: &mut Tx| on_stage_press(s, &press_sid, &press_path, tx))
+        .on_double_press(|s: &mut H, tx: &mut Tx| { exit_fullscreen(s, tx); });
     let stage = fullscreen_stage_shell(p, path, picture, loading)
         .modal_tx(false, |s: &mut H, tx: &mut Tx| { exit_fullscreen(s, tx); })
         .on_pointer_move_local(move |s: &mut H, _, tx| on_stage_pointer_move(s, &move_sid, &move_path, tx))
@@ -184,7 +186,8 @@ struct ControlsFrame {
     play_btn: El,
     mute_btn: El,
     fullscreen_slot: El,
-    more_btn: El,
+    speed: El,
+    mode: speed::State,
     timeline_el: El,
 }
 
@@ -193,14 +196,18 @@ fn controls_shell(c: ControlsFrame) -> El {
     let fade = if c.shown { Curve::tween(0.25, Easing::EASE) } else { Curve::tween(1.0, Easing::EASE) };
     let scrim = el().pin(Some(0.0), None, Some(0.0), Some(0.0)).h(SCRIM.min(c.h)).inert()
         .linear_gradient(std::f32::consts::PI, SCRIM_STOPS.map(|(at, a)| (at, Color::BLACK.alpha(a))));
-    let buttons = row().key("media-buttons").instant_changes().pin(Some(0.0), None, Some(0.0), Some(TIMELINE)).h(BUTTON).center_y()
-        .child(c.play_btn)
+    let buttons = row().key("media-buttons").instant_changes().pin(Some(0.0), None, Some(0.0), Some(TIMELINE)).h(BUTTON).center_y();
+    let buttons = if c.mode == speed::State::Choosing {
+        buttons.justify_center().child(c.speed)
+    } else {
+        buttons.child(c.play_btn)
         .child(text(clock(c.time)).font(TIME).color(Color::WHITE))
-        .child(text(format!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
+        .child(rune::el::text_fmt(format_args!("/ {}", clock(c.duration))).font(TIME).color(Color::WHITE).ml(4.0))
         .child(el().grow(1.0))
         .child(c.mute_btn)
         .child(c.fullscreen_slot)
-        .child(c.more_btn);
+        .child(c.speed)
+    };
     let bar = el().key("media-controls").w_full().h(SCRIM.min(c.h))
         .group_opacity(if c.shown { 1.0 } else { 0.0 }, 1.0).opacity_motion(Anim::new(fade))
         .child(scrim).child(buttons).child(c.timeline_el);
@@ -232,9 +239,13 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
     // In the side panel, Desktop's expand button lies over this slot; in full screen, the
     // exit-fullscreen button sits directly in the bar so it fades and scales with the controls.
     let fullscreen_slot = if fullscreen { exit_fullscreen_button::<H>() } else { el().w(BUTTON).h(BUTTON) };
-    let more_btn = button::<H>(sid, path, "media-more", &MORE, "Show more media controls", |_| {});
+    let mode = v.speed.get();
+    let (owner, key) = (sid.to_owned(), path.to_owned());
+    let speed = speed::control(mode, player.rate(), move |s: &mut H, event, tx| {
+        super::speed_event(s, &owner, &key, event, tx);
+    }).mr(2.0);
     let timeline_el = timeline::<H>(sid, path, v, w, time, duration);
-    controls_shell(ControlsFrame { h, shown, time, duration, play_btn, mute_btn, fullscreen_slot, more_btn, timeline_el })
+    controls_shell(ControlsFrame { h, shown, time, duration, play_btn, mute_btn, fullscreen_slot, speed, mode, timeline_el })
 }
 
 /// The scrim's stops, bottom (1) to top (0): Chromium's eased black.
@@ -296,7 +307,7 @@ fn button<H: FilesHost + 'static>(
     key: &'static str,
     glyph: &'static Icon,
     label: &'static str,
-    press: fn(&mut FileVideo),
+    press: fn(&FileVideo),
 ) -> El {
     let (sid, path) = (sid.to_owned(), path.to_owned());
     button_shell(key, glyph, label)
@@ -421,10 +432,5 @@ static MUTED: Icon = Icon {
     name: "media-muted",
     view: 24.0,
     body: r#"<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51C20.63 14.91 21 13.5 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06c1.38-.31 2.63-.95 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" fill="currentColor"/>"#,
-};
-static MORE: Icon = Icon {
-    name: "media-more",
-    view: 24.0,
-    body: r#"<circle cx="12" cy="6" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="18" r="2" fill="currentColor"/>"#,
 };
 

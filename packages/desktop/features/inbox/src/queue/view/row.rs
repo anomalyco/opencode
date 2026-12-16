@@ -39,6 +39,7 @@ pub(super) struct RowState {
     offset: f32,
     key: String,
     card: Option<Rc<CardFace>>,
+    ink_flying: bool,
     transfer_flying: bool,
     edit_gen: u64,
     reduced_motion: bool,
@@ -68,6 +69,7 @@ pub(super) fn row_state(
         } else {
             None
         },
+        ink_flying: !host.reduced_motion() && host.queue_card().ink_flying(session, &key),
         key,
         transfer_flying: ops
             .and_then(|q| q.descent_for(&r.id))
@@ -79,7 +81,6 @@ pub(super) fn row_state(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn icon_button<H: QueueHost + 'static>(
     p: &Pal,
     key: &str,
@@ -87,10 +88,9 @@ fn icon_button<H: QueueHost + 'static>(
     glyph: &'static Icon,
     side: f32,
     size: f32,
-    ink_alpha: rune::live::Binding<f32>,
     f: impl Fn(&mut H, &mut Tx) + 'static,
 ) -> El {
-    icon_button_face(p, key, label, glyph, side, size, ink_alpha)
+    icon_button_face(p, key, label, glyph, side, size)
         .on_press(move |s: &mut H, tx: &mut Tx| f(s, tx))
 }
 
@@ -175,7 +175,7 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
     let left = build_left_column(p, r, &st, &prep, handle_el, edit_btn);
 
     let actions = if r.pending {
-        build_pending_actions(p, prep.reveal.actions())
+        build_pending_actions(p)
     } else {
         let steer = (!st.editing).then(|| {
             let (ss, is, from, target) = (
@@ -184,7 +184,7 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
                 st.key.clone(),
                 r.steer_target_key(),
             );
-            steer_button_face(p, st.busy, st.index, prep.reveal.actions()).on_press(
+            steer_button_face(p, st.busy, st.index).on_press(
                 move |s: &mut H, tx: &mut Tx| {
                     launch_row_steer(s, &ss, &from, &is, &target, tx);
                     super::super::steer_queued(s, &ss, &is);
@@ -200,7 +200,6 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
                 &UNDO,
                 24.0,
                 16.0,
-                prep.reveal.actions(),
                 move |s, _| super::super::undo_queued(s, &su, &iu),
             )
             .child(marker(format!("undo-{}", st.index)))
@@ -213,7 +212,6 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
             &XMARK,
             24.0,
             16.0,
-            prep.reveal.actions(),
             move |s, tx| super::super::withdraw(s, &sr, &ir, tx),
         )
         .child(marker(format!("remove-{}", st.index)));
@@ -233,7 +231,9 @@ pub(super) fn queue_row<H: QueueHost + 'static>(
         prep.hover_entry,
         full_slot,
         left,
-        actions,
+        // Hide the buttons and their hit targets together. The row still
+        // owns hover and focus while the long label makes room.
+        actions.live_opacity(prep.reveal.actions()),
     )
     .chain_on_focus_within_change(move |_: &mut H, inside, tx: &mut Tx| {
         focus_entry.borrow_mut().set_focused(inside);

@@ -1,9 +1,25 @@
 //! Keep a session's stored line comments, focus, and composer cards in sync.
 
-use opencode_kit::model::{CommentOrigin, FileComment, PromptComment};
+use opencode_kit::model::{CommentOrigin, DiffSide, FileComment, PromptComment};
 use rune::Tx;
+use rune_kit::diff::Side;
 
 use super::{LineComment, LineComments, LineCommentsHost, Range, Spot, Surface, focus};
+
+fn ordered_selection(selection: Range) -> ((u32, u32), Option<DiffSide>, Option<DiffSide>) {
+    let to_side = |s| match s {
+        Side::Old => DiffSide::Deletions,
+        Side::New => DiffSide::Additions,
+    };
+    let (mut start, mut end) = (selection.start, selection.end);
+    let mut side = selection.side.map(to_side);
+    let mut end_side = selection.end_side.map(to_side).or(side);
+    if start > end {
+        std::mem::swap(&mut start, &mut end);
+        std::mem::swap(&mut side, &mut end_side);
+    }
+    ((start, end), side, end_side.filter(|&s| Some(s) != side))
+}
 
 fn step_focus(lc: &mut LineComments, sid: &str, event: focus::Event, tx: &mut Tx) {
     let session = lc.sessions.entry(sid.to_owned()).or_default();
@@ -26,8 +42,9 @@ fn store_and_attach_comment(
         lc.saved.touch(sid);
         step_focus(lc, sid, focus::Event::Set(Some(focus::Target { file: file.clone(), id: id.clone() }), now), tx);
     }
+    let (lines, side, end_side) = ordered_selection(selection);
     host.quotes_mut().push(FileComment {
-        path: file, lines: Some(selection.ordered()), comment, preview, origin, id: Some(id),
+        path: file, lines: Some(lines), side, end_side, comment, preview, origin, id: Some(id),
     })
 }
 
@@ -37,12 +54,15 @@ fn trim_comment_buf(buf: &mut String) {
     }
 }
 
-fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, comment: &str, preview: Option<&str>) -> Option<u64> {
+fn update_card_comment(host: &mut dyn LineCommentsHost, id: &str, selection: Range, comment: &str, preview: Option<&str>) -> Option<u64> {
+    let (_, side, end_side) = ordered_selection(selection);
     let mut key = None;
     for item in &mut host.quotes_mut().items {
         if let PromptComment::File(f) = &mut item.comment
             && f.id.as_deref() == Some(id)
         {
+            f.side = side;
+            f.end_side = end_side;
             comment.clone_into(&mut f.comment);
             trim_comment_buf(&mut f.comment);
             if let Some(p) = preview {
@@ -92,7 +112,7 @@ pub(super) fn update_line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, 
             lc.saved.touch(&spot.session);
         }
     }
-    let key = update_card_comment(host, id, &comment, preview.as_deref());
+    let key = update_card_comment(host, id, selection, &comment, preview.as_deref());
     let from = spot.field_key();
     if send && let Some(key) = key && host.send_comment(key, Some(&from), tx).is_some() {
         remove_line_comment(host, &spot.session, id);
@@ -114,7 +134,7 @@ pub fn add_comment_with_id(
 /// Updates draft line comment `id` on session `sid` in both the unified comment store and its
 /// matching composer card. Returns `true` when found.
 pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, sid: &str, id: &str, comment: String) -> bool {
-    {
+    let selection = {
         let lc = host.line_comments_mut();
         let Some(c) = lc.sessions.get_mut(sid).and_then(|s| s.list.iter_mut().find(|c| c.id == id)) else {
             return false;
@@ -122,8 +142,9 @@ pub fn update_comment_by_id(host: &mut dyn LineCommentsHost, sid: &str, id: &str
         c.comment.clone_from(&comment);
         trim_comment_buf(&mut c.comment);
         lc.saved.touch(sid);
-    }
-    update_card_comment(host, id, &comment, None);
+        c.selection
+    };
+    update_card_comment(host, id, selection, &comment, None);
     true
 }
 

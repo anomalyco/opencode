@@ -578,6 +578,7 @@ impl super::State {
     ///
     /// Deduplicates shared `Arc<Page>`, `MessageStub::id`, and message payload pointers against
     /// `seen_bytes` so nothing double-counts against `app.transcripts` or `app.media.*`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(
         &self,
         seen_bytes: &mut HashSet<usize>,
@@ -680,6 +681,7 @@ impl super::State {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 fn read_of_bytes(read_of: &ReadOf) -> usize {
     match read_of {
         ReadOf::Before(cursor) => cursor.capacity(),
@@ -687,6 +689,7 @@ fn read_of_bytes(read_of: &ReadOf) -> usize {
     }
 }
 
+#[cfg(feature = "perf-monitor")]
 fn arc_page_bytes(
     page: &Arc<Page>,
     seen_bytes: &mut HashSet<usize>,
@@ -698,6 +701,7 @@ fn arc_page_bytes(
     size_of::<Page>().saturating_add(page_bytes(page, seen_bytes, message_bytes))
 }
 
+#[cfg(feature = "perf-monitor")]
 fn page_bytes(
     page: &Page,
     seen_bytes: &mut HashSet<usize>,
@@ -727,6 +731,7 @@ fn page_bytes(
     total
 }
 
+#[cfg(feature = "perf-monitor")]
 fn owned_page_bytes(
     owned: &OwnedPage,
     seen_bytes: &mut HashSet<usize>,

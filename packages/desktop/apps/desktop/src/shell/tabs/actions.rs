@@ -32,40 +32,35 @@ fn extend_unique(order: &mut Vec<String>, items: impl IntoIterator<Item = String
 }
 
 impl App {
+    fn has_stale_tab_titles(&self, here: &opencode_kit::servers::ServerKey) -> bool {
+        let sessions = rune::Tracked::untracked(&self.sessions);
+        !sessions.is_empty()
+            && rune::Tracked::untracked(&self.tabs)
+                .iter()
+                .filter(|t| t.kind == TabKind::Session && t.server == *here)
+                .any(|t| {
+                    sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()).is_some_and(|s| {
+                        &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str()
+                    })
+                })
+    }
+
     pub(crate) fn save_tabs(&mut self) {
         // Keep titles fresh for sessions outside the loaded list next launch without bumping
         // `Tracked::version(&self.tabs)` when nothing actually changed.
-        let here = crate::servers::runtime::active(self).clone();
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here_tab = rune::Tracked::untracked(&self.tabs)
-            .iter()
-            .any(|t| t.kind == TabKind::Session && t.server == here);
-        if has_here_tab && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            let any_stale = rune::Tracked::untracked(&self.tabs)
-                .iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                });
-            if any_stale {
-                for t in self
-                    .tabs
-                    .iter_mut()
-                    .filter(|t| t.kind == TabKind::Session && t.server == here)
-                {
-                    if let Some(&(title, dir)) = by_id.get(t.id.as_str()) {
-                        if t.title.as_str() != title {
-                            title.clone_into(&mut t.title);
-                        }
-                        if t.directory.as_str() != dir {
-                            dir.clone_into(&mut t.directory);
-                        }
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
+            let here = here.clone();
+            let sessions = rune::Tracked::untracked(&self.sessions);
+            for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
+                if let Some(s) = sessions.iter().rev().find(|s| s.id.as_str() == t.id.as_str()) {
+                    let title: &str = &s.title;
+                    let dir = s.directory.as_str();
+                    if t.title.as_str() != title {
+                        title.clone_into(&mut t.title);
+                    }
+                    if t.directory.as_str() != dir {
+                        dir.clone_into(&mut t.directory);
                     }
                 }
             }
@@ -92,26 +87,8 @@ impl App {
     /// changed is saved again, so a launch that can't reach the server still names its tabs (it was
     /// saved only when the tabs themselves changed).
     pub(crate) fn note_tab_titles(&mut self) {
-        let here = crate::servers::runtime::active(self).clone();
-        let tabs = rune::Tracked::untracked(&self.tabs);
-        let sessions = rune::Tracked::untracked(&self.sessions);
-        let has_here = tabs.iter().any(|t| t.kind == TabKind::Session && t.server == here);
-        let stale = if has_here && !sessions.is_empty() {
-            let by_id: rustc_hash::FxHashMap<&str, (&str, &str)> = sessions
-                .iter()
-                .map(|s| (s.id.as_str(), (&*s.title, s.directory.as_str())))
-                .collect();
-            tabs.iter()
-                .filter(|t| t.kind == TabKind::Session && t.server == here)
-                .any(|t| {
-                    by_id.get(t.id.as_str()).is_some_and(|&(title, dir)| {
-                        title != t.title.as_str() || dir != t.directory.as_str()
-                    })
-                })
-        } else {
-            false
-        };
-        if stale {
+        let here = crate::servers::runtime::active(self);
+        if self.has_stale_tab_titles(here) {
             self.save_tabs();
         }
     }
@@ -237,12 +214,28 @@ impl App {
         self.status_here(&t.id)
     }
 
+    /// Tab `t`'s mark using a precomputed `MarksSnapshot` for active-server tabs.
+    pub(crate) fn tab_status_of_with(&self, t: &Tab, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        if t.server != *crate::servers::runtime::active(self) {
+            return self.checkout.snap(&t.server, &t.id);
+        }
+        self.status_from_marks(&t.id, snap.marks_for_root(&t.id))
+    }
+
+    /// Session `id`'s tab mark using a precomputed `MarksSnapshot` for active-server sessions.
+    pub(crate) fn tab_status_with(&self, id: &str, snap: &crate::session::meta::status::MarksSnapshot<'_>) -> Option<TabStatus> {
+        match self.tab(id) {
+            Some(t) if !t.is_draft() => self.tab_status_of_with(t, snap),
+            _ => self.status_from_marks(id, snap.marks_for_root(id)),
+        }
+    }
+
     /// Session `id`'s mark on the server the window works against.
     pub(super) fn status_here(&self, id: &str) -> Option<TabStatus> {
         self.status_from_marks(id, self.marks(id))
     }
 
-    fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
+    pub(crate) fn status_from_marks(&self, id: &str, marks: crate::session::meta::status::Marks) -> Option<TabStatus> {
         if marks.busy {
             return Some(TabStatus::Busy);
         }
@@ -276,24 +269,6 @@ impl App {
         self.tab_at(key).map(|i| &self.tabs[i])
     }
 
-    /// Home's button and ⌘B: Home, or back to the tab that opened Home if it's still here.
-    pub(crate) fn toggle_home(&mut self, tx: &mut Tx) -> bool {
-        if self.project_navigation() {
-            crate::view::home::browse::open(self, tx);
-            return true;
-        }
-        if self.route == Route::Home && !self.settings_open() {
-            if let Some(uid) = self.gestures.home_return_tab.take()
-                && self.tabs.iter().any(|tab| tab.uid() == uid && self.tab_visible(tab))
-            {
-                self.select_tab(&uid, tx);
-            }
-            return false;
-        }
-        self.go_home(tx);
-        true
-    }
-
     /// ⇧⌘B and the sidebar toggle. Top tabs have no sidebar, so it does nothing there.
     pub(crate) fn toggle_sidebar(&mut self, tx: &mut Tx) -> bool {
         if !self.shows_sidebar() {
@@ -306,7 +281,6 @@ impl App {
         if self.peek_state().due().is_some() {
             tx.wake_after(std::time::Duration::from_secs_f64(crate::layout_state::PEEK_HANDOFF_TIMEOUT));
         }
-        self.on_docked_sidebar_toggled(tx);
         true
     }
 
@@ -421,7 +395,9 @@ impl App {
         if let Some(pid) = self.project_at(&dir).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
-        self.composer.focused = self.fixture_run.stage.is_none() && !session_view::style::touch_controls();
+        self.composer.focused = self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && !session_view::style::touch_controls();
         self.save_tabs();
     }
 
@@ -492,13 +468,13 @@ impl App {
         Some(draft)
     }
 
-    /// A start failed: session `id`'s tab turns back into draft `draft` in its place (the
-    /// promotion's rollback), or comes back at the end while its page is still showing.
-    pub(crate) fn demote_session(&mut self, id: &str, draft: &str, directory: &str) {
-        let back = Tab::draft(draft, directory);
-        match self.tabs.iter_mut().find(|t| t.id == id) {
+    /// A start failed: session `id`'s tab on `server` turns back into draft `draft` in its place
+    /// (the promotion's rollback), or comes back at the end while its page is still showing.
+    pub(crate) fn demote_session(&mut self, server: &opencode_kit::servers::ServerKey, id: &str, draft: &str, directory: &str) {
+        let back = Tab::draft(draft, directory).on(server.clone());
+        match self.tabs.iter_mut().find(|t| !t.is_draft() && t.server == *server && t.id == id) {
             Some(tab) => *tab = back,
-            None if self.route == Route::here(id.to_owned()) => self.tabs.push(back),
+            None if matches!(&*self.route, Route::Session { server: s, id: r } if s == server && r == id) => self.tabs.push(back),
             None => return,
         }
         self.save_tabs();
@@ -552,11 +528,32 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+                || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+                #[cfg(target_arch = "wasm32")]
+                crate::servers::runtime::with_server(self, &server, |s| {
+                    s.leave_session_queue_edit_local(&id);
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide), while
+                    // `ancestors` and session busyness resolve against the checked-out server. Resolve
+                    // eligible tab IDs while `server` is checked out (or exact bare `id` with tab-only
+                    // checks when no half exists), then hibernate strictly outside `with_server`.
+                    let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                        || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+                    let to_hibernate = crate::servers::runtime::with_server(self, &server, |s| {
+                        s.leave_session_queue_edit_local(&id);
+                        if any_server_still_open { Vec::new() } else { s.eligible_browser_tabs_to_hibernate(&id) }
+                    });
+                    let to_hibernate = to_hibernate.unwrap_or_else(|| {
+                        if any_server_still_open { Vec::new() } else { self.eligible_browser_tabs_to_hibernate_exact(&id) }
+                    });
+                    if !to_hibernate.is_empty() {
+                        self.hibernate_browser_tab_ids(&to_hibernate);
+                    }
+                }
             }
         }
         tx.request_cold_trim();
@@ -637,7 +634,10 @@ impl App {
     pub(crate) fn reopen_closed(&mut self, target: Option<&str>, append: bool, tx: &mut Tx) {
         let visible: std::collections::BTreeSet<_> = crate::servers::registry::visible(self).into_iter().map(|e| e.key()).collect();
         let hidden = crate::projects::home::hidden();
-        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server)) else { return };
+        let sidecar_off = crate::servers::local_server_disabled();
+        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| {
+            (e.tab.server.is_sidecar() && sidecar_off) || (hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server))
+        }) else { return };
         let (tab, uid) = self.insert_closed_entry(entry, append, true, true);
         if !append && self.animate_sidebar_tabs() { crate::tabs::strip_motion::mark_coming(self, &uid, tx); }
         // A draft comes back with what it held (its words and the rest stayed parked).

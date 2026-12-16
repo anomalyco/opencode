@@ -72,7 +72,9 @@ pub fn focus_change(host: &mut dyn ReviewHost, sid: &str, path: &str, anchor: Op
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return false };
         let Some(file) = sr.diffs.file_index(path) else { return false };
         sr.show(path);
-        sr.tree.reveal(path, tx);
+        if sr.tree.reveal(path, tx) {
+            sr.bump_tree_rev();
+        }
         let found = anchor.and_then(|a| locate(&sr.diffs.files()[file], a));
         match found {
             Some(at) => {

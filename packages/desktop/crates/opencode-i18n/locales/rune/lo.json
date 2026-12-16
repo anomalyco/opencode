@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "ວາງ {{count}} ແຖວໃສ່ເທີມິນອນບໍ?",
   "rune.terminal.paste.titleOne": "ວາງຕົວອັກສອນຄວບຄຸມໃສ່ເທີມິນອນບໍ?",
   "rune.textRendering.default.mac": "ຄ່າເລີ່ມຕົ້ນ (antialiased)",
+  "rune.tips.mobile.description": "ເຂົ້າໃຊ້ OpenCode ໃນໂທລະສັບຂອງທ່ານຈາກທຸກບ່ອນໃນໂລກ.",
+  "rune.tips.mobile.title": "ສືບຕໍ່ໃນໂທລະສັບຂອງທ່ານ",
   "rune.toast.renameFailed": "ປ່ຽນຊື່ເຊດຊັນບໍ່ໄດ້",
   "rune.toast.renameNoAnswer": "ເຊີບເວີບໍ່ໄດ້ຢືນຢັນຫົວຂໍ້ໃໝ່ທັນເວລາ ສະນັ້ນຫົວຂໍ້ທີ່ມັນຮັບເອົາຫຼ້າສຸດຈຶ່ງກັບມາ. ລອງໃໝ່ອີກຄັ້ງໃນອີກບໍ່ດົນ.",
   "rune.tool.failed": "{{tool}} ບໍ່ສຳເລັດ",

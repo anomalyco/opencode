@@ -37,11 +37,6 @@ mod imp {
     }
 
     #[inline]
-    pub(crate) fn has_pending_package_teardown(_id: &str) -> bool {
-        false
-    }
-
-    #[inline]
     pub(crate) fn broadcast_disable(_sender: &App, id: &str, _revoke_trust: bool) {
         app_half::stop(id);
         server_sources::forget(id);
@@ -92,22 +87,6 @@ mod imp {
         app_half::stop(id);
     }
 
-    #[inline]
-    pub(crate) fn broadcast_package_teardown(
-        _sender: &App,
-        id: &str,
-        forget_server_sources: bool,
-        had_package_window: bool,
-    ) {
-        let stopped = app_half::find(id).is_some_and(|a| a.half.tier == Tier::Package);
-        if stopped {
-            app_half::stop(id);
-        }
-        if forget_server_sources && (stopped || had_package_window) && app_half::find(id).is_none()
-        {
-            server_sources::forget(id);
-        }
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -791,9 +770,8 @@ mod imp {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use imp::unregister;
+pub(crate) use imp::{broadcast_package_teardown, has_pending_package_teardown, unregister};
 pub(crate) use imp::{
-    broadcast_disable, broadcast_enable, broadcast_package_teardown, broadcast_trust_deferred,
-    broadcast_trust_granted, broadcast_trust_invalidated, has_pending_package_teardown,
-    has_pending_teardown, is_trust_deferred, poll_window,
+    broadcast_disable, broadcast_enable, broadcast_trust_deferred, broadcast_trust_granted,
+    broadcast_trust_invalidated, has_pending_teardown, is_trust_deferred, poll_window,
 };

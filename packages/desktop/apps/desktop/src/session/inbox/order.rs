@@ -249,6 +249,7 @@ pub struct Kept {
 impl Kept {
     /// Approximate heap bytes retained by cached inbox row ordering and route-independent entries,
     /// deduplicating shared `Rc<[Shown]>` slices and `ServerKey` arcs via `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut shown_slice_bytes = |rows: &Rc<[Shown]>| -> usize {
             if rows.is_empty() || !seen_bytes.insert(Rc::as_ptr(rows).cast::<()>().addr()) {
@@ -413,6 +414,39 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// Handles a server-pushed `session.archived` event for session `id` on `server`.
+    /// Preserves [`Self::on_server_inbox_removed`] in Inbox layout; in tab-strip layouts, skips
+    /// sessions with an archive or unarchive move still in flight (so an Archive followed by Undo
+    /// before its SSE echo arrives does not re-close the restored tab) and queues matching open
+    /// non-draft session tabs not already pending close through
+    /// [`crate::tabs::strip_motion::close`] so the active page switches away and closed tabs
+    /// remain recoverable via recently closed (`⇧⌘T`). Returns `(moved, closed)`: `moved` is
+    /// `true` only when navigation switched away from the archived session (matching
+    /// [`Self::on_server_inbox_removed`]), and `closed` is `true` when at least one matching
+    /// tab-strip tab was queued for close or closed (`false` in Inbox layout).
+    pub(crate) fn on_server_session_archived(&mut self, server: &ServerKey, id: &str, tx: &mut rune::Tx) -> (bool, bool) {
+        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+            return (self.on_server_inbox_removed(server, id, &[], true, tx), false);
+        }
+        if self.sidebar_inbox.moves.pending(server, id) {
+            return (false, false);
+        }
+        let uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_draft() && t.server == *server && t.id == id && !crate::tabs::strip_motion::closing(self, t))
+            .map(crate::tabs::Tab::uid)
+            .collect();
+        if uids.is_empty() {
+            return (false, false);
+        }
+        let moved = self.current_tab_str().is_some_and(|cur| uids.iter().any(|u| u.as_str() == cur));
+        for uid in &uids {
+            crate::tabs::strip_motion::close(self, uid, tx);
+        }
+        (moved, true)
     }
 
     /// Whether the inbox shows root session `id` of `server` on its Working shelf: Working is

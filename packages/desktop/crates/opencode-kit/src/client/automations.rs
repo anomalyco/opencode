@@ -3,7 +3,12 @@
 //! `GET /api/experimental/automation`, `POST /api/experimental/automation/:id/{pause,resume,run}`,
 //! `DELETE /api/experimental/automation/:id`, and `GET /api/command?location[directory]=…`.
 
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
 use super::{Server, encode_component};
+use crate::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
+};
 use crate::model::{self, AutomationInfo};
 use crate::wire_error::{WireError, WireKind};
 
@@ -22,8 +27,8 @@ pub fn is_automation_endpoint_unsupported(err: &WireError) -> bool {
 impl Server {
     /// `GET /api/experimental/automation` (`experimental.automation.list`).
     pub fn list_automations(&self) -> Result<AutomationEndpoint<Vec<AutomationInfo>>, WireError> {
-        match self.get("/api/experimental/automation") {
-            Ok(v) => Ok(AutomationEndpoint::Supported(model::parse_automations(&v))),
+        match self.get_json_with("/api/experimental/automation", AutomationInfo::parse_list_bytes) {
+            Ok(items) => Ok(AutomationEndpoint::Supported(items)),
             Err(e) if is_automation_endpoint_unsupported(&e) => Ok(AutomationEndpoint::Unsupported),
             Err(e) => Err(e),
         }
@@ -62,10 +67,111 @@ impl Server {
             "/api/command{}",
             crate::integration::location_query((!directory.is_empty()).then_some(directory))
         );
-        let v = self.get(&path)?;
-        let items = v.get("data").and_then(serde_json::Value::as_array).or_else(|| v.as_array());
-        Ok(items.is_some_and(|arr| {
-            arr.iter().any(|c| c.get("name").and_then(serde_json::Value::as_str) == Some(name))
-        }))
+        self.get_json_with(&path, |bytes| parse_has_command_bytes(bytes, name))
     }
+}
+
+struct CommandNameMatch<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for CommandNameMatch<'_> {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+        struct V<'a>(&'a str);
+        impl<'de> Visitor<'de> for V<'_> {
+            lenient_arms!(bool, false);
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(false)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                let mut matched = false;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "name" {
+                        matched =
+                            map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() == Some(self.0);
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(matched)
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
+
+struct CommandSeqMatch<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for CommandSeqMatch<'_> {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+        struct V<'a>(&'a str);
+        impl<'de> Visitor<'de> for V<'_> {
+            lenient_arms!(bool, false);
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<bool, A::Error> {
+                strict_drain_map(map)?;
+                Ok(false)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                let mut found = false;
+                while let Some(hit) = seq.next_element_seed(CommandNameMatch(self.0))? {
+                    if hit {
+                        found = true;
+                        strict_drain_seq(seq)?;
+                        break;
+                    }
+                }
+                Ok(found)
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
+
+struct CommandListMatch<'a>(&'a str);
+
+impl<'de> DeserializeSeed<'de> for CommandListMatch<'_> {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<bool, D::Error> {
+        struct V<'a>(&'a str);
+        impl<'de> Visitor<'de> for V<'_> {
+            lenient_arms!(bool, false);
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                let mut found = false;
+                while let Some(hit) = seq.next_element_seed(CommandNameMatch(self.0))? {
+                    if hit {
+                        found = true;
+                        strict_drain_seq(seq)?;
+                        break;
+                    }
+                }
+                Ok(found)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                let mut found = false;
+                while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+                    if &*k == "data" {
+                        found = map.next_value_seed(CommandSeqMatch(self.0))?;
+                    } else {
+                        map.next_value::<StrictIgnored>()?;
+                    }
+                }
+                Ok(found)
+            }
+        }
+        d.deserialize_any(V(self.0))
+    }
+}
+
+fn parse_has_command_bytes(bytes: &[u8], name: &str) -> Result<bool, String> {
+    crate::json::parse_utf8_with(bytes, |s| {
+        let mut de = serde_json::Deserializer::from_str(s);
+        let found = CommandListMatch(name).deserialize(&mut de)?;
+        de.end()?;
+        Ok(found)
+    })
+    .map_err(|e| e.to_string())
 }

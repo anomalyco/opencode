@@ -40,6 +40,7 @@ pub enum Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A quit the user started; keep_running is the setting as it stands.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     QuitRequested { keep_running: bool },
     /// The notice closed with the user choice.
     DialogClosed { choice: Choice },
@@ -47,6 +48,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Show,
     PersistShown,
     Quit,

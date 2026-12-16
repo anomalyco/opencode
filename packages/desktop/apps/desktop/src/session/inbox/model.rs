@@ -113,11 +113,12 @@ impl App {
             Vec::new()
         } else {
             let mut resolver = super::snap::ProjectResolver::new(self);
+            let marks = self.marks_snapshot();
             rune::Tracked::untracked(&self.sessions)
                 .iter()
                 .filter(|s| s.parent.is_none())
                 .chain(self.inbox_archived().iter().filter(|a| self.session_untracked(&a.id).is_none()))
-                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s)))
+                .map(|s| self.inbox_entry_with(here, s, resolver.resolve(self, s), Some(&marks)))
                 .collect()
         };
         let listed = crate::servers::runtime::listed();
@@ -142,14 +143,20 @@ impl App {
         if server == here {
             return self.session_untracked(id)
                 .or_else(|| self.inbox_archived().iter().find(|a| a.id == id))
-                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s)));
+                .map(|s| self.inbox_entry_with(here, s, self.project_for_session(s), None));
         }
         let (server, rows) = self.sidebar_inbox.servers.iter().find(|(key, _)| key == server)?;
         rows.iter().find(|r| r.session.id == id).map(|r| r.entry(server))
     }
 
-    fn inbox_entry_with<'a>(&'a self, server: &'a ServerKey, session: &'a SessionInfo, project: Option<&'a Project>) -> Entry<'a> {
-        let (status, since) = self.inbox_status(session);
+    fn inbox_entry_with<'a>(
+        &'a self,
+        server: &'a ServerKey,
+        session: &'a SessionInfo,
+        project: Option<&'a Project>,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> Entry<'a> {
+        let (status, since) = self.inbox_status_with(session, marks);
         Entry {
             server,
             session,
@@ -165,17 +172,27 @@ impl App {
     /// A root session's state and when its age counts from, on the server the window works
     /// against.
     pub(super) fn inbox_status(&self, session: &SessionInfo) -> (InboxStatus, Option<i64>) {
+        self.inbox_status_with(session, None)
+    }
+
+    fn inbox_status_with(
+        &self,
+        session: &SessionInfo,
+        marks: Option<&crate::session::meta::status::MarksSnapshot<'_>>,
+    ) -> (InboxStatus, Option<i64>) {
         let root = session.id.as_str();
-        let (permission, form) = self.family_requests(root);
+        let (permission, form) = marks.map_or_else(|| self.family_requests(root), |m| m.family_requests(root));
+        let busy = || marks.map_or_else(|| self.family_busy(root), |m| m.family_busy(root));
+        let queued = || marks.map_or_else(|| self.family_queued(root), |m| m.family_queued(root));
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if self.family_busy(root) {
+        } else if busy() {
             InboxStatus::Working
         } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
-        } else if let count @ 1.. = self.family_queued(root) {
+        } else if let count @ 1.. = queued() {
             InboxStatus::Queued(count)
         } else {
             InboxStatus::Ready
@@ -274,8 +291,14 @@ pub struct SidebarInboxState {
     /// Wall-clock ms each open request arrived, by request id: a snapshot's requests have no
     /// time, live ones age from their event.
     pub asked: HashMap<String, i64>,
-    /// The inbox's laid-out height: the Working shelf takes at most 40% of it.
-    pub height: f32,
+    /// Stamp of active and parked request cells at the last `prune_stale_asked` pass; kept behind
+    /// `Cell` so steady ticks skip scanning `asked` without dirtying `Tracked<SidebarInboxState>`.
+    asked_prune_stamp: std::cell::Cell<Option<u64>>,
+    /// The inbox's laid-out height: the Working shelf takes at most 40% of it. Kept behind `Cell`
+    /// so vertical resize updates never dirty `Tracked<SidebarInboxState>` on every pixel.
+    pub height: std::cell::Cell<f32>,
+    /// Last applied 8 pt-quantized Working-shelf `max_h` bucket (`0` when height is unset or hidden).
+    pub shelf_max_bucket: std::cell::Cell<u16>,
     /// Last minute bucket drawn by the inbox; kept untracked so 1 Hz working-age ticks stay inside
     /// `view::inbox`'s isolated `RetainedRegion` without invalidating `"sidebar-contents"`.
     tick_minute: std::cell::Cell<i64>,
@@ -409,16 +432,114 @@ impl SidebarInboxState {
     }
 
     /// A request arrived live at `at`.
-    pub fn asked(&mut self, id: &str, at: i64) { self.asked.entry(id.to_owned()).or_insert(at); }
+    pub fn asked(&mut self, id: &str, at: i64) {
+        self.asked.entry(id.to_owned()).or_insert_with(|| {
+            self.asked_prune_stamp.set(None);
+            at
+        });
+    }
+}
+
+/// Order-independent stamp of active and parked request cells; steady ticks run in `O(servers)`
+/// (visiting each parked server) and skip scanning `asked` when unchanged.
+fn asked_prune_stamp(s: &App, asked_len: usize) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut h = DefaultHasher::new();
+    (rune::Tracked::id(&s.requests), rune::Tracked::version(&s.requests), asked_len, s.checkout.version()).hash(&mut h);
+    let (mut parked_xor, mut parked_sum, mut parked_count, mut complete) = (0u64, 0u64, 0usize, true);
+    s.checkout.for_each_parked(|store, _, _, _| {
+        if !complete {
+            return;
+        }
+        let Some(cells) = store.parked_vault_cells() else {
+            complete = false;
+            return;
+        };
+        let mut eh = DefaultHasher::new();
+        cells.requests.hash(&mut eh);
+        let token = eh.finish();
+        parked_xor ^= token;
+        parked_sum = parked_sum.wrapping_add(token);
+        parked_count += 1;
+    });
+    if !complete {
+        return None;
+    }
+    (parked_count, parked_xor, parked_sum).hash(&mut h);
+    Some(h.finish())
+}
+
+/// Drops answered request timestamps once absent from the active server and every parked server,
+/// taking `DerefMut` only when at least one entry is actually stale.
+fn prune_stale_asked(s: &mut App) {
+    let asked_len = {
+        let state = s.sidebar_inbox.state_untracked();
+        if state.asked.is_empty() {
+            state.asked_prune_stamp.set(None);
+            return;
+        }
+        state.asked.len()
+    };
+    let Some(stamp) = asked_prune_stamp(s, asked_len) else {
+        return;
+    };
+    if s.sidebar_inbox.state_untracked().asked_prune_stamp.get() == Some(stamp) {
+        return;
+    }
+    let stale = {
+        let state = s.sidebar_inbox.state_untracked();
+        let active_requests = rune::Tracked::untracked(&s.requests);
+        let mut candidates: Vec<&str> = state
+            .asked
+            .keys()
+            .map(String::as_str)
+            .filter(|id| !active_requests.iter().any(|(_, r)| r.as_str() == *id))
+            .collect();
+        if !candidates.is_empty() {
+            let mut complete = true;
+            s.checkout.for_each_parked(|store, _, _, _| {
+                if !complete || candidates.is_empty() {
+                    return;
+                }
+                if store
+                    .with_nav_data(|_, _, _, _, requests, _, _, _| {
+                        candidates.retain(|id| !requests.iter().any(|(_, r)| r.as_str() == *id));
+                    })
+                    .is_none()
+                {
+                    complete = false;
+                }
+            });
+            if !complete {
+                return;
+            }
+        }
+        candidates.into_iter().map(str::to_owned).collect::<Vec<String>>()
+    };
+    if !stale.is_empty() {
+        let asked = &mut s.sidebar_inbox.asked;
+        for id in stale {
+            asked.remove(&id);
+        }
+    }
+    let remaining = s.sidebar_inbox.state_untracked().asked.len();
+    let post_stamp = if remaining == 0 {
+        None
+    } else if remaining == asked_len {
+        Some(stamp)
+    } else {
+        asked_prune_stamp(s, remaining)
+    };
+    s.sidebar_inbox.state_untracked().asked_prune_stamp.set(post_stamp);
 }
 
 /// The inbox's clock: ages tick each second while something works and each minute otherwise,
 /// and the shown rows' branches load. True when the sidebar should draw again.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Every poll comes here: the inbox is written only when an answered request leaves it.
-    if s.sidebar_inbox.asked.keys().any(|id| !s.requests.iter().any(|(_, r)| r == id)) {
-        s.sidebar_inbox.asked.retain(|id, _| s.requests.iter().any(|(_, r)| r == id));
-    }
+    prune_stale_asked(s);
     // The new-session page names its folder's branch (`NewSessionBranch`); an explicit draft on
     // screen always loads its branch, while passive Home/Inbox rows stay on `observe`.
     let draft_dir = matches!(*s.route, crate::Route::Draft(_)).then(|| s.draft_dir().to_owned());
@@ -513,6 +634,7 @@ fn sync_branches(
     s.sidebar_inbox.branches.poll(&server, &s.source, waker.as_ref(), now, tx)
 }
 
+#[cfg(feature = "perf-monitor")]
 pub(crate) use super::snap::project_heap_bytes;
 pub use super::snap::snap;
 

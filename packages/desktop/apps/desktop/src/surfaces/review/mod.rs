@@ -17,7 +17,7 @@ use crate::{App, Route};
 pub(crate) static REVIEW: Slot<ReviewPane> = Slot::new();
 
 impl ReviewHost for App {
-    crate::kernel::impl_app_slot_methods!(REVIEW => get: review, mut: review_mut -> ReviewPane);
+    crate::kernel::impl_app_slot_methods!(REVIEW => get: review, untracked: review_untracked, mut: review_mut -> ReviewPane);
     crate::kernel::delegate_app_host_methods!(
         session_directory, live_server_ref, server_label_active, format_wire_error_user,
     );
@@ -58,6 +58,15 @@ impl ReviewHost for App {
 
     fn saved_mode(&self, sid: &str) -> Option<ChangeMode> {
         crate::plugin_host::native::diff::stored_review_mode(self, sid)
+    }
+
+    fn route_matches_server(&self) -> bool {
+        match rune::Tracked::untracked(&self.route) {
+            Route::Session { server, .. } => {
+                crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
+            }
+            _ => !matches!(rune::Tracked::untracked(&self.source), crate::Source::Live { .. }),
+        }
     }
 
     fn should_refresh_on_poll(&self) -> bool {
@@ -149,10 +158,19 @@ impl App {
     }
 
     pub fn is_review_active(&self) -> bool {
-        if !(self.side_open() || self.fixture_run.stage.is_some()) {
+        let stage = self.fixture_run.stage.is_some();
+        if !(self.side_open() || self.bottom_open() || stage) {
             return false;
         }
-        self.resolve_side_region().and_then(|r| r.active.clone()).as_deref() == Some(REVIEW_KEY)
+        let Some(reg) = self.resolve_side_region() else {
+            return false;
+        };
+        let pane_open = if reg.active_pane == crate::panels::SessionPane::Bottom {
+            self.bottom_open()
+        } else {
+            self.side_open()
+        };
+        (pane_open || stage) && reg.active.as_deref() == Some(REVIEW_KEY)
     }
 
     pub fn note_review_event(&mut self, ty: &str, data: &Value) -> bool {

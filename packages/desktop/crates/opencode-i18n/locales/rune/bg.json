@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Да се поставят ли {{count}} реда в терминала?",
   "rune.terminal.paste.titleOne": "Да се поставят ли управляващи знаци в терминала?",
   "rune.textRendering.default.mac": "По подразбиране (изгладени ръбове)",
+  "rune.tips.mobile.description": "Използвайте OpenCode на телефона си от всяка точка на света.",
+  "rune.tips.mobile.title": "Продължете на телефона си",
   "rune.toast.renameFailed": "Сесията не можа да се преименува",
   "rune.toast.renameNoAnswer": "Сървърът не потвърди новото заглавие навреме, затова последното прието заглавие е върнато. Опитайте отново след малко.",
   "rune.tool.failed": "{{tool}} не успя",

@@ -342,10 +342,14 @@ pub fn poll(s: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     }
     let mut w = wm.clone();
     let fx = w.step(Event::Poll { now, reduced }, |seed| s.about_random_unit(seed).unwrap_or_else(|| local_unit(seed)));
-    w.clock.set(now);
-    let letters = w.letters_string();
-    s.settings_pages_mut().wordmark = w;
-    s.on_wordmark_tick(now, &letters);
+    if fx.drew || w.scramble != wm.scramble || w.letters != wm.letters {
+        w.clock.set(now);
+        let letters = w.letters_string();
+        s.settings_pages_mut().wordmark = w;
+        s.on_wordmark_tick(now, &letters);
+    } else {
+        wm.clock.set(now);
+    }
     if fx.drew {
         tx.instant();
     }

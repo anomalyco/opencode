@@ -36,7 +36,7 @@ pub(crate) fn pe_module_base() -> *const u8 {
 }
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
-pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
+pub use boot::{apply_app_icon, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -425,6 +425,7 @@ pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
     crate::plugin_host::doze_owed(s);
     // The menu bar was built before the saved shortcuts loaded.
     crate::menubar::refresh();
+    #[cfg(not(target_arch = "wasm32"))]
     crate::updater::start_if_packaged(s);
     // The browser engine, when this build's isn't installed, downloads in the background, and
     // the working copies an import's read left behind are swept: not from here, but once the

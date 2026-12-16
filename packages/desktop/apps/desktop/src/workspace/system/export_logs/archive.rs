@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use super::diagnostics::{self, DiagnosticBundle};
 use super::redact::Redactor;
 use super::trace_sanitize::sanitize_perf_v1_trace;
+use super::updater;
+use super::window::{self, WindowOutcome};
 use super::zip::{Zip, dos_time, stamp};
 
 /// Files older than 24 hours stay out (`EXPORT_WINDOW`).
@@ -31,6 +33,7 @@ pub(super) struct ExportInputs {
     pub(super) downloads: PathBuf,
     pub(super) data_dir: Option<PathBuf>,
     pub(super) logs_dir: Option<PathBuf>,
+    pub(super) updates_dir: Option<PathBuf>,
     pub(super) home: String,
     pub(super) bundle: DiagnosticBundle,
 }
@@ -188,6 +191,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         downloads,
         data_dir,
         logs_dir,
+        updates_dir,
         home,
         bundle,
     } = inputs;
@@ -195,6 +199,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let redactor = Redactor::new(&home);
     let data_dir = data_dir.as_deref();
     let logs_dir = logs_dir.as_deref();
+    let updates_dir = updates_dir.as_deref();
     let data_logs_dir = data_dir.map(|d| d.join("logs"));
     let server_logs = server_log_roots(data_dir, &home);
 
@@ -225,6 +230,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
     let mut used_names: HashSet<String> = HashSet::from(["manifest.json".to_owned()]);
     let mut included: Vec<String> = Vec::new();
     let mut truncated: Vec<String> = Vec::new();
+    let mut window_trimmed: Vec<String> = Vec::new();
     let mut redacted_files_count: usize = 0;
     let mut excluded_binary_count: usize = 0;
 
@@ -235,6 +241,24 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         zip.add(name, &bytes)?;
         included.push(name.to_owned());
         redacted_files_count += 1;
+    }
+
+    // Bundle allowlisted updater logs right after structured JSONs so tight caps preserve them.
+    if let Some(dir) = updates_dir {
+        let collected = updater::collect_updater_files(dir, &redactor, &mut skipped);
+        excluded_binary_count += collected.excluded_binary_count;
+        for f in collected.files {
+            if zip.bytes_written() >= MAX_ARCHIVE_BYTES {
+                skipped.push(json!({ "file": f.entry_name, "reason": "archive_size_cap" }));
+                continue;
+            }
+            if used_names.insert(f.entry_name.to_owned()) {
+                zip.add(f.entry_name, &f.bytes)?;
+                if f.truncated { truncated.push(f.entry_name.to_owned()); }
+                included.push(f.entry_name.to_owned());
+                redacted_files_count += 1;
+            }
+        }
     }
 
     // Bundle recent `opencode-perf-*.json` (`rune.perf.v1`) traces saved via the Perf Panel's
@@ -271,15 +295,44 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
             skipped.push(json!({ "file": entry_name, "reason": "archive_size_cap" }));
             continue;
         }
-        match read_tail(&f.path) {
+        match read_tail_capped(&f.path, MAX_FILE) {
             Ok(Some((raw, was_truncated))) => {
-                let Some(cleaned) = redactor.redact_log_file(&entry_name, &raw, was_truncated) else {
+                let is_binary = raw[..raw.len().min(8 * 1024)].contains(&0);
+                let (payload, redact_truncated, trimmed_old) =
+                    if window::should_filter_entry(&entry_name) && !is_binary {
+                        match window::filter_log(&entry_name, &raw, was_truncated, cutoff) {
+                            WindowOutcome::Undated => (raw, was_truncated, false),
+                            WindowOutcome::AllOutsideWindow => {
+                                skipped.push(json!({
+                                    "file": entry_name,
+                                    "reason": "outside_window",
+                                }));
+                                continue;
+                            }
+                            WindowOutcome::Filtered {
+                                bytes,
+                                trimmed_old,
+                                partial_first_already_dropped,
+                            } => {
+                                drop(raw);
+                                (bytes, was_truncated && !partial_first_already_dropped, trimmed_old)
+                            }
+                        }
+                    } else {
+                        (raw, was_truncated, false)
+                    };
+                let Some(cleaned) =
+                    redactor.redact_log_file(&entry_name, &payload, redact_truncated)
+                else {
                     excluded_binary_count += 1;
                     skipped.push(json!({ "file": entry_name, "reason": "binary_excluded" }));
                     continue;
                 };
                 if was_truncated {
                     truncated.push(entry_name.clone());
+                }
+                if trimmed_old {
+                    window_trimmed.push(entry_name.clone());
                 }
                 zip.add(&entry_name, &cleaned)?;
                 included.push(entry_name);
@@ -336,9 +389,11 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
         "userData": data_dir.map(|d| redactor.redact_path(d)),
         "logs": logs_dir.map(|d| redactor.redact_path(d)),
         "dataLogs": data_logs_dir.as_deref().map(|d| redactor.redact_path(d)),
+        "updates": updates_dir.map(|d| redactor.redact_path(d)),
         "serverLogs": server_logs.iter().map(|d| redactor.redact_path(d)).collect::<Vec<_>>(),
         "included": included,
         "truncated": truncated,
+        "windowTrimmed": window_trimmed,
         "skipped": skipped,
     });
     redactor.redact_json(&mut manifest);
@@ -351,7 +406,7 @@ fn write_zip(dest_file: File, inputs: ExportInputs) -> std::io::Result<()> {
 
 /// Opens a regular, non-symlink file once without following final-component links (`O_NOFOLLOW |
 /// O_NONBLOCK` on Unix; `FILE_FLAG_OPEN_REPARSE_POINT` + handle reparse check on Windows).
-fn open_regular_nofollow(path: &Path) -> std::io::Result<Option<(File, u64)>> {
+pub(super) fn open_regular_nofollow(path: &Path) -> std::io::Result<Option<(File, u64)>> {
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -399,17 +454,17 @@ pub(super) fn read_small_file_nofollow(path: &Path, max_bytes: u64) -> Option<Ve
     ((buf.len() as u64) <= max_bytes).then_some(buf)
 }
 
-/// Reads up to the last `MAX_FILE` bytes of `path` via a single nofollow handle.
-fn read_tail(path: &Path) -> std::io::Result<Option<(Vec<u8>, bool)>> {
+/// Reads up to the last `max_bytes` bytes of `path` via a single nofollow handle.
+pub(super) fn read_tail_capped(path: &Path, max_bytes: u64) -> std::io::Result<Option<(Vec<u8>, bool)>> {
     let Some((mut file, len)) = open_regular_nofollow(path)? else {
         return Ok(None);
     };
-    let offset = len.saturating_sub(MAX_FILE);
+    let offset = len.saturating_sub(max_bytes);
     if offset > 0 {
         file.seek(SeekFrom::Start(offset))?;
     }
-    let mut data = Vec::with_capacity((len.min(MAX_FILE) as usize).min(1024 * 1024));
-    file.take(MAX_FILE).read_to_end(&mut data)?;
+    let mut data = Vec::with_capacity((len.min(max_bytes) as usize).min(1024 * 1024));
+    file.take(max_bytes).read_to_end(&mut data)?;
     Ok(Some((data, offset > 0)))
 }
 
@@ -484,6 +539,9 @@ fn collect(
         let Ok(ft) = e.file_type() else { continue };
         let file_name = e.file_name().to_string_lossy().into_owned();
         if ft.is_dir() {
+            if file_name.to_ascii_lowercase().ends_with(".trim") {
+                continue;
+            }
             let mut next_rel = rel_dir.to_vec();
             next_rel.push(file_name);
             collect(&path, prefix, &next_rel, cutoff, redactor, out, skipped);
@@ -494,7 +552,9 @@ fn collect(
         }
         let Ok(meta) = e.metadata() else { continue };
         let modified_ms = modified_millis(&meta);
-        if modified_ms < cutoff {
+        let is_last_fault =
+            prefix == "desktop" && rel_dir.is_empty() && file_name == "last-fault.txt";
+        if !is_last_fault && modified_ms < cutoff {
             continue;
         }
         let mut rel = rel_dir.to_vec();
@@ -696,6 +756,7 @@ fn should_skip(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
     lower.ends_with(".heapsnapshot")
         || lower.ends_with(".lock")
+        || lower.ends_with(".trim")
         || lower.ends_with(".dmp")
         || lower.ends_with(".sqlite")
         || lower.ends_with(".sqlite-wal")

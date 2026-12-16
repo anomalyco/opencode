@@ -16,7 +16,7 @@ pub(super) fn with_calls_output_after<'a, R>(
     slice: &'a [Message],
     script_diffs: bool,
     steps: &[Step<'a>],
-    f: impl FnOnce(&HashMap<String, (&str, String)>) -> R,
+    f: impl FnOnce(&HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>) -> R,
 ) -> R {
     let script_step = script_loc.and_then(|sl| sl.step(slice, script_diffs));
     let out_after = match &script_step {

@@ -4,6 +4,8 @@
 pub mod calls;
 pub use calls::has_shown_running_subagent_row;
 
+mod bytes;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};

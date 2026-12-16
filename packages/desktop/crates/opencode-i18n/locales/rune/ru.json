@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Вставить в терминал строк: {{count}}?",
   "rune.terminal.paste.titleOne": "Вставить управляющие символы в терминал?",
   "rune.textRendering.default.mac": "По умолчанию (сглаживание)",
+  "rune.tips.mobile.description": "Пользуйтесь OpenCode на телефоне из любой точки мира.",
+  "rune.tips.mobile.title": "Продолжайте на телефоне",
   "rune.toast.renameFailed": "Не удалось переименовать сессию",
   "rune.toast.renameNoAnswer": "Сервер не подтвердил новое название вовремя, поэтому вернулось название, которое он принял последним. Повторите попытку чуть позже.",
   "rune.tool.failed": "Ошибка: {{tool}}",

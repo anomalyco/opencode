@@ -345,7 +345,7 @@ fn read(conn: &Connection, report: &mut BootReport) -> rusqlite::Result<Cache> {
             report.state_rows += 1;
             report.value_bytes += value.len();
             if key == "tabs.recent"
-                && let Some(k) = serde_json::from_str::<serde_json::Value>(value).ok().and_then(|v| v["key"].as_str().map(str::to_owned))
+                && let Some(k) = crate::boot_packet::parse_recent_tab_key(value)
             {
                 recent.push(format!("{name}:draft:{k}"));
             }

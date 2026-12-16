@@ -9,7 +9,7 @@
 //! updates or delta patching, and no `unsafe` memory map).
 
 use std::fs::File;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -139,44 +139,44 @@ fn validate_spans(text: &str, spans: &[u8]) -> Result<(), String> {
 
 fn load_once(index: usize, id: &str) -> LoadState {
     let Ok(entry_idx) = BUNDLE_MANIFEST.binary_search_by_key(&id, |entry| entry.0) else {
-        eprintln!("i18n: {id}: missing from build bundle manifest");
+        writeln!(std::io::stderr(), "i18n: {id}: missing from build bundle manifest").ok();
         return LoadState::Unavailable;
     };
     let (_, txt_len, txt_h1, txt_h2, spans_len, spans_h1, spans_h2) = BUNDLE_MANIFEST[entry_idx];
     let Some(dir) = i18n_dir() else {
-        eprintln!("i18n: locale directory missing beside executable; falling back for {id}");
+        writeln!(std::io::stderr(), "i18n: locale directory missing beside executable; falling back for {id}").ok();
         return LoadState::Unavailable;
     };
     let txt_bytes = match read_verified(&dir.join(format!("{id}.txt")), txt_len, txt_h1, txt_h2) {
         Ok(bytes) => bytes,
         Err(e) => {
-            eprintln!("i18n: {id}.txt in {}: {e}", dir.display());
+            writeln!(std::io::stderr(), "i18n: {id}.txt in {}: {e}", dir.display()).ok();
             return LoadState::Unavailable;
         }
     };
     let text = match String::from_utf8(txt_bytes) {
         Ok(text) => text,
         Err(e) => {
-            eprintln!("i18n: {id}.txt is not valid UTF-8: {e}");
+            writeln!(std::io::stderr(), "i18n: {id}.txt is not valid UTF-8: {e}").ok();
             return LoadState::Unavailable;
         }
     };
     let spans = match read_verified(&dir.join(format!("{id}.spans")), spans_len, spans_h1, spans_h2) {
         Ok(bytes) => bytes,
         Err(e) => {
-            eprintln!("i18n: {id}.spans in {}: {e}", dir.display());
+            writeln!(std::io::stderr(), "i18n: {id}.spans in {}: {e}", dir.display()).ok();
             return LoadState::Unavailable;
         }
     };
     if let Err(e) = validate_spans(&text, &spans) {
-        eprintln!("i18n: {id}: {e}");
+        writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
         return LoadState::Unavailable;
     }
     // The catalog hands out `&'static str`s into the text.
     match crate::CATALOG.load_blob(index, Box::leak(text.into_boxed_str()), Box::leak(spans.into_boxed_slice())) {
         Ok(()) => LoadState::Loaded,
         Err(e) => {
-            eprintln!("i18n: {id}: {e}");
+            writeln!(std::io::stderr(), "i18n: {id}: {e}").ok();
             LoadState::Unavailable
         }
     }

@@ -317,6 +317,28 @@ impl Server {
         answer.decode_json_with("GET", path, decode).map(|(v, _, _)| v)
     }
 
+    /// `GET path` of OpenCode's JSON with the default 15 s timeout, streaming raw response bytes
+    /// directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    pub fn get_json_with<T: Default>(
+        &self,
+        path: &str,
+        decode: impl FnOnce(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.get_json_within_with(path, Duration::from_secs(15), decode)
+    }
+
+    /// `GET path` of OpenCode's JSON, waiting out startup `503` responses with [`Self::get_ready`]'s
+    /// backoff (0.25, 0.5, 1, 2, and 4 s; 15 s timeout per attempt) and streaming raw response
+    /// bytes directly into `decode` without building an intermediate `serde_json::Value` DOM.
+    /// Off the app's thread only.
+    pub fn get_ready_json_with<T: Default>(
+        &self,
+        path: &str,
+        mut decode: impl FnMut(&[u8]) -> Result<T, String>,
+    ) -> Result<T, WireError> {
+        self.ready(|| self.get_json_within_with(path, Duration::from_secs(15), &mut decode))
+    }
+
     /// Non-speculative message/inbox read for an explicitly opened session: always attaches
     /// `X-OpenCode-Capabilities: experimental-media-uri` so the server may return `media:<hash>`
     /// refs instead of multi-megabyte inline payloads (`packages/client/src/solid/data.ts`,
@@ -398,16 +420,20 @@ impl Answer {
 
     /// A redirect or an error status as the error it is; `None` for a 2xx.
     fn refusal(&self, method: &'static str, path: &str) -> Option<WireError> {
+        let mut session_not_found = false;
         let kind = match self.status {
             200..=299 => return None,
             300..=399 => WireKind::Redirected { status: self.status, location: self.location.clone() },
             400.. => {
-                let (tag, message) = explanation(&self.content_type, &self.body);
+                let (tag, message, is_snf) = explanation(&self.content_type, &self.body);
+                session_not_found = self.status == 404 && is_snf;
                 WireKind::Status { status: self.status, tag, message }
             }
             _ => WireKind::NotOpenCode { status: self.status, what: "an informational answer".into() },
         };
-        Some(WireError::new(method, path, kind))
+        let mut err = WireError::new(method, path, kind);
+        err.set_session_not_found(session_not_found);
+        Some(err)
     }
 
     /// Decodes a 2xx JSON body directly with `decode` (or `T::default()` on empty `204` / empty JSON).

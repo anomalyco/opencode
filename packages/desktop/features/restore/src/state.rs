@@ -316,6 +316,10 @@ pub struct Restore {
     pub parked: HashMap<String, Parked>,
     /// Which draft the host's composer holds.
     pub shown: Option<String>,
+    /// Display-only owning server for [`Self::shown`] when on a session route.
+    pub(crate) shown_server: Option<ServerKey>,
+    /// Display-only owning server captured for parked session drafts (sidebar indicator).
+    pub(crate) draft_owners: HashMap<String, ServerKey>,
     pub inbox: InboxUi,
     /// Per-server inbox cutoff timestamps in epoch ms (`sidebar.inbox.serverCutoffs`, `opencode#67442`).
     /// `None` until first initialized; `0` means no cutoff (already-connected server).
@@ -459,7 +463,8 @@ impl Restore {
         *self.pending_draft_server.borrow_mut() = None;
     }
 
-    /// Replaces parked draft text for `key` (removing blank entries).
+    /// Replaces parked draft text for `key` (removing blank entries), keeping `draft_owners` intact
+    /// because shell-mode and staged-attachment drafts live outside `Restore`.
     pub fn set_draft_text(&mut self, key: String, text: String) {
         if text.trim().is_empty() {
             self.drafts.remove(&key);
@@ -475,8 +480,22 @@ impl Restore {
         self.drafts.remove(key);
         self.parked.remove(key);
         self.edits.remove(key);
+        self.draft_owners.remove(key);
         self.blobs.clear_draft(key);
         self.note_parked_drafts_changed();
+    }
+
+    #[inline]
+    pub fn shown_server(&self) -> Option<&ServerKey> { self.shown_server.as_ref() }
+
+    #[inline]
+    pub fn draft_owner(&self, key: &str) -> Option<&ServerKey> { self.draft_owners.get(key) }
+
+    /// Records the owning server for an existing-session draft (including pre-insert callers).
+    pub fn set_draft_owner(&mut self, key: String, server: ServerKey) {
+        if !key.starts_with("draft_") {
+            self.draft_owners.insert(key, server);
+        }
     }
 
     /// Whether draft `key` has in-flight SQLite attachment blob reads (guards Send/Queue/Steer).
@@ -517,13 +536,10 @@ impl Restore {
         changed
     }
 
-    /// Cancels in-flight reads on `from` and transfers any retained `unhydrated` stubs to `to`
-    /// when a draft tab promotes into a new session.
+    /// Transfers pending and unhydrated stubs from `from` to `to` and forwards in-flight blob
+    /// arrivals when a draft tab promotes into a session.
     pub fn promote_draft_blobs(&mut self, from: &str, to: &str) {
-        self.blobs.clear_pending(from);
-        if from != to {
-            self.blobs.move_unhydrated(from, to);
-        }
+        self.blobs.promote_draft(from, to);
         self.note_parked_drafts_changed();
     }
 
@@ -531,6 +547,7 @@ impl Restore {
         map_has_slack(&self.drafts)
             || map_has_slack(&self.parked)
             || map_has_slack(&self.edits)
+            || map_has_slack(&self.draft_owners)
             || self
                 .written
                 .try_borrow()
@@ -674,7 +691,13 @@ impl Restore {
                 self.edits
                     .capacity()
                     .saturating_mul(size_of::<String>() + size_of::<rune::TextEdit>() + 1),
+            )
+            .saturating_add(
+                self.draft_owners
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + size_of::<ServerKey>() + 1),
             );
+        for k in self.draft_owners.keys() { total = total.saturating_add(k.capacity()); }
         for ((_, id), bytes) in &self.boot_previews {
             total = total
                 .saturating_add(id.capacity())

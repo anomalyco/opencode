@@ -118,6 +118,33 @@ impl States {
         })
     }
 
+    /// Approximate heap bytes retained by per-server session resolution and parent-lineage maps.
+    #[cfg(feature = "perf-monitor")]
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        fn map_bytes<K, V>(cap: usize) -> usize {
+            if cap == 0 {
+                return 0;
+            }
+            let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+            raw.checked_next_power_of_two()
+                .unwrap_or(raw)
+                .saturating_mul(size_of::<(K, V)>().saturating_add(1))
+                .saturating_add(16)
+        }
+        let mut total = map_bytes::<ServerId, FxHashMap<String, Entry>>(self.0.capacity());
+        for (srv, inner) in &self.0 {
+            total = total
+                .saturating_add(srv.capacity())
+                .saturating_add(map_bytes::<String, Entry>(inner.capacity()));
+            for (sid, entry) in inner {
+                total = total
+                    .saturating_add(sid.capacity())
+                    .saturating_add(entry.parent.as_deref().map_or(0, str::len));
+            }
+        }
+        total
+    }
+
     pub(crate) fn extend_descendants(&self, server: &str, ids: &mut Vec<String>) {
         let Some(entries) = self.0.get(server) else { return };
         loop {
@@ -194,6 +221,26 @@ impl States {
             .map(|(id, _)| id)
     }
 
+    /// Retrying sessions on `server` whose resolution would transition at `now`:
+    /// `(id, true)` for `ResolutionEvent::Known`, `(id, false)` for `ResolutionEvent::Tick`.
+    fn due_transitions(
+        &self,
+        server: &str,
+        now: f64,
+        mut is_known: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, bool)> {
+        let mut due = Vec::new();
+        for (id, entry) in self.0.get(server).into_iter().flatten() {
+            let known = match entry.resolution {
+                Resolution::Resolving { .. } | Resolution::Unreachable if is_known(id) => true,
+                Resolution::Resolving { since } if now - since >= TIMEOUT => false,
+                _ => continue,
+            };
+            due.push((id.clone(), known));
+        }
+        due
+    }
+
     /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_state::poll`).
     pub(crate) fn parked_readiness(
         &self,
@@ -226,7 +273,7 @@ fn server(s: &App) -> ServerId { crate::launch::window_server(s).unwrap_or_defau
 /// or `open_mentioned`) that the server has never confirmed (`created == 0 && updated == 0`)
 /// and that holds no loaded messages or pending start.
 fn is_unconfirmed_stub(s: &App, id: &str) -> bool {
-    s.live()
+    matches!(rune::Tracked::untracked(&s.source), crate::Source::Live { .. })
         && !rune::Tracked::untracked(&s.queue.starts).has(id)
         && rune::Tracked::untracked(&s.transcripts).get(id).is_none_or(|t| t.messages.is_empty())
         && s.session_untracked(id).is_some_and(|i| i.created == 0 && i.updated == 0)
@@ -454,15 +501,16 @@ pub fn reconnected(s: &mut App, tx: &mut Tx) {
 /// `poll`: a resolving session its info or page reached is ready; one that waited too long can't
 /// be reached.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let key = crate::servers::runtime::active(s).as_str();
-    if s.services.session_states.retrying(key).next().is_none() {
+    let key = s.checkout.active_untracked().as_str();
+    let now = *s.clock;
+    let due = rune::Tracked::untracked(&s.services.session_states)
+        .due_transitions(key, now, |id| s.session_untracked(id).is_some() && !is_unconfirmed_stub(s, id));
+    if due.is_empty() {
         return false;
     }
-    let (srv, now) = (server(s), *s.clock);
-    let resolving: Vec<String> = s.services.session_states.retrying(&srv).cloned().collect();
+    let srv = server(s);
     let mut changed = false;
-    for id in resolving {
-        let known = s.session(&id).is_some() && !is_unconfirmed_stub(s, &id);
+    for (id, known) in due {
         let parent = known.then(|| direct_parent(s, &srv, &id)).flatten();
         let event = if known { ResolutionEvent::Known } else { ResolutionEvent::Tick { now } };
         let effects = s.services.session_states.apply(&srv, &id, parent.as_deref(), event);

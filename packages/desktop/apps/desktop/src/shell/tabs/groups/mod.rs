@@ -10,14 +10,14 @@ use rustc_hash::FxHashMap;
 pub use opencode_feature_tab_groups::model::{self, Color, Doc, Group, Kind, ManualGroup, Meta, Mode};
 pub use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent, TabGroupsState, drag};
 
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayKind, Slot};
 use rune::Tx;
 
 mod commands;
 mod history;
 pub use commands::{
-    assign, cancel_tab_tear, close, create, drag_step, handle_tab_tear, header_press, recolor, rename,
-    rename_step, reveal_tab, run_tab_menu, set_mode, tab_menu, tab_press, toggle_collapsed, torn_out, ungroup,
+    cancel_tab_tear, close, create, drag_step, handle_tab_tear, header_press, recolor,
+    rename_step, reveal_tab, run_tab_menu, set_mode, tab_menu, tab_press, torn_out, ungroup,
 };
 pub use history::{closed_membership, on_tab_closed, reopen_tab_index, restore_closed, run_undo, undo_at};
 use history::HISTORY;
@@ -71,15 +71,25 @@ struct AutoStamp {
 pub struct GroupLayout {
     pub rects: RefCell<FxHashMap<String, [f32; 4]>>,
     pub tearing: Cell<bool>,
+    /// Untracked focus key (`uid` for a tab, `head:{group_key}` for a header) so viewport
+    /// banding keeps the focused item and its immediate logical neighbors mounted.
+    pub focused_key: RefCell<Option<String>>,
+    /// Whether `tab_groups::list` is currently viewport-banded.
+    pub banded: Cell<bool>,
     seen_tabs_ver: Cell<Option<u64>>,
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
     seen_auto: RefCell<Option<(AutoStamp, opencode_kit::servers::ServerKey)>>,
     visible_servers: Cell<Option<(ServerStamp, usize)>>,
+    pub(crate) rename_arm_deadline: Cell<Option<rune::time::Instant>>,
 }
 
 pub static LAYOUT: Slot<GroupLayout> = Slot::new();
+/// Revision counter bumped on focus changes only while `tab_groups::list` is viewport-banded.
+pub static BAND_FOCUS: Slot<u64> = Slot::new();
 
 const ROW: &str = "tabs.groups";
+const RENAME_ARM_TIMEOUT: Duration = Duration::from_millis(500);
+const RENAME_ARM_STEP: Duration = Duration::from_millis(16);
 
 pub struct TabGroupsFeature;
 
@@ -91,12 +101,47 @@ impl Feature<App> for TabGroupsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TAB_GROUPS);
         builder.register_slot(&LAYOUT);
+        builder.register_slot(&BAND_FOCUS);
         builder.register_slot(&HISTORY);
         builder.schedule(crate::tick::stage::REACT_SHELL, "tab-groups.poll", |s, now, tx| poll(s, now, tx));
         builder.register_overlay(opencode_kernel::OverlayRegistration::<App>::new("sidebar.tab_groups").with_render(
             crate::overlays::layer::SURFACE_POPOVER,
             crate::view::sidebar::tab_groups::preview::overlay,
         ));
+    }
+}
+
+/// Tracks focus inside `tab_groups::list` so viewport banding keeps the focused item and its
+/// immediate logical neighbors mounted and scrolls keyboard focus into view.
+pub fn on_band_focus(s: &mut App, key: &str, anchor: &str, focused: bool, tx: &mut Tx) {
+    let layout = s.kernel.slots.untracked(&LAYOUT);
+    let changed = {
+        let mut slot = layout.focused_key.borrow_mut();
+        if focused {
+            if slot.as_deref() != Some(key) {
+                *slot = Some(key.to_owned());
+                true
+            } else {
+                false
+            }
+        } else if slot.as_deref() == Some(key) {
+            *slot = None;
+            true
+        } else {
+            false
+        }
+    };
+    let banded = layout.banded.get();
+    let scrolled = focused && banded && tx.focus_visible();
+    if scrolled {
+        tx.scroll_into_view_in("tab-groups-scroll", anchor.to_owned());
+    }
+    if changed && banded {
+        let rev = s.kernel.slots.get_mut(&BAND_FOCUS);
+        *rev = rev.wrapping_add(1);
+        tx.instant();
+    } else if !scrolled {
+        tx.live_only();
     }
 }
 
@@ -207,6 +252,7 @@ pub fn restore(s: &mut App) {
     l.seen_current_ver.set(Some(cur_ver));
     *l.seen_auto.borrow_mut() = None;
     l.visible_servers.set(None);
+    l.rename_arm_deadline.set(None);
 }
 
 fn save(s: &App) {
@@ -424,14 +470,85 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         layout(s).seen_tabs_ver.set(Some(rune::Tracked::version(&s.tabs)));
     }
 
-    let focused = match &untracked(s).rename {
-        Rename::Arming { field, .. } => Some(field.focused),
-        Rename::Editing { field, .. } if !field.focused => Some(false),
-        Rename::Editing { .. } | Rename::Idle => None,
+    enum RenamePoll {
+        Focused,
+        Retry { first: bool, wait: Duration },
+        Done,
+    }
+    let surface_shown = |s: &App| {
+        on(s)
+            && s.nav_surface() == crate::tabs::actions::NavSurface::TabGroups
+            && (*s.sidebar_open || s.peek_state().open())
+            && !s.settings_open()
+            && !s.window.is_settings()
+            && !s.kernel.overlays.has_kind(OverlayKind::Dialog)
     };
-    if let Some(focused) = focused {
-        rename_step(s, RenameEvent::Focused(focused), tx);
-        changed = true;
+    let rename_action = match &untracked(s).rename {
+        Rename::Idle => {
+            if layout(s).rename_arm_deadline.get().is_some() {
+                layout(s).rename_arm_deadline.set(None);
+            }
+            None
+        }
+        Rename::Arming { group, field } => {
+            let group_exists =
+                surface_shown(s) && groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group));
+            if !group_exists {
+                layout(s).rename_arm_deadline.set(None);
+                Some(RenamePoll::Done)
+            } else if field.focused {
+                Some(RenamePoll::Focused)
+            } else {
+                let arm_deadline = &layout(s).rename_arm_deadline;
+                let now_inst = rune::time::Instant::now();
+                match arm_deadline.get() {
+                    None => {
+                        arm_deadline.set(Some(now_inst + RENAME_ARM_TIMEOUT));
+                        Some(RenamePoll::Retry { first: true, wait: Duration::ZERO })
+                    }
+                    Some(deadline) if now_inst >= deadline => {
+                        arm_deadline.set(None);
+                        Some(RenamePoll::Done)
+                    }
+                    Some(deadline) => Some(RenamePoll::Retry {
+                        first: false,
+                        wait: deadline.saturating_duration_since(now_inst).min(RENAME_ARM_STEP),
+                    }),
+                }
+            }
+        }
+        Rename::Editing { group, field } => {
+            if layout(s).rename_arm_deadline.get().is_some() {
+                layout(s).rename_arm_deadline.set(None);
+            }
+            if !field.focused
+                || !surface_shown(s)
+                || !groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group))
+            {
+                Some(RenamePoll::Done)
+            } else {
+                None
+            }
+        }
+    };
+    match rename_action {
+        None => {}
+        Some(RenamePoll::Focused) => {
+            layout(s).rename_arm_deadline.set(None);
+            rename_step(s, RenameEvent::Focused(true), tx);
+            changed = true;
+        }
+        Some(RenamePoll::Retry { first, wait }) => {
+            if first {
+                tx.focus_when_shown("tab-group-name", false);
+            }
+            tx.wake_after(wait);
+        }
+        Some(RenamePoll::Done) => {
+            layout(s).rename_arm_deadline.set(None);
+            rename_step(s, RenameEvent::Done, tx);
+            changed = true;
+        }
     }
 
     let cur_ver = current_ver(s);

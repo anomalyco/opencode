@@ -384,6 +384,22 @@ impl Snapshot {
         }
         self.costs_key = (change.after_epochs.cost.0 == cell_id).then_some(change.after_epochs.cost);
     }
+
+    #[inline]
+    fn has_costs(&self) -> bool {
+        !self.levels.is_empty()
+            || self.levels.capacity() > 0
+            || !self.total.is_empty()
+            || self.total.capacity() > 0
+    }
+
+    fn clear_costs(&mut self) {
+        self.levels.clear();
+        self.levels.shrink_to_fit();
+        self.total.clear();
+        self.total.shrink_to_fit();
+        self.costs_key = None;
+    }
 }
 
 impl Catalog {
@@ -554,6 +570,29 @@ impl Catalog {
             slots.shrink_to(len.max(2));
         }
         before.saturating_sub(len)
+    }
+
+    /// Untracked pre-check whether any parked (non-`active_cell`) snapshot still holds
+    /// family-cost maps (`levels` / `total`) or their table capacity.
+    pub fn has_parked_costs(&self, active_cell: u64) -> bool {
+        let Ok(slots) = self.0.try_borrow() else { return false };
+        slots.iter().any(|s| s.key.0 != active_cell && s.has_costs())
+    }
+
+    /// Clears and shrinks family-cost maps (`levels`, `total`) on every non-`active_cell`
+    /// snapshot while keeping `row` (`RowIndex`) warm for O(1) lookups without requiring
+    /// `&mut self` (so callers holding an untracked `Slot<Catalog>` never bump `Tracked`
+    /// versions). Returns the number of trimmed snapshots.
+    pub fn trim_parked_costs(&self, active_cell: u64) -> usize {
+        let Ok(mut slots) = self.0.try_borrow_mut() else { return 0 };
+        let mut trimmed = 0usize;
+        for snap in slots.iter_mut() {
+            if snap.key.0 != active_cell && snap.has_costs() {
+                snap.clear_costs();
+                trimmed += 1;
+            }
+        }
+        trimmed
     }
 
     /// Approximate heap bytes retained across all cached server snapshots.

@@ -194,8 +194,9 @@ impl AddMenu {
         mode::step(&mut self.mode, Event::Synced(next));
     }
 
-    /// Approximate heap bytes retained by parked draft shell modes (`Slash`'s internal command
-    /// slots and projection buffers live inside `features/composer-input`).
+    /// Approximate heap bytes retained by parked draft shell modes, pending command/shell writes,
+    /// and `Slash` command slots and projection buffers.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let mut total = self
             .parked
@@ -204,11 +205,13 @@ impl AddMenu {
         for key in self.parked.keys() {
             total = total.saturating_add(key.capacity());
         }
-        total = total.saturating_add(
-            self.pending_exec
-                .capacity()
-                .saturating_mul(size_of::<(String, PendingExec)>()),
-        );
+        total = total
+            .saturating_add(
+                self.pending_exec
+                    .capacity()
+                    .saturating_mul(size_of::<(String, PendingExec)>()),
+            )
+            .saturating_add(self.slash.estimated_bytes());
         total
     }
 }

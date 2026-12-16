@@ -7,7 +7,22 @@ use super::*;
 /// `h-9 rounded-[6px] py-1 ps-3 pe-2 gap-2`, `bg-layer-02/60`, `bg-layer-02` hovered or focused.
 pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool, scoped: bool) -> El {
     let open = s.home_search_open();
+    let open_search = open.then(|| {
+        let results = s.home_search_results(selected);
+        let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
+        let active = s.home_search_active(&ids);
+        (results, active)
+    });
+    let active_key = open_search.as_ref().and_then(|(_, active)| active.as_deref()).map(|id| format!("sr-{id}"));
     let placeholder = placeholder(s, selected);
+    let input = session_view::style::field(&s.search, HOME)
+        .key("search-input")
+        // Named by its placeholder, which goes once a letter is typed.
+        .label(placeholder.to_owned());
+    let input = match active_key {
+        Some(key) => input.active_descendant(key),
+        None => input,
+    };
     // Not `search`: that key is the titlebar's and the sidebar's Search sessions button.
     let mut field = row()
         .key("home-search")
@@ -23,10 +38,7 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
         .child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted))
         .child(
             // The input's 24 line (13/24, `home-sessions`, no negative tracking), which its selection fills.
-            session_view::style::field(&s.search, HOME)
-                .key("search-input")
-                // Named by its placeholder, which goes once a letter is typed.
-                .label(placeholder.to_owned())
+            input
                 .spellcheck(s.settings.spellcheck)
                 .single_line()
                 .grow(1.0)
@@ -79,10 +91,10 @@ pub(super) fn field(s: &App, p: &Pal, selected: Option<&model::Project>, width: 
         field = field.child(super::projects::scope_trigger(s, p, selected));
     }
     let root = col().key("home-search-root").w_full();
-    if !open {
+    let Some((results, active)) = open_search else {
         return root.child(field);
-    }
-    root.child(panel(s, p, selected, width, window_h, narrow)).child(field)
+    };
+    root.child(panel(s, p, selected, &results, active.as_deref(), width, window_h, narrow)).child(field)
 }
 
 /// `search.ts:101-113`: "Search sessions in <project>" for a selected project; with several
@@ -101,10 +113,8 @@ fn placeholder(s: &App, selected: Option<&model::Project>) -> String {
 
 /// The results panel: `rounded-[12px] bg-base`, the floating elevation, 6 out from the field on
 /// every side but the bottom; `pt-9` keeps the field's room, then `pt-4` before the results.
-fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window_h: f32, narrow: bool) -> El {
-    let results = s.home_search_results(selected);
-    let ids: Vec<String> = results.iter().map(|r| r.id.to_string()).collect();
-    let active = s.home_search_active(&ids);
+#[allow(clippy::too_many_arguments)]
+fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, results: &[&SessionInfo], active: Option<&str>, width: f32, window_h: f32, narrow: bool) -> El {
     let show_project = selected.is_none();
     // A result: `pl-[18px] pr-6`, the avatar and `gap-1.5`, inside the panel 12 wider than the field.
     let labels_w = (width + 12.0 - 18.0 - 24.0 - 16.0 - if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 }).max(0.0);
@@ -126,6 +136,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
     } else {
         let q = s.search.text.trim();
         let fold = opencode_search::SearchFold::for_query(q);
+        let snap = super::list::HomeStatusSnap::of(s);
         let rows = col()
             .key("home-search-rows")
             .w_full()
@@ -134,11 +145,11 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .children(results.iter().map(|ses| {
                 // A session only its messages matched shows the line of context under its row.
                 let found = s.fulltext_row(crate::fulltext::Surface::Home, &ses.id).filter(|_| !fold.fold(&title_of(ses)).contains(&fold.fold(q)));
-                let r = result_row(s, p, ses, active.as_deref() == Some(ses.id.as_str()), show_project, labels_w, narrow);
-                let Some((rows, at)) = found else { return r };
-                let hit = &rows[at];
+                let hit = found.as_ref().map(|(rows, at)| &rows[*at]);
                 // A reader hears what matched with the row; the line itself is a picture of it.
-                let r = r.description(hit.snippet.text.clone());
+                let desc = hit.map(|h| h.snippet.text.as_str());
+                let r = result_row(s, p, ses, &snap, active == Some(ses.id.as_str()), show_project, labels_w, narrow, desc);
+                let Some(hit) = hit else { return r };
                 let id = ses.id.clone();
                 let line = row()
                     .key("srf-line")
@@ -155,7 +166,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
             .key("home-search-results")
             .w_full()
             // `my-1.5 pl-[18px] pr-6`.
-            .child(row().key("home-search-label").w_full().pl(18.0).pr(24.0).my(6.0).child(text(opencode_i18n::t!("home.sessions.search.sessions")).font(UI).color(p.muted)))
+            .child(row().key("home-search-label").w_full().pl(18.0).pr(24.0).my(6.0).a11y_hidden().child(text(opencode_i18n::t!("home.sessions.search.sessions")).font(UI).color(p.muted)))
             // `max-h-[min(20rem,40dvh)]`.
             // `MenuScroll` (`home/sessions/view.tsx:459`): its thumb shows while the list scrolls.
             .child(
@@ -177,6 +188,7 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
     col()
         .key("home-search-panel")
         .role("listbox")
+        .label_static(opencode_i18n::t!("home.sessions.search.sessions"))
         .pin(Some(-6.0), Some(-6.0), Some(-6.0), None)
         .pt(36.0 + 16.0)
         .radius(12.0)
@@ -193,49 +205,77 @@ fn panel(s: &App, p: &Pal, selected: Option<&model::Project>, width: f32, window
 
 /// `HomeSessionSearchResultRow`: 40 tall, `pl-[18px] pr-6`, the overlay when hovered or
 /// highlighted; the pointer highlights it.
-fn result_row(s: &App, p: &Pal, ses: &SessionInfo, selected: bool, show_project: bool, labels_w: f32, stacked: bool) -> El {
-    let parts = Parts::of(s, p, ses, labels_w, show_project, stacked, 6.0);
-    let (id, hover_id) = (ses.id.clone(), ses.id.clone());
-    let mut r = row()
-        .key(format!("sr-{}", ses.id))
-        .role("option")
-        .label(title_of(ses))
-        .w_full()
-        .h(if stacked && show_project { 48.0 } else { 40.0 })
-        .pl(18.0)
-        .pr(24.0)
-        .gap(if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 })
-        .center_y()
-        .hover_group()
-        .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
-        .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
-            if super::list::on_home_row_hover(s, &hover_id, inside, true, tx) {
-                tx.instant();
-            } else {
-                tx.live_only();
-            }
-        })
-        .pointer_buttons([rune::PointerButton::Middle])
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            if s.session(&id).is_none()
-                && let Some(ses) = {
-                    let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
-                    hs.search.exact().filter(|x| x.id == id).or_else(|| hs.remote_search.session(&id)).cloned()
+#[allow(clippy::too_many_arguments)]
+fn result_row(
+    s: &App,
+    p: &Pal,
+    ses: &SessionInfo,
+    snap: &super::list::HomeStatusSnap<'_>,
+    selected: bool,
+    show_project: bool,
+    labels_w: f32,
+    stacked: bool,
+    description: Option<&str>,
+) -> El {
+    let meta = super::row::RowMeta::of(s, ses, snap, stacked && show_project);
+    let mut key_buf = [0u8; 96];
+    let row_key_cow = super::row::stack_prefixed_key(b"sr-", &ses.id, &mut key_buf);
+    let row_key: &str = &row_key_cow;
+    let row_ver = {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        meta.hash_into(p, ses, show_project, labels_w, stacked, 6.0, &mut h);
+        (selected, description).hash(&mut h);
+        h.finish()
+    };
+    rune::memo(row_key, row_ver, || {
+        let parts = super::row::Parts::of_meta(s, p, ses, &meta, labels_w, show_project, stacked, 6.0);
+        let (id, hover_id) = (ses.id.clone(), ses.id.clone());
+        let mut r = row()
+            .key(row_key)
+            .role("option")
+            .label(title_of(ses))
+            .focus_selected(selected)
+            .w_full()
+            .h(if stacked && show_project { 48.0 } else { 40.0 })
+            .pl(18.0)
+            .pr(24.0)
+            .gap(if cfg!(target_arch = "wasm32") { 8.0 } else { 6.0 })
+            .center_y()
+            .hover_group()
+            .hover(if selected { rune::Color::TRANSPARENT } else { p.hover })
+            .on_hover_change(move |s: &mut App, inside, tx: &mut Tx| {
+                if super::list::on_home_row_hover(s, &hover_id, inside, true, tx) {
+                    tx.instant();
+                } else {
+                    tx.live_only();
                 }
-            {
-                s.sessions.push(ses);
-            }
-            // In the background the search stays open (`search.ts` `select`).
-            if super::opens_in_background(tx) {
-                return s.open_in_background(&id);
-            }
-            s.open_home_result(&id, tx);
-        })
-        .child(parts.avatar)
-        .child(parts.labels)
-        .children(parts.ring);
-    if selected {
-        r = r.fill(p.hover);
-    }
-    r
+            })
+            .pointer_buttons([rune::PointerButton::Middle])
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if s.session(&id).is_none()
+                    && let Some(ses) = {
+                        let hs = s.kernel.slots.get(&crate::home_search::HOME_SEARCH);
+                        hs.search.exact().filter(|x| x.id == id).or_else(|| hs.remote_search.session(&id)).cloned()
+                    }
+                {
+                    s.sessions.push(ses);
+                }
+                // In the background the search stays open (`search.ts` `select`).
+                if super::opens_in_background(tx) {
+                    return s.open_in_background(&id);
+                }
+                s.open_home_result(&id, tx);
+            })
+            .child(parts.avatar)
+            .child(parts.labels)
+            .children(parts.ring);
+        if selected {
+            r = r.fill(p.hover);
+        }
+        if let Some(desc) = description {
+            r = r.description(desc.to_owned());
+        }
+        r
+    })
 }

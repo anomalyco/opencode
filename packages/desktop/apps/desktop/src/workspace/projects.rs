@@ -22,7 +22,7 @@ impl ProjectsHost for App {
         REMOTE_PICKER => get: remote_picker, mut: remote_picker_mut -> remote_picker::Picker;
     }
     crate::kernel::delegate_app_host_methods!(
-        projects, projects_mut, project, list_worktrees,
+        projects, projects_mut, project,
         sessions, sessions_mut_opt, session, session_active_ms,
         is_home_route, settings_open, project_navigation,
         active_server, live_server_ref, server_health,
@@ -46,6 +46,20 @@ impl ProjectsHost for App {
         fn server_label(&self, conn: &ServerConn) -> String = label;
         fn server_client(&self, conn: &ServerConn) -> Option<Server> = server_for;
     );
+
+    fn has_listed_worktrees(&self, project_id: &str) -> bool {
+        self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE).is_listed(project_id)
+    }
+
+    fn list_worktrees(&mut self, project_id: &str) -> bool {
+        let Some(root) = self.project(project_id).map(|p| p.directory.clone()) else { return false };
+        match &*self.source {
+            Source::Live { requests: Some(r), .. } => {
+                r.send(Request::Worktrees { project: project_id.to_owned(), root }).is_ok()
+            }
+            _ => false,
+        }
+    }
 
     fn ensure_transcript(&mut self, session_id: &str) {
         if self.live() || Tracked::untracked(&self.transcripts).contains_key(session_id) {
@@ -219,14 +233,13 @@ impl ProjectsHost for App {
         self.close_switcher(false);
         self.close_project_switcher(false);
         self.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
-        crate::subagents::shells::set_open(self, false);
-        *self.kernel.slots.get_mut(&crate::todos::TODO_OPEN) = false;
+        crate::pill_menu::dismiss(self);
         self.composer.focused = false;
         restore_composer
     }
 
     fn restore_composer_focus(&mut self) {
-        if self.has_composer() && self.fixture_run.stage.is_none() {
+        if self.has_composer() && !crate::location_missing::replaces_composer(self) && self.fixture_run.stage.is_none() {
             self.composer.focused = true;
         }
     }
@@ -261,13 +274,27 @@ impl ProjectsHost for App {
     fn open_draft_in(&mut self, server: &ServerKey, directory: &str, tx: &mut Tx) {
         let dir = clean_dir(directory);
         if let Route::Draft(id) = &*self.route
-            && let Some(tab) = self.tabs.iter_mut().find(|t| t.id == *id)
+            && let Some(index) = self.tabs.iter().position(|t| t.id == *id)
         {
-            let draft_id = tab.id.clone();
-            tab.set_server(server.clone());
-            crate::servers::runtime::switch(self, server);
-            self.set_draft_dir(dir);
-            self.save_tabs();
+            let draft_id = id.clone();
+            let switching = self.tabs[index].server != *server;
+            if switching {
+                self.tabs[index].set_server(server.clone());
+            }
+            if crate::servers::runtime::active(self) != server {
+                crate::servers::runtime::switch(self, server);
+            }
+            if self.draft_dir() != dir {
+                self.set_draft_dir(dir);
+            } else if switching {
+                self.save_tabs();
+            }
+            if self.fixture_run.stage.is_none()
+                && !crate::location_missing::replaces_composer(self)
+                && crate::auto_focus_composer(tx)
+            {
+                self.composer.focused = true;
+            }
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;
         }
@@ -292,11 +319,15 @@ impl ProjectsHost for App {
         }
     }
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn spawn_job(&mut self, job: ProjectsJob) {
         match job {
-            ProjectsJob::ImportSession { attempt, payload } => {
+            ProjectsJob::ImportSession { attempt, payload, token } => {
                 self.job(move |srv| {
-                    let reply = execute_import(srv, attempt, payload);
+                    let reply = execute_import(srv, attempt, payload, token);
                     Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as crate::jobs::Apply
                 });
             }

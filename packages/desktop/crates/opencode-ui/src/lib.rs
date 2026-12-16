@@ -40,6 +40,7 @@ pub mod themes;
 pub mod toast;
 pub mod tooltip;
 pub mod video_overlay;
+pub mod virtual_key;
 pub mod widgets;
 
 /// Sends a large old buffer to a serial background drop queue (`rune::task::queue`), borrowing

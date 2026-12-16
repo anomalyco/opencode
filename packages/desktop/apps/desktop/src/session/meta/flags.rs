@@ -70,7 +70,6 @@ struct FlagsPollStamp {
     sessions_lineage: (u64, u64),
     default_dir: (u64, u64),
     flags_slot: (u64, u64),
-    shows_sidebar: bool,
     settings_open: bool,
 }
 
@@ -429,12 +428,21 @@ fn apply(s: &mut App, event: Event, tx: Option<&mut rune::Tx>) {
     }
 }
 
+/// Returns the non-empty directory of the exact `(server, id)` non-draft session tab, without
+/// `App::tab`'s bare-ID cross-server fallback (sidecar `session_uid` returns the bare `id`).
+fn session_tab_dir<'a>(s: &'a App, server: &ServerKey, id: &str) -> Option<&'a str> {
+    s.tabs
+        .iter()
+        .find(|t| !t.is_draft() && t.server == *server && t.id.as_str() == id)
+        .map(|t| t.directory.as_str())
+        .filter(|d| !d.is_empty())
+}
+
 /// Polls flag loading (and backoff retries) for the routed location on the active live server.
 pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     if !matches!(rune::Tracked::untracked(&s.source), Source::Live { requests: Some(_), .. }) {
         return false;
     }
-    let shows_sidebar = s.shows_sidebar();
     let settings_open = s.settings_open();
     let stamp = FlagsPollStamp {
         source: (rune::Tracked::id(&s.source), rune::Tracked::version(&s.source)),
@@ -444,7 +452,6 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         sessions_lineage: crate::session_cost::sessions_lineage_version(s),
         default_dir: (rune::Tracked::id(&s.default_dir), rune::Tracked::version(&s.default_dir)),
         flags_slot: (s.kernel.slots.cell_id(&FLAGS), s.kernel.slots.version(&FLAGS)),
-        shows_sidebar,
         settings_open,
     };
     let now = *s.clock;
@@ -457,9 +464,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let finish = |s: &App, mut stamp: FlagsPollStamp, check_shown: bool| {
         let store = s.kernel.slots.untracked(&FLAGS);
         let srv = crate::servers::runtime::active(s);
-        let default_due = (stamp.shows_sidebar || stamp.settings_open)
-            .then(|| store.retry_due(srv, None))
-            .flatten();
+        let default_due = store.retry_due(srv, None);
         let shown_due = check_shown
             .then(|| store.shown.get(srv))
             .flatten()
@@ -475,10 +480,8 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    if shows_sidebar {
-        // Sidebar multi-select reads default-location flags (`createSidebarMultiSelectEnabled`).
-        apply(s, Event::EnsureDefault(server.clone()), Some(tx));
-    }
+    // New session needs the server default's no_project flag in every tab layout.
+    apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
         // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
@@ -493,7 +496,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
             }
             match s.session_untracked(id) {
                 Some(info) => Some((!info.directory.is_empty()).then(|| info.directory.clone())),
-                None => s.tab(id).map(|t| t.directory.clone()).filter(|d| !d.is_empty()).map(Some),
+                None => session_tab_dir(s, &server, id).map(|d| Some(d.to_owned())),
             }
         }
         Route::Draft(id) => {
@@ -549,7 +552,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     let store = s.kernel.slots.get_mut(&FLAGS);
@@ -570,14 +573,14 @@ pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, en
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
 pub(crate) fn flag(s: &App, session: &str, name: &str) -> bool {
+    let server = crate::servers::runtime::active(s);
     let directory = match s.session_untracked(session) {
         Some(info) => (!info.directory.is_empty()).then_some(info.directory.as_str()),
-        None => match s.tab(session).map(|t| t.directory.as_str()).filter(|d| !d.is_empty()) {
+        None => match session_tab_dir(s, server, session) {
             Some(dir) => Some(dir),
             None => return false,
         },
     };
-    let server = crate::servers::runtime::active(s);
     let store = s.kernel.slots.get(&FLAGS);
     let key = store.resolve_key(server, directory);
     store.entries.get(&key).and_then(FlagEntry::map).and_then(|m| m.get(name).copied()).unwrap_or(false)
@@ -708,6 +711,7 @@ impl LocationFlags {
     }
 
     /// Approximate heap bytes retained by `LocationFlags` tables, directory keys, and flag maps.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self) -> usize {
         let btree_bytes = |map: &Flags| -> usize {
             let mut n = map.len().saturating_mul(size_of::<String>() + size_of::<bool>() + 16);

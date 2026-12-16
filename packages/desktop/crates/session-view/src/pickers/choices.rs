@@ -12,9 +12,13 @@
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientString, lenient_arms, strict_drain_map, strict_drain_seq,
+};
 use opencode_kit::model::ModelRef;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
 use super::{Effort, Pickers, normalized_variant, same_model};
@@ -294,6 +298,31 @@ impl Pickers {
         }
     }
 
+    /// Streams `rune.model-selection` JSON directly into [`Self::choices`] and
+    /// [`Self::selections`] with zero intermediate `serde_json::Value` / `IndexMap` allocations.
+    pub fn restore_json_str(&mut self, raw: &str) {
+        let Ok(RestoredScopes(scopes)) = serde_json::from_str::<RestoredScopes>(raw) else {
+            return;
+        };
+        for (scope, entry) in scopes {
+            let has_selection = entry.agent.is_some() && entry.choice.is_some();
+            if !entry.choices.is_empty() {
+                if has_selection {
+                    self.choices.insert(scope.clone(), entry.choices);
+                } else {
+                    self.choices.insert(scope, entry.choices);
+                    continue;
+                }
+            }
+            if let (Some(agent), Some(choice)) = (entry.agent, entry.choice) {
+                self.selections.insert(
+                    scope,
+                    Selection { model: choice.model, agent, effort: choice.effort },
+                );
+            }
+        }
+    }
+
     /// The session `scope` is deleted: its picks go (`selection-machine.ts` `session.deleted`).
     pub fn forget_session(&mut self, scope: &str) {
         self.selections.remove(scope);
@@ -361,5 +390,214 @@ impl Pickers {
                 false
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum VariantKind {
+    #[default]
+    Inherit,
+    Default,
+    Named,
+}
+
+struct StrictVariantKind(VariantKind);
+
+impl<'de> Deserialize<'de> for StrictVariantKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictVariantKind;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("any JSON") }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(StrictVariantKind(VariantKind::Inherit)) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                let kind = match v {
+                    "named" => VariantKind::Named,
+                    "default" => VariantKind::Default,
+                    _ => VariantKind::Inherit,
+                };
+                Ok(StrictVariantKind(kind))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(StrictVariantKind(VariantKind::Inherit))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                strict_drain_map(map)?;
+                Ok(StrictVariantKind(VariantKind::Inherit))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+struct WireVariant(String, Effort);
+
+impl<'de> Deserialize<'de> for WireVariant {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireVariant, WireVariant(String::new(), Effort::Inherited));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireVariant(String::new(), Effort::Inherited))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut kind = VariantKind::Inherit;
+                let mut value = None;
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "type" => kind = map.next_value::<StrictVariantKind>()?.0,
+                        "value" => value = map.next_value::<StrictLenientString>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let out = match kind {
+                    VariantKind::Named => {
+                        WireVariant(normalized_variant(value.as_deref().unwrap_or("")).to_owned(), Effort::Chosen)
+                    }
+                    VariantKind::Default => WireVariant(String::new(), Effort::Chosen),
+                    VariantKind::Inherit => WireVariant(String::new(), Effort::Inherited),
+                };
+                Ok(out)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireChoice(Option<Choice>);
+
+impl<'de> Deserialize<'de> for WireChoice {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireChoice, WireChoice(None));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireChoice(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut id = None;
+                let mut provider = None;
+                let mut variant = WireVariant(String::new(), Effort::Inherited);
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "modelID" => id = map.next_value::<StrictLenientString>()?.0,
+                        "providerID" => provider = map.next_value::<StrictLenientString>()?.0,
+                        "variant" => variant = map.next_value::<WireVariant>()?,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                let Some(id) = id.filter(|s| !s.is_empty()) else {
+                    return Ok(WireChoice(None));
+                };
+                let Some(provider) = provider.filter(|s| !s.is_empty()) else {
+                    return Ok(WireChoice(None));
+                };
+                let model = ModelRef { id, provider, variant: variant.0 };
+                Ok(WireChoice(Some(Choice { model, effort: variant.1 })))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct WireChoicesMap(std::collections::HashMap<String, Choice>);
+
+impl<'de> Deserialize<'de> for WireChoicesMap {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(WireChoicesMap, WireChoicesMap(std::collections::HashMap::new()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(WireChoicesMap(std::collections::HashMap::new()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = std::collections::HashMap::with_capacity(map.size_hint().unwrap_or(0));
+                while let Some(agent) = map.next_key::<String>()? {
+                    match map.next_value::<WireChoice>()?.0 {
+                        Some(choice) => {
+                            out.insert(agent, choice);
+                        }
+                        None => {
+                            out.remove(&agent);
+                        }
+                    }
+                }
+                Ok(WireChoicesMap(out))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+#[derive(Default)]
+struct RestoredScope {
+    agent: Option<String>,
+    choice: Option<Choice>,
+    choices: std::collections::HashMap<String, Choice>,
+}
+
+impl<'de> Deserialize<'de> for RestoredScope {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(RestoredScope, RestoredScope::default());
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(RestoredScope::default())
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = RestoredScope::default();
+                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                    match &*key {
+                        "agent" => out.agent = map.next_value::<StrictLenientString>()?.0,
+                        "choice" => out.choice = map.next_value::<WireChoice>()?.0,
+                        "choices" => out.choices = map.next_value::<WireChoicesMap>()?.0,
+                        _ => {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct RestoredScopes(FxHashMap<String, RestoredScope>);
+
+impl<'de> Deserialize<'de> for RestoredScopes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            lenient_arms!(RestoredScopes, RestoredScopes(FxHashMap::default()));
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                strict_drain_seq(seq)?;
+                Ok(RestoredScopes(FxHashMap::default()))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = FxHashMap::with_capacity_and_hasher(
+                    map.size_hint().unwrap_or(0),
+                    Default::default(),
+                );
+                while let Some((scope, entry)) = map.next_entry::<String, RestoredScope>()? {
+                    out.insert(scope, entry);
+                }
+                Ok(RestoredScopes(out))
+            }
+        }
+        d.deserialize_any(V)
     }
 }

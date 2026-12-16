@@ -11,10 +11,11 @@ use rune::{Align, El, Side, Tx};
 use super::keys::key;
 use super::menu::{Entry, Look, Menu, row_key};
 use super::search::search_field;
-use super::state::{choose, choose_at, close, hover_row, left, moved, open_sub_at};
+use super::state::{choose_at, close, hover_row, left, moved, open_sub_at};
 use super::{PopupHost, SURFACE, focus, standard};
 
 /// The drawn menu and the scrim under it that dismisses it, for the window's top layer.
+#[inline(never)]
 pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     let Some(shown) = &s.popup().shown else {
         s.popup().rows.borrow_mut().clear();
@@ -42,8 +43,7 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
             placed.align,
             placed.gap,
         ));
-        let sub = first.and_then(|o| Some((o, shown.menu.entries.get(o.at)?)));
-        if let Some((o, Entry::Sub(sub))) = sub {
+        if let Some((o, sub)) = inner::first_standard_sub(&shown.menu, &shown.subs) {
             layer.push(popover::place(
                 s.knobs(),
                 standard::sub::<S>(p, &sub.menu, o.active, hair),
@@ -57,14 +57,8 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
     }
     // A searchable menu lists what matches the field as it is now.
     let fresh = shown.search.as_ref().map(|search| {
-        let query = &s.popup().query.text;
-        let menu = (search.rows)(s, query);
-        // Rows that changed since the menu last lit one light their first (`refresh`).
-        let active = if menu.entries == shown.menu.entries {
-            shown.active
-        } else {
-            menu.offered().first().copied()
-        };
+        let menu = (search.rows)(s, &s.popup().query.text);
+        let active = inner::resolve_search_active(&menu, &shown.menu.entries, shown.active);
         (menu, active)
     });
     let (listed, active) = match &fresh {
@@ -116,6 +110,7 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
 /// another Rune modal sits beneath it, so detached drawn menus, submenus, and outside-dismiss
 /// scrims stay above `.raise()`d dialogs in paint order, active-modal hit filtering, and
 /// `EscapeBand::POPOVER` dismissal precedence.
+#[inline(never)]
 fn wrap_modal<S: PopupHost + 'static>(over_modal: bool, layer: Vec<El>) -> Vec<El> {
     if !over_modal {
         return layer;
@@ -156,6 +151,7 @@ fn drawn<S: PopupHost + 'static>(
 
 /// A menu's surface: the root's (`level` 0), or the submenu open `level` deep, whose rows light,
 /// pick and open their own submenus in it.
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn build<S: PopupHost + 'static>(
     s: Option<&S>,
@@ -184,11 +180,9 @@ fn build<S: PopupHost + 'static>(
     // A menu under an editing field holds it too ([`super::open_with_field`]); a search field keeps it.
     let holds_focus = search_placeholder.is_none() || s.is_some_and(|s| s.popup().holds_focus());
     let surface = match s {
-        Some(_) if holds_focus => surface
-            .focusable(true)
-            .tab_index(-1)
-            .no_focus_ring()
-            .on_key(|s: &mut S, ev, tx: &mut Tx| key(s, ev, tx)),
+        Some(_) if holds_focus => {
+            takes_focus(surface).on_key(|s: &mut S, ev, tx: &mut Tx| key(s, ev, tx))
+        }
         _ => surface,
     };
     // A menu under an editing field is a Kobalte menu: the row the pointer lit goes dark as it leaves.
@@ -225,23 +219,13 @@ fn build<S: PopupHost + 'static>(
             status_indicator: &|ind| s.map(|host| host.status_indicator(p, ind)),
             project_badge: &|dir| s.and_then(|host| host.project_badge(p, dir)),
             item_row: &|look, opt, n| {
-                if nested {
-                    popover::option_hover_tx::<S>(
-                        p,
-                        look,
-                        opt,
-                        move |s, inside, tx| hover_row(s, level, n, inside, tx),
-                        move |s, tx| choose_at(s, level, n, tx),
-                    )
-                } else {
-                    popover::option_hover_tx::<S>(
-                        p,
-                        look,
-                        opt,
-                        move |s, inside, tx| hover_row(s, 0, n, inside, tx),
-                        move |s, tx| choose(s, n, tx),
-                    )
-                }
+                popover::option_hover_tx::<S>(
+                    p,
+                    look,
+                    opt,
+                    move |s, inside, tx| hover_row(s, level, n, inside, tx),
+                    move |s, tx| choose_at(s, level, n, tx),
+                )
             },
             sub_row: &|look, opt, n| {
                 popover::option_hover_tx::<S>(
@@ -258,11 +242,13 @@ fn build<S: PopupHost + 'static>(
 
 /// A row of a menu that holds focus: Kobalte's items take it (tabindex -1), the lit one showing
 /// it by its fill, not a ring.
+#[inline(never)]
 pub(super) fn takes_focus(row: El) -> El {
     row.focusable(true).tab_index(-1).no_focus_ring()
 }
 
 /// A window-sized dismiss layer under the popup (`popover::scrim` generalized over [`PopupHost`]).
+#[inline(never)]
 fn scrim<S: PopupHost + 'static>(hover_passes: bool) -> El {
     inner::scrim_base(hover_passes)
         .on_press(|s: &mut S, tx: &mut Tx| {

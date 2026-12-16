@@ -11,17 +11,20 @@
 //! directly to [`crate::media::gallery::render_gallery`], sharing one unified bento/lightbox,
 //! video stage, and click-to-load audio player across the timeline.
 
+mod wire;
+
+pub(super) use wire::{cache_bytes, rest_trim};
+
 use std::collections::HashMap;
 
 use opencode_kit::model::{JobInfo, JobProgress, Message, Part, ToolPart, ToolPayload, ToolStatus};
 use rune::{El, Tx, col, el, row, text};
-use serde_json::Value;
 
-use super::{Call, Ctx, Display, Press, Trigger, body, busy, output, still, trigger};
+use super::{Call, Ctx, Display, Press, Trigger, body, busy, still, trigger};
 use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::media::knobs::{Config as MediaConfig, Dedupe};
-use crate::media::parse::{MediaTag, inline_media_tag, same_media_file};
+use crate::media::parse::{MediaTag, same_media_file};
 use crate::odometer::{odometer, odometer_end};
 use crate::palette::Pal;
 use crate::style::{UI, UI_SMALL};
@@ -42,109 +45,10 @@ pub fn media_tool(name: &str) -> Option<MediaTag> {
     }
 }
 
-fn attachment_type(kind: MediaTag) -> &'static str {
-    match kind {
-        MediaTag::Image => "image",
-        MediaTag::Video => "video",
-        MediaTag::Audio => "audio",
-    }
-}
-
-fn is_local_media(path: &str) -> bool {
-    !path.is_empty() && !path.contains("://") && inline_media_tag(path).is_some()
-}
-
-fn output_paths(text: &str) -> Vec<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-        let mut out = Vec::new();
-        for key in [
-            "path", "file", "output", "url", "paths", "files", "outputs", "urls",
-        ] {
-            match map.get(key) {
-                Some(Value::String(s)) if is_local_media(s) => out.push(s.clone()),
-                Some(Value::Array(items)) => {
-                    out.extend(
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .filter(|s| is_local_media(s))
-                            .map(str::to_owned),
-                    );
-                }
-                _ => {}
-            }
-        }
-        return out;
-    }
-    trimmed
-        .split(|c: char| c.is_whitespace() || "`'\"<>[](),".contains(c))
-        .map(|t| t.trim_end_matches('.'))
-        .filter(|t| is_local_media(t))
-        .map(str::to_owned)
-        .collect()
-}
-
 /// Completed local file paths for a media tool call: typed `attachments` first, then `paths`
 /// (filtered by extension or parallel `mimeTypes`), then `path`, then plain output text.
 pub fn saved_paths(kind: MediaTag, metadata_raw: &str, output_text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(metadata_raw) {
-        if let Some(items) = map.get("attachments").and_then(Value::as_array) {
-            for item in items {
-                if item["type"].as_str() == Some(attachment_type(kind))
-                    && let Some(path) = item["path"].as_str().filter(|p| is_local_media(p))
-                {
-                    out.push(path.to_owned());
-                }
-            }
-        }
-        if out.is_empty()
-            && let Some(paths) = map
-                .get("paths")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        {
-            let mimes = map.get("mimeTypes").and_then(Value::as_array).map(|a| {
-                a.iter()
-                    .map(|m| m.as_str().unwrap_or(""))
-                    .collect::<Vec<_>>()
-            });
-            let mime_kind = |m: &str| match m.split(';').next().unwrap_or("") {
-                m if m.starts_with("image/") => Some(MediaTag::Image),
-                m if m.starts_with("video/") => Some(MediaTag::Video),
-                m if m.starts_with("audio/") => Some(MediaTag::Audio),
-                _ => None,
-            };
-            out = paths
-                .iter()
-                .enumerate()
-                .filter(|(i, p)| {
-                    !p.contains("://")
-                        && (inline_media_tag(p) == Some(kind)
-                            || mimes.as_ref().is_some_and(|m| {
-                                mime_kind(m.get(*i).copied().unwrap_or("")) == Some(kind)
-                            }))
-                })
-                .map(|(_, p)| (*p).to_owned())
-                .collect();
-        }
-        if out.is_empty()
-            && let Some(path) = map
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|p| is_local_media(p))
-        {
-            out.push(path.to_owned());
-        }
-    }
-    if out.is_empty() {
-        out = output_paths(output_text);
-    }
-    out
+    wire::parse_saved_paths(kind, metadata_raw, output_text)
 }
 
 /// Completed saved media paths for `part`, used by [`crate::media::turn::turn_tool_media`] so
@@ -156,9 +60,11 @@ pub fn saved_tool_paths(part: &ToolPart) -> Vec<String> {
     if part.status != ToolStatus::Completed {
         return Vec::new();
     }
-    let meta = part.payload.raw_metadata();
-    let out = part.payload.output(&part.status);
-    saved_paths(kind, &meta, out.as_deref().unwrap_or(""))
+    wire::media_meta(kind, &part.payload)
+        .saved_paths
+        .iter()
+        .map(|s| (&**s).to_owned())
+        .collect()
 }
 
 /// Whether completed media call `name` hands its own saved outputs to the unified gallery under
@@ -170,30 +76,18 @@ pub fn own_media(name: &str, status: &ToolStatus, payload: &ToolPayload) -> bool
     if *status != ToolStatus::Completed {
         return false;
     }
-    let meta = payload.raw_metadata();
-    let out = payload.output(status);
-    !saved_paths(kind, &meta, out.as_deref().unwrap_or("")).is_empty()
-}
-
-fn job_id_of(metadata_raw: &str) -> Option<String> {
-    let value = serde_json::from_str::<Value>(metadata_raw).ok()?;
-    let obj = value.as_object()?;
-    ["jobID", "job_id"]
-        .iter()
-        .find_map(|k| obj.get(*k).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    !wire::media_meta(kind, payload).saved_paths.is_empty()
 }
 
 /// Stamp of the background job a completed media call follows, so its row rebuilds as job
 /// progress arrives and again when the job leaves the running set.
 pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> Option<u64> {
     use std::hash::{Hash, Hasher};
-    media_tool(name)?;
-    let id = job_id_of(&payload.raw_metadata())?;
+    let kind = media_tool(name)?;
+    let meta = wire::media_meta(kind, payload);
+    let id = meta.job_id.as_deref()?;
     let mut h = std::hash::DefaultHasher::new();
-    match s.running_job(&id).filter(JobInfo::is_running) {
+    match s.running_job(id).filter(JobInfo::is_running) {
         Some(job) => {
             true.hash(&mut h);
             if let Some(p) = job.progress.as_ref() {
@@ -208,10 +102,10 @@ pub fn job_stamp<S: TimelineHost>(s: &S, name: &str, payload: &ToolPayload) -> O
     Some(h.finish())
 }
 
-fn live_job<S: TimelineHost>(s: &S, c: &Call) -> Option<JobInfo> {
-    let meta = c.payload.raw_metadata();
-    let id = job_id_of(&meta)?;
-    s.running_job(&id).filter(JobInfo::is_running)
+fn live_job<S: TimelineHost>(s: &S, kind: MediaTag, c: &Call) -> Option<JobInfo> {
+    let meta = wire::media_meta(kind, c.payload);
+    let id = meta.job_id.as_deref()?;
+    s.running_job(id).filter(JobInfo::is_running)
 }
 
 /// Whether media call `c` currently displays a body below its trigger row (live monochrome
@@ -221,7 +115,7 @@ pub fn shows_body<S: TimelineHost>(s: &S, cx: Ctx, c: &Call) -> bool {
     let Some(kind) = media_tool(c.name) else {
         return false;
     };
-    if busy(c.status, cx.live) || live_job(s, c).is_some() {
+    if busy(c.status, cx.live) || live_job(s, kind, c).is_some() {
         return true;
     }
     if *c.status != ToolStatus::Completed {
@@ -245,7 +139,13 @@ struct Render {
     previews: Vec<String>,
 }
 
-fn render_from_job(job: &JobProgress, input: &Value) -> Render {
+fn input_duration(payload: &ToolPayload) -> Option<f64> {
+    payload.input()["duration"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+fn render_from_job(job: &JobProgress, duration_s: Option<f64>) -> Render {
     let progress = match (job.progress, job.total) {
         (Some(p), Some(t)) if p.is_finite() && t.is_finite() && t > 0.0 => {
             Some((p / t).clamp(0.0, 1.0) as f32)
@@ -269,9 +169,7 @@ fn render_from_job(job: &JobProgress, input: &Value) -> Render {
         window: None,
         total_windows: None,
         rendered_s: None,
-        duration_s: input["duration"]
-            .as_f64()
-            .filter(|v| v.is_finite() && *v > 0.0),
+        duration_s,
         eta_s: job.eta_seconds.filter(|v| v.is_finite() && *v >= 0.0),
         phase: job.phase.clone(),
         refine_step: None,
@@ -280,67 +178,20 @@ fn render_from_job(job: &JobProgress, input: &Value) -> Render {
     }
 }
 
-fn render_progress(raw: &str, input: &Value) -> Render {
-    let map = serde_json::from_str::<Value>(raw).ok();
-    let obj = map.as_ref().and_then(Value::as_object);
-    let num = |keys: &[&str]| {
-        let obj = obj?;
-        keys.iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_f64))
-            .filter(|v| v.is_finite() && *v >= 0.0)
-    };
-    let whole = |keys: &[&str]| {
-        let obj = obj?;
-        keys.iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_u64))
-    };
-    let text_field = |keys: &[&str]| {
-        let obj = obj?;
-        keys.iter()
-            .find_map(|k| obj.get(*k).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    let previews = obj
-        .and_then(|o| {
-            ["previews", "previewUrls", "preview_urls"]
-                .iter()
-                .find_map(|k| o.get(*k).and_then(Value::as_array))
-        })
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let raw_progress = num(&["progress"]);
-    let total = num(&["total"]);
-    let progress = match (raw_progress, total) {
-        (Some(p), Some(t)) if t > 0.0 => Some((p / t).clamp(0.0, 1.0) as f32),
-        (Some(v), _) => {
-            let norm = if v > 1.0 { v / 100.0 } else { v };
-            Some(norm.clamp(0.0, 1.0) as f32)
-        }
-        _ => None,
-    };
+fn render_from_meta(meta: &wire::RenderMeta, payload: &ToolPayload) -> Render {
     Render {
-        progress,
-        message: text_field(&["message"]),
-        message_value: raw_progress,
-        window: whole(&["window"]),
-        total_windows: whole(&["totalWindows", "total_windows"]),
-        rendered_s: num(&["renderedSeconds", "rendered_s"]),
-        duration_s: num(&["durationSeconds", "duration_s"]).or_else(|| {
-            input["duration"]
-                .as_f64()
-                .filter(|v| v.is_finite() && *v > 0.0)
-        }),
-        eta_s: num(&["etaSeconds", "eta_s"]),
-        phase: text_field(&["phase"]),
-        refine_step: whole(&["refineStep", "refine_step"]),
-        refine_total: whole(&["refineTotal", "refine_total"]),
-        previews,
+        progress: meta.progress,
+        message: meta.message.as_deref().map(str::to_owned),
+        message_value: meta.message_value,
+        window: meta.window,
+        total_windows: meta.total_windows,
+        rendered_s: meta.rendered_s,
+        duration_s: meta.duration_s.or_else(|| input_duration(payload)),
+        eta_s: meta.eta_s,
+        phase: meta.phase.as_deref().map(str::to_owned),
+        refine_step: meta.refine_step,
+        refine_total: meta.refine_total,
+        previews: meta.previews.iter().map(|s| (&**s).to_owned()).collect(),
     }
 }
 
@@ -402,23 +253,24 @@ fn turn_prose_media<S: TimelineHost>(s: &S, session: &str, call_id: &str) -> Vec
 }
 
 fn filtered_paths<S: TimelineHost>(s: &S, cx: &Ctx, c: &Call, kind: MediaTag) -> Vec<String> {
-    let meta = c.payload.raw_metadata();
-    let out = output(c);
-    let paths = saved_paths(kind, &meta, &out);
-    if paths.is_empty() {
-        return paths;
+    let meta = wire::media_meta(kind, c.payload);
+    if meta.saved_paths.is_empty() {
+        return Vec::new();
     }
     let cfg = MediaConfig::read(s.transcript_media(), s.knobs());
     if cfg.enabled && cfg.dedupe == Dedupe::Reply {
         let prose = turn_prose_media(s, cx.session, c.id);
         if !prose.is_empty() {
-            return paths
-                .into_iter()
-                .filter(|path| !prose.iter().any(|other| same_media_file(other, path)))
+            return meta
+                .saved_paths
+                .iter()
+                .map(|s| &**s)
+                .filter(|&path| !prose.iter().any(|other| same_media_file(other, path)))
+                .map(str::to_owned)
                 .collect();
         }
     }
-    paths
+    meta.saved_paths.iter().map(|s| (&**s).to_owned()).collect()
 }
 
 /// Renders a media tool row: its trigger plus either the live monochrome progress card while
@@ -439,7 +291,7 @@ pub fn tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         ..Default::default()
     };
     let card = still(trigger(s, p, cx, c, d, t, Press::None, None));
-    let job = live_job(s, c);
+    let job = live_job(s, kind, c);
     if busy(c.status, cx.live) || job.is_some() {
         return card.child(running_body(
             s,
@@ -701,11 +553,12 @@ fn running_body<S: TimelineHost>(
     kind: MediaTag,
     job_progress: Option<&JobProgress>,
 ) -> El {
-    let meta = c.payload.raw_metadata();
-    let input = c.payload.input();
     let r = match job_progress {
-        Some(jp) => render_from_job(jp, &input),
-        None => render_progress(&meta, &input),
+        Some(jp) => render_from_job(jp, input_duration(c.payload)),
+        None => {
+            let meta = wire::media_meta(kind, c.payload);
+            render_from_meta(&meta.render, c.payload)
+        }
     };
     let preview_btn = r.previews.last().map(|url| {
         let target = url.clone();

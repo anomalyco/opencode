@@ -1,29 +1,44 @@
-//! Execute's View code sheet (`ExecuteDetails`): an Editor Sheet (`10 pt` corners, `38 pt` header
-//! with exception-only status, continuous `36 pt` left gutter rail with `1, 2…` on code, `↪` on
-//! split >4 KB continuation chunks, and `→` / `!` on output/error, horizontal scroll, independent
-//! per-zone scrolling, top-right hover-reveal copy icon with soft backdrop, and passive
-//! triple-click-to-copy). Escape or a click outside closes it.
+//! Execute's View code sheet (`ExecuteDetails`): an Editor Sheet (`10 pt` corners, `38 pt` header)
+//! that shows what the script returned first, as wrapped console output filling the sheet, with
+//! `Code` and `Calls` folded below it. Text keeps its line breaks, an array of text gets one
+//! numbered block per item, other JSON is indented and highlighted, and an error reads in red.
+//! The header names the one call worth naming (the only one, or the one that failed, in red); the
+//! only status it carries is a running ring. Each zone scrolls on its own, soft-wraps at the
+//! sheet's width, and has a top-right hover-reveal copy icon and passive triple-click-to-copy.
+//! Escape or a click outside closes it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use opencode_kit::model::{Message, Part, ToolStatus};
-use rune::{Color, Cx, El, Key, KeyEvent, Shadow, TextStyle, Tx};
+use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx};
+use serde_json::Value;
 
 use super::Call;
 use super::log::Excerpt;
 use crate::TimelineHost;
 use crate::palette::Pal;
-use crate::scroller::{Bar, GUTTER as BAR_GUTTER, native_bar, scroller};
+use crate::scroller::GUTTER as BAR_GUTTER;
 use crate::style::CODE;
 
+mod calls;
 mod chrome;
 mod lines;
+mod tree;
+mod zone;
 
-use lines::{LineLayout, build_lines, build_oversized_preview, oversized_banner};
+use calls::NamedCall;
+use chrome::{
+    body_frame, close_button_face, code_content, code_spec, fold_face, folds, heights, result_content, result_spec, rule,
+    sheet_frame, sheet_size,
+};
+use lines::wrapped_counts;
+use tree::{TreeLine, build_tree};
+use zone::{SheetPal, zone};
 
 const RADIUS: f32 = 10.0;
 const HEADER_H: f32 = 38.0;
+const FOLD_H: f32 = 36.0;
 const GUTTER_MIN_W: f32 = 36.0;
 const LINE_H: f32 = 22.0;
 const PAD_Y: f32 = 7.0;
@@ -34,6 +49,9 @@ const CODE_PR: f32 = 38.0;
 const MAX_JSON_FORMAT_BYTES: usize = 256 * 1024;
 const MAX_SYNTAX_BYTES: usize = 64 * 1024;
 const MAX_SHAPED_LINE_BYTES: usize = 4096;
+/// A string this long, or one with a line break, makes a JSON result read better laid out by
+/// shape than as escaped JSON.
+const TEXT_IN_JSON_CHARS: usize = 60;
 const TITLE_FONT: TextStyle = TextStyle::new(13.5, 530.0).lh(18.0).tracking(-0.08);
 const STATUS_FONT: TextStyle = TextStyle::new(12.0, 530.0).lh(16.0);
 const CODE_FONT: TextStyle = CODE.lh(LINE_H);
@@ -46,9 +64,7 @@ pub fn key(session: &str, id: &str) -> String {
 
 /// Whether an Execute details sheet is currently mounted for the displayed session.
 pub fn is_open<S: TimelineHost>(s: &S) -> bool {
-    let Some(session) = s.active_session_id() else {
-        return false;
-    };
+    let Some(session) = s.active_session_id() else { return false };
     let prefix = format!("execute-details:{session}:");
     let source = s.transcript_source_id();
     let version = s.transcript_version(session).filter(|_| source != 0);
@@ -59,8 +75,7 @@ pub fn is_open<S: TimelineHost>(s: &S) -> bool {
             {
                 return cached;
             }
-            s.with_transcript(session, |t| has_call(t, id))
-                .unwrap_or(false)
+            s.with_transcript(session, |t| has_call(t, id)).unwrap_or(false)
         })
     })
 }
@@ -71,13 +86,9 @@ pub fn on_key<S: TimelineHost>(s: &mut S, ev: &KeyEvent, _tx: &mut Tx) -> bool {
         return false;
     }
     let open = is_open(s);
-    if s.expanded()
-        .iter()
-        .any(|k| k.starts_with("execute-details:"))
-    {
+    if s.expanded().iter().any(|k| k.starts_with("execute-details:")) {
         let sid = s.active_session_id().map(str::to_owned);
-        s.expanded_mut()
-            .retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
+        s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
     }
     open
 }
@@ -89,6 +100,21 @@ struct Details {
     output: String,
     error: Option<String>,
     status: ToolStatus,
+    /// The Code Mode calls the script made (`metadata.toolCalls`).
+    calls: Vec<NamedCall>,
+}
+
+/// The result zone's content, from what the script returned.
+enum Shown {
+    /// Nothing returned (yet): the code takes the result's place.
+    Nothing,
+    /// `Details::error`, in red.
+    Error,
+    Text(String),
+    Json { text: String, limit: usize },
+    /// A top-level array's item indices number the gutter.
+    Tree { raw: String, lines: Rc<[TreeLine]> },
+    Oversized { raw: String, first: String, last: String, bytes: usize },
 }
 
 #[derive(PartialEq, Eq)]
@@ -97,92 +123,109 @@ struct DetailsCacheKey {
     session: String,
     transcript_version: u64,
     call_id: String,
+    cols: usize,
 }
 
-enum SecondLayout {
-    Normal {
-        vis_rows: usize,
-    },
-    Oversized {
-        first: String,
-        last: String,
-        bytes: usize,
-        vis_rows: usize,
-    },
-}
-
-/// Cached per-`(source, session, transcript_version, call_id)` extraction of `find`,
-/// pretty-printed JSON output, and `line_counts` so an open details overlay never rescans
-/// `t.messages` or decompresses `ColdStr` payloads on every frame.
+/// Cached per-`(source, session, transcript_version, call_id, width)` extraction of `find`, the
+/// result's layout and the zones' row counts, so an open details overlay never rescans
+/// `t.messages`, decompresses `ColdStr` payloads or re-wraps text on every frame.
 struct PreparedDetails {
     details: Details,
-    formatted_out: String,
-    json_bytes: Option<usize>,
-    code_phys: usize,
-    code_vis: usize,
-    second_phys: usize,
-    second_layout: Option<SecondLayout>,
+    shown: Shown,
+    result_rows: usize,
+    result_gutter_w: f32,
+    result_cols: usize,
+    code_rows: usize,
+    code_gutter_w: f32,
+    code_cols: usize,
+}
+
+/// Monospace columns that fit beside a `gutter_w` rail in `text_w` points of row width.
+fn cols_at(text_w: f32, gutter_w: f32, ch: f32) -> usize {
+    ((text_w - gutter_w) / ch).floor().max(20.0) as usize
+}
+
+/// Rail width for numbers up to `max`: `>= 36 pt`, wider for more digits.
+fn gutter_for(max: usize, gutter_ch: f32) -> f32 {
+    (12.0 + gutter_ch * max.to_string().len() as f32).max(GUTTER_MIN_W)
 }
 
 impl PreparedDetails {
-    fn build(details: Details) -> Self {
-        let (formatted_out, json_bytes) = if details.error.is_none()
-            && !details.output.is_empty()
-            && details.output.len() <= MAX_JSON_FORMAT_BYTES
-        {
-            format_execute_output(&details.output)
-        } else {
-            (String::new(), None)
-        };
-        let shown_out = if formatted_out.is_empty() {
-            details.output.as_str()
-        } else {
-            formatted_out.as_str()
-        };
-        let (code_phys, code_vis) = line_counts(&details.code);
-        let (second_phys, second_layout) = match &details.error {
-            Some(e) => {
-                let (phys, vis) = line_counts(e);
-                (phys, Some(SecondLayout::Normal { vis_rows: vis }))
+    fn build(mut details: Details, text_w: f32, ch: f32, gutter_ch: f32) -> Self {
+        let code_gutter_w = gutter_for(details.code.split('\n').count(), gutter_ch);
+        let code_cols = cols_at(text_w, code_gutter_w, ch);
+        let code_rows = wrapped_counts(&details.code, Some(code_cols)).1;
+        let plain_cols = cols_at(text_w, 0.0, ch);
+        let output = std::mem::take(&mut details.output);
+        let (shown, result_rows, result_gutter_w) = match &details.error {
+            Some(e) => (Shown::Error, wrapped_counts(e, Some(plain_cols)).1, 0.0),
+            None if output.is_empty() => (Shown::Nothing, 0, 0.0),
+            None => {
+                let (result, rest) = sections(&output);
+                let json = (result.len() <= MAX_JSON_FORMAT_BYTES && (result.starts_with('{') || result.starts_with('[')))
+                    .then(|| serde_json::from_str::<Value>(result).ok())
+                    .flatten();
+                match json {
+                    Some(v) if rest.is_none() && has_text(&v) => {
+                        let items = v.as_array().map_or(0, Vec::len);
+                        let gutter_w = if items > 0 { gutter_for(items - 1, gutter_ch) } else { 0.0 };
+                        let lines = Rc::<[TreeLine]>::from(build_tree(&v, cols_at(text_w, gutter_w, ch)));
+                        let rows = lines.len();
+                        (Shown::Tree { raw: output, lines }, rows, gutter_w)
+                    }
+                    Some(v) => {
+                        let pretty = serde_json::to_string_pretty(&v).unwrap_or_default();
+                        let limit = pretty.len();
+                        let text = match rest {
+                            Some(r) => format!("{pretty}\n\n{r}"),
+                            None => pretty,
+                        };
+                        let rows = wrapped_counts(&text, Some(plain_cols)).1;
+                        (Shown::Json { text, limit }, rows, 0.0)
+                    }
+                    None => {
+                        // A script that only logs has nothing before `Logs:`: the logs are the result.
+                        let text = match rest {
+                            Some(r) if result.is_empty() => r.to_owned(),
+                            _ => output,
+                        };
+                        match Excerpt::new(&text) {
+                            Excerpt::Whole(_) => {
+                                let rows = wrapped_counts(&text, Some(plain_cols)).1;
+                                (Shown::Text(text), rows, 0.0)
+                            }
+                            Excerpt::Ends { first, last, bytes } => {
+                                let rows = wrapped_counts(first, Some(plain_cols)).1 + 1 + wrapped_counts(last, Some(plain_cols)).1;
+                                let (first, last) = (first.to_owned(), last.to_owned());
+                                (Shown::Oversized { raw: text, first, last, bytes }, rows, 0.0)
+                            }
+                        }
+                    }
+                }
             }
-            None if !shown_out.is_empty() => match Excerpt::new(shown_out) {
-                Excerpt::Whole(t) => {
-                    let (phys, vis) = line_counts(t);
-                    (phys, Some(SecondLayout::Normal { vis_rows: vis }))
-                }
-                Excerpt::Ends { first, last, bytes } => {
-                    let (_, vis_first) = line_counts(first);
-                    let (_, vis_last) = line_counts(last);
-                    (
-                        1,
-                        Some(SecondLayout::Oversized {
-                            first: first.to_owned(),
-                            last: last.to_owned(),
-                            bytes,
-                            vis_rows: vis_first + 1 + vis_last,
-                        }),
-                    )
-                }
-            },
-            None => (0, None),
         };
-        Self {
-            details,
-            formatted_out,
-            json_bytes,
-            code_phys,
-            code_vis,
-            second_phys,
-            second_layout,
-        }
+        let result_cols = cols_at(text_w, result_gutter_w, ch);
+        Self { details, shown, result_rows, result_gutter_w, result_cols, code_rows, code_gutter_w, code_cols }
     }
 
-    fn shown_out(&self) -> &str {
-        if self.formatted_out.is_empty() {
-            self.details.output.as_str()
-        } else {
-            self.formatted_out.as_str()
+    /// The text the result zone's copy button copies.
+    fn copy_text(&self) -> &str {
+        match &self.shown {
+            Shown::Nothing => "",
+            Shown::Error => self.details.error.as_deref().unwrap_or(""),
+            Shown::Text(t) | Shown::Json { text: t, .. } => t,
+            Shown::Tree { raw, .. } | Shown::Oversized { raw, .. } => raw,
         }
+    }
+}
+
+/// Whether a JSON result hides text: a string with a line break or longer than a short line.
+fn has_text(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.contains('\n') || s.chars().count() > TEXT_IN_JSON_CHARS,
+        Value::Array(a) => a.iter().any(has_text),
+        Value::Object(o) => o.values().any(has_text),
+        _ => false,
     }
 }
 
@@ -197,11 +240,11 @@ thread_local! {
 }
 
 fn clear_details_cache() {
-    let _ = DETAILS_CACHE.try_with(|cell| {
+    DETAILS_CACHE.try_with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = None;
         }
-    });
+    }).unwrap_or_default();
 }
 
 fn ensure_details_rest_hook() {
@@ -215,9 +258,7 @@ fn ensure_details_rest_hook() {
 
 fn cached_has_call(source: u64, session: &str, transcript_version: u64, id: &str) -> Option<bool> {
     DETAILS_CACHE.with(|cell| {
-        let Ok(slot) = cell.try_borrow() else {
-            return None;
-        };
+        let Ok(slot) = cell.try_borrow() else { return None };
         let entry = slot.as_ref()?;
         let matches = entry.key.source == source
             && entry.key.transcript_version == transcript_version
@@ -227,152 +268,43 @@ fn cached_has_call(source: u64, session: &str, transcript_version: u64, id: &str
     })
 }
 
-#[inline(never)]
-fn resolve_prepared_cached(
-    source: u64,
-    session: &str,
-    transcript_version: Option<u64>,
-    id: &str,
-    load: &dyn Fn() -> Option<Details>,
-) -> Option<Rc<PreparedDetails>> {
+struct Metrics {
+    text_w: f32,
+    ch: f32,
+    gutter_ch: f32,
+}
+
+fn resolve_prepared<S: TimelineHost>(s: &S, session: &str, id: &str, m: &Metrics) -> Option<Rc<PreparedDetails>> {
     ensure_details_rest_hook();
-    let Some(transcript_version) = transcript_version.filter(|_| source != 0) else {
-        return load().map(|d| Rc::new(PreparedDetails::build(d)));
+    let cols = cols_at(m.text_w, 0.0, m.ch);
+    let build = |d: Details| Rc::new(PreparedDetails::build(d, m.text_w, m.ch, m.gutter_ch));
+    let source = s.transcript_source_id();
+    let Some(transcript_version) = s.transcript_version(session).filter(|_| source != 0) else {
+        return s.with_transcript(session, |t| find(t, id)).flatten().map(build);
     };
     let hit = DETAILS_CACHE.with(|cell| {
-        let Ok(slot) = cell.try_borrow() else {
-            return None;
-        };
+        let Ok(slot) = cell.try_borrow() else { return None };
         let entry = slot.as_ref()?;
         let matches = entry.key.source == source
             && entry.key.transcript_version == transcript_version
             && entry.key.session == session
-            && entry.key.call_id == id;
+            && entry.key.call_id == id
+            && entry.key.cols == cols;
         matches.then(|| entry.prepared.clone())
     });
     if let Some(cached) = hit {
         return cached;
     }
-    let prepared = load().map(|d| Rc::new(PreparedDetails::build(d)));
+    let prepared = s.with_transcript(session, |t| find(t, id)).flatten().map(build);
     DETAILS_CACHE.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
             *slot = Some(DetailsCacheEntry {
-                key: DetailsCacheKey {
-                    source,
-                    session: session.to_owned(),
-                    transcript_version,
-                    call_id: id.to_owned(),
-                },
+                key: DetailsCacheKey { source, session: session.to_owned(), transcript_version, call_id: id.to_owned(), cols },
                 prepared: prepared.clone(),
             });
         }
     });
     prepared
-}
-
-fn resolve_prepared<S: TimelineHost>(
-    s: &S,
-    session: &str,
-    id: &str,
-) -> Option<Rc<PreparedDetails>> {
-    let load = || s.with_transcript(session, |t| find(t, id)).flatten();
-    resolve_prepared_cached(
-        s.transcript_source_id(),
-        session,
-        s.transcript_version(session),
-        id,
-        &load,
-    )
-}
-
-/// Calibrated Editor Sheet surface tokens across Default (`oc-2`) and custom themes. Every zone
-/// and gutter fill is resolved opaque so `sticky_left` rails and hover copy backdrops never bleed.
-struct SheetPal {
-    scrim: Color,
-    bg: Color,
-    gutter: Color,
-    gutter_rule: Color,
-    err_bg: Color,
-    err_gutter: Color,
-    err_gutter_rule: Color,
-    elevation: [Shadow; 4],
-}
-
-impl SheetPal {
-    fn new(p: &Pal) -> Self {
-        let mixer = if p.dark { Color::WHITE } else { Color::BLACK };
-        let bg = p.code_bg;
-        let gutter = crate::palette::over(bg, mixer, if p.dark { 0.035 } else { 0.03 });
-        let gutter_rule =
-            opencode_ui::palette::flat(if p.forced { p.border } else { p.border_muted }, gutter);
-        let err_bg = opencode_ui::palette::over(bg, p.danger, if p.dark { 0.10 } else { 0.06 });
-        let err_gutter =
-            opencode_ui::palette::over(err_bg, p.danger, if p.dark { 0.08 } else { 0.06 });
-        let err_rule = p.danger_border.alpha(if p.forced { 0.80 } else { 0.45 });
-        Self {
-            scrim: p.scrim.alpha((p.scrim.a * 0.65).clamp(0.18, 0.45)),
-            bg,
-            gutter,
-            gutter_rule,
-            err_bg,
-            err_gutter,
-            err_gutter_rule: opencode_ui::palette::flat(err_rule, err_gutter),
-            elevation: p.overlay,
-        }
-    }
-}
-
-/// Independent per-zone scroll height budgets inside `max_dialog_h`.
-///
-/// When only Code is present (`second_natural` is `None`), Code gets the full body budget.
-/// When one zone fits within half of the available body height, it takes its exact natural height
-/// and the sibling gets all remaining height (`avail - short`) with no artificial cap, avoiding
-/// any height jump when a running script finishes with a short result. Only when both zones exceed
-/// `half` do they split `avail` evenly.
-fn zone_height_budget(
-    max_dialog_h: f32,
-    hairline: f32,
-    code_natural: f32,
-    second_natural: Option<f32>,
-) -> (f32, f32) {
-    let min_zone = LINE_H + 2.0 * PAD_Y;
-    let Some(on) = second_natural else {
-        return ((max_dialog_h - HEADER_H - hairline).max(min_zone), 0.0);
-    };
-    let avail = (max_dialog_h - HEADER_H - 2.0 * hairline).max(2.0 * min_zone);
-    let half = (avail * 0.5).floor();
-    if code_natural <= half {
-        (code_natural, (avail - code_natural).max(min_zone))
-    } else if on <= half {
-        ((avail - on).max(min_zone), on)
-    } else {
-        (half, avail - half)
-    }
-}
-
-/// Counts `(physical_lines, visual_rows)` in `raw`, splitting any physical line longer than
-/// [`MAX_SHAPED_LINE_BYTES`] on UTF-8 char boundaries so oversized single-line payloads wrap into
-/// readable continuation rows without dropping bytes.
-fn line_counts(raw: &str) -> (usize, usize) {
-    let (mut phys, mut vis) = (0usize, 0usize);
-    for line in raw.split('\n') {
-        phys += 1;
-        if line.len() <= MAX_SHAPED_LINE_BYTES {
-            vis += 1;
-        } else {
-            let mut cur = 0;
-            while cur < line.len() {
-                let next = line.floor_char_boundary((cur + MAX_SHAPED_LINE_BYTES).min(line.len()));
-                cur = if next > cur {
-                    next
-                } else {
-                    line.ceil_char_boundary(cur + 1)
-                };
-                vis += 1;
-            }
-        }
-    }
-    (phys, vis)
 }
 
 /// The open dialog, over the whole window: a scrim, and the Editor Sheet dialog.
@@ -381,325 +313,97 @@ pub fn overlay<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         clear_details_cache();
         return Vec::new();
     };
+    let [win_w, win_h] = cx.layout_size("zoomed").or_else(|| cx.layout_size("window")).unwrap_or([1280.0, 820.0]);
+    let size = sheet_size(win_w, win_h);
     let prefix = format!("execute-details:{session}:");
     let Some((id, prep)) = s.expanded().iter().find_map(|k| {
         let id = k.strip_prefix(&prefix)?;
-        let prep = resolve_prepared(s, session, id)?;
+        let prep = resolve_prepared(s, session, id, &size.metrics)?;
         Some((id.to_owned(), prep))
     }) else {
         clear_details_cache();
         return Vec::new();
     };
-    let id = id.as_str();
     let d = &prep.details;
-    let [win_w, win_h] = cx
-        .layout_size("zoomed")
-        .or_else(|| cx.layout_size("window"))
-        .unwrap_or([1280.0, 820.0]);
     let sp = SheetPal::new(p);
-    let m = chrome::sheet_metrics(&prep, win_w, win_h);
     let close = move |s: &mut S| {
         let sid = s.active_session_id().map(str::to_owned);
-        s.expanded_mut()
-            .retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
-    };
-    let header = build_header(p, &sp, d, close);
-    let code_zone = zone(
-        s,
-        p,
-        &sp,
-        ZoneSpec {
-            dialog_w: m.w,
-            max_h: m.code_max_h,
-            natural_h: m.code_natural,
-            gutter_w: m.gutter_w,
-            hairline: m.hairline,
-            id: &d.id,
-            part: "code",
-            region_label: opencode_i18n::t!("ui.tool.execute.code"),
-            copy_text: &d.code,
-            copy_label: opencode_i18n::t!("ui.tool.execute.copyCode"),
-            lead_glyph: None,
-            is_error: false,
-        },
-        if d.code.len() <= MAX_SYNTAX_BYTES {
-            ZoneContent::Syntax {
-                raw: &d.code,
-                lang: "js",
-                limit: d.code.len(),
-            }
-        } else {
-            ZoneContent::Plain(&d.code)
-        },
-    );
-    let second_zone = if let Some((err, nat_h)) = d.error.as_ref().zip(m.second_natural) {
-        Some(zone(
-            s,
-            p,
-            &sp,
-            ZoneSpec {
-                dialog_w: m.w,
-                max_h: m.out_max_h,
-                natural_h: nat_h,
-                gutter_w: m.gutter_w,
-                hairline: m.hairline,
-                id: &d.id,
-                part: "error",
-                region_label: opencode_i18n::t!("ui.tool.execute.error"),
-                copy_text: err,
-                copy_label: opencode_i18n::t!("ui.toolErrorCard.copyError"),
-                lead_glyph: Some("!"),
-                is_error: true,
-            },
-            ZoneContent::Ink {
-                raw: err,
-                color: p.danger,
-            },
-        ))
-    } else if let (Some(nat_h), Some(layout)) = (m.second_natural, prep.second_layout.as_ref()) {
-        let json_bytes = prep.json_bytes;
-        let shown_out = prep.shown_out();
-        let content = match layout {
-            SecondLayout::Normal { .. } => {
-                if let Some(limit) = json_bytes.filter(|&n| n <= MAX_SYNTAX_BYTES) {
-                    ZoneContent::Syntax {
-                        raw: shown_out,
-                        lang: "json",
-                        limit,
-                    }
-                } else if json_bytes.is_none() && prep.second_phys <= 2 && shown_out.len() <= 64 {
-                    ZoneContent::Ink {
-                        raw: shown_out,
-                        color: p.term_fg,
-                    }
-                } else {
-                    ZoneContent::Plain(shown_out)
-                }
-            }
-            SecondLayout::Oversized {
-                first, last, bytes, ..
-            } => ZoneContent::Oversized(Box::new(OversizedZone {
-                session: session.to_owned(),
-                call_id: id.to_owned(),
-                first: first.clone(),
-                last: last.clone(),
-                bytes: *bytes,
-            })),
-        };
-        Some(zone(
-            s,
-            p,
-            &sp,
-            ZoneSpec {
-                dialog_w: m.w,
-                max_h: m.out_max_h,
-                natural_h: nat_h,
-                gutter_w: m.gutter_w,
-                hairline: m.hairline,
-                id: &d.id,
-                part: "output",
-                region_label: opencode_i18n::t!("ui.tool.execute.output"),
-                copy_text: shown_out,
-                copy_label: opencode_i18n::t!("ui.tool.execute.copyOutput"),
-                lead_glyph: Some("→"),
-                is_error: false,
-            },
-            content,
-        ))
-    } else {
-        None
-    };
-    let (scrim, sheet) = chrome::sheet_frame(
-        p,
-        &sp,
-        &m,
-        header,
-        code_zone,
-        second_zone,
-        s.reduced_motion(),
-    );
-    vec![scrim, sheet.modal(true, close).raise()]
-}
-
-fn build_header<S: TimelineHost>(
-    p: &Pal,
-    sp: &SheetPal,
-    d: &Details,
-    close: impl Fn(&mut S) + 'static,
-) -> El {
-    let close_btn = chrome::close_button_face(p).on_press(move |s: &mut S, _: &mut Tx| {
-        close(s);
-    });
-    chrome::header_frame(p, sp, d, close_btn)
-}
-
-struct ZoneSpec<'a> {
-    dialog_w: f32,
-    max_h: f32,
-    natural_h: f32,
-    gutter_w: f32,
-    hairline: f32,
-    id: &'a str,
-    part: &'static str,
-    region_label: &'static str,
-    copy_text: &'a str,
-    copy_label: &'static str,
-    lead_glyph: Option<&'static str>,
-    is_error: bool,
-}
-
-struct OversizedZone {
-    session: String,
-    call_id: String,
-    first: String,
-    last: String,
-    bytes: usize,
-}
-
-enum ZoneContent<'a> {
-    Plain(&'a str),
-    Syntax {
-        raw: &'a str,
-        lang: &'static str,
-        limit: usize,
-    },
-    Ink {
-        raw: &'a str,
-        color: Color,
-    },
-    Oversized(Box<OversizedZone>),
-}
-
-#[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::size_of::<ZoneContent<'_>>() == 48);
-
-fn zone<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    sp: &SheetPal,
-    spec: ZoneSpec<'_>,
-    content: ZoneContent<'_>,
-) -> El {
-    let rail_bg = if spec.is_error {
-        sp.err_gutter
-    } else {
-        sp.gutter
-    };
-    let rail_rule = if spec.is_error {
-        sp.err_gutter_rule
-    } else {
-        sp.gutter_rule
-    };
-    let num_ink = if spec.is_error { p.danger } else { p.faint };
-    let layout = LineLayout {
-        dialog_w: spec.dialog_w,
-        gutter_w: spec.gutter_w,
-        hairline: spec.hairline,
-        rail_bg,
-        rail_rule,
-        num_ink,
-        lead_glyph: spec.lead_glyph,
-        sticky_gutter: false,
+        s.expanded_mut().retain_for(sid.as_deref(), |k| !k.starts_with("execute-details:"));
     };
 
-    let overflows_y = spec.natural_h - spec.max_h > 0.5;
-    let copy_right = BAR_GUTTER + 2.0;
-    let copy_key = format!("copy-execute-{}-{}", spec.id, spec.part);
-    let done = crate::copied::is_copied(s, &copy_key);
+    let code_key = format!("execute-details-code:{session}:{id}");
+    let calls_key = format!("execute-details-calls:{session}:{id}");
+    let call_prefix = format!("execute-details-call:{session}:{id}:");
+    let f = folds(&prep, s.expanded().contains(&code_key), s.expanded().contains(&calls_key));
+    let calls_natural = f.calls_open.then(|| calls::natural_h(&d.calls, &|n| s.expanded().contains(&format!("{call_prefix}{n}"))));
+    let h = heights(&prep, &size, &f, calls_natural);
 
-    let (top_banner, scroll_body, viewport_max_h, overflows_x, allow_triple) = match content {
-        ZoneContent::Plain(raw) => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, None, layout);
-            (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
+    let close_btn = close_button_face(p).on_press(move |s: &mut S, _: &mut Tx| close(s));
+    let mut body = body_frame(p, &sp, d, size.hairline, close_btn);
+
+    if f.has_result {
+        body = body.child(zone(s, p, &sp, result_spec(&prep, &size, &h), result_content(&prep, p, session, &id)));
+        if f.has_code {
+            body = body
+                .child(rule("code-rule", size.hairline, p))
+                .child(fold_row::<S>(p, &sp, "code-fold", opencode_i18n::t!("ui.tool.execute.code"), f.code_open, code_key));
         }
-        ZoneContent::Syntax { raw, lang, limit } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, Some((lang, limit)), None, layout);
-            (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
-        }
-        ZoneContent::Ink { raw, color } => {
-            let (rows, min_w) = build_lines::<S>(p, raw, None, Some(color), layout);
-            (None, rows, spec.max_h, min_w - spec.dialog_w > 0.5, true)
-        }
-        ZoneContent::Oversized(ov) => {
-            let banner = oversized_banner::<S>(p, &ov.session, &ov.call_id, ov.bytes, layout);
-            let (rows, min_w) = build_oversized_preview(p, &ov.first, &ov.last, layout);
-            let vp_h = (spec.max_h - OVERSIZED_BANNER_H).max(LINE_H + 2.0 * PAD_Y);
-            (Some(banner), rows, vp_h, min_w - spec.dialog_w > 0.5, false)
-        }
-    };
-
-    let mut viewport = chrome::zone_viewport_face(viewport_max_h, spec.region_label);
-    if allow_triple {
-        let (copy_key, copied, gutter_w) =
-            (copy_key.clone(), spec.copy_text.to_owned(), spec.gutter_w);
-        viewport = viewport.on_any_press(move |s: &mut S, btn, pe, tx| {
-            let inside = (0.0..=pe.w).contains(&pe.x) && (0.0..=pe.h).contains(&pe.y);
-            let on_copy_btn = pe.x >= pe.w - (copy_right + 26.0) && pe.y <= 32.0;
-            let on_v_bar = overflows_y && pe.x >= pe.w - BAR_GUTTER;
-            let on_h_bar = overflows_x && pe.x >= gutter_w && pe.y >= pe.h - BAR_GUTTER;
-            if !inside || on_copy_btn || on_v_bar || on_h_bar {
-                tx.live_only();
-                return;
-            }
-            crate::copied::observe_zone_press(
-                s,
-                &copy_key,
-                btn,
-                [pe.window_x, pe.window_y],
-                &copied,
-                tx,
-            );
-        });
     }
 
-    let scroll_key = format!("execute-scroll-{}-{}", spec.id, spec.part);
-    let scrolled = scroller(scroll_key)
-        .scroll_xy()
-        .horizontal_track_offset(spec.gutter_w)
-        .bar(Bar::Styled(native_bar(p)))
-        .build::<S>(p, viewport, scroll_body);
+    if f.code_open {
+        body = body.child(rule("code-zone-rule", size.hairline, p)).child(zone(s, p, &sp, code_spec(&prep, &size, &h), code_content(d)));
+    }
 
-    let glyph = crate::copied::glyph(
-        s,
-        &copy_key,
-        14.0,
-        if done { p.success } else { p.icon_muted },
-    );
-    let button = crate::copied::icon_button::<S>(
-        p,
-        "copy",
-        copy_key,
-        done,
-        spec.copy_label,
-        true,
-        glyph,
-        spec.copy_text.to_owned(),
-    )
-    .hover_group_focus();
+    if f.calls_row {
+        body = body
+            .child(rule("calls-rule", size.hairline, p))
+            .child(fold_row::<S>(p, &sp, "calls-fold", opencode_i18n::t!("rune.execute.calls"), f.calls_open, calls_key));
+        if let Some(calls_h) = h.calls {
+            body = body.child(rule("calls-list-rule", size.hairline, p)).child(calls::list(s, p, &sp, &call_prefix, &d.calls, calls_h));
+        }
+    }
 
-    chrome::zone_frame(sp, &spec, top_banner, scrolled, button, done)
+    let (scrim, sheet) = sheet_frame(&sp, win_w, &size, s.reduced_motion(), body);
+    vec![scrim, sheet.modal(true, close)]
+}
+
+/// A `Code` or `Calls` row toggling `toggle` in the reader's state.
+fn fold_row<S: TimelineHost>(p: &Pal, sp: &SheetPal, key: &'static str, label: &'static str, open: bool, toggle: String) -> El {
+    fold_face(p, sp, key, label, open).on_press(move |s: &mut S, _: &mut Tx| {
+        let expanded = s.expanded_mut();
+        if !expanded.remove(&toggle) {
+            expanded.insert(toggle.clone());
+        }
+    })
+}
+/// Splits `execute` output into the returned value and its trailing `Warnings:` / `Logs:`
+/// sections (`packages/util/src/execute-output.ts`). A script that only logs has nothing before
+/// `Logs:`, so a leading one counts too; leading `Warnings:` keep their label, being diagnostics
+/// rather than output.
+pub(super) fn sections(output: &str) -> (&str, Option<&str>) {
+    if let Some(body) = output.strip_prefix("Logs:\n") {
+        return ("", Some(body.trim()));
+    }
+    let split_at = output.find("\n\nWarnings:\n").into_iter().chain(output.find("\n\nLogs:\n")).min();
+    match split_at {
+        Some(at) => (&output[..at], Some(output[at..].trim())),
+        None => (output, None),
+    }
 }
 
 /// Pretty-prints compact JSON results from Code Mode `execute` output while preserving any
-/// trailing `Warnings:` / `Logs:` section (`packages/util/src/execute-output.ts`), returning
-/// the byte length of the JSON prefix when valid JSON was formatted.
+/// trailing `Warnings:` / `Logs:` section, returning the byte length of the JSON prefix when
+/// valid JSON was formatted.
 pub(super) fn format_execute_output(output: &str) -> (String, Option<usize>) {
-    let split_at = output
-        .find("\n\nWarnings:\n")
-        .into_iter()
-        .chain(output.find("\n\nLogs:\n"))
-        .min();
-    let (result, rest) = match split_at {
-        Some(at) => (&output[..at], Some(output[at..].trim())),
-        None => (output, None),
-    };
+    let (result, rest) = sections(output);
     let pretty = (result.starts_with('{') || result.starts_with('['))
-        .then(|| serde_json::from_str::<serde_json::Value>(result).ok())
+        .then(|| serde_json::from_str::<Value>(result).ok())
         .flatten()
         .and_then(|v| serde_json::to_string_pretty(&v).ok());
     let json_len = pretty.as_ref().map(String::len);
     let head = pretty.as_deref().unwrap_or(result);
     let text = match rest {
+        Some(r) if head.is_empty() => r.to_owned(),
         Some(r) => format!("{head}\n\n{r}"),
         None => head.to_owned(),
     };
@@ -744,26 +448,12 @@ fn find(t: &opencode_kit::model::Transcript, id: &str) -> Option<Details> {
             let output = if *status != ToolStatus::Completed || error.is_some() {
                 String::new()
             } else {
-                let t = norm(&super::plain::clean(&super::output(&c)))
-                    .trim_end()
-                    .to_owned();
-                if t.is_empty() || t == "undefined" {
-                    String::new()
-                } else {
-                    t
-                }
+                let t = norm(&super::plain::clean(&super::output(&c))).trim_end().to_owned();
+                if t.is_empty() || t == "undefined" { String::new() } else { t }
             };
-            let inp = payload.input();
-            let code = norm(inp["code"].as_str().unwrap_or(""))
-                .trim_end()
-                .to_owned();
-            Some(Details {
-                id: id.to_owned(),
-                code,
-                output,
-                error,
-                status: status.clone(),
-            })
+            let code = norm(payload.input()["code"].as_str().unwrap_or("")).trim_end().to_owned();
+            let calls = calls::parse(&payload.raw_metadata());
+            Some(Details { id: id.to_owned(), code, output, error, status: status.clone(), calls })
         }
         _ => None,
     })

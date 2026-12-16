@@ -289,6 +289,14 @@ impl RestoreHost for App {
         crate::plugin_host::tasks::run(Box::new(move || { let _guard = guard; job(); }));
     }
     fn route(&self) -> RestoreRoute { to_restore_route(&self.route) }
+    fn hash_route(&self, state: &mut dyn Hasher) {
+        let mut state = state;
+        match &*self.route {
+            Route::Home | Route::Automations => 0u8.hash(&mut state),
+            Route::Session { server, id } => (1u8, server, id.as_str()).hash(&mut state),
+            Route::Draft(id) => (2u8, id.as_str()).hash(&mut state),
+        }
+    }
     fn set_route(&mut self, route: RestoreRoute) { *self.route = from_restore_route(route); }
 
     fn tabs(&self) -> Vec<RestoreTab> {
@@ -306,7 +314,9 @@ impl RestoreHost for App {
     fn restore_closed_tabs(&mut self, closed: &[ClosedTab]) { *self.gestures.closed = crate::tabs::Closed::from_doc(closed); }
 
     fn hydrate_closed_tabs(&mut self, closed_doc: &[ClosedTab], closed_drafts: &Value, now_ms: i64) -> Vec<String> {
-        let mut closed = crate::tabs::Closed::from_doc(closed_doc);
+        let states = rune::Tracked::untracked(&self.services.session_states);
+        let kept: Vec<_> = closed_doc.iter().filter(|c| states.get(c.tab.server.as_str(), &c.tab.session_id) != Some(crate::session_state::Resolution::NotFound)).cloned().collect();
+        let mut closed = crate::tabs::Closed::from_doc(&kept);
         let expired = closed.take_drafts_json(closed_drafts, now_ms);
         for e in self.gestures.closed.entries().cloned().collect::<Vec<_>>() {
             if e.tab.is_draft() { closed.push_draft(e, now_ms); } else { closed.push(e); }

@@ -88,7 +88,7 @@ pub fn event(app: &App, e: &crate::events::StreamEvent, sid: &str) {
     if !app.persists() {
         return;
     }
-    let ty = e.ty.as_str();
+    let ty = e.ty.as_ref();
     let Some((id, dedup_key)) = decide(app, ty, &e.data, sid, e.done.running_child) else {
         return;
     };

@@ -28,7 +28,7 @@ use crate::jobs::Apply;
 use crate::pickers::PickerHost as _;
 use crate::{App, Route};
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use scenes::{go_access_error, go_limit_error};
 pub(crate) use view::tray;
 

@@ -33,6 +33,7 @@ mod imp {
 
     use rune::Tx;
     use rune::time::Instant;
+    #[cfg(feature = "perf-monitor")]
     use rune_psychoscript::Compiled;
 
     use super::Prepared;
@@ -47,8 +48,13 @@ mod imp {
     /// network/health jobs sharing `tasks::run` cannot starve hover/surface wakes.
     const NEXT_WAIT_TIMEOUT: Duration = Duration::from_millis(100);
 
-    struct FinishOnDrop<F: FnOnce(Option<(Prepared, usize)>)>(Option<F>);
-    impl<F: FnOnce(Option<(Prepared, usize)>)> Drop for FinishOnDrop<F> {
+    #[cfg(feature = "perf-monitor")]
+    type CompiledReady = (Prepared, usize);
+    #[cfg(not(feature = "perf-monitor"))]
+    type CompiledReady = Prepared;
+
+    struct FinishOnDrop<F: FnOnce(Option<CompiledReady>)>(Option<F>);
+    impl<F: FnOnce(Option<CompiledReady>)> Drop for FinishOnDrop<F> {
         fn drop(&mut self) {
             if let Some(f) = self.0.take() {
                 f(None);
@@ -58,7 +64,12 @@ mod imp {
 
     enum State {
         InFlight { token: u64, started: Instant },
-        Ready { key: OriginKey, prepared: Prepared, bytes: usize },
+        Ready {
+            key: OriginKey,
+            prepared: Prepared,
+            #[cfg(feature = "perf-monitor")]
+            bytes: usize,
+        },
         Failed,
     }
 
@@ -66,6 +77,7 @@ mod imp {
     /// retained disk source/JSON strings, warmed locale catalog maps, and module slot metadata).
     /// Uses `compiled.entry()` so `DEFAULT_ENTRIES` fallback resolution matches the actually
     /// decoded module, and omits `&'static` embedded JSON/catalog assets that do not live on heap.
+    #[cfg(feature = "perf-monitor")]
     fn estimate_compiled_bytes(origin: &Origin, compiled: &Compiled, locale: &str) -> usize {
         let resolved_entry = compiled.entry();
         match origin {
@@ -174,6 +186,7 @@ mod imp {
             before.saturating_sub(states.len())
         }
 
+        #[cfg(feature = "perf-monitor")]
         pub(in crate::plugin_host::runtime) fn estimated_bytes(&self) -> usize {
             let Ok(states) = self.states.try_borrow() else { return 0 };
             let mut total = states
@@ -225,7 +238,7 @@ mod imp {
         let locale = opencode_i18n::locale().id().to_owned();
         let id_owned = id.to_owned();
         let deliver = app.deliverer();
-        let finish = move |compiled: Option<(Prepared, usize)>| {
+        let finish = move |compiled: Option<CompiledReady>| {
             deliver(Box::new(move |app: &mut App, tx: &mut Tx| {
                 let plugins = rune::Tracked::untracked(&app.plugins);
                 let mut map = plugins.dormant.precompile.states.borrow_mut();
@@ -241,7 +254,10 @@ mod imp {
                     return;
                 }
                 let next = match compiled {
+                    #[cfg(feature = "perf-monitor")]
                     Some((prepared, bytes)) => State::Ready { key: origin_key, prepared, bytes },
+                    #[cfg(not(feature = "perf-monitor"))]
+                    Some(prepared) => State::Ready { key: origin_key, prepared },
                     None => State::Failed,
                 };
                 map.insert(id_owned, next);
@@ -262,8 +278,15 @@ mod imp {
             let compiled = if embedded { sources.compile_lazy() } else { sources.compile() }
                 .ok()
                 .map(|bundle| {
-                    let bytes = estimate_compiled_bytes(&origin, &bundle, &locale);
-                    (Prepared { bundle, sources, catalogs }, bytes)
+                    #[cfg(feature = "perf-monitor")]
+                    {
+                        let bytes = estimate_compiled_bytes(&origin, &bundle, &locale);
+                        (Prepared { bundle, sources, catalogs }, bytes)
+                    }
+                    #[cfg(not(feature = "perf-monitor"))]
+                    {
+                        Prepared { bundle, sources, catalogs }
+                    }
                 });
             if let Some(f) = guard.0.take() {
                 f(compiled);
@@ -295,6 +318,7 @@ mod imp {
         pub(in crate::plugin_host::runtime) fn peek(&self, _id: &str, _origin: &Origin) -> Option<Prepared> { None }
         pub(in crate::plugin_host::runtime) fn take(&self, _id: &str, _origin: &Origin) -> Option<Prepared> { None }
         pub(in crate::plugin_host::runtime) fn evict_ready(&self, _keep: impl Fn(&str) -> bool) -> usize { 0 }
+        #[cfg(feature = "perf-monitor")]
         pub(in crate::plugin_host::runtime) fn estimated_bytes(&self) -> usize { 0 }
     }
 

@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Liitetäänkö {{count}} riviä päätteeseen?",
   "rune.terminal.paste.titleOne": "Liitetäänkö ohjausmerkkejä päätteeseen?",
   "rune.textRendering.default.mac": "Oletus (reunanpehmennys)",
+  "rune.tips.mobile.description": "Käytä OpenCodea puhelimellasi missä päin maailmaa tahansa.",
+  "rune.tips.mobile.title": "Jatka puhelimella",
   "rune.toast.renameFailed": "Istunnon nimeä ei voitu muuttaa",
   "rune.toast.renameNoAnswer": "Palvelin ei vahvistanut uutta otsikkoa ajoissa, joten sen viimeksi hyväksymä otsikko palautettiin. Yritä hetken kuluttua uudelleen.",
   "rune.tool.failed": "{{tool}} epäonnistui",

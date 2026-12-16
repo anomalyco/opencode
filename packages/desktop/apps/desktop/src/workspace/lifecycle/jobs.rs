@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
@@ -103,6 +103,9 @@ pub(crate) struct ServerJobs {
     rx: Receiver<Apply>,
     /// Set to `true` on every `tx.send` before waking; cleared only on `Empty` with re-probe.
     has_mail: Arc<AtomicBool>,
+    /// Owned solely by this half's queue; dropped immediately when `refit` removes or replaces
+    /// the half, even while an in-flight worker is still blocked off-thread.
+    alive: Arc<()>,
     /// FIFO overflow for server jobs snapshotted before execution so slice budgets preserve order.
     server_pending: RefCell<VecDeque<Apply>>,
     /// Last verified `SyncActiveStamp` mirrored beside `picker_reads` so unchanged frames skip
@@ -139,6 +142,7 @@ impl Default for ServerJobs {
             tx,
             rx,
             has_mail: Arc::new(AtomicBool::new(false)),
+            alive: Arc::new(()),
             server_pending: RefCell::new(VecDeque::new()),
             last_picker_stamp: Cell::new(None),
             last_picker_epoch: Cell::new(None),
@@ -193,6 +197,12 @@ impl Jobs {
 }
 
 impl App {
+    /// Weak token alive while the checked-out server half's [`ServerJobs`] queue exists
+    /// (expires immediately when `refit` drops or replaces the half, without swapping checkouts).
+    pub(crate) fn server_jobs_token(&self) -> Weak<()> {
+        Arc::downgrade(&self.jobs.server.alive)
+    }
+
     /// Runs `work` against the live server; nothing in a fixture run.
     pub(crate) fn job(&self, work: impl FnOnce(&Server) -> Apply + Send + 'static) {
         self.job_after(Duration::ZERO, work);

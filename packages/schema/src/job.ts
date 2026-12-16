@@ -4,6 +4,7 @@ import { Schema } from "effect"
 import { ephemeral, inventory } from "./event.js"
 import { optional } from "./schema.js"
 import { SessionID } from "./session-id.js"
+import { ShellPersistent } from "./shell-persistent.js"
 
 export const Kind = Schema.Literals(["shell", "subagent", "image", "video", "codemode"]).annotate({
   identifier: "Job.Kind",
@@ -60,6 +61,7 @@ export const Shell = Schema.Struct({
   ...Base,
   shellID: Schema.String,
   command: Schema.String,
+  ...ShellPersistent.fields,
 }).annotate({ identifier: "Job.Shell" })
 
 export interface Subagent extends Schema.Schema.Type<typeof Subagent> {}

@@ -420,11 +420,13 @@ fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
         match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
             Err(err) => {
-                eprintln!("opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok();
             }
         }
     } else if theme > 0 {
-        eprintln!("opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default").ok();
     }
     default_theme(dark).map(|t| (t, true))
 }
@@ -450,7 +452,7 @@ fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name
     if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) {
         return c;
     }
-    eprintln!("opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral");
+    { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral").ok(); }
     if dark { Color::WHITE } else { Color::BLACK }
 }
 
@@ -536,7 +538,7 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         row_active: pick("alpha-light-10", "overlay-simple-overlay-hover"),
         info: c("state-fg-info"),
         // --v2-elevation-raised: a 0.5px ring over two drop shadows.
-        ring: pick("alpha-light-16", "alpha-dark-8"),
+        ring: pick("alpha-light-16", "alpha-dark-12"),
         shadow: pick("alpha-dark-30", "alpha-dark-8"),
         shadow_far: pick("alpha-dark-30", "alpha-dark-4"),
         raised: elevation(&c, dark, 2.0), floating: elevation(&c, dark, 8.0), overlay: elevation(&c, dark, 16.0),
@@ -573,20 +575,20 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
 }
 
 pub trait Elevate {
-    /// Lifts a surface by one of Desktop's elevations (`p.raised`, `p.floating`, `p.overlay`),
-    /// its first CSS shadow on top as CSS paints it.
+    /// Lifts a surface by a back-to-front elevation (`[far, near, ring, top]`, e.g. `p.raised`,
+    /// `p.floating`, `p.overlay`), folding forward so ring and top edge paint over the drops.
     fn elevate(self, elevation: [Shadow; 4]) -> Self;
 }
 
 impl Elevate for El {
     fn elevate(self, elevation: [Shadow; 4]) -> El {
-        elevation.into_iter().rev().fold(self, El::box_shadow)
+        elevation.into_iter().fold(self, El::box_shadow)
     }
 }
 
-/// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), in each theme's
-/// alphas (`theme.css`, `mapping.ts`): a far and a near drop, the 0.5px ring outside the box,
-/// and dark's lit top edge, a copy of the box 0.5px up that shows above it.
+/// Desktop's `--v2-elevation-raised` (`far` 2), `-floating` (8) and `-overlay` (16), stored
+/// back-to-front (`[far, near, ring, top]`, matching CSS paint order when folded forward): a far
+/// and near drop, the 0.5px outer ring, and dark's 0.5px lit top edge (`theme.css`, `mapping.ts`).
 fn elevation(c: &impl Fn(&str) -> Color, dark: bool, far: f32) -> [Shadow; 4] {
     let drop = |y: f32, blur: f32, spread: f32, color| Shadow { y, blur, spread, color, ..Shadow::default() };
     let near = far / 2.0;

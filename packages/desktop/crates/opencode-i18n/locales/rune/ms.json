@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Tampal {{count}} baris ke dalam terminal?",
   "rune.terminal.paste.titleOne": "Tampal aksara kawalan ke dalam terminal?",
   "rune.textRendering.default.mac": "Lalai (antialias)",
+  "rune.tips.mobile.description": "Akses OpenCode pada telefon anda dari mana-mana sahaja di dunia.",
+  "rune.tips.mobile.title": "Teruskan pada telefon anda",
   "rune.toast.renameFailed": "Gagal menamakan semula sesi",
   "rune.toast.renameNoAnswer": "Pelayan tidak mengesahkan tajuk baharu tepat pada masanya, jadi tajuk yang terakhir diterimanya dikembalikan. Cuba lagi sebentar nanti.",
   "rune.tool.failed": "{{tool}} gagal",

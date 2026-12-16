@@ -628,6 +628,7 @@ impl Checkout {
 
     /// Approximate heap bytes owned by `CheckoutState::snaps` without touching `Tracked` cells,
     /// deduplicating shared `Project` handles via `seen_bytes`.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn snaps_estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let snaps = &self.state_untracked().snaps;
         let mut total = snaps
@@ -647,6 +648,7 @@ impl Checkout {
     }
 
     /// Approximate heap bytes owned by parked server halves' `RequestReads` tables.
+    #[cfg(feature = "perf-monitor")]
     pub(crate) fn parked_request_reads_bytes(&self) -> usize {
         self.slot.parked.iter().fold(0usize, |acc, (_, _, half)| {
             acc.saturating_add(Tracked::untracked(&half.request_reads).estimated_bytes())

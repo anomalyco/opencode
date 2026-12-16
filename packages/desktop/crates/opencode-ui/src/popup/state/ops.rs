@@ -313,3 +313,82 @@ pub(super) fn step_moved(
         submenu::Event::Moved { at, target, now },
     ))
 }
+
+#[inline(never)]
+pub(super) fn should_poll_submenu(cell: &Cell<submenu::State>) -> bool {
+    matches!(
+        cell.get(),
+        submenu::State::Aiming { .. } | submenu::State::Leaving { .. }
+    )
+}
+
+#[inline(never)]
+pub(super) fn should_poll_native(state: &native::State) -> bool {
+    matches!(
+        state,
+        native::State::JustClosed { .. } | native::State::Dismissing { .. }
+    )
+}
+
+#[inline(never)]
+pub(super) fn native_open_swallowed(
+    state: &mut native::State,
+    anchor: &PopupAnchor,
+    by_keys: bool,
+) -> bool {
+    let keyed = match anchor {
+        PopupAnchor::Key(k) => Some(k.as_str()),
+        PopupAnchor::Point(..) => None,
+    };
+    matches!(
+        native::step(
+            state,
+            native::Event::OpenRequested {
+                anchor: keyed,
+                by_keys,
+            },
+        ),
+        native::Effect::SwallowReposted
+    )
+}
+
+#[inline(never)]
+pub(super) fn native_menu_closed(state: &mut native::State, picked: bool, tx: &mut Tx) {
+    if let native::Effect::WakeAfter(d) = native::step(state, native::Event::MenuClosed { picked })
+    {
+        tx.wake_after(d);
+    }
+}
+
+#[inline(never)]
+pub(super) fn reset_active_to_first(menu: &Menu, active: &mut Option<usize>) {
+    *active = menu.offered().first().copied();
+}
+
+#[inline(never)]
+pub(super) fn pickable_root_item(menu: &Menu, n: usize) -> Option<(String, bool)> {
+    menu.item_at(n)
+        .filter(|i| i.enabled)
+        .map(|i| (i.id.clone(), i.radio))
+}
+
+#[inline(never)]
+pub(super) fn pickable_sub_item(
+    root: &Menu,
+    subs: &[SubOpen],
+    level: usize,
+    m: usize,
+) -> Option<String> {
+    menu_at_ref(root, subs, level)?
+        .item_at(m)
+        .filter(|i| i.enabled)
+        .map(|i| i.id.clone())
+}
+
+#[inline(never)]
+pub(super) fn clear_active_on_leave(active: &mut Option<usize>, subs: &[SubOpen], tx: &mut Tx) {
+    if subs.is_empty() && active.is_some() {
+        tx.instant();
+        *active = None;
+    }
+}

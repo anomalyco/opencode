@@ -125,6 +125,7 @@ pub(super) struct Stamps {
     tabs: RefCell<FxHashMap<ServerKey, TabSnapStamp>>,
     inbox: RefCell<FxHashMap<ServerKey, InboxSnapStamp>>,
     snaps_digest: Cell<u64>,
+    pruned_tabs: Cell<Option<CellVer>>,
 }
 
 impl Stamps {
@@ -236,6 +237,7 @@ pub(super) fn is_parked_stale(
 pub(super) fn snap(s: &mut App) {
     let key = s.checkout.slot.active.clone();
     let (_, _, cur_tab) = refresh_tabs(s, &key, tab_stamp(s));
+    let _ = prune_closed_snaps(s);
     if s.tab_layout() == TabLayout::Inbox {
         crate::inbox_model::snap(s);
         record_inbox_snap(s, &key, cur_tab);
@@ -256,7 +258,8 @@ pub(super) fn snap_background(
     redraw: bool,
 ) -> bool {
     let after_tab = tab_stamp(s);
-    let (tabs_stale, tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
+    let (tabs_stale, mut tabs_changed, cur_tab) = refresh_tabs(s, key, after_tab);
+    tabs_changed |= prune_closed_snaps(s);
     let after_inbox = (cell(s.sidebar_inbox.state_tracked()), cell(&s.sidebar_inbox.branches));
     if s.tab_layout() == TabLayout::Inbox {
         let cur_inbox = inbox_stamp(s, cur_tab);
@@ -324,34 +327,45 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         .filter(|t| !t.is_draft() && t.server == *key)
         .map(|t| t.id.clone())
         .collect();
-    for id in ids {
-        let status = s.tab_status(&id);
-        if let Some((title, dir)) = s.session(&id).map(|i| (i.title.to_string(), i.directory.clone()))
+    for id in &ids {
+        if let Some((title, dir)) = s.session(id).map(|i| (i.title.to_string(), i.directory.clone()))
             && Tracked::untracked(&s.tabs)
                 .iter()
-                .any(|t| t.id == id && t.server == *key && (t.title != title || t.directory != dir))
-            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == id && t.server == *key)
+                .any(|t| t.id == *id && t.server == *key && (t.title != title || t.directory != dir))
+            && let Some(t) = s.tabs.iter_mut().find(|t| t.id == *id && t.server == *key)
         {
             t.title = title;
             t.directory = dir;
             changed = true;
         }
-        let dir = Tracked::untracked(&s.tabs)
-            .iter()
-            .find(|t| t.id == id && t.server == *key)
-            .map(|t| t.directory.clone())
-            .unwrap_or_default();
-        let info = s.session(&id);
-        let project = share_snap_project(
-            s,
-            info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(&dir)),
-            &mut shared_projects,
-        );
-        let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
-        let marks = s.marks(s.root_of(&id));
-        let busy = synced && s.family_busy(&id);
-        let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
-        changed |= upsert_snap(s, key, id, Snap { status, project, known, read_menu, busy });
+    }
+    let snaps: Vec<(String, Snap)> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        let marks_snap = s.marks_snapshot();
+        ids.into_iter()
+            .map(|id| {
+                let status = s.tab_status_with(&id, &marks_snap);
+                let dir = Tracked::untracked(&s.tabs)
+                    .iter()
+                    .find(|t| t.id == id && t.server == *key)
+                    .map_or("", |t| t.directory.as_str());
+                let info = s.session(&id);
+                let project = share_snap_project(
+                    s,
+                    info.and_then(|i| s.project_for_session(i)).or_else(|| s.project_at(dir)),
+                    &mut shared_projects,
+                );
+                let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
+                let marks = marks_snap.marks_for_root(s.root_of(&id));
+                let busy = synced && marks_snap.family_busy(&id);
+                let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
+                (id, Snap { status, project, known, read_menu, busy })
+            })
+            .collect()
+    };
+    for (id, snap) in snaps {
+        changed |= upsert_snap(s, key, id, snap);
     }
     // A draft's project is its folder's on its own server (official
     // `packages/app/src/shell/titlebar/auto-tab-sections.tsx:39-42`): kept too, so its tab stays
@@ -365,6 +379,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
         let project = share_snap_project(s, s.project_at(&dir), &mut shared_projects);
         changed |= upsert_snap(s, key, id, Snap { project, ..Snap::default() });
     }
+    changed |= prune_closed_snaps(s);
     changed
 }
 
@@ -535,5 +550,53 @@ fn upsert_snap(s: &mut App, key: &ServerKey, id: String, next: Snap) -> bool {
     let digest = &s.checkout.state_untracked().snap_stamps.snaps_digest;
     digest.set(digest.get() ^ prev_hash ^ next_hash);
     s.checkout.state.snaps.insert(snap_key, next);
+    true
+}
+
+/// Evicts cached [`Snap`] entries for `key` that no longer have an open tab, XORing each removed
+/// entry out of `snaps_digest` and leaving `s.checkout.state` untouched when nothing is pruned.
+pub(super) fn prune_closed_for_server(s: &mut App, key: &ServerKey) -> bool {
+    prune_closed_where(s, |srv, id, tabs| {
+        srv == key && !tabs.iter().any(|t| t.server == *key && t.id == id)
+    })
+}
+
+/// Evicts every cached [`Snap`] whose `(server, id)` no longer has an open tab (active, parked,
+/// or gone server), gated on `s.tabs`'s [`CellVer`] so unchanged ticks do O(1) work and leave
+/// `s.checkout.state` untouched when nothing is pruned.
+pub(super) fn prune_closed_snaps(s: &mut App) -> bool {
+    let tabs_ver = cell(&s.tabs);
+    if s.checkout.state_untracked().snap_stamps.pruned_tabs.get() == Some(tabs_ver) {
+        return false;
+    }
+    let pruned = prune_closed_where(s, |srv, id, tabs| {
+        !tabs.iter().any(|t| t.server == *srv && t.id == id)
+    });
+    s.checkout.state_untracked().snap_stamps.pruned_tabs.set(Some(tabs_ver));
+    pruned
+}
+
+fn prune_closed_where(
+    s: &mut App,
+    mut drop_entry: impl FnMut(&ServerKey, &str, &[crate::tabs::Tab]) -> bool,
+) -> bool {
+    let to_remove: Vec<(ServerKey, String)> = {
+        let snaps = &s.checkout.state_untracked().snaps;
+        if snaps.is_empty() {
+            return false;
+        }
+        let tabs = Tracked::untracked(&s.tabs);
+        snaps.keys().filter(|(srv, id)| drop_entry(srv, id.as_str(), tabs.as_slice())).cloned().collect()
+    };
+    if to_remove.is_empty() {
+        return false;
+    }
+    let state = &mut *s.checkout.state;
+    for snap_key in to_remove {
+        if let Some(old) = state.snaps.remove(&snap_key) {
+            let digest = &state.snap_stamps.snaps_digest;
+            digest.set(digest.get() ^ hash_snap_entry(&snap_key.0, &snap_key.1, &old));
+        }
+    }
     true
 }

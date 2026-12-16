@@ -619,13 +619,9 @@ pub fn revoke_half(half: &Rc<()>, keep_vm: Option<u64>) {
 
 /// Revokes this window's `ExperimentalBrowserTab` handles for `host_id` (tab close or address-bar
 /// takeover, `packages/plugin/src/gui/browser.ts:43`); other takeovers fail `close`'s own check.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn revoke_tab(app: &crate::App, host_id: u64) {
-    #[cfg(not(target_arch = "wasm32"))]
     native::revoke_tab(app, host_id);
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (app, host_id);
-    }
 }
 
 /// Builds a `Contracts.Use("browser")` handle object (`State`, `Generation`, `Get`, `Changed`).

@@ -25,6 +25,7 @@ mod unarchive;
 pub mod view;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_kit::client::Server;
@@ -223,6 +224,11 @@ pub trait SwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // Session row visuals
     fn session_marks(&self, _id: &str) -> SessionMarks { SessionMarks::default() }
+    /// Batch-resolves [`SessionMarks`] for `ids` in one pass (object-safe default falls back to
+    /// [`Self::session_marks`] per id).
+    fn session_marks_batch(&self, ids: &[&str]) -> Vec<SessionMarks> {
+        ids.iter().map(|id| self.session_marks(id)).collect()
+    }
     fn session_avatar(&self, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El;
     /// Memo invalidation token for session avatars (icon finish, icon cache version, projects version).
     fn avatar_memo_version(&self) -> u64 { 0 }
@@ -319,6 +325,9 @@ pub struct Switcher {
     pub(crate) fulltext_cache: RefCell<Option<(u64, Arc<[FullTextRow]>)>>,
     /// Per-section isolated retained boundaries for switcher rows (sticky headings stay outside).
     pub(crate) section_regions: [RetainedRegion; 6],
+    /// Scoped per-section `SessionMarks` lookup map populated via `session_marks_batch` during
+    /// `view::build_section_rows` and cleared on exit by [`MarksCacheGuard`].
+    pub(crate) marks_cache: RefCell<Option<HashMap<String, SessionMarks>>>,
 }
 
 impl Switcher {
@@ -392,6 +401,7 @@ impl Switcher {
         self.files_settled_rev = self.files_settled_rev.wrapping_add(1);
         self.matches_cache.get_mut().clear();
         *self.fulltext_cache.get_mut() = None;
+        *self.marks_cache.get_mut() = None;
         self.restore = match std::mem::take(&mut self.restore) {
             Restore::Restoring { session, fallback: Some(fallback), .. }
             | Restore::Detached { session, fallback } => Restore::Detached { session, fallback },
@@ -485,4 +495,34 @@ pub(crate) fn fulltext_rows_cached(host: &dyn SwitcherHost, q: &str) -> Arc<[Ful
     let built: Arc<[FullTextRow]> = Arc::from(host.palette_fulltext_rows());
     *sw.fulltext_cache.borrow_mut() = Some((rev, Arc::clone(&built)));
     built
+}
+
+pub(crate) struct MarksCacheGuard<'a>(&'a RefCell<Option<HashMap<String, SessionMarks>>>);
+
+impl Drop for MarksCacheGuard<'_> {
+    fn drop(&mut self) {
+        *self.0.borrow_mut() = None;
+    }
+}
+
+/// Precomputes `SessionMarks` for visible session rows in one `session_marks_batch` call and
+/// clears the cache automatically when the returned guard drops.
+pub(crate) fn begin_marks_cache<'a>(host: &'a dyn SwitcherHost, ids: &[&str]) -> MarksCacheGuard<'a> {
+    let values = host.session_marks_batch(ids);
+    let mut map = HashMap::with_capacity(ids.len());
+    for (id, marks) in ids.iter().zip(values) {
+        map.insert((*id).to_owned(), marks);
+    }
+    let cell = &host.switcher().marks_cache;
+    *cell.borrow_mut() = Some(map);
+    MarksCacheGuard(cell)
+}
+
+/// Reads `id`'s `SessionMarks` from the active section batch cache when present, else falls back
+/// to `host.session_marks(id)`.
+pub(crate) fn cached_session_marks(host: &dyn SwitcherHost, id: &str) -> SessionMarks {
+    if let Some(marks) = host.switcher().marks_cache.borrow().as_ref().and_then(|m| m.get(id).copied()) {
+        return marks;
+    }
+    host.session_marks(id)
 }

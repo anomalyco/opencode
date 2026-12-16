@@ -690,6 +690,7 @@ pub fn close_with(reason: FlushReason) {
 }
 
 /// Non-blocking approximate bytes in the storage read cache and SQLite (`(0, 0)` if unready/contended).
+#[cfg(feature = "perf-monitor")]
 pub fn memory_bytes() -> (usize, usize) {
     let Ok(g) = PHASE.try_lock() else { return (0, 0) };
     g.as_ref().and_then(Phase::storage).map_or((0, 0), |s| (s.cache_estimated_bytes(), s.sqlite_memory_bytes()))

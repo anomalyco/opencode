@@ -43,9 +43,46 @@ struct SessionLinksCache {
     entries: HashMap<String, CachedSession>,
 }
 
+static CACHE: OnceLock<Mutex<SessionLinksCache>> = OnceLock::new();
+
 fn cache() -> &'static Mutex<SessionLinksCache> {
-    static CACHE: OnceLock<Mutex<SessionLinksCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(SessionLinksCache::default()))
+}
+
+/// Non-blocking approximate heap bytes retained by the browser New Tab session-links cache.
+#[cfg(feature = "perf-monitor")]
+pub(crate) fn estimated_bytes() -> usize {
+    let Some(lock) = CACHE.get() else { return 0 };
+    let Ok(guard) = lock.try_lock() else { return 0 };
+    let cap = guard.entries.capacity();
+    let table = if cap == 0 {
+        0
+    } else {
+        let raw = cap.saturating_mul(8).saturating_add(6).saturating_div(7).max(4);
+        raw.checked_next_power_of_two()
+            .unwrap_or(raw)
+            .saturating_mul(size_of::<(String, CachedSession)>().saturating_add(1))
+            .saturating_add(16)
+    };
+    let mut total = guard
+        .order
+        .iter()
+        .fold(guard.order.capacity().saturating_mul(size_of::<String>()), |acc, k| {
+            acc.saturating_add(k.capacity())
+        })
+        .saturating_add(table);
+    for (k, entry) in &guard.entries {
+        total = total
+            .saturating_add(k.capacity())
+            .saturating_add(entry.last_message_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(entry.links.capacity().saturating_mul(size_of::<CachedLink>()));
+        for link in &entry.links {
+            total = total
+                .saturating_add(link.url.capacity())
+                .saturating_add(link.label.as_ref().map_or(0, String::capacity));
+        }
+    }
+    total
 }
 
 struct VisitInput {

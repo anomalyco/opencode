@@ -387,9 +387,10 @@ pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant,
         let end = Instant::now();
         drop(FIRST_FRAME.set((end, shown.map(|(id, _)| id.to_owned()), shown.map_or(0, |(_, rows)| rows))));
         if std::env::var_os("OPENCODE_RUNE_LAUNCH_REPORT").is_some() {
-            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { eprintln!("{name} {:.2}", ms(b - a)); }
+            use std::io::Write as _;
+            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { writeln!(std::io::stderr(), "{name} {:.2}", ms(b - a)).ok(); }
             let launched = LAUNCHED.get().copied().unwrap_or(end);
-            eprintln!("FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched));
+            writeln!(std::io::stderr(), "FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched)).ok();
         }
     }
     PAINTED.with(|p| {
@@ -420,11 +421,21 @@ thread_local! {
     static STREAMED: RefCell<std::collections::HashMap<String, (Instant, String)>> = RefCell::default();
 }
 
+/// Window `window` took a text delta of session `sid` that its view shows, heard by the hub at
+/// `heard` (`None` for local/fixture deltas without a hub timestamp).
+pub fn streamed_at(window: &str, sid: &str, heard: Option<Instant>) {
+    let Some(heard) = heard.filter(|_| on()) else { return };
+    STREAMED.with(|s| {
+        s.borrow_mut()
+            .entry(window.to_owned())
+            .or_insert_with(|| (heard, sid.to_owned()));
+    });
+}
+
 /// Window `window` took a text delta of session `sid` that its view shows (`data`, a stream
 /// event the hub stamped).
 pub fn streamed(window: &str, sid: &str, data: &Value) {
-    let Some(heard) = opencode_kit::client::heard_at(data).filter(|_| on()) else { return };
-    STREAMED.with(|s| { s.borrow_mut().entry(window.to_owned()).or_insert_with(|| (heard, sid.to_owned())); });
+    streamed_at(window, sid, opencode_kit::client::heard_at(data));
 }
 
 /// After window `window` drew a frame at `at`: `stream.paint` runs from the hub hearing the

@@ -54,6 +54,14 @@ impl SessionMenuHost for App {
         App::root_of(self, id)
     }
 
+    fn browser_audio(&self, id: &str) -> Option<bool> {
+        self.session_browser_audio(id)
+    }
+
+    fn set_browser_muted(&mut self, id: &str, muted: bool) {
+        self.set_session_browser_muted(id, muted);
+    }
+
     fn session_marks(&self, root_id: &str) -> SessionMarks {
         let m = self.marks(root_id);
         SessionMarks { attention: m.attention, busy: m.busy, unread: m.unread }

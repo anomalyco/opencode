@@ -9,7 +9,8 @@
 
 use opencode_kit::client::Server;
 
-use super::{ReplyMatch, execute_check_code_path};
+use super::resolve::execute_check_code_file;
+use super::ReplyMatch;
 use crate::FilesHost;
 use crate::links::link_directory;
 
@@ -30,7 +31,7 @@ pub enum MediaProbe {
 impl MediaProbe {
     fn exists(&self, server: Option<&Server>) -> bool {
         match self {
-            Self::Listed { directory, path } => server.is_some_and(|srv| execute_check_code_path(srv, directory, path)),
+            Self::Listed { directory, path } => server.is_some_and(|srv| execute_check_code_file(srv, directory, path)),
             Self::Within { root, path } => {
                 let within = |root: &str| {
                     browser_policy::verify_within_root(&opencode_kit::path::absolute(root, path), root, true).is_some()

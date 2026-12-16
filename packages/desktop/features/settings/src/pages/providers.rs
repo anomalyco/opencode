@@ -3,7 +3,7 @@
 //! then the popular providers to connect and Show more providers, which opens the connect list.
 
 use opencode_i18n::t;
-use opencode_kit::integration::Integration;
+use opencode_kit::integration::{ConnectionStatus, Integration};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{self, Item, Menu as PopupMenu, MenuButton as _, PopupHost};
 use opencode_ui::widgets::{self, DialogSize, Fit, badge, button, dialog_window, sized_modal};
@@ -370,19 +370,26 @@ fn account_trailing<H: SettingsHost + PopupHost + 'static>(
 ) -> El {
     let accounts = integration.map(Integration::accounts).unwrap_or_default();
     let mut e = row().gap(0.0).center_y();
-    if let Some(status) = accounts.first().and_then(|a| a.status.as_ref()) {
-        let (again, warning) = (id.to_owned(), p.warning);
-        let mut btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
-            .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
-            .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
-            .build(&kit(p))
-            .key("settings-provider-sign-in");
-        if !status.message.is_empty() {
-            btn = btn.help(status.message.clone()).help_above();
-        }
-        e = e.child(btn);
+    // An account made with the provider's own method doesn't stand in for its identity's sign-in.
+    let status = accounts.first().and_then(|a| a.status.as_ref()).or_else(|| integration.and_then(|i| i.status.as_deref()));
+    if let Some(status) = status {
+        e = e.child(sign_in_button::<H>(p, id, status));
     }
     e.child(account_menu(s, p, provider, id, name, integration))
+}
+
+/// "Needs sign-in", which opens the provider's connect step.
+fn sign_in_button<H: SettingsHost + PopupHost + 'static>(p: &Pal, id: &str, status: &ConnectionStatus) -> El {
+    let (again, warning) = (id.to_owned(), p.warning);
+    let btn = button(t!("dialog.provider.needsSignIn"), ButtonVariant::GhostMuted)
+        .label_with(move |font, _| text(t!("dialog.provider.needsSignIn")).font(font).color(warning))
+        .on_press(move |s: &mut H, tx: &mut Tx| open_connect_from_settings(s, Some(&again), tx))
+        .build(&kit(p))
+        .key("settings-provider-sign-in");
+    if status.message.is_empty() {
+        return btn;
+    }
+    btn.help(status.message.clone()).help_above()
 }
 
 #[inline(never)]
@@ -409,6 +416,9 @@ fn connected_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, pi: &Pro
     let id = pi.integration.clone().unwrap_or_else(|| pi.id.clone());
     let trailing = if !accounts.is_empty() {
         Some(account_trailing(s, p, &pi.id, &id, &pi.name, integration))
+    } else if let Some(status) = integration.and_then(|i| i.status.as_deref()) {
+        // A sign-in nobody has made yet, such as a company identity's, has no account to carry it.
+        Some(sign_in_button::<H>(p, &id, status))
     } else if can_disconnect {
         let name = pi.name.clone();
         Some(button(t!("common.disconnect"), ButtonVariant::GhostMuted).on_press(move |s: &mut H, tx: &mut Tx| ask_disconnect_provider(s, &id, &name, tx)).build(&kit(p)))
@@ -594,11 +604,14 @@ fn disconnect_provider(s: &mut dyn SettingsHost, id: &str, name: &str) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::DisconnectProvider {
-        server,
-        id: id.to_owned(),
-        name: name.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::DisconnectProvider {
+            server,
+            id: id.to_owned(),
+            name: name.to_owned(),
+        },
+    });
 }
 
 fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, label: &str, tx: &mut Tx) {
@@ -608,12 +621,15 @@ fn activate_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, 
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::ActivateAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label: label.to_owned(),
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::ActivateAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label: label.to_owned(),
+        },
+    });
 }
 
 fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, last: bool, tx: &mut Tx) {
@@ -631,13 +647,16 @@ fn remove_account(s: &mut dyn SettingsHost, credential: &str, provider: &str, la
         .map(|c| c.label.clone())
         .unwrap_or_default();
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RemoveAccount {
-        server,
-        credential: credential.to_owned(),
-        provider: provider.to_owned(),
-        label,
-        last,
-    }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RemoveAccount {
+            server,
+            credential: credential.to_owned(),
+            provider: provider.to_owned(),
+            label,
+            last,
+        },
+    });
 }
 
 fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
@@ -645,5 +664,8 @@ fn rename_account(s: &mut dyn SettingsHost, credential: String, label: String) {
         return;
     }
     let server = s.settings_pages().server.key.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::RenameAccount { server, credential, label }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::RenameAccount { server, credential, label },
+    });
 }

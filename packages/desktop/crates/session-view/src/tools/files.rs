@@ -22,7 +22,7 @@ use rune_kit::diff::{FileDiff, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
-use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, sub_key, trigger};
+use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, trigger, write_file_disclosure_key};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -291,6 +291,9 @@ fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
 
 /// One typed `FileDiff.Info` entry, when it is a change (`changedFileDiff`).
 fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
+    if !f.is_changed() {
+        return None;
+    }
     let (path, patch) = (f.file.as_deref()?, f.patch()?);
     let (additions, deletions) = (f.additions_count()?, f.deletions_count()?);
     let kind = match f.status? {
@@ -299,7 +302,7 @@ fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
         TurnDiffStatus::Modified => Kind::Update,
         TurnDiffStatus::Other => return None,
     };
-    (additions > 0 || deletions > 0).then_some(Entry {
+    Some(Entry {
         call: *c,
         path,
         kind,
@@ -337,6 +340,9 @@ pub(super) fn stacked_script_changes<'a, S: TimelineHost>(
 /// Like [`group`] with each file shut until pressed directly over a borrowed slice of compact
 /// typed [`TurnDiffFile`] entries (for `turn_diff`), avoiding `serde_json::Value` retention.
 pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
+    if !files.iter().any(TurnDiffFile::is_changed) {
+        return col();
+    }
     let empty = opencode_kit::model::ToolPayload::default();
     let call = Call::from_payload(call_id, "patch", &opencode_kit::model::ToolStatus::Completed, &empty);
     let single = [call];
@@ -426,7 +432,8 @@ fn group_entries<'a, S: TimelineHost>(
 #[allow(clippy::too_many_arguments)]
 fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool, shape: RowShape) -> El {
     let shown = super::session_relative(s, cx.session, item.path);
-    let k = sub_key(group, format!("file:{shown}"));
+    let mut k = String::new();
+    write_file_disclosure_key(&mut k, group, shown);
     // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
     let open = crate::disclosure::is_open(s, &k, default_open);
     let first_entry = &item.entries[0];
@@ -639,8 +646,8 @@ fn change_badge(p: &Pal, kind: Kind, counts: (u64, u64)) -> Option<El> {
                     .dir(rune::Direction::Ltr)
                     .gap(8.0)
                     .center_y()
-                    .children((a > 0).then(|| text(format!("+{a}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.add_text)))
-                    .children((d > 0).then(|| text(format!("-{d}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.del_text)))
+                    .children((a > 0).then(|| rune::el::text_fmt(format_args!("+{a}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.add_text)))
+                    .children((d > 0).then(|| rune::el::text_fmt(format_args!("-{d}")).dir(rune::Direction::Ltr).font(COUNTS).color(p.diff.del_text)))
             })
         }
     }
@@ -686,11 +693,10 @@ fn diagnostics(p: &Pal, diags: &[opencode_kit::model::ToolDiagnosticSummary], fi
         .py(8.0)
         .fill(p.danger_bg);
     for d in iter {
-        let at = format!("[{}:{}]", d.line + 1, d.character + 1);
         box_ = box_.child(
             row().w_full().gap(6.0)
                 .child(text("ERROR").font(label).color(p.danger))
-                .child(text(at).font(font).color(p.danger))
+                .child(rune::el::text_fmt(format_args!("[{}:{}]", d.line + 1, d.character + 1)).font(font).color(p.danger))
                 .child(readable(p, text(d.message.to_string()).font(font).color(p.danger).wrap_anywhere().max_lines(3)).shrink().min_w(0.0)),
         );
     }

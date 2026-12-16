@@ -12,7 +12,10 @@ use crate::state::{
 use crate::tabs::{ClosedSideTab, close_session_tab, push_closed_tab, session_tab_pane, split_panel_key, take_closed_tab};
 use crate::{ClosedTabInfo, SessionPane};
 
-use super::{finish_show_pane_tab, focus_panel_tab, open_side_tab_for_session, set_side_open, view_session};
+use super::{
+    finish_show_pane_tab, focus_panel_tab, open_side_tab_for_session, prune_chosen_new_tab,
+    reconcile_pane_focus_after_close, set_side_open, view_session,
+};
 
 pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     let Some(sid) = host.panel_session_id().map(str::to_owned) else { return };
@@ -82,8 +85,8 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
         let side = host.side_mut();
         side.sessions.entry(sid.clone()).or_default().bottom_open = false;
         side.adding.retain(|n| !(n.session_id == sid && n.pane == SessionPane::Bottom));
+        prune_chosen_new_tab(side);
         side.menu = SideMenu::Closed;
-        side.focus.blur();
     }
     if was_pane == SessionPane::Split
         && next_reg.as_ref().is_none_or(|r| !r.strip.iter().any(|e| e.pane == SessionPane::Split))
@@ -101,17 +104,18 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
             let side = host.side_mut();
             set_side_open(side, shared, &sid, false);
             side.menu = SideMenu::Closed;
-            side.focus.blur();
             entry
                 .filter(|_| was_pane != SessionPane::Bottom)
-                .map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid, entry: Box::new(entry), at }))
+                .map(|entry| side.closing.step(ClosingEvent::LastTabClosed { session_id: sid.clone(), entry: Box::new(entry), at }))
         };
+        reconcile_pane_focus_after_close(host, &sid, was_pane, next_reg.as_deref(), Some(&mut *tx));
         if let Some(effects) = effects {
             run_closing(effects, tx);
         }
         host.on_side_visibility_changed(tx);
         return;
     }
+    reconcile_pane_focus_after_close(host, &sid, was_pane, next_reg.as_deref(), Some(&mut *tx));
     if was_pane == SessionPane::Bottom {
         finish_show_pane_tab(host, was, tx);
         return;
@@ -119,7 +123,7 @@ pub fn close_side_tab(host: &mut dyn PanelsHost, key: &str, tx: &mut Tx) {
     // Remaining tabs close the gap at once (docs/kit-design.md: immediate).
     tx.instant();
     if let Some(active) = next_reg.as_ref().and_then(|r| r.active.as_deref()) {
-        focus_panel_tab(host, &view, active);
+        focus_panel_tab(host, &view, active, false);
     }
     host.on_side_visibility_changed(tx);
 }

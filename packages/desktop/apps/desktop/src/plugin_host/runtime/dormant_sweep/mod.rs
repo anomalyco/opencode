@@ -9,7 +9,9 @@ mod activity;
 mod settings;
 mod warmth;
 
-use opencode_plugin_runtime::dormant::{Record, Wait};
+use opencode_plugin_runtime::dormant::Record;
+#[cfg(feature = "perf-monitor")]
+use opencode_plugin_runtime::dormant::Wait;
 use rune::Tx;
 
 use super::dormant::{code_block_languages, doze, launcher_needs, shows_launchers};
@@ -23,13 +25,16 @@ pub(super) use activity::{route_on_non_ready_server_cover, source_active};
 pub use settings::wake_settings;
 pub(super) use settings::{has_shown_dormant_settings, record_matches_active_settings_page};
 pub(super) use warmth::ActiveSleep;
+#[cfg(feature = "perf-monitor")]
+use warmth::btree_key_bytes;
 use warmth::{
-    SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, btree_key_bytes, step_sweep, step_warmth,
+    SweepEffect, SweepEvent, WarmthEffect, WarmthEvent, step_sweep, step_warmth,
 };
 
 /// Maximum cold idle window-half VMs put to sleep per active sweep (keeps teardown jitter bounded).
 const MAX_SLEEP_PER_SWEEP: usize = 1;
 
+#[cfg(feature = "perf-monitor")]
 impl super::dormant::Dormant {
     /// Approximate heap bytes retained by dormant contribution records, sleeping plugin buffers,
     /// catch-up event queues, warmth tables, and precompile metadata.

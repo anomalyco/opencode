@@ -15,7 +15,9 @@ use rune::Tracked;
 use rune::time::Instant;
 use rustc_hash::FxHashMap;
 
-use super::{BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, ColdPackTiming, UNPACK_GRACE};
+use super::UNPACK_GRACE;
+#[cfg(feature = "perf-monitor")]
+use super::{BG_IDLE, BG_KEEP_TAIL, BG_MIN_PACK_EXTRA, CHUNK_PACE, ColdPackTiming};
 use crate::App;
 use crate::tick::ParkedReadiness;
 
@@ -517,6 +519,7 @@ impl Driver {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     pub(super) fn timing(&self, now: Instant) -> ColdPackTiming {
         let (driver_phase, next_due_in_ms, wake_slot) = match self.state {
             DriverState::Armed { due, .. } => {

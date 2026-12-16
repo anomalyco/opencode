@@ -10,7 +10,7 @@ use rune::render::residency::{
     GpuResourceBytes, GpuResourceUsage, LayerSurfacePools, OwnerResidency, ResidencySample,
     WindowResidency,
 };
-use rune::render::residency_ledger_snapshot;
+use rune::render::{residency_ledger_snapshot, residency_tracking_enabled};
 use rune::{FrameStage, Pacing, SurfaceCounts, SurfaceStats, Tracked};
 use rune_perf_monitor::ui::{
     BinMetrics, CacheMetrics, FrameDetail, FramePoint, LatencyMetrics, MemoryPoint, ProcessMetrics,
@@ -224,7 +224,9 @@ fn residency_sample_json(sample: &ResidencySample) -> Value {
 
 fn ledger_json() -> Value {
     let ledger = residency_ledger_snapshot();
+    // `false` while no Perf Panel holds a sampling lease, making zeroed counters self-documenting.
     json!({
+        "trackingEnabled": residency_tracking_enabled(),
         "windowCount": ledger.window_count,
         "sharedHandleCount": ledger.shared_handle_count,
         "gpuLogical": owner_residency_json(ledger.gpu_logical),

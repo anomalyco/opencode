@@ -257,6 +257,33 @@ impl PinsDoc {
         true
     }
 
+    /// Puts the pins in `order` in that order, in the places they hold now, leaving every other
+    /// pin where it is (New navigation's Pinned section, `shell/navigation/pin_drag.rs`).
+    pub fn reorder(&mut self, order: &[PinRef]) -> bool {
+        let distinct = order.iter().enumerate().all(|(i, r)| !order[..i].contains(r));
+        if !distinct || !order.iter().all(|r| self.is_pinned(r)) {
+            return false;
+        }
+        let mut next = order.iter();
+        let mut changed = false;
+        let mut place = |r: &mut PinRef| {
+            if order.contains(&*r)
+                && let Some(n) = next.next()
+                && *n != *r
+            {
+                *r = n.clone();
+                changed = true;
+            }
+        };
+        for item in &mut self.items {
+            match item {
+                PinItem::Session(r) => place(r),
+                PinItem::Group(g) => g.sessions.iter_mut().for_each(&mut place),
+            }
+        }
+        changed
+    }
+
     /// Starts a new group holding `r`, placed where `r` was pinned or at the end.
     pub fn create_group(&mut self, r: PinRef, id: String, name: String, color: PinColor) -> bool {
         let created = PinItem::Group(PinGroup { id, name, color, sessions: vec![r.clone()] });

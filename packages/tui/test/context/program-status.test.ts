@@ -56,6 +56,36 @@ test("summarizes several pending sessions and clears resolved ones", () => {
   expect(status.reports).toEqual([{ state: "clear" }])
 })
 
+test("keeps unread results below prompts and work, with failures before successes", () => {
+  const done = { id: "ses_a", title: "Build", state: "done" } as const
+  const error = { id: "ses_b", title: "Lint", state: "error" } as const
+  const busy = { id: "ses_c", title: "Test", state: "working" } as const
+  const blocked = { id: "ses_d", state: "blocked", kind: "question" } as const
+  const status = setup([done, error, busy, blocked])
+  try {
+    expect(status.reports[0]).toMatchObject({ state: "blocked", kind: "question" })
+    expect(status.reports).toContainEqual({ ...done, app: "opencode" })
+    expect(status.reports).toContainEqual({ ...error, app: "opencode" })
+    status.reports.length = 0
+    status.setSessions([done, error, busy])
+    status.setSessions([done, error])
+    status.setSessions([done])
+    status.setSessions([])
+    expect(status.reports).toEqual([
+      { state: "clear", id: "ses_d" },
+      { state: "working", title: "Test", app: "opencode" },
+      { state: "clear", id: "ses_c" },
+      { state: "error", title: "Lint", app: "opencode" },
+      { state: "clear", id: "ses_b" },
+      { state: "done", title: "Build", app: "opencode" },
+      { state: "clear", id: "ses_a" },
+      { state: "idle", app: "opencode" },
+    ])
+  } finally {
+    status.dispose()
+  }
+})
+
 test("keeps record IDs within the protocol's name rules", () => {
   const ids = ["ses_a", `ses_panel_${"f".repeat(36)}`, "ses with spaces"]
   const records = programStatusReports(ids.map((id) => ({ id, state: "working" })))

@@ -12,8 +12,10 @@ pub use dispatch::{baseline, fire_watched, sync_editor_watches};
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
+#[cfg(feature = "perf-monitor")]
 use std::sync::Arc;
 
+use opencode_kit::model::SharedStr;
 use rune_psychoscript::Data;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -25,6 +27,13 @@ use crate::App;
 fn hash(v: impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     v.hash(&mut h);
+    h.finish()
+}
+
+#[inline]
+fn fx_hash64(s: &str) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    s.hash(&mut h);
     h.finish()
 }
 
@@ -65,9 +74,10 @@ fn arc_str_bytes(s: &Arc<str>, seen_bytes: &mut HashSet<usize>) -> usize {
 struct ServerSweepEntry {
     server: opencode_kit::servers::ServerKey,
     inputs: SessionInputs,
-    rows: Vec<(Arc<str>, u64)>,
+    /// `(fx_hash64(session_id), row_version)` aligned 1:1 with `app.sessions`.
+    rows: Vec<(u64, u64)>,
     /// Sessions on `server` that currently hold an entry in `app.context_windows`.
-    open_windows: FxHashSet<Arc<str>>,
+    open_windows: FxHashSet<SharedStr>,
     unique_ids: bool,
     list_hash: u64,
 }
@@ -95,11 +105,11 @@ impl ServerSweepEntry {
 
     fn approx_bytes(&self) -> usize {
         size_of::<Self>()
-            .saturating_add(self.rows.capacity().saturating_mul(size_of::<(Arc<str>, u64)>()))
+            .saturating_add(self.rows.capacity().saturating_mul(size_of::<(u64, u64)>()))
             .saturating_add(
                 self.open_windows
                     .capacity()
-                    .saturating_mul(size_of::<Arc<str>>().saturating_add(1)),
+                    .saturating_mul(size_of::<SharedStr>().saturating_add(1)),
             )
     }
 }
@@ -137,18 +147,15 @@ impl CachedSessionSweep {
             total = total
                 .saturating_add(arc_str_bytes(&entry.server.0, seen_bytes))
                 .saturating_add(arc_str_bytes(&entry.inputs.server.0, seen_bytes))
-                .saturating_add(entry.rows.capacity().saturating_mul(size_of::<(Arc<str>, u64)>()))
+                .saturating_add(entry.rows.capacity().saturating_mul(size_of::<(u64, u64)>()))
                 .saturating_add(
                     entry
                         .open_windows
                         .capacity()
-                        .saturating_mul(size_of::<Arc<str>>().saturating_add(1)),
+                        .saturating_mul(size_of::<SharedStr>().saturating_add(1)),
                 );
-            for (id, _) in &entry.rows {
-                total = total.saturating_add(arc_str_bytes(id, seen_bytes));
-            }
             for id in &entry.open_windows {
-                total = total.saturating_add(arc_str_bytes(id, seen_bytes));
+                total = total.saturating_add(id.heap_bytes(seen_bytes));
             }
         }
         total
@@ -420,10 +427,27 @@ pub(super) fn sessions_dep_hash(app: &App) -> u64 {
     ensure_sweep(&mut cache, app, &inputs).list_hash
 }
 
-fn with_session_sweep<R>(app: &App, inputs: &SessionInputs, f: impl FnOnce(&[(Arc<str>, u64)]) -> R) -> R {
+struct SweepRows<'a>(
+    std::iter::Zip<
+        std::slice::Iter<'a, opencode_kit::model::SessionInfo>,
+        std::slice::Iter<'a, (u64, u64)>,
+    >,
+);
+
+impl<'a> Iterator for SweepRows<'a> {
+    type Item = (&'a opencode_kit::model::SharedStr, &'a u64);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(s, (_, v))| (&s.id, v))
+    }
+}
+
+fn with_session_sweep<R>(app: &App, inputs: &SessionInputs, f: impl FnOnce(SweepRows<'_>) -> R) -> R {
+    let sessions = rune::Tracked::untracked(&app.sessions);
     let mut cache = rune::Tracked::untracked(&app.plugins).session_sweep.borrow_mut();
     let sweep = ensure_sweep(&mut cache, app, inputs);
-    f(&sweep.rows)
+    f(SweepRows(sessions.iter().zip(sweep.rows.iter())))
 }
 
 fn ensure_sweep<'s>(
@@ -470,10 +494,14 @@ fn refresh_sweep_row(
     id: &str,
     mark_open: bool,
 ) -> bool {
+    let id_hash = fx_hash64(id);
     match app.session_index(id) {
-        Some(idx) if entry.rows.get(idx).is_some_and(|(rid, _)| &**rid == id) => {
+        Some(idx)
+            if entry.rows.get(idx).is_some_and(|&(h, _)| h == id_hash)
+                && sessions_untracked.get(idx).is_some_and(|s| s.id == id) =>
+        {
             if mark_open && !entry.open_windows.contains(id) {
-                entry.open_windows.insert(Arc::clone(&entry.rows[idx].0));
+                entry.open_windows.insert(sessions_untracked[idx].id.clone());
             }
             let next_v = super::session::session_version_for(
                 app,
@@ -535,10 +563,10 @@ fn try_incremental_sweep(entry: &mut ServerSweepEntry, app: &App, inputs: &Sessi
                 return false;
             }
         }
-        let mut removed_open: Vec<Arc<str>> = Vec::new();
+        let mut removed_open: Vec<SharedStr> = Vec::new();
         for rid in &entry.open_windows {
             if !cw.contains(srv, rid) {
-                removed_open.push(Arc::clone(rid));
+                removed_open.push(rid.clone());
             }
         }
         for rid in &removed_open {
@@ -611,14 +639,15 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     let mut list_hash = list_hash_seed(app.sessions.len());
     entry.open_windows.clear();
     if entry.rows.len() == app.sessions.len()
-        && entry.rows.iter().zip(app.sessions.iter()).all(|((id, _), s)| &**id == s.id.as_str())
+        && entry
+            .rows
+            .iter()
+            .zip(app.sessions.iter())
+            .all(|(&(h, _), s)| h == fx_hash64(s.id.as_str()))
     {
-        for (idx, ((id, v), s)) in entry.rows.iter_mut().zip(app.sessions.iter()).enumerate() {
-            if !Arc::ptr_eq(id, s.id.as_arc()) {
-                *id = s.id.clone_arc();
-            }
+        for (idx, ((_, v), s)) in entry.rows.iter_mut().zip(app.sessions.iter()).enumerate() {
             if has_windows && cw.contains(srv, s.id.as_str()) {
-                entry.open_windows.insert(Arc::clone(id));
+                entry.open_windows.insert(s.id.clone());
             }
             let next_v = compute(s, &mut dir_cache);
             list_hash ^= mix_row_hash(idx, next_v);
@@ -629,18 +658,17 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
         if entry.rows.capacity() > app.sessions.len().saturating_mul(2).saturating_add(64) {
             entry.rows.shrink_to(app.sessions.len());
         }
-        entry.rows.reserve(app.sessions.len());
+        entry.rows.reserve_exact(app.sessions.len());
         let mut seen_ids = FxHashSet::with_capacity_and_hasher(app.sessions.len(), Default::default());
         let mut unique = true;
         for (idx, s) in app.sessions.iter().enumerate() {
             unique &= seen_ids.insert(s.id.as_str());
-            let id = s.id.clone_arc();
             if has_windows && cw.contains(srv, s.id.as_str()) {
-                entry.open_windows.insert(Arc::clone(&id));
+                entry.open_windows.insert(s.id.clone());
             }
             let v = compute(s, &mut dir_cache);
             list_hash ^= mix_row_hash(idx, v);
-            entry.rows.push((id, v));
+            entry.rows.push((fx_hash64(s.id.as_str()), v));
         }
         entry.unique_ids = unique;
     }

@@ -308,6 +308,7 @@ async function run(input: {
   let promptID = "msg_prompt"
   spyOn(sdk.experimental.session, "wait").mockImplementation(() => input.wait?.() ?? wait.promise)
   spyOn(sdk.experimental.job, "list").mockImplementation((async () => input.jobs?.() ?? []) as never)
+  spyOn(sdk.experimental.job, "cancel").mockImplementation(() => ok(undefined) as never)
   spyOn(sdk.session, "active").mockImplementation((async () => input.active?.() ?? {}) as never)
   spyOn(sdk.session.inbox, "list").mockImplementation(
     (async (request: { sessionID: string }) => input.inbox?.(request.sessionID) ?? []) as never,
@@ -362,8 +363,8 @@ async function capture(input: Parameters<typeof run>[0]) {
     return true
   })
   try {
-    await run(input)
-    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode }
+    const sdk = await run(input)
+    return { stdout: stdout.join(""), stderr: stderr.join(""), exitCode: process.exitCode, sdk }
   } finally {
     process.exitCode = exitCode ?? 0
     stdoutWrite.mockRestore()
@@ -856,6 +857,15 @@ describe("runNonInteractivePrompt", () => {
     expect(output.stderr).toBe("")
   })
 
+  test("exits while an older subagent reporting back to the parent is still active", async () => {
+    const sdk = await run({
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [{ ...subagentJob, time: { started: 0 } }],
+      active: () => ({ ses_child: { type: "running" } }),
+    })
+    expect(sdk.session.interrupt).not.toHaveBeenCalled()
+  })
+
   test("does not wait on a job started before this prompt", async () => {
     // A dev server left running by an earlier turn, as with --continue.
     const output = await capture({
@@ -864,6 +874,93 @@ describe("runNonInteractivePrompt", () => {
     })
     expect(output.exitCode).toBe(0)
     expect(output.stderr).not.toContain("waiting for")
+  })
+
+  test("ignores a persistent shell: exits with only one running and waits only for a non-persistent one", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const persistentOnly = await capture({
+      format: "json",
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [persistent],
+    })
+    expect(persistentOnly.exitCode ?? 0).toBe(0)
+    expect(jsonLines(persistentOnly.stdout).some((event) => event.type === "background_wait")).toBe(false)
+    expect(persistentOnly.stderr).toBe("")
+
+    const lists: ExperimentalJobListOutput[] = [[persistent, shellJob("sh_train", "python train.py")], []]
+    const output = await capture({
+      format: "json",
+      jobs: () => lists.shift() ?? [],
+      turn: (id) => [
+        prompted(id),
+        settled(),
+        {
+          id: "evt_text",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_2", ordinal: 0, text: "Training finished." },
+        },
+        settled(),
+      ],
+    })
+    expect(jsonLines(output.stdout).find((event) => event.type === "background_wait")).toMatchObject({
+      jobs: [{ id: "sh_train", kind: "shell" }],
+    })
+    expect(output.stdout).toContain("Training finished.")
+  })
+
+  test("exits normally after cancelling this prompt's persistent shells, including in a subagent", async () => {
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const childPersistent = {
+      ...shellJob("sh_child_serve", "bun worker"),
+      sessionID: "ses_child",
+      persistent: true,
+    }
+    const old = { ...shellJob("sh_old", "bun dev"), persistent: true, time: { started: 0 } }
+    const output = await capture({
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => [old, persistent, childPersistent],
+    })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
+    expect(output.sdk.experimental.job.cancel).not.toHaveBeenCalledWith({ id: "sh_old" })
+    expect(output.sdk.shell.remove).not.toHaveBeenCalled()
+  })
+
+  test("cancels this prompt's persistent shells when the run ends in error", async () => {
+    const output = await capture({
+      turn: () => [executionFailed("boom")],
+      messages: () => [],
+      jobs: () => [{ ...shellJob("sh_serve", "bun dev"), persistent: true }],
+    })
+    expect(output.exitCode).toBe(1)
+    expect(output.sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
+  })
+
+  test("cancelling while waiting cancels this prompt's persistent shells through their jobs", async () => {
+    const controller = new AbortController()
+    const persistent = { ...shellJob("sh_serve", "bun dev"), persistent: true }
+    const childPersistent = {
+      ...shellJob("sh_child_serve", "bun worker"),
+      sessionID: "ses_child",
+      persistent: true,
+    }
+    const all = [persistent, childPersistent, shellJob("sh_train", "python train.py")]
+    let reads = 0
+    const running = run({
+      signal: controller.signal,
+      turn: (id) => [prompted(id), settled()],
+      jobs: () => (controller.signal.aborted && reads++ > 0 ? [persistent, childPersistent] : all),
+    })
+    expect(await Promise.race([running.then(() => "exited"), Bun.sleep(20).then(() => "waiting")])).toBe("waiting")
+    controller.abort()
+    const sdk = await running
+    expect(sdk.shell.remove).toHaveBeenCalledWith({ id: "sh_train", location: { directory: "/work tree" } })
+    expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_serve" }))
+    expect(sdk.shell.remove).not.toHaveBeenCalledWith(expect.objectContaining({ id: "sh_child_serve" }))
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_serve" })
+    expect(sdk.experimental.job.cancel).toHaveBeenCalledWith({ id: "sh_child_serve" })
   })
 
   test("cancelling while waiting on background work stops the Session and this prompt's jobs", async () => {

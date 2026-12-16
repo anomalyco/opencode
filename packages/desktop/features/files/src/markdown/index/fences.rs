@@ -43,13 +43,9 @@ pub(in crate::markdown) enum SplitFenceKind {
 /// Compact per-fence metadata stored on [`VirtualDoc::split_fences`].
 #[derive(Clone, Debug)]
 pub(in crate::markdown) struct SplitFenceMeta {
-    /// Start UTF-8 byte offset of the whole fenced block in `split.body`.
-    pub src_start: u32,
-    /// End UTF-8 byte offset of the whole fenced block in `split.body`.
-    pub src_end: u32,
     /// Start UTF-8 byte offset of the first code content line in `split.body`.
     pub body_start: u32,
-    /// End UTF-8 byte offset of the code content (before closing fence, or `src_end`).
+    /// End UTF-8 byte offset of the code content (before closing fence, or fence end).
     pub body_end: u32,
     /// Number of virtual band pieces (`>= 2`).
     pub band_count: u32,
@@ -113,8 +109,6 @@ pub(super) fn try_push_split_fence(
     let band_count = plan.bands.len() as u32;
     let fence_flags = flags | fence_flag;
     split_fences.push(SplitFenceMeta {
-        src_start: src_range.start as u32,
-        src_end: src_range.end as u32,
         body_start: plan.body_start as u32,
         body_end: plan.body_end as u32,
         band_count,
@@ -499,10 +493,11 @@ fn render_diff_band(
             .collect();
         line_start = line_end + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let clean = rune_kit::diff::strip_ansi(line);
         let header = ["@@", "diff ", "index ", "--- ", "+++ "]
             .iter()
-            .any(|pre| line.starts_with(pre));
-        let (row_fill, ink): (Option<Color>, Color) = match line.as_bytes().first() {
+            .any(|pre| clean.starts_with(pre));
+        let (row_fill, ink): (Option<Color>, Color) = match clean.as_bytes().first() {
             _ if header => (None, p.muted),
             Some(b'+') => (Some(p.diff.add_row), p.text),
             Some(b'-') => (Some(p.diff.del_row), p.text),
