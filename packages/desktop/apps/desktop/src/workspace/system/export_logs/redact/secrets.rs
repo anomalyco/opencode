@@ -521,6 +521,41 @@ fn is_numeric_like(s: &str) -> bool {
     digits > 0
 }
 
+/// Scrubs bare `[pid <digits>]` and `pid <digits>` tokens (case-insensitive, 1+ ASCII spaces,
+/// 1..=10 ASCII digits, word boundary before `pid`). Strictly linear `O(n)`.
+pub(super) fn scrub_bare_pids(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut copy_from = 0;
+    while i + 4 < bytes.len() {
+        if matches!(bytes[i], b'p' | b'P')
+            && bytes[i..i + 3].eq_ignore_ascii_case(b"pid")
+            && is_word_boundary_before(bytes, i)
+            && bytes[i + 3] == b' '
+        {
+            let mut p = i + 4;
+            while p < bytes.len() && bytes[p] == b' ' {
+                p += 1;
+            }
+            let digit_start = p;
+            while p < bytes.len() && bytes[p].is_ascii_digit() {
+                p += 1;
+            }
+            if (1..=10).contains(&(p - digit_start)) {
+                out.push_str(&input[copy_from..digit_start]);
+                out.push_str("<REDACTED>");
+                copy_from = p;
+            }
+            i = p;
+            continue;
+        }
+        i += next_char_len(bytes, i);
+    }
+    out.push_str(&input[copy_from..]);
+    out
+}
+
 /// Scrubs known API key / credential prefixes and JWTs anywhere in text. Strictly linear `O(n)`.
 pub(super) fn scrub_known_tokens(input: &str) -> String {
     // `(prefix, min_tail_len, allow_dot_in_tail)` ordered longest-first.

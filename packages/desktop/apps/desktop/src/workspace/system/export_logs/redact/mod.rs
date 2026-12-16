@@ -100,6 +100,7 @@ impl Redactor {
         let s = paths::scrub_urls_and_git(&s);
         let s = paths::scrub_non_home_paths(&s);
         let s = secrets::scrub_headers_and_kv(&s, |raw| self.pseudonymize_session(raw));
+        let s = secrets::scrub_bare_pids(&s);
         let s = secrets::scrub_known_tokens(&s);
         network::scrub_network_and_emails(&s)
     }
@@ -130,8 +131,22 @@ impl Redactor {
                         if tag != *raw {
                             *raw = tag;
                         }
+                    } else if let Value::String(raw) = &v
+                        && matches!(clean_key.as_str(), "installedVersion" | "servedVersion")
+                        && is_four_part_engine_version(raw)
+                    {
+                        // Preserve 4-part CEF/engine versions (e.g. "158.0.7.64") from `match_ipv4`.
                     } else if let Some(placeholder) = sensitive_key_placeholder(&clean_key, &v) {
                         v = Value::String(placeholder.to_owned());
+                    } else if let Value::Array(items) = &mut v
+                        && is_argv_key(&clean_key)
+                    {
+                        logfmt::redact_argv_array(self, items);
+                    } else if let Value::String(raw) = &mut v
+                        && is_argv_key(&clean_key)
+                        && let Some(scrubbed) = logfmt::try_redact_argv_json(self, raw)
+                    {
+                        *raw = scrubbed;
                     } else {
                         self.redact_json(&mut v);
                     }
@@ -373,6 +388,47 @@ fn scrub_tunnel_dedupe_key(key: &str) -> String {
 
 fn key_may_contain_pii(k: &str) -> bool {
     k.contains('/') || k.contains('\\') || k.contains("://") || k.contains('@')
+}
+
+fn is_argv_key(key: &str) -> bool {
+    split_key_words(key).last().is_some_and(|w| matches!(w.as_str(), "args" | "argv"))
+}
+
+/// Returns `true` for strict 4-part decimal browser/engine versions (`0..=9999` per segment, no
+/// leading zeros except `"0"`) while rejecting RFC-1918, CGNAT, and link-local IPv4 ranges.
+fn is_four_part_engine_version(raw: &str) -> bool {
+    let mut parts = [0u16; 4];
+    let mut count = 0usize;
+    for seg in raw.split('.') {
+        if count >= 4
+            || seg.is_empty()
+            || seg.len() > 4
+            || (seg.len() > 1 && seg.starts_with('0'))
+            || !seg.bytes().all(|b| b.is_ascii_digit())
+        {
+            return false;
+        }
+        let Ok(val) = seg.parse::<u16>() else {
+            return false;
+        };
+        parts[count] = val;
+        count += 1;
+    }
+    if count != 4 {
+        return false;
+    }
+    let [a, b, c, d] = parts;
+    if a <= 255 && b <= 255 && c <= 255 && d <= 255 {
+        let is_private_or_reserved = a == 10
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 192 && b == 168)
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 169 && b == 254);
+        if is_private_or_reserved {
+            return false;
+        }
+    }
+    true
 }
 
 /// Returns `true` when `value` is a non-empty JSON object containing strictly numeric/bool/null
