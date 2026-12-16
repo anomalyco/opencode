@@ -52,6 +52,12 @@ impl FavoritesHost for App {
         opencode_feature_history::message_nav::jump_to(self, session, prompt, tx)
     }
 
+    fn favorite_target_visible(&self, session: &str, prompt: &str) -> bool {
+        opencode_feature_history::message_nav::prompt_ids(self, session)
+            .iter()
+            .any(|id| id == prompt)
+    }
+
     fn before_favorites_open(&mut self) -> bool {
         let restore = self.composer.focused
             || self

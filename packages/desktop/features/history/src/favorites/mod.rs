@@ -150,6 +150,12 @@ pub trait FavoritesHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays 
         false
     }
 
+    /// Whether prompt `prompt` is currently a visible prompt row of `session`, so jumping to it
+    /// actually scrolls the timeline.
+    fn favorite_target_visible(&self, _session: &str, _prompt: &str) -> bool {
+        true
+    }
+
     /// Prepares the shell before opening the dialog (closes conflicting dialogs/pickers/menus,
     /// blurs the composer) and returns whether composer focus should be restored on dismiss.
     fn before_favorites_open(&mut self) -> bool {

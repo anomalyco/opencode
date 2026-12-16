@@ -281,6 +281,7 @@ impl SessionMenuHost for App {
     }
 
     fn on_sessions_removed(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
+        crate::favorites::forget_favorites(self, server, gone);
         self.on_sessions_removed_impl(server, gone, tx);
     }
 

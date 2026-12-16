@@ -120,13 +120,17 @@ fn step_dialog(host: &mut dyn FavoritesHost, event: Event<OpenDialog>, tx: &mut 
     }
 }
 
-/// The prompt row that shows saved message `favorite`: itself for a user prompt, its stored
-/// prompt anchor for an assistant reply, else the nearest earlier prompt.
+/// The visible prompt row that shows saved message `favorite`: itself for a user prompt, its
+/// stored prompt anchor for an assistant reply, else the nearest earlier visible prompt. `None`
+/// when no prompt row is loaded, so the dialog reports it instead of closing without a jump.
 fn target_prompt(host: &dyn FavoritesHost, favorite: &Favorite) -> Option<String> {
+    let visible = |prompt: &str| host.favorite_target_visible(&favorite.session_id, prompt);
     if favorite.role == FavoriteRole::User {
-        return Some(favorite.message_id.clone());
+        return visible(&favorite.message_id).then(|| favorite.message_id.clone());
     }
-    if let Some(anchor) = &favorite.anchor_id {
+    if let Some(anchor) = &favorite.anchor_id
+        && visible(anchor)
+    {
         return Some(anchor.clone());
     }
     let transcript = host.transcript(&favorite.session_id)?;
@@ -134,14 +138,10 @@ fn target_prompt(host: &dyn FavoritesHost, favorite: &Favorite) -> Option<String
         .messages
         .iter()
         .position(|m| m.id() == favorite.message_id)?;
-    transcript.messages[..index]
-        .iter()
-        .rev()
-        .find_map(|m| match m {
-            Message::User { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .or_else(|| Some(favorite.message_id.clone()))
+    transcript.messages[..index].iter().rev().find_map(|m| match m {
+        Message::User { id, .. } if visible(id) => Some(id.clone()),
+        _ => None,
+    })
 }
 
 fn contains_message(host: &dyn FavoritesHost, session: &str, message_id: &str) -> bool {
