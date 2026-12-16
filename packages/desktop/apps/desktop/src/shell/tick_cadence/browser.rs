@@ -211,7 +211,7 @@ fn is_active_slow(
         || host.popup_tab_id().is_some()
         || host.popup_needs_focus()
         || host.popup_refocus_page()
-        || host.has_pending_hovered_cursor_update()
+        || crate::plugin_host::native::browser::has_pending_cursor_update(s)
     {
         return true;
     }

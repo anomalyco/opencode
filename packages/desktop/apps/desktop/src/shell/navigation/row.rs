@@ -46,7 +46,7 @@ pub(super) fn render_row(
     actions: &[RowAction],
 ) -> El {
     match r {
-        Row::Draft(d) => render_draft_row(p, d, pos, size),
+        Row::Draft(d) => render_draft_row(s, p, d, pos, size),
         Row::Session(sr) => {
             let row_el = render_session_row(s, p, sr, next_depth, pos, size, layout, servers, under_project, under_server, actions);
             if sr.more.is_empty() {
@@ -86,8 +86,28 @@ pub(super) fn render_section_rows(
     list
 }
 
-fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
-    let draft_key = format!("nav-draft-{}", d.draft.id);
+fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
+    // Keep the fixed-height wrapper on both selected and inactive rows so `nav-draft-{id}` keeps one path.
+    let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full().h(28.0);
+    if d.selected
+        && !s.settings_open()
+        && let Some(slot) = s.kernel.slots.try_untracked(&crate::view::COMPOSER_EDITOR_REGION)
+    {
+        let uid = d.uid.as_str().to_owned();
+        let id = d.draft.id.as_ref().to_owned();
+        return wrap.retained(&slot.sidebar_draft_region, move |s: &App, cx: &mut rune::Cx<App>| {
+            let p = &crate::view::WindowPalette::sync_retained(s, cx);
+            let title = crate::tabs::draft_title(crate::view::inbox::draft_text_untracked(s, &id));
+            crate::view::note_draft_title_rendered(s, &id);
+            render_draft_row_inner(p, &uid, &id, title, true, pos, size)
+        });
+    }
+    let title = crate::tabs::draft_title(Some(&d.draft.preview));
+    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, d.selected, pos, size))
+}
+
+fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
+    let draft_key = format!("nav-draft-{id}");
     let ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -95,19 +115,18 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (d.uid.as_str(), d.draft.id.as_ref(), d.draft.preview.as_ref(), d.selected, pos, size),
+            (uid, id, title.as_str(), selected, pos, size),
         )
             .hash(&mut h);
         h.finish()
     };
     rune::memo(draft_key.as_str(), ver, || {
-        let uid = d.uid.clone();
-        let title = crate::tabs::draft_title(Some(&d.draft.preview));
+        let uid = uid.to_owned();
         row()
             .key(draft_key.clone())
             .role("button")
             .label(title.clone())
-            .focus_selected(d.selected)
+            .focus_selected(selected)
             .position_in_set(pos, size)
             .w_full()
             .h(28.0)
@@ -116,14 +135,14 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
             .center_y()
             .radius(6.0)
             .clip_x()
-            .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
-            .hover(if d.selected { p.pressed } else { p.hover })
+            .fill(if selected { p.pressed } else { Color::TRANSPARENT })
+            .hover(if selected { p.pressed } else { p.hover })
             .focus_inset(p)
             .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
             .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
             .child(
                 text(title)
-                    .font(if d.selected { UI_MED } else { UI })
+                    .font(if selected { UI_MED } else { UI })
                     .color(p.text)
                     .grow(1.0)
                     .shrink()
@@ -296,7 +315,7 @@ fn render_session_row(
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
-            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected),
+            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, s.session_browser_heard(&info.id)),
             (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
         )
             .hash(&mut h);
@@ -470,6 +489,7 @@ fn render_session_row(
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
             .child(body)
+            .children(s.session_browser_heard(&info.id).map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
         let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };

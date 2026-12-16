@@ -153,6 +153,7 @@ pub struct SourceLines {
     /// start (or `text.len()`) with trailing `\n` / `\r\n` stripped on lookup (`4 B/line`).
     starts: std::sync::Arc<[u32]>,
     columns: u32,
+    wide_columns: u32,
 }
 
 impl SourceLines {
@@ -168,12 +169,14 @@ impl SourceLines {
     fn from_arc(text: std::sync::Arc<str>) -> Self {
         debug_assert!(text.len() <= u32::MAX as usize, "SourceLines text exceeds u32 byte index");
         let mut starts = Vec::new();
-        let mut max_cols = 0u32;
+        let (mut max_cols, mut max_wide) = (0u32, 0u32);
         let mut start = 0usize;
         for (i, _) in text.match_indices('\n') {
             let Ok(start_u32) = u32::try_from(start) else { break };
             let end = if text[..i].ends_with('\r') { i - 1 } else { i };
-            max_cols = max_cols.max(visual_columns(&text[start..end]));
+            let (cols, wide) = tabs::visual_and_wide_columns(&text[start..end]);
+            max_cols = max_cols.max(cols);
+            max_wide = max_wide.max(wide);
             starts.push(start_u32);
             start = i + 1;
         }
@@ -181,13 +184,16 @@ impl SourceLines {
             && let Ok(start_u32) = u32::try_from(start)
         {
             let end = if text.ends_with('\r') { text.len() - 1 } else { text.len() };
-            max_cols = max_cols.max(visual_columns(&text[start..end]));
+            let (cols, wide) = tabs::visual_and_wide_columns(&text[start..end]);
+            max_cols = max_cols.max(cols);
+            max_wide = max_wide.max(wide);
             starts.push(start_u32);
         }
         Self {
             text,
             starts: starts.into(),
             columns: max_cols,
+            wide_columns: max_wide,
         }
     }
 
@@ -201,6 +207,12 @@ impl SourceLines {
 
     pub fn columns(&self) -> u32 {
         self.columns
+    }
+
+    /// Conservative max visual column count across all lines, counting each non-ASCII scalar
+    /// value as 2 monospace cells while matching [`Self::columns`] tab expansion.
+    pub fn wide_columns(&self) -> u32 {
+        self.wide_columns
     }
 
     pub fn text(&self) -> &str {

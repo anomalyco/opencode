@@ -87,6 +87,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 
@@ -467,11 +468,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// A clicked absolute HTML link. Fall back to Files if no isolated pane is available.
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
-        false
-    }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
         false
     }
 

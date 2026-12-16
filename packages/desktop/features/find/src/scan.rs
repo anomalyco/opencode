@@ -26,9 +26,9 @@ pub(crate) enum Answer {
     Complete { query: String, shape: u64, results: Arc<Results> },
 }
 
-/// What a copy of the transcript is checked against: its session, version (with whether it
-/// streams and whether outlines read as words) and how many messages show.
-pub(crate) type CopyKey = (String, u64, usize);
+/// What a copy of the transcript is checked against: its transcript store id, session, version
+/// (with whether it streams and whether outlines read as words) and how many messages show.
+pub(crate) type CopyKey = (u64, String, u64, usize);
 
 /// Rows copied a frame (`find_shape`): ~4 ms at 100,000 messages.
 pub(crate) const COPY_BUDGET: usize = 16_384;
@@ -42,6 +42,7 @@ pub(crate) enum Copying {
     #[default]
     Idle,
     Running {
+        source_id: u64,
         session: String,
         flags: u8,
         structural_rev: u64,
@@ -100,13 +101,25 @@ fn capture_lit(s: &dyn FindHost) -> (Option<LitSnapshot>, Option<(Box<str>, usiz
 }
 
 fn clear_answer_and_probe(s: &mut dyn FindHost, tx: Option<&mut Tx>) {
-    if let Some(open) = s.find_mut().open_mut()
-        && !matches!(open.answer, Answer::None)
+    let (has_answer, preview_open, has_pending_anchor) = match s.find().open() {
+        Some(open) => (
+            !matches!(open.answer, Answer::None),
+            open.preview.is_open(),
+            matches!(open.anchor, Anchor::Probing { .. } | Anchor::PendingReveal | Anchor::RevealAfterInput),
+        ),
+        None => return,
+    };
+    if has_answer
+        && let Some(open) = s.find_mut().open_mut()
     {
         retire(std::mem::take(&mut open.answer));
     }
-    crate::preview::dispatch(s, PreviewEvent::Close, tx);
-    drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
+    if preview_open {
+        crate::preview::dispatch(s, PreviewEvent::Close, tx);
+    }
+    if has_pending_anchor {
+        drop(s.find_mut().state.step(Event::DeferViewport { ticket: None }));
+    }
 }
 
 fn sync_preview(
@@ -158,7 +171,7 @@ fn resolve_complete(
                 settle_or_sync(s, active, count > 0, tx);
             } else if is_current && !target_waits(s) {
                 settle_or_sync(s, 0, count > 0, tx);
-            } else {
+            } else if s.find().open().is_some_and(|o| o.active != kept_place.unwrap_or(0)) {
                 drop(s.find_mut().state.step(Event::MatchesSynced { kept: kept_place }));
             }
         }
@@ -205,6 +218,9 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
     let (Anchor::Message(message), Some(id)) = (&open.anchor, s.active_session_id()) else {
         return false;
     };
+    if (open.source_id, open.session.as_str()) != (s.transcript_source_id(), id) {
+        return false;
+    }
     let loaded = s.transcript(id).is_some_and(|t| t.contains_hot_id(message));
     !loaded && s.has_unloaded_older_messages(id)
 }
@@ -237,8 +253,10 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
         }
         return None;
     };
-    if s.find().open().is_some_and(|o| o.session != id) {
+    let source_id = s.transcript_source_id();
+    if s.find().open().is_some_and(|o| o.source_id != source_id || o.session != id) {
         let f = s.find_mut();
+        f.indexer.cancel();
         f.matcher.cancel();
         if let Some(open) = f.open_mut() {
             let prev_copy = std::mem::take(&mut open.copying);
@@ -246,7 +264,7 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
                 retire(prev_copy);
             }
         }
-        for effect in f.state.step(Event::SessionChanged { session: &id }) {
+        for effect in f.state.step(Event::SessionChanged { source_id, session: &id }) {
             match effect {
                 Effect::RetireAnswer(answer) => retire(answer),
                 Effect::Release(open) => f.finish_close(open),
@@ -270,28 +288,30 @@ pub fn sync_index(s: &mut dyn FindHost) {
 }
 
 /// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) {
+/// Returns `true` when this call advanced an incremental row copy that still has slices left.
+pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> bool {
     let current = sync_session(s, tx.as_deref_mut());
     // Settings covers the session, which keeps its Find as it was.
     if s.settings_open() {
-        return;
+        return false;
     }
     let current = current.unwrap_or_default();
     if !s.find().is_open() || current.is_empty() {
         clear_answer_and_probe(s, tx);
-        return;
+        return false;
     }
-    let Some(shape) = find_shape(s, &current) else {
+    let (shape, copy_advanced) = find_shape(s, &current);
+    let Some(shape) = shape else {
         clear_answer_and_probe(s, tx);
-        return;
+        return copy_advanced;
     };
     let q = s.find().query().to_owned();
     let indexed = s.find().open().is_some_and(|o| o.index.as_ref().is_some_and(|i| i.source.shape == shape));
     let waiting = s.find().open().is_some_and(|o| matches!(o.answer, Answer::Waiting { .. }));
     let copying = s.find().open().is_some_and(|o| !matches!(o.copying, Copying::Idle));
     if q.is_empty() {
-        if let Some(open) = s.find_mut().open_mut()
-            && !matches!(open.answer, Answer::None)
+        if s.find().open().is_some_and(|o| !matches!(o.answer, Answer::None))
+            && let Some(open) = s.find_mut().open_mut()
         {
             retire(std::mem::take(&mut open.answer));
         }
@@ -359,7 +379,7 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) {
     // shape), once the index for this shape is in.
     let job = Matching::Running { shape, query: q.clone() };
     let should_match = {
-        let Some(open) = s.find().open() else { return };
+        let Some(open) = s.find().open() else { return false };
         let stale = matches!(&open.answer, Answer::Complete { shape: ans_shape, .. } if *ans_shape != shape);
         let wanted = !q.is_empty() && (matches!(open.answer, Answer::Partial { .. }) || stale);
         indexed && wanted && open.matching != job && open.index.is_some()
@@ -378,33 +398,43 @@ pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) {
             });
         }
     }
+    copy_advanced
 }
 
 /// The open transcript's shape, once its rows are copied into [`crate::OpenFind::source`]. A change is
 /// copied a slice a frame ([`COPY_BUDGET`] rows that changed), so opening Find on 100,000
 /// messages spreads its copy over a few frames; the shape before stays meanwhile.
-fn find_shape(s: &mut dyn FindHost, current: &str) -> Option<u64> {
+fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
     let (key, live, outlines, user_md) = {
-        let t = s.transcript(current)?;
+        let Some(t) = s.transcript(current) else {
+            return (None, false);
+        };
         let revert = s.session_revert(current);
         let shown = t.visible_len(revert);
         // Outlines read as their words only while a plugin draws them (Rune UI).
         let outlines = s.code_block_lang("ui");
         let user_md = s.user_markdown_enabled();
         let live = t.busy() && !s.is_session_stopped(current) && revert.is_none();
+        let source_id = s.transcript_source_id();
         let version = s.transcript_version(current);
         let flags = u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
-        let key = (current.to_owned(), version << 3 | flags, shown);
+        let key = (source_id, current.to_owned(), version << 3 | flags, shown);
         (key, live, outlines, user_md)
     };
     if let Some((k, shape)) = s.find().open().and_then(|o| o.checked.as_ref())
         && *k == key
     {
-        return Some(*shape);
+        return (Some(*shape), false);
     }
-    let copying = std::mem::take(&mut s.find_mut().open_mut()?.copying);
+    let Some(open) = s.find_mut().open_mut() else {
+        return (None, false);
+    };
+    let copying = std::mem::take(&mut open.copying);
     let copying = copy_rows(s, current, &key, copying, live, outlines, user_md);
-    let open = s.find_mut().open_mut()?;
+    let Some(open) = s.find_mut().open_mut() else {
+        retire(copying);
+        return (None, false);
+    };
     let before = open.checked.as_ref().map(|c| c.1).filter(|_| open.source.as_ref().is_some_and(|src| src.shape != 0));
     match copying {
         Copying::Done(source) => {
@@ -415,11 +445,12 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> Option<u64> {
                 retire(source);
             }
             open.checked = Some((key, shape));
-            Some(shape)
+            (Some(shape), false)
         }
         running => {
+            let active = matches!(running, Copying::Running { .. });
             open.copying = running;
-            before
+            (before, active)
         }
     }
 }
@@ -432,12 +463,13 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     let Some(t) = s.transcript(current) else {
         return Copying::Idle;
     };
-    let shown = key.2.min(t.messages.len());
+    let shown = key.3.min(t.messages.len());
     let cur_flags = u8::from(live) << 2 | u8::from(outlines) << 1 | u8::from(user_md);
     let cur_rev = t.structural_rev();
     let cur_first = t.messages.first().map(Message::id);
     let (mut next, mut done, mut hash, mut last_prompt) = match copying {
         Copying::Running {
+            source_id,
             session,
             flags,
             structural_rev,
@@ -447,7 +479,8 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
             next,
             done,
             hash,
-        } if session == current
+        } if source_id == key.0
+            && session == current
             && flags == cur_flags
             && structural_rev == cur_rev
             && done <= shown
@@ -519,6 +552,7 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     if done < shown {
         let last_copied_id = done.checked_sub(1).and_then(|i| t.messages.get(i)).map(|m| m.id().to_owned());
         return Copying::Running {
+            source_id: key.0,
             session: current.to_owned(),
             flags: cur_flags,
             structural_rev: cur_rev,
@@ -553,25 +587,52 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     if index.is_none() && matched.is_none() {
         return false;
     }
+    let (accept_index, accept_match) = {
+        let active_source = s.transcript_source_id();
+        let active_sid = s.active_session_id();
+        let Some(open) = s.find().open() else {
+            retire((index, matched));
+            return false;
+        };
+        if open.source_id != active_source || active_sid != Some(open.session.as_str()) {
+            retire((index, matched));
+            return false;
+        }
+        let accept_index = index
+            .as_ref()
+            .is_some_and(|idx| open.indexing == Indexing::Running { shape: idx.source.shape });
+        let accept_match = matched.as_ref().is_some_and(|(shape, query, _)| {
+            matches!(&open.matching, Matching::Running { shape: ms, query: mq } if *ms == *shape && mq == query)
+        });
+        (accept_index, accept_match)
+    };
+    if !accept_index && !accept_match {
+        retire((index, matched));
+        return false;
+    }
     let (lit, prev_lit) = capture_lit(s);
     let preview_lit = s.find().preview_lit();
     let landed = {
         let f = s.find_mut();
-        if !f.is_open() {
-            retire((index, matched));
-            return false;
-        }
         let mut changed = false;
-        if let Some(index) = index
-            && let Some(open) = f.open_mut()
-        {
-            retire(open.index.replace(index));
-            open.indexing = Indexing::Idle;
-            changed = true;
+        if let Some(index) = index {
+            if accept_index
+                && let Some(open) = f.open_mut()
+            {
+                retire(open.index.replace(index));
+                open.indexing = Indexing::Idle;
+                changed = true;
+            } else {
+                retire(index);
+            }
         }
         let Some((shape, query, results)) = matched else {
             return changed;
         };
+        if !accept_match {
+            retire(results);
+            return changed;
+        }
         if let Some(open) = f.open_mut() {
             open.matching = Matching::Idle;
         }
@@ -583,15 +644,16 @@ pub(crate) fn land(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
             retire(results);
             return false;
         };
+        let source_id = open.source_id;
         let session = open.session.clone();
         retire(std::mem::replace(&mut open.answer, Answer::Complete { query, shape, results }));
-        (session, shape)
+        (source_id, session, shape)
     };
-    let (session, shape) = landed;
-    if s.active_session_id() != Some(session.as_str()) {
+    let (source_id, session, shape) = landed;
+    if s.transcript_source_id() != source_id || s.active_session_id() != Some(session.as_str()) {
         return true;
     }
-    let current_shape = find_shape(s, &session);
+    let (current_shape, _) = find_shape(s, &session);
     let is_current = current_shape == Some(shape)
         && s.find().open().is_some_and(|o| matches!(o.copying, Copying::Idle));
     resolve_complete(s, is_current, lit, prev_lit, Some(tx));

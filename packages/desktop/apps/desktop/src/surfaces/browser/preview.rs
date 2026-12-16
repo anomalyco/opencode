@@ -38,7 +38,6 @@ use crate::panels::{SessionPane, panel_key};
 pub(crate) struct PreviewTabBinding {
     pub server_key: ServerKey,
     pub server: opencode_kit::client::Server,
-    pub directory: Option<String>,
     pub generation: u64,
     pub alive: Arc<AtomicBool>,
     pub abort: PreviewAbort,

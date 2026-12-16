@@ -54,6 +54,9 @@ mod thin {
     const ENTRY: &[u8] = b"opencode_desktop_run\0";
     const HELPER_PREFIXES: &[&str] = &["opencode-update-helper-", "rune-update-helper-"];
     const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const FILE_TYPE_DISK: u32 = 1;
+    const FILE_TYPE_CHAR: u32 = 2;
+    const FILE_TYPE_PIPE: u32 = 3;
     const MB_ICONERROR: u32 = 0x10;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
 
@@ -84,6 +87,8 @@ mod thin {
         fn LoadLibraryW(name: *const u16) -> *mut c_void;
         fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
         fn GetStdHandle(which: u32) -> *mut c_void;
+        fn GetFileType(file: *mut c_void) -> u32;
+        fn GetConsoleMode(console_handle: *mut c_void, mode: *mut u32) -> i32;
         fn GetFileInformationByHandle(file: *mut c_void, info: *mut ByHandleFileInformation)
         -> i32;
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -246,8 +251,25 @@ mod thin {
     fn fail(message: &str) -> i32 {
         // SAFETY: asks for this process's own handle.
         let stream = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
-        if !stream.is_null() && stream as isize != -1 {
-            eprintln!("opencode-desktop: {message}");
+        let visible_stderr = !stream.is_null() && stream as isize != -1 && {
+            // SAFETY: `stream` is a non-null, non-INVALID_HANDLE_VALUE handle owned by this process.
+            match unsafe { GetFileType(stream) } {
+                FILE_TYPE_PIPE | FILE_TYPE_DISK => true,
+                FILE_TYPE_CHAR => {
+                    let mut mode = 0u32;
+                    // SAFETY: nonzero only for a real console handle (false for `\\.\NUL`).
+                    unsafe { GetConsoleMode(stream, &raw mut mode) != 0 }
+                }
+                _ => false,
+            }
+        };
+        if visible_stderr
+            && std::io::Write::write_fmt(
+                &mut std::io::stderr(),
+                format_args!("opencode-desktop: {message}\n"),
+            )
+            .is_ok()
+        {
             return 1;
         }
         // SAFETY: user32 by its system name, and `MessageBoxW` by its name and documented

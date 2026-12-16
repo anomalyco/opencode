@@ -702,7 +702,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
             if !server_included(&t.server) { return None; }
             // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
+            let preview = crate::tabs::draft_title(crate::view::inbox::draft_text_untracked(s, &t.id));
             Some(NavDraft {
                 key: format!("draft:{}", t.id).into_boxed_str(),
                 uid: t.uid().into_boxed_str(),

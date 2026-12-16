@@ -66,7 +66,7 @@ fn on_engine_status(r: &mut Registry, status: EngineStatus) -> bool {
                             done(OpenAnswer::placeholder(*id, doc.kind, size));
                         }
                     }
-                    State::Open(_) => eprintln!("office: sidecar stopped while viewing doc {id}: {reason}"),
+                    State::Open(_) => opencode_kernel::diag_eprintln!("office: sidecar stopped while viewing doc {id}: {reason}"),
                     State::RenderFailed(_) | State::Failed => continue,
                 }
                 doc.opened_with_cjk = false;
@@ -137,7 +137,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             true
         }
         (State::Opening { waiters }, Response::Failed { error, .. }) => {
-            eprintln!("office: {error}");
+            opencode_kernel::diag_eprintln!("office: {error}");
             if waiters.is_empty() {
                 doc.state = State::RenderFailed(error);
             } else {
@@ -150,7 +150,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
         }
         (State::Open(open), Response::Opened { opened, .. }) => reopen::apply_reopened(id, doc.kind, &mut doc.wants_cjk, open, opened),
         (State::Open(_), Response::Failed { error, .. }) => {
-            eprintln!("office: document worker failed: {error}");
+            opencode_kernel::diag_eprintln!("office: document worker failed: {error}");
             doc.state = State::RenderFailed(error);
             true
         }
@@ -169,7 +169,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
             gpu::accept_page_gpu(id, open, page, ticket, css_width, css_height, frame, &payload)
         }
         (State::Open(open), Response::PageFailed { page, ticket, error, .. }) => {
-            eprintln!("office: page {page} failed: {error}");
+            opencode_kernel::diag_eprintln!("office: page {page} failed: {error}");
             if let Some(slot) = open.bitmaps.get_mut(&page)
                 && slot.ticket == ticket
             {
@@ -215,7 +215,7 @@ fn step_doc(id: u64, doc: &mut Doc, resp: Response, payload: Vec<u8>) -> bool {
         }
         (State::Open(open), Response::FrameFailed { sheet, ticket, error, .. }) if sheet == open.sheet.index && ticket == open.sheet.ticket => {
             open.sheet.asked = None;
-            eprintln!("office: sheet frame failed: {error}");
+            opencode_kernel::diag_eprintln!("office: sheet frame failed: {error}");
             false
         }
         (_, other) => {

@@ -351,6 +351,7 @@ impl CodeDocState {
     pub fn line(&self, n: u32) -> Option<&str> { self.source.line(n).or((self.trailing && n == self.lines()).then_some("")) }
     pub fn digits(&self) -> u32 { self.digits }
     pub fn columns(&self) -> u32 { self.source.columns() }
+    pub fn wide_columns(&self) -> u32 { self.source.wide_columns() }
     pub fn wrap(&self) -> bool { self.wrap }
 
     pub fn set_wrap(&mut self, wrap: bool) {

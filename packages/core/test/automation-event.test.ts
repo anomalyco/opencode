@@ -578,10 +578,13 @@ it.effect("pause, restart, resume, update and delete cancel and reacquire exactl
     expect(
       yield* Effect.flip(f.automations.update({ id: a.id, trigger: { ...trigger, event: "poll.only" } }, invocation)),
     ).toMatchObject({ _tag: "Automation.InvalidError" })
-    // Like create, a watch is authorized only from a tool call.
-    expect(yield* Effect.flip(f.automations.update({ id: a.id, name: "Watch build 8" }))).toMatchObject({
-      _tag: "Automation.InvalidError",
-    })
+    // Renaming an existing watch keeps its subscription and needs no tool call or reapproval.
+    const streams = restarted.state.streams.length
+    const cancelled = restarted.state.cancelled.length
+    expect(yield* f.automations.update({ id: a.id, name: "Watch build 8" })).toMatchObject({ name: "Watch build 8" })
+    yield* drain
+    expect(restarted.state.streams).toHaveLength(streams)
+    expect(restarted.state.cancelled).toHaveLength(cancelled)
     yield* f.automations.remove(a.id)
     expect(yield* restarted.cancelled).toBe(fourth.id)
     yield* restarted.event(fourth.id, "deleted", "failure")

@@ -375,10 +375,32 @@ impl ReviewPane {
         if let Some(entry) = self.cache.get_mut(key) { self.cache_seq += 1; entry.seq = self.cache_seq; }
     }
 
+    /// Clears `self.asked` and discards any pending or untaken `diff_fetch` (dropping a settled
+    /// prepared payload off the UI thread) so an orphaned answer cannot land later.
+    pub(crate) fn clear_asked(&mut self) {
+        self.asked = None;
+        if self.diff_fetch.is_busy() {
+            if let Some(fetched) = self.diff_fetch.take() {
+                if let Ok(prepared) = fetched.changes {
+                    drop_off_ui(prepared);
+                }
+            } else {
+                self.diff_fetch.cancel();
+            }
+        }
+    }
+
+    /// Calls [`Self::clear_asked`] when `self.asked` targets session `id`.
+    pub(crate) fn clear_asked_for(&mut self, id: &str) {
+        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) {
+            self.clear_asked();
+        }
+    }
+
     /// Removes session `id` and drops its heavy diff buffers off the UI thread.
     pub fn remove_session(&mut self, id: &str) {
         self.waiting.remove(id);
-        if self.asked.as_ref().is_some_and(|(sid, ..)| sid == id) { self.asked = None; }
+        self.clear_asked_for(id);
         if let Some(evicted) = self.sessions.remove(id) { evicted.drop_heavy_off_ui(); }
     }
 }

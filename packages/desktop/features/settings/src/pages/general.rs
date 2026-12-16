@@ -201,8 +201,19 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
     #[cfg(not(target_arch = "wasm32"))]
     gen_switch_host("settings-keep-service-running", "keep-service-running-switch", key!("settings.general.row.keepServiceRunning.title"), key!("settings.general.row.keepServiceRunning.description"), |s| s.keep_service_running, |s, on| s.set_keep_service_running(on))
-        .keywords("background service server quit exit close tray stop")
+        .keywords("background service server quit exit close stop")
         .omit_search_description(),
+    #[cfg(windows)]
+    gen_switch(
+        "settings-close-to-tray",
+        "close-to-tray-switch",
+        key!("rune.settings.general.row.closeToTray.title"),
+        key!("rune.settings.general.row.closeToTray.description"),
+        |s| s.close_to_tray,
+        |x, on| x.close_to_tray = on,
+    )
+    .keywords("close minimize hide tray background taskbar notification area windows")
+    .omit_search_description(),
     gen_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
         .keywords("diff wrap lines")
         .omit_search_description(),

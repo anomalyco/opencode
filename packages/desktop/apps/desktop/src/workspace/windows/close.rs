@@ -113,6 +113,43 @@ impl App {
         }
     }
 
+    /// Native close and File > Close Window both pass through the last-window policy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn defer_last_close(&mut self, tx: &mut Tx) -> bool {
+        #[cfg(windows)]
+        if self.settings.close_to_tray
+            && rune::quit_reason().is_none()
+            && let Some(app) = self.app_handle()
+        {
+            // Explorer can be unavailable. Leave a taskbar button if there's no way back via the tray.
+            match super::tray::create(app.clone()) {
+                Ok(icon) if icon.host_shown() == Some(true) => {
+                    self.kernel.slots.insert(&super::tray::ICON, icon);
+                    self.hide_window(app, tx);
+                }
+                _ => tx.minimize(),
+            }
+            return true;
+        }
+        crate::background_notice::holds_quit(self, tx)
+    }
+
+    fn hide_window(&mut self, app: rune::AppHandle<App>, tx: &mut Tx) {
+        self.window.hidden = true;
+        self.window.focused = false;
+        crate::incoming::on_hidden(self, true, Some(tx));
+        if crate::plugin_host::services::app_meta::step_visibility(
+            self,
+            crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
+        ) {
+            crate::plugin_host::bump();
+        }
+        super::set_focused(&self.window.id, false);
+        crate::plugin_host::aux_windows::hide_all(self);
+        self.sync_visible_browser_tabs();
+        app.hide();
+    }
+
     /// ⇧⌘W and Close Window.
     pub(crate) fn close_window(&mut self, tx: &mut Tx) {
         if self.window.is_settings() {
@@ -123,28 +160,14 @@ impl App {
         match close_window(others, cfg!(target_os = "macos")) {
             CloseWindow::Close => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if !cfg!(target_os = "macos") && !others && crate::background_notice::holds_quit(self, tx) {
+                if !cfg!(target_os = "macos") && !others && self.defer_last_close(tx) {
                     return;
                 }
                 tx.close_window();
             }
             // A run without the window list (headless) has nothing to hide with.
             CloseWindow::Hide => match self.app_handle() {
-                Some(app) => {
-                    self.window.hidden = true;
-                    self.window.focused = false;
-                    crate::incoming::on_hidden(self, true, Some(tx));
-                    if crate::plugin_host::services::app_meta::step_visibility(
-                        self,
-                        crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
-                    ) {
-                        crate::plugin_host::bump();
-                    }
-                    super::set_focused(&self.window.id, false);
-                    crate::plugin_host::aux_windows::hide_all(self);
-                    self.sync_visible_browser_tabs();
-                    app.hide();
-                }
+                Some(app) => self.hide_window(app, tx),
                 None => tx.close_window(),
             },
         }
@@ -165,42 +188,35 @@ impl App {
                 app.close();
             }
             match self.app_handle() {
-                Some(app) if cfg!(target_os = "macos") && !rune::quitting() => {
-                    self.window.hidden = true;
-                    self.window.focused = false;
-                    crate::incoming::on_hidden(self, true, Some(tx));
-                    if crate::plugin_host::services::app_meta::step_visibility(
-                        self,
-                        crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(true),
-                    ) {
-                        crate::plugin_host::bump();
-                    }
-                    super::set_focused(&self.window.id, false);
-                    crate::plugin_host::aux_windows::hide_all(self);
-                    self.sync_visible_browser_tabs();
-                    app.hide();
-                }
+                Some(app) if cfg!(target_os = "macos") && !rune::quitting() => self.hide_window(app, tx),
                 _ => tx.close_window(),
             }
         }
     }
-    /// A menu item acts in this window: one the last ⇧⌘W hid comes back first. True when it did.
+
+    /// A menu item acts in this window: bring it back first if hidden.
     pub(crate) fn reveal(&mut self) -> bool {
         if !std::mem::take(&mut self.window.hidden) {
             return false;
         }
+        if let Some(app) = self.app_handle() {
+            app.open();
+        }
+        self.on_window_shown(None);
+        true
+    }
+
+    pub(super) fn on_window_shown(&mut self, tx: Option<&mut Tx>) {
+        #[cfg(windows)]
+        self.kernel.slots.remove(&super::tray::ICON);
         if crate::plugin_host::services::app_meta::step_visibility(
             self,
             crate::plugin_host::services::app_meta::VisibilityEvent::Hidden(false),
         ) {
             crate::plugin_host::bump();
         }
-        if let Some(app) = self.app_handle() {
-            app.open();
-        }
         crate::plugin_host::aux_windows::show_all(self);
-        crate::incoming::on_hidden(self, false, None);
-        true
+        crate::incoming::on_hidden(self, false, tx);
     }
 
     pub(crate) fn app_handle(&self) -> Option<rune::AppHandle<App>> {

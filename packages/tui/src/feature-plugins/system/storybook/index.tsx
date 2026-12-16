@@ -11,6 +11,7 @@ import { highlightsStory } from "./highlights"
 import { permissionShellStory } from "./permission-shell"
 import { todoStory } from "./todo"
 import { mediaStory } from "./media"
+import { jobsStory } from "./composer-jobs"
 
 /**
  * A story is a full-screen, fixture-driven simulation of a real production component. Stories own
@@ -32,6 +33,7 @@ const stories: Story[] = [
   permissionShellStory,
   todoStory,
   mediaStory,
+  jobsStory,
 ]
 
 function Commands(props: { context: Plugin.Context }) {

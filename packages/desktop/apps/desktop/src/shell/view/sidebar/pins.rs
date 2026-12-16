@@ -114,6 +114,26 @@ pub(crate) fn marked_slot(slot: El, mark: El, status: Option<TabItemStatus>) -> 
         .child(el().pin(None, Some(0.0), Some(4.0), Some(0.0)).w(16.0).center().child(mark))
 }
 
+/// Which browser pages you hear, as a stamp (`App::note_browser_heard`).
+pub(crate) static HEARD: opencode_kernel::Slot<u64> = opencode_kernel::Slot::new();
+
+/// A speaker drawn like the other 16 pt outline icons.
+pub(crate) static SPEAKER: Icon = Icon {
+    name: "sidebar-speaker",
+    view: 16.0,
+    body: r#"<path d="M2.5 6V10H5L8.5 13V3L5 6H2.5ZM11 5.5C11.67 6.17 12 7 12 8C12 9 11.67 9.83 11 10.5M12.75 3.75C13.92 4.92 14.5 6.33 14.5 8C14.5 9.67 13.92 11.08 12.75 12.25" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// A speaker on a session's row while you hear one of its browser pages: pressing it opens the
+/// session on that page.
+pub(crate) fn speaker_mark(p: &Pal, id: u64) -> El {
+    let label = t!("rune.browser.audio.playing");
+    row().key("speaker").role("button").label(label).help(label).focusable(true)
+        .size(16.0, 16.0).center().radius(4.0).focus_inset(p).hover(p.hover).press(p.pressed)
+        .on_press(move |s: &mut App, tx: &mut Tx| s.reveal_browser_tab(id, tx))
+        .child(icon(&SPEAKER, 14.0).color(p.icon_muted))
+}
+
 pub(crate) const fn slot_marks_pad(muted: bool, has_draft: bool) -> f32 {
     match (muted, has_draft) { (true, true) => 40.0, (true, false) | (false, true) => 22.0, (false, false) => 0.0 }
 }

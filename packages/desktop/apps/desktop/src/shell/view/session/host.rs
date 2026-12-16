@@ -288,7 +288,7 @@ impl session_view::TimelineHost for App {
         match counts {
             [0, 0, 0] => None,
             [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, shells).label),
+            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
         }
     }
     fn subagents_awaited(&self, session: &str) -> usize {
@@ -579,6 +579,13 @@ impl session_view::TimelineHost for App {
     fn session_chip_menu(&mut self, id: &str, press: rune::PointerPress, tx: &mut Tx) {
         self.open_session_chip_menu(id, press, tx);
     }
+    const HAS_CHIP_PREVIEW: bool = true;
+    fn chip_preview(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get(&crate::app::CHIP_PREVIEW))
+    }
+    fn chip_preview_mut(&mut self) -> Option<&mut session_view::session_chips::preview::ChipPreview> {
+        Some(self.kernel.slots.get_mut(&crate::app::CHIP_PREVIEW))
+    }
     fn loading_error(&self, session: &str) -> Option<&str> {
         state::loading_error(self, session)
     }
@@ -636,9 +643,13 @@ impl session_view::TimelineHost for App {
         let sid = state::active_displayed_session(self).map(str::to_owned);
         crate::quote::open_more(self, sid.as_deref(), id);
     }
-    fn user_menu(&self, p: &palette::Pal, session: &str, id: &str, _body: &str, pending: bool) -> Option<rune::El> {
+    fn user_actions(&self, p: &palette::Pal, session: &str, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();
-        rewind::user_menu(self, p, session, id, pending)
+        rewind::user_actions(self, p, session, id)
+    }
+    fn user_actions_version(&self, session: &str, id: &str) -> u64 {
+        let _paused = rune::tracked::Paused::new();
+        rewind::user_actions_version(self, session, id)
     }
     fn user_status(&self, p: &palette::Pal, id: &str) -> Option<rune::El> {
         let _paused = rune::tracked::Paused::new();

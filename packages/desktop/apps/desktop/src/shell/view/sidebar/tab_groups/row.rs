@@ -307,7 +307,7 @@ fn build_tab_row(
         })
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el)
-        .children(show_draft.then(|| el().key("draft").size(16.0, 16.0).center().mr(18.0).child(super::super::pins::draft_mark(p))))
+        .children(show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(18.0).child(super::super::pins::draft_mark(p))))
         .children(tail);
 
     if let Some((color, _)) = combine {

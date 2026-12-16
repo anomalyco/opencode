@@ -6,9 +6,9 @@ const ui = require("@opencode/ui");
 
 const indicator = {};
 
-indicator.usage = function (env, s) {
+indicator.usage = function (env, s, unmeasured) {
     const u = s.usage;
-    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : 0;
+    const total = u ? u.input + u.output + u.reasoning + u.cacheRead + u.cacheWrite : unmeasured ? null : 0;
     let percent = null;
     if (u && s.usageProviderId && s.usageModelId) {
         const limit = env.Models.Get(s.usageProviderId, s.usageModelId).contextLimit;
@@ -54,12 +54,13 @@ function themeKey(env) {
 }
 
 // The narrow header's usage menu: tokens, cost, context share, then View context usage.
-indicator.menu = function (env, view, _props) {
+indicator.menu = function (env, view, props) {
     const session = env.Sessions.Routed();
     if (session == null) {
         return null;
     }
-    const usage = indicator.usage(env, session);
+    const unmeasured = props != null && props.data != null && props.data.unmeasured === true;
+    const usage = indicator.usage(env, session, unmeasured);
     const font = { size: 13, weight: "regular", lineHeight: 16, tracking: -0.04 };
     function line(name, value) {
         return ui.row({ w: "full", h: 28, px: 12, gap: 16, align: "center", justify: "between" }, [
@@ -85,11 +86,11 @@ indicator.menu = function (env, view, _props) {
             }),
         ]);
     }
-    const rows = [line(env.I18n.T("usage.tokens"), env.I18n.Number(usage.total))];
+    const rows = [line(env.I18n.T("usage.tokens"), usage.total != null ? env.I18n.Number(usage.total) : "\u2014")];
     if (usage.showCost) {
         rows.push(line(env.I18n.T("usage.cost"), env.I18n.Number(usage.cost, { style: "currency" })));
     }
-    rows.push(line(env.I18n.T("usage.usage"), `${usage.percent ?? 0}%`));
+    rows.push(line(env.I18n.T("usage.usage"), usage.total != null ? `${usage.percent ?? 0}%` : "\u2014"));
     rows.push(ui.box({ w: "full", py: 2 }, [ui.box({ w: "full", h: 1, fill: "border-weak" })]));
     rows.push(
         ui.row(

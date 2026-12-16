@@ -4,7 +4,7 @@ mod inner;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Cx, El, Image, Key, KeyEvent, Spring, SpringPair, Transition, Tx, el};
+use rune::{AnimExt, Cx, El, Image, Key, KeyEvent, Spring, SpringPair, Transition, Tx, el};
 use rune_kit::{ImageZoom, Preview};
 
 use opencode_kit::model::Attachment;
@@ -39,6 +39,8 @@ enum ResolutionEvent {
 
 impl Resolution {
     pub(crate) fn new(full: Image, fallback: Image) -> Self {
+        // Start the GPU upload as soon as decoding finishes, before swapping out the thumbnail.
+        full.warm();
         if full.is_ready() {
             if full.error().is_none() {
                 Self::Ready(full)
@@ -532,30 +534,69 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     clips | promoted | (s.media_store().zoom.gliding() && s.media_store_mut().zoom.poll(now, tx))
 }
 
-fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
-    s.media_store_mut().viewing = None;
-    if !s.reduced_motion() {
-        tx.animated();
+#[derive(Default)]
+pub(crate) enum HeaderFade {
+    #[default]
+    Overlay,
+    ImageLanding,
+}
+
+enum FadeEvent {
+    ReturnThroughHeader,
+    FlightEnded,
+}
+
+impl HeaderFade {
+    fn step(&mut self, event: FadeEvent) {
+        *self = match event {
+            FadeEvent::ReturnThroughHeader => Self::ImageLanding,
+            FadeEvent::FlightEnded => Self::Overlay,
+        };
     }
 }
 
-/// Whether the image's place shows whole in the timeline (or the composer's attachment strip).
-/// Then it flies home over the header and composer, as it flew out; a place scrolled under them
-/// takes it home inside its clip, so it slides under the edge instead of landing unseen.
-fn home_in_view<S: TimelineHost>(s: &S, cx: &Cx<S>) -> bool {
+enum Landing {
+    Unclipped,
+    Clipped,
+    HeaderFade,
+}
+
+/// Only a fully visible thumbnail can fly home above the header and composer.
+fn landing<S: TimelineHost>(s: &S, cx: &Cx<S>, v: &Viewing) -> Landing {
     let home = cx.window_layout(HELD);
-    let port = if s
-        .media_store()
-        .viewing
-        .as_ref()
-        .is_some_and(|v| v.id.starts_with("composer:"))
-    {
+    let port = if v.id.starts_with("composer:") {
         cx.window_layout("attachments-scroll")
     } else {
+        if let (Some([_, y, _, h]), Some([_, top, _, height])) =
+            (home, cx.window_layout("timeline-top-fade"))
+            && y < top + height && y + h > top
+        {
+            return Landing::HeaderFade;
+        }
         s.active_session_id()
-            .and_then(|id| cx.window_layout(&format!("scroll-{id}")))
+            .and_then(|id| cx.window_layout(&format!("timeline-stage-{id}")))
     };
-    inner::rect_in_port(home, port)
+    if inner::rect_in_port(home, port) { Landing::Unclipped } else { Landing::Clipped }
+}
+
+fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx, landing: &Landing) {
+    s.media_store_mut().viewing = None;
+    if s.reduced_motion() {
+        return;
+    }
+    tx.animated();
+    match landing {
+        Landing::Unclipped => tx.unclipped_flights(),
+        Landing::Clipped => {}
+        Landing::HeaderFade => {
+            const IMAGE_LANDING: u64 = u64::from_be_bytes(*b"img-land");
+            s.media_store_mut().header_fade.step(FadeEvent::ReturnThroughHeader);
+            tx.motion_curve(flight(s).completion(IMAGE_LANDING));
+            tx.on_anim_complete(IMAGE_LANDING, |s: &mut S, _, _| {
+                s.media_store_mut().header_fade.step(FadeEvent::FlightEnded);
+            });
+        }
+    }
 }
 
 fn zoom<S: TimelineHost>(s: &mut S) -> &mut ImageZoom {
@@ -585,7 +626,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         .label(v.name.clone())
         .transition(Transition::none())
         .child(picture);
-    let unclipped = home_in_view(s, cx);
+    let landing = landing(s, cx, v);
     let preview = Preview::new(zoom::<S>, natural, image)
         .icons(
             &rune_theme_opencode::icons::MINUS,
@@ -603,12 +644,7 @@ pub fn viewer<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
         // (`packages/ui/src/components/image-preview.css:134,139`) are reset to the default
         // cursor (`packages/desktop/src/renderer/styles.css:7-8`). Dragging still pans.
         .pan_cursors(false)
-        .on_close(move |s: &mut S, tx: &mut Tx| {
-            if unclipped {
-                tx.unclipped_flights();
-            }
-            close(s, tx)
-        })
+        .on_close(move |s: &mut S, tx: &mut Tx| close(s, tx, &landing))
         // Arrows step the gallery; every other key goes on to the preview's own zoom keys.
         .on_key(arrow::<S>)
         .build(

@@ -8,6 +8,7 @@ use super::surfaces::render;
 use crate::App;
 use crate::palette::Pal;
 use crate::plugin_host::services::map;
+use crate::plugin_host::services::session::{UsageLookup, usage_lookup_for};
 use crate::plugin_host::{Flyout, FlyoutEvent, Overlay, requests};
 
 /// The open plugin popover and the scrim under it that closes it.
@@ -65,7 +66,22 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
     let Overlay::Popover { anchor, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
     let found = half.contribs.borrow().popovers.iter().find(|c| c.spec.id == *id).map(|c| (c.key, c.f("render").cloned()));
     let Some((key, Some(f))) = found else { return Vec::new() };
-    let content = render(app, p, i, &["popover:", id.as_str()].concat(), &f, map([("data", data.clone())]));
+    // Match the wide header (`shell/view/header/plugins/context.rs`): only mark usage unmeasured
+    // after a completed compaction with no newer measured step, without expanding the plugin spec.
+    let data = if key == "context.usage" {
+        let unmeasured = app
+            .active_session_id()
+            .and_then(|sid| app.session_untracked(sid))
+            .filter(|info| !info.id.is_empty())
+            .is_some_and(|info| {
+                let t = rune::Tracked::untracked(&app.transcripts).get(info.id.as_str());
+                matches!(usage_lookup_for(app, info, t), UsageLookup::Compacted)
+            });
+        map([("unmeasured", Data::Bool(unmeasured))])
+    } else {
+        data.clone()
+    };
+    let content = render(app, p, i, &["popover:", id.as_str()].concat(), &f, map([("data", data)]));
     let mut content = col().key(["plugin-popover-", key].concat()).on_press(|_: &mut App| {}).child(content);
     if key == "browser.site" {
         content = content.motion(rune::Spring::NONE).instant_changes();

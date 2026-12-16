@@ -571,6 +571,27 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects tool updates to a kept action after the session switched agents", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const automation = yield* automations.create(
+        { sessionID, name: "code", trigger: every("1 minute"), action: code("return") },
+        invocation,
+      )
+      yield* sessions.switchAgent({ sessionID, agent: Agent.ID.make("helper") })
+      expect(
+        yield* Effect.flip(automations.update({ id: automation.id, state: { step: 1 } }, invocation)),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: "Use the session's current agent for the automation",
+      })
+      expect(yield* automations.update({ id: automation.id, state: { step: 1 } })).toMatchObject({
+        state: { step: 1 },
+      })
+    }),
+  )
+
   it.effect("sends a prompt to another existing Session", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -608,6 +629,10 @@ describe("Automation", () => {
           }),
         ),
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
+      // An unchanged prompt still validates its target.
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "nudge again" }))).toMatchObject({
+        reason: `Session ${otherID} is in another project`,
+      })
 
       // A target that moves away after creation pauses the automation rather than prompting outside the project.
       const reason = `Target session ${otherID} moved to another project`
@@ -666,6 +691,37 @@ describe("Automation", () => {
       expect(yield* automations.get(automation.id)).toMatchObject({
         runCount: 2,
         lastOutput: `Started subagent ${children[1]}`,
+      })
+    }),
+  )
+
+  it.effect("validates a retained subagent prompt without asking for its permission again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const helper = Agent.ID.make("helper")
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+      })
+      const map = yield* LocationServiceMap.Service
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
+
+      // A new ask rule does not prompt again for the unchanged subagent target.
+      agentRules = [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "subagent", resource: helper, effect: "ask" },
+      ]
+      yield* map.invalidate(ref)
+      expect(yield* automations.update({ id: automation.id, name: "renamed" })).toMatchObject({ name: "renamed" })
+
+      // The subagent is still validated.
+      helperGone = true
+      yield* map.invalidate(ref)
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "still checking" }))).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: `Unknown subagent: ${helper}`,
       })
     }),
   )
@@ -2740,6 +2796,83 @@ describe("Automation", () => {
         expect(wakes).toEqual([child])
         expect((yield* sessions.list({ parentID: sessionID })).data.map((item) => item.id)).toEqual([child])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, status: "done" })
+      }),
+    )
+
+    it.effect("authorizes changed actions and triggers, not updates that keep them", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
+        ]
+        const read = code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`, {
+          kind: "png",
+        })
+        const { asked, answerLoop } = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "png", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(asked.map((request) => request.action)).toEqual(["read"])
+        expect(asked[0]).toMatchObject({ resources: ["*", "*.env", "*.env.*"] })
+
+        // State, name and limits do not change the approved definition, so nobody is asked again.
+        const updated = yield* automations
+          .update({
+            id: automation.id,
+            state: { step: 1 },
+            name: "png renamed",
+            timeout: "1 minute",
+            expires: "in 2 days",
+          })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        expect(updated).toMatchObject({
+          name: "png renamed",
+          state: { step: 1 },
+          timeout: "1 minute",
+        })
+        expect(updated.expires).toBeDefined()
+        expect(updated.action).toEqual(automation.action)
+        expect(updated.trigger).toStrictEqual(automation.trigger)
+
+        // Resubmitting the same action and trigger with changed metadata also needs no reapproval.
+        const resubmitted = yield* automations.update(
+          {
+            id: automation.id,
+            name: "png again",
+            trigger: { ...every("1 minute"), tz: undefined },
+            action: read,
+            state: { step: 2 },
+          },
+          invocation,
+        )
+        expect(asked).toHaveLength(1)
+        expect(resubmitted.name).toBe("png again")
+        expect(resubmitted.state).toEqual({ step: 2 })
+        expect(resubmitted.trigger).toStrictEqual(automation.trigger)
+        expect(iso(resubmitted.nextDueAt)).toBe(iso(automation.nextDueAt))
+
+        // Changing the action still authorizes it, as create did.
+        const next = code(`const file = Bun.file("generated.png"); return { state: { size: file.size, step: 3 } }`, {
+          kind: "png",
+        })
+        yield* automations.update({ id: automation.id, action: next }, invocation)
+        expect(asked).toHaveLength(2)
+        expect(asked[1]?.action).toBe("read")
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          name: "png again",
+          action: { type: "code", code: next.code },
+          state: { step: 2 },
+        })
+
+        // Changing only the trigger still authorizes the definition again.
+        yield* automations.update({ id: automation.id, trigger: every("2 minutes") }, invocation)
+        expect(asked).toHaveLength(3)
+        expect(asked[2]?.action).toBe("read")
+        yield* Fiber.interrupt(answerLoop)
       }),
     )
 

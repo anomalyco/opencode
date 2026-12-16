@@ -3,7 +3,8 @@
 //! project, one branch button which opens its worktrees; and the folder, faint at the
 //! end, cut in the middle on a separator when it doesn't fit.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use opencode_kit::model::project_git;
 use opencode_kit::path;
@@ -16,8 +17,29 @@ use opencode_i18n::t;
 /// Desktop's global `workspace-onboarding` key.
 const ONBOARDING: &str = "workspace-onboarding";
 
+/// Text-shaping invalidation key for [`PathFit`]. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, readability stamp, and sanitized display scale.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PathFitKey {
+    locale: &'static str,
+    readability: u16,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+}
+
+/// Pre-shaped `(threshold_w, candidate)` breakpoints for one draft directory, ordered widest-first.
+struct PathFit {
+    dir: String,
+    key: PathFitKey,
+    breakpoints: Rc<[(f32, String)]>,
+    minimum: f32,
+}
+
 thread_local! {
     static USED: Cell<Option<bool>> = const { Cell::new(None) };
+    static PATH_FIT: RefCell<Option<Rc<PathFit>>> = const { RefCell::new(None) };
 }
 
 /// Cached worktree-onboarding flag (`None` until first read), for `draft_region` inputs.
@@ -115,9 +137,43 @@ fn trigger(p: &Pal, key: &str, label: &str) -> El {
 /// reads left to right in every language, at the end of its own left-to-right box (`dir="ltr"`,
 /// `view.tsx:443-454`).
 fn folder(p: &Pal, dir: &str) -> El {
-    let room = rune::memo::layout_with("location-path", |r| r[2] - 6.0).unwrap_or(0.0);
-    let row_w = rune::memo::layout_with("location", |r| r[2]).unwrap_or(f32::INFINITY);
-    let (shown, minimum) = fit_path(dir, room.max(0.0));
+    let fit = path_fit(dir);
+    let idx = if fit.breakpoints.len() <= 1 {
+        0
+    } else {
+        let breakpoints = Rc::clone(&fit.breakpoints);
+        rune::memo::layout_with("location-path", move |r| {
+            if !r[2].is_finite() || r[2] < 0.0 {
+                return 0;
+            }
+            let avail = r[2] - 6.0;
+            if avail <= 0.0 {
+                return 0;
+            }
+            breakpoints
+                .iter()
+                .position(|(threshold, _)| *threshold <= avail)
+                .unwrap_or(breakpoints.len() - 1)
+        })
+        .unwrap_or(0)
+    };
+    let shown = fit.breakpoints[idx].1.clone();
+    let min_cap = if fit.minimum.is_finite() && fit.minimum > 0.0 {
+        fit.minimum.ceil() + 6.0
+    } else {
+        6.0
+    };
+    let min_cap_bits = min_cap.to_bits();
+    let min_w = f32::from_bits(
+        rune::memo::layout_with("location", move |r| {
+            if !r[2].is_finite() || r[2] < 0.0 {
+                return min_cap_bits;
+            }
+            let capped = (0.5 * r[2]).round().min(min_cap);
+            (if capped == 0.0 { 0.0_f32 } else { capped }).to_bits()
+        })
+        .unwrap_or(min_cap_bits),
+    );
     let path = row()
         .key("location-path-ltr")
         .grow(1.0)
@@ -131,11 +187,33 @@ fn folder(p: &Pal, dir: &str) -> El {
         .key("location-path")
         .grow(1.0)
         .shrink()
-        .min_w((0.5 * row_w).min(minimum.ceil() + 6.0))
+        .min_w(min_w)
         .pr(6.0)
         .justify_end()
         .center_y()
         .child(path)
+}
+
+fn path_fit(dir: &str) -> Rc<PathFit> {
+    let scale = session_view::scroller::device_scale();
+    let key = PathFitKey {
+        locale: opencode_i18n::locale().id(),
+        readability: opencode_ui::readability::stamp(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+    };
+    PATH_FIT.with_borrow_mut(|slot| {
+        if let Some(cached) = slot.as_ref()
+            && cached.key == key
+            && cached.dir == dir
+        {
+            return Rc::clone(cached);
+        }
+        let built = Rc::new(build_path_fit(dir, key));
+        *slot = Some(Rc::clone(&built));
+        built
+    })
 }
 
 fn write_candidate(buf: &mut String, parts: &[&str], lead: usize, sep: &str) {
@@ -151,37 +229,37 @@ fn write_candidate(buf: &mut String, parts: &[&str], lead: usize, sep: &str) {
     }
 }
 
-/// Desktop's `fitPath` (`view.tsx:251-272`): as many leading segments as fit, then `…`, then
-/// the last two; the cut always lands on a separator. Also the shortest cut's width.
-fn fit_path(value: &str, width: f32) -> (String, f32) {
+/// Desktop's `fitPath` (`view.tsx:251-272`): pre-shapes every candidate breakpoint from the full
+/// path down to the shortest `lead/…/parent/leaf` cut, plus the shortest cut's width.
+fn build_path_fit(value: &str, key: PathFitKey) -> PathFit {
     let sep = if value.contains('/') { "/" } else { "\\" };
     let parts: Vec<&str> = value.split(sep).collect();
     let w = |t: &str| super::narrow::text_w(t, UI);
     let first = if parts.first() == Some(&"") { 2 } else { 1 };
     let n = parts.len();
+    let full_w = w(value);
     if n <= 2 + first {
-        return (value.to_owned(), w(value));
+        return PathFit {
+            dir: value.to_owned(),
+            key,
+            breakpoints: Rc::from(vec![(full_w, value.to_owned())]),
+            minimum: full_w,
+        };
     }
+    let mut breakpoints = Vec::with_capacity((n - 2 - first) + 1);
+    breakpoints.push((full_w, value.to_owned()));
     let mut buf = String::with_capacity(value.len() + '…'.len_utf8());
-    if width <= 0.0 || w(value) <= width {
-        write_candidate(&mut buf, &parts, first, sep);
-        return (value.to_owned(), w(&buf));
-    }
-    let mut min_w = 0.0;
     for lead in (first..=n - 3).rev() {
         write_candidate(&mut buf, &parts, lead, sep);
-        let cand_w = w(&buf);
-        if cand_w <= width {
-            if lead == first {
-                return (buf, cand_w);
-            }
-            let shown = buf.clone();
-            write_candidate(&mut buf, &parts, first, sep);
-            return (shown, w(&buf));
-        }
-        min_w = cand_w;
+        breakpoints.push((w(&buf), buf.clone()));
     }
-    (buf, min_w)
+    let minimum = breakpoints.last().map_or(full_w, |(cand_w, _)| *cand_w);
+    PathFit {
+        dir: value.to_owned(),
+        key,
+        breakpoints: Rc::from(breakpoints),
+        minimum,
+    }
 }
 
 /// Whether a worktree has been picked once, read the first time it's asked.

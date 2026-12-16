@@ -725,7 +725,9 @@ fn prepare_commands_view(host: &dyn SlashHost, width: f32, boundary: Option<f32>
 /// in words at the end (`editor.tsx:1400-1402`: `keybind.join("+")`, muted).
 pub fn commands_view<H: SlashHost + SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     s.slash_suggest().state.commands()?;
-    let width = cx.layout_size("composer").map_or(0.0, |[w, _]| w);
+    let width = cx
+        .layout_with("composer", |r| if r[2].is_finite() && r[2] > 0.0 { r[2].round().to_bits() } else { 0 })
+        .map_or(0.0, f32::from_bits);
     let (mut spec, rows, active, has_search) = prepare_commands_view(s, width, boundary(cx))?;
     // The commands menu searches in a field of its own, its placeholder the slash (`editor.tsx:201-211`).
     if has_search {

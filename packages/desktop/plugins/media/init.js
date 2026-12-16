@@ -53,10 +53,18 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const env = {
         state, Server, I18n, changed, reset, page, total, kinds,
+        Dialog: ctx.GetService("Dialog"),
         Workspace: ctx.GetService("Workspace"),
         Timeline: ctx.GetService("Timeline"),
         Images: ctx.GetService("Images"),
     };
+
+    ctx.AddDialog({
+        id: "image",
+        title: I18n.T("preview"),
+        size: "fullscreen",
+        render: (view, props) => require("./panel").preview(env, props.data),
+    });
 
     ctx.AddPanel({
         id: "main",

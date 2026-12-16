@@ -7,7 +7,7 @@
 //! Pinned tabs are in no group. Which groups are collapsed is the window's (`tabs.autoGroups`),
 //! and only side tabs collapse.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -15,6 +15,7 @@ use opencode_kernel::Slot;
 use opencode_kit::model::Project;
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
+use rustc_hash::FxHashMap;
 use serde_json::json;
 
 use crate::layout_state::TabLayout;
@@ -28,6 +29,14 @@ pub static AUTO_GROUPS: Slot<AutoGroups> = Slot::new();
 const ROW: &str = "tabs.autoGroups";
 const OTHER: &str = "other";
 
+struct CachedGroups {
+    key: u64,
+    collapse: bool,
+    collapsed_ver: u64,
+    current: Option<usize>,
+    groups: Option<Vec<Group>>,
+}
+
 #[derive(Default)]
 pub struct AutoGroups {
     /// The collapsed groups, by key (`CollapsedState`, `auto-tab-sections.tsx:17`).
@@ -35,6 +44,8 @@ pub struct AutoGroups {
     /// What the saved tab order was last checked against (`inputs`), so a frame where none of it
     /// changed groups nothing.
     checked: Cell<u64>,
+    /// Last computed `grouped` result, keyed by `(inputs, collapse, collapsed_ver, current)`.
+    cached: RefCell<Option<CachedGroups>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +57,7 @@ pub enum Kind {
 }
 
 /// One group (`AutoTabGroup`, `auto-tab-groups.ts:13-26`), its tabs as places in `App::tabs`.
+#[derive(Clone)]
 pub struct Group {
     pub key: String,
     pub kind: Kind,
@@ -95,6 +107,17 @@ fn build(grouping: TabGrouping, servers: usize, items: &[Item], collapsed: &BTre
     }
     // A stable sort: the projects or servers keep their order, and Other goes after them.
     buckets.sort_by_key(|(key, _)| key == OTHER);
+    let mut project_counts: FxHashMap<&str, u8> = FxHashMap::default();
+    if grouping != TabGrouping::Server {
+        for (key, rows) in &buckets {
+            if key != OTHER
+                && let Some(project) = rows[0].project
+            {
+                let count = project_counts.entry(project).or_insert(0);
+                *count = count.saturating_add(1);
+            }
+        }
+    }
     let groups = buckets
         .iter()
         .map(|(key, rows)| {
@@ -109,7 +132,8 @@ fn build(grouping: TabGrouping, servers: usize, items: &[Item], collapsed: &BTre
                 key: key.clone(),
                 kind,
                 server: (kind != Kind::Other).then(|| rows[0].server.clone()),
-                spans_servers: kind == Kind::Project && buckets.iter().filter(|(k, others)| k != OTHER && others[0].project == rows[0].project).count() > 1,
+                spans_servers: kind == Kind::Project
+                    && rows[0].project.is_some_and(|p| project_counts.get(p).copied().unwrap_or(0) > 1),
                 collapsed: folded,
                 tabs: if folded { all.iter().copied().filter(|&i| Some(i) == current).collect() } else { all.clone() },
                 all,
@@ -155,6 +179,38 @@ fn grouped(s: &App, collapse: bool) -> Option<Vec<Group>> {
     if grouping == TabGrouping::None {
         return None;
     }
+    // The tab the strip marks as the open page's (`tab_strip::strip`).
+    let current = if !collapse || s.settings_open() {
+        None
+    } else {
+        s.current_tab_str().and_then(|uid| s.tab_at(uid))
+    };
+    // Subscribe explicitly to checkout state before the cache check so parked-server project
+    // updates invalidate reactive callers even on a cache hit.
+    let _ = &*s.checkout;
+    let slot = s.kernel.slots.try_untracked(&AUTO_GROUPS);
+    let key = inputs(s);
+    let collapsed_ver = if collapse && slot.is_some() { s.kernel.slots.version(&AUTO_GROUPS) } else { 0 };
+    if let Some(hit) = slot.and_then(|ag| {
+        let guard = ag.cached.borrow();
+        let entry = guard.as_ref()?;
+        (entry.key == key
+            && entry.collapse == collapse
+            && entry.collapsed_ver == collapsed_ver
+            && entry.current == current)
+            .then(|| entry.groups.clone())
+    }) {
+        // Preserve Tracked reads that `grouped` performs on a miss so reactive regions wake.
+        let _ = &*s.tabs;
+        let _ = &*s.projects;
+        let _ = s.kernel.slots.get(&pins::PINS);
+        let _ = s.kernel.slots.get(&super::strip_motion::STRIP_MOTION);
+        let _ = s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
+        if collapse {
+            let _ = s.kernel.slots.get(&AUTO_GROUPS);
+        }
+        return hit;
+    }
     // Counted only where it decides something: listing the servers is not free.
     let servers = if grouping == TabGrouping::Server { crate::servers::registry::visible(s).len() } else { 0 };
     let items: Vec<Item> = s
@@ -164,12 +220,15 @@ fn grouped(s: &App, collapse: bool) -> Option<Vec<Group>> {
         .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .map(|(index, t)| Item { index, server: &t.server, project: project_of(s, t).map(|p| p.id.as_str()) })
         .collect();
-    if !collapse {
-        return build(grouping, servers, &items, &BTreeMap::new(), None);
+    let out = if !collapse {
+        build(grouping, servers, &items, &BTreeMap::new(), None)
+    } else {
+        build(grouping, servers, &items, &s.kernel.slots.get(&AUTO_GROUPS).collapsed, current)
+    };
+    if let Some(ag) = slot {
+        *ag.cached.borrow_mut() = Some(CachedGroups { key, collapse, collapsed_ver, current, groups: out.clone() });
     }
-    // The tab the strip marks as the open page's (`tab_strip::strip`).
-    let current = if s.settings_open() { None } else { s.current_tab().and_then(|uid| s.tab_at(&uid)) };
-    build(grouping, servers, &items, &s.kernel.slots.get(&AUTO_GROUPS).collapsed, current)
+    out
 }
 
 /// The groups as this window's layout shows them, or `None` while nothing groups the tabs. Side
@@ -259,16 +318,23 @@ pub fn toggle(s: &mut App, key: &str) {
 /// Everything the grouped order is read from, by version.
 fn inputs(s: &App) -> u64 {
     let mut h = DefaultHasher::new();
+    Tracked::version(&s.tabs).hash(&mut h);
+    crate::session_cost::sessions_lineage_version(s).hash(&mut h);
+    (Tracked::id(&s.projects), Tracked::version(&s.projects)).hash(&mut h);
+    Tracked::version(&s.settings).hash(&mut h);
+    s.checkout.version().hash(&mut h);
+    s.kernel.slots.version(&pins::PINS).hash(&mut h);
+    s.kernel.slots.version(&super::strip_motion::STRIP_MOTION).hash(&mut h);
     (
-        Tracked::version(&s.tabs),
-        crate::session_cost::sessions_structural_version(s),
-        Tracked::version(&s.projects),
-        Tracked::version(&s.settings),
-        s.checkout.version(),
-        s.kernel.slots.version(&pins::PINS),
-        crate::servers::runtime::version(),
+        s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+        s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
     )
         .hash(&mut h);
+    opencode_kit::model::project_sandboxes_version().hash(&mut h);
+    crate::servers::version().hash(&mut h);
+    crate::servers::runtime::version().hash(&mut h);
+    crate::plugin_host::server_sources::version().hash(&mut h);
+    crate::projects::home::store_version().hash(&mut h);
     crate::servers::runtime::active(s).hash(&mut h);
     h.finish()
 }

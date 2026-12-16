@@ -141,11 +141,12 @@ impl SpanBuilder {
     }
 
     /// Where a turn's tail goes: above the dividers, diffs and compactions that close the turn.
-    /// A turn nothing has answered yet (`unanswered`) keeps its switches above the tail: they were
-    /// made before its prompt ran, so the reply under them is the switched model's.
-    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool) -> usize {
+    /// A turn nothing has answered yet (`unanswered`) keeps its switches and compactions above the
+    /// tail, and a running turn (`busy`) keeps compactions above `Working`.
+    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool, busy: bool) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
-            RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
+            RowContent::TurnDiff { .. } => true,
+            RowContent::Compaction { .. } => !unanswered && !busy,
             RowContent::Notice { message, .. } => {
                 !unanswered
                     && matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n))

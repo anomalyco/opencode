@@ -48,6 +48,9 @@ impl App {
     }
 
     pub(crate) fn submit_mode_from(&mut self, mode: SubmitMode, launch_from: Option<&str>, tx: &mut Tx) {
+        if crate::location_missing::replaces_composer(self) {
+            return;
+        }
         let alternate = mode == SubmitMode::Alternate;
         if !self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() && attachments::stage_incompatible_audio(self) {
             crate::status_toast::say(self, opencode_i18n::t!("rune.send.uploading.title"), opencode_i18n::t!("rune.send.uploading.description"));
@@ -316,10 +319,27 @@ impl App {
         let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         let attached_secrets = if command.is_none() { crate::session::composer::secrets::capture(self) } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
+        // Comments touching removed diff lines omit the file attachment on all targets (the
+        // prompt text carries the path and side, and the working-tree file lacks removed lines
+        // and may be large or deleted). Whole-file comments omit `?start=&end=` and skip missing
+        // local files.
         let directory = self.composer_directory();
-        let commented = quotes.iter().filter_map(|c| c.file()).map(|f| {
-            let (a, b) = f.lines.unwrap_or((0, 0));
-            crate::mentions::context_input(&directory, &f.path, a, b)
+        #[cfg(not(target_arch = "wasm32"))]
+        let local = matches!(&*self.source, Source::Live { server, .. } if server.is_local());
+        let commented = quotes.iter().filter_map(|c| c.file()).filter_map(|f| {
+            if f.touches_deletions() {
+                return None;
+            }
+            match f.lines {
+                Some((a, b)) => Some(crate::mentions::context_input(&directory, &f.path, a, b)),
+                None => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if local && !std::path::Path::new(&opencode_kit::path::absolute(&directory, &f.path)).is_file() {
+                        return None;
+                    }
+                    Some(crate::mentions::whole_file_input(&directory, &f.path))
+                }
+            }
         });
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
         let text = match &command {

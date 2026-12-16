@@ -395,7 +395,9 @@ impl App {
         if let Some(pid) = self.project_at(&dir).map(|p| p.id.clone()) {
             self.touch_project(&pid);
         }
-        self.composer.focused = self.fixture_run.stage.is_none() && !session_view::style::touch_controls();
+        self.composer.focused = self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && !session_view::style::touch_controls();
         self.save_tabs();
     }
 
@@ -526,11 +528,32 @@ impl App {
         }
         for (server, id) in closed_sessions {
             crate::shell::memory_reclaim::on_tab_closed(self, &server, &id, shown, tx);
-            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+            let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
+                || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                self.leave_session_queue_edit(&id);
-                self.hibernate_browser_tabs_for_session(&id);
+                #[cfg(target_arch = "wasm32")]
+                crate::servers::runtime::with_server(self, &server, |s| {
+                    s.leave_session_queue_edit_local(&id);
+                });
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide), while
+                    // `ancestors` and session busyness resolve against the checked-out server. Resolve
+                    // eligible tab IDs while `server` is checked out (or exact bare `id` with tab-only
+                    // checks when no half exists), then hibernate strictly outside `with_server`.
+                    let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
+                        || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
+                    let to_hibernate = crate::servers::runtime::with_server(self, &server, |s| {
+                        s.leave_session_queue_edit_local(&id);
+                        if any_server_still_open { Vec::new() } else { s.eligible_browser_tabs_to_hibernate(&id) }
+                    });
+                    let to_hibernate = to_hibernate.unwrap_or_else(|| {
+                        if any_server_still_open { Vec::new() } else { self.eligible_browser_tabs_to_hibernate_exact(&id) }
+                    });
+                    if !to_hibernate.is_empty() {
+                        self.hibernate_browser_tab_ids(&to_hibernate);
+                    }
+                }
             }
         }
         tx.request_cold_trim();
@@ -611,7 +634,10 @@ impl App {
     pub(crate) fn reopen_closed(&mut self, target: Option<&str>, append: bool, tx: &mut Tx) {
         let visible: std::collections::BTreeSet<_> = crate::servers::registry::visible(self).into_iter().map(|e| e.key()).collect();
         let hidden = crate::projects::home::hidden();
-        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server)) else { return };
+        let sidecar_off = crate::servers::local_server_disabled();
+        let Some(entry) = self.gestures.closed.take_skip(&self.tabs, target, |e| {
+            (e.tab.server.is_sidecar() && sidecar_off) || (hidden.contains(&e.tab.server) && !visible.contains(&e.tab.server))
+        }) else { return };
         let (tab, uid) = self.insert_closed_entry(entry, append, true, true);
         if !append && self.animate_sidebar_tabs() { crate::tabs::strip_motion::mark_coming(self, &uid, tx); }
         // A draft comes back with what it held (its words and the rest stayed parked).

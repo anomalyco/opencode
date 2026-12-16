@@ -64,7 +64,7 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
             session_view::style::hover_none(),
             icons_ver,
             (server.as_str(), id, &*session.title, sel_key.as_str(), label.as_deref(), project_key),
-            (active, multi_selected, open_tab, depth, status, muted, has_draft),
+            (active, multi_selected, open_tab, depth, status, muted, has_draft, s.session_browser_heard(id)),
         )
             .hash(&mut h);
         h.finish()
@@ -106,11 +106,12 @@ pub(super) fn session_row(s: &App, p: &Pal, key: String, r: SessionRow) -> El {
         // Rename from its menu opens the Rename dialog (`project-session-row.tsx:185-197`).
         let target = Target::on(server, id, Spot::Row);
         row = row.child(text(title).key("title").font(UI_MED).color(if highlighted { p.text } else { p.faint }).grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto));
+        row = row.children(s.session_browser_heard(id).map(|tab| super::pins::speaker_mark(p, tab)));
         if let Some(label) = label {
             row = row.child(text(label).key("server").font(LABEL).color(p.faint).shrink().truncate());
         }
         if has_draft {
-            row = row.child(el().key("draft").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
+            row = row.child(el().key("draft-badge").size(16.0, 16.0).center().child(super::pins::draft_mark(p)));
         }
         if let Some(m) = mark {
             row = row.child(el().key("status").size(20.0, 20.0).center().child(m));
@@ -489,7 +490,7 @@ pub(super) fn recent_tab_row(
     let font = TextStyle { weight: UI_MED.weight, tracking: 0.0, ..UI };
     let ink = if highlighted || editing { p.text } else { p.faint };
     let show_draft = row_data.has_draft && !editing;
-    let draft_el = show_draft.then(|| el().key("draft").size(16.0, 16.0).center().mr(if row_data.mark.is_some() { 18.0 } else { 0.0 }).child(super::pins::draft_mark(p)));
+    let draft_el = show_draft.then(|| el().key("draft-badge").size(16.0, 16.0).center().mr(if row_data.mark.is_some() { 18.0 } else { 0.0 }).child(super::pins::draft_mark(p)));
     let title_el = match row_data.editor {
         Some(field) => row().key("title").grow(1.0).shrink().min_w(0.0).mr(4.0).child(field),
         None if !show_draft && row_data.mark.is_some() => row()

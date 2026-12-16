@@ -217,6 +217,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
     let list_body = sections::list_section::<S>(s, p, view, single, query, &entry_list, active.as_ref(), current.as_ref(), scroll_max_h);
     let tune = active
         .as_ref()
+        .filter(|row| row.model.effort_levels().next().is_some() || !active_speeds.is_empty())
         .map(|row| super::tune::tune_bar::<S>(s, p, row, &active_speeds));
     let hints = super::tune::hints_footer(p, view, single, active.as_ref(), !active_speeds.is_empty());
 

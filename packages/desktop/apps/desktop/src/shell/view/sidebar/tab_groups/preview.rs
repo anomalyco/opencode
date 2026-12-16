@@ -133,7 +133,7 @@ fn preview_tab(s: &App, p: &Pal, t: &crate::tabs::Tab, nav_order: &[String], sho
         .child(el().size(16.0, 16.0).center().child(avatar))
         .child(title_el)
         .children(has_draft.then(|| {
-            el().key("draft")
+            el().key("draft-badge")
                 .size(16.0, 16.0)
                 .center()
                 .mr(if has_status { 18.0 } else { 0.0 })

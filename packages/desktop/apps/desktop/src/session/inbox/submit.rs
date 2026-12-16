@@ -110,6 +110,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.queue.submit.state == State::Idle {
         return false;
     }
+    if crate::location_missing::replaces_composer(s) {
+        s.queue.submit.step(Event::Cancel);
+        return false;
+    }
     if let State::Catalog { server, directory, route, draft, deadline, .. } = &s.queue.submit.state {
         if server != crate::servers::runtime::active(s) || directory != s.draft_dir() || route != &*s.route || draft != &s.composer.text {
             s.queue.submit.step(Event::Cancel);

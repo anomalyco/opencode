@@ -42,12 +42,24 @@ pub(super) enum Effect {
     Cancel,
 }
 
+fn too_short(q: &str) -> bool {
+    q.len() < MIN_CHARS || q.chars().take(MIN_CHARS).count() < MIN_CHARS
+}
+
 impl State {
     fn query(&self) -> &str {
         match self {
             State::Idle => "",
             State::Asking { query, .. } | State::Answered { query, .. } | State::Off { query } => query,
         }
+    }
+
+    /// Returns `true` iff `step(Event::Typed(q))` would change state or return an effect.
+    pub(super) fn needs_typed(&self, q: &str) -> bool {
+        if q == self.query() {
+            return false;
+        }
+        !(matches!(self, State::Idle) && too_short(q))
     }
 
     pub(super) fn step(&mut self, event: Event) -> Option<Effect> {
@@ -58,7 +70,7 @@ impl State {
             }
             // Too short to ask: a question out is cancelled once, and an idle surface stays idle
             // (no effect, so the poll asks for no frame).
-            (state, Event::Typed(q)) if q.len() < MIN_CHARS || q.chars().nth(MIN_CHARS - 1).is_none() => {
+            (state, Event::Typed(q)) if too_short(&q) => {
                 (!matches!(state, State::Idle)).then_some(Effect::Cancel)
             }
             (state, Event::Typed(q)) => {
@@ -82,7 +94,7 @@ impl State {
             (State::Asking { query, shown }, Event::Landed { query: answered, rows: Err(why) }) if answered == query => {
                 // Said once, when it turns off, not on every question.
                 if !matches!(shown, Last::Off) {
-                    eprintln!("opencode-rune: message text isn't searched: {why}");
+                    opencode_kernel::diag_eprintln!("opencode-rune: message text isn't searched: {why}");
                 }
                 *self = State::Off { query };
                 None

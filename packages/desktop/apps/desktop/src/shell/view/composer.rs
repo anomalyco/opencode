@@ -14,13 +14,27 @@ pub(super) mod touch;
 pub(super) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
-pub(crate) use dock::COMPOSER_EDITOR_REGION;
+pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
 pub(super) use dock::{
-    composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
+    composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+fn sidebar_shows_draft_title(s: &App) -> bool {
+    use crate::tabs::actions::NavSurface;
+    s.shows_sidebar()
+        && (*rune::Tracked::untracked(&s.sidebar_open) || s.peek_state().shown())
+        && matches!(
+            s.nav_surface(),
+            NavSurface::Inbox
+                | NavSurface::Recent
+                | NavSurface::ConsolidatedList
+                | NavSurface::NewNavSessions
+        )
+}
 
 fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
     let slots = &s.kernel.slots;
@@ -440,11 +454,39 @@ impl ComposerHost for App {
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
             && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
-            && slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self))
-            && let Some(token) = slot.region.mount_token()
         {
-            tx.retained_only(token);
-            tx.request_poll();
+            let (token, sidebar_token) = match rune::Tracked::untracked(&self.route) {
+                Route::Session { .. }
+                    if slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    (slot.region.mount_token(), None)
+                }
+                Route::Draft(_)
+                    if !self.settings_open()
+                        && !super::draft::egg_live(self)
+                        && slot.last_draft_chrome_stamp.get()
+                            == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    if sidebar_shows_draft_title(self)
+                        && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(self))
+                    {
+                        match (slot.draft_region.mount_token(), slot.sidebar_draft_region.mount_token()) {
+                            (Some(draft), Some(sidebar)) => (Some(draft), Some(sidebar)),
+                            _ => (None, None),
+                        }
+                    } else {
+                        (slot.draft_region.mount_token(), None)
+                    }
+                }
+                _ => (None, None),
+            };
+            if let Some(token) = token {
+                tx.retained_only(token);
+                if let Some(sidebar) = sidebar_token {
+                    tx.invalidate_region(sidebar);
+                }
+                tx.request_poll();
+            }
         }
     }
     fn composer_set_hovered(&mut self, hovered: bool) {

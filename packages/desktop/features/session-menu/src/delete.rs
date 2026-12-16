@@ -166,6 +166,30 @@ impl Sent {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Whether any in-flight delete on `server` references a session in `gone`.
+    pub fn has_match(&self, server: &ServerKey, gone: &[String]) -> bool {
+        let is_gone = |id: &str| gone.iter().any(|g| g == id);
+        self.0.iter().any(|s| {
+            s.server == *server && (is_gone(&s.session) || s.hidden.iter().any(|h| is_gone(h.id.as_str())))
+        })
+    }
+
+    /// Drops matching `(server, gone)` sessions from in-flight deletes so a subsequent failure or
+    /// timeout cannot resurrect sessions already deleted externally.
+    pub fn prune(&mut self, server: &ServerKey, gone: &[String]) {
+        let is_gone = |id: &str| gone.iter().any(|g| g == id);
+        self.0.retain_mut(|s| {
+            if s.server != *server {
+                return true;
+            }
+            if is_gone(&s.session) {
+                return false;
+            }
+            s.hidden.retain(|h| !is_gone(h.id.as_str()));
+            true
+        });
+    }
 }
 
 /// Asks before deleting `id` on the server the window works against.
