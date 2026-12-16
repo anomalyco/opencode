@@ -9,7 +9,7 @@ use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::nav_key;
-use super::view_model::{ListView, NavSession, Row, Status, collect_input};
+use super::view_model::{ListView, NavSession, Row, Status};
 use crate::App;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -119,12 +119,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     if setting == AutoArchive::Never || !s.persists() {
         return changed;
     }
-    let last = super::state(s).last_auto_archive;
-    if last > 0.0 && now - last < AUTO_ARCHIVE_INTERVAL_S {
+    let nav = s.kernel.slots.untracked(&super::NEW_NAV);
+    if nav.last_auto_archive.get().is_some_and(|last| now >= last && now - last < AUTO_ARCHIVE_INTERVAL_S) {
         return changed;
     }
-    super::state_mut(s).last_auto_archive = now;
-    let input = collect_input(s);
+    nav.last_auto_archive.set(Some(now));
+    let input = super::cached_or_collect_input(s);
     let mut keep: FxHashSet<String> = input.pins.iter().cloned().collect();
     if let Some(sel) = &input.selected {
         keep.insert(sel.clone());

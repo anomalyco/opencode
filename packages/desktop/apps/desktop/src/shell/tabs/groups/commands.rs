@@ -249,6 +249,7 @@ pub fn tab_press(s: &mut App, uid: &str, tx: &mut Tx) {
 
 pub fn rename_step(s: &mut App, event: RenameEvent<'_>, tx: &mut Tx) {
     if let RenameEvent::Start { group, .. } = &event {
+        layout(s).rename_arm_polls.set(0);
         if !matches!(state(s).rename, Rename::Idle) { history::drop_noop_undo(s); }
         record_group_edit(s, group);
     }
@@ -256,10 +257,11 @@ pub fn rename_step(s: &mut App, event: RenameEvent<'_>, tx: &mut Tx) {
     match state_mut(s).rename.step(event) {
         RenameEffect::None => {
             if was_editing && matches!(state(s).rename, Rename::Idle) {
+                layout(s).rename_arm_polls.set(0);
                 history::drop_noop_undo(s);
             }
         }
-        RenameEffect::Focus => tx.focus("tab-group-name", false),
+        RenameEffect::Focus => tx.focus_when_shown("tab-group-name", false),
         RenameEffect::Rename { group, name } => rename(s, &group, name),
     }
 }

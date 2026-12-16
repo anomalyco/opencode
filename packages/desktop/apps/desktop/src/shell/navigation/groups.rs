@@ -213,9 +213,10 @@ pub fn restore(s: &mut App) {
     let doc = crate::storage::json(crate::restore::GLOBAL, KEY)
         .map(|v| GroupsDoc::from_json(&v))
         .unwrap_or_default();
-    let store = &mut super::state_mut(s).groups;
-    store.doc = doc;
-    store.rename = Rename::Idle;
+    let nav = super::state_mut(s);
+    nav.rename_arm_polls.set(0);
+    nav.groups.doc = doc;
+    nav.groups.rename = Rename::Idle;
 }
 
 pub fn update(s: &mut App, f: impl FnOnce(&mut GroupsDoc) -> bool) {
@@ -252,7 +253,8 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
         Rename::Idle => None,
     };
     if current.as_deref() == Some(group_id) {
-        tx.focus(RENAME_FIELD, false);
+        s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
+        tx.focus_when_shown(RENAME_FIELD, false);
         return;
     }
     if current.is_some() {
@@ -268,6 +270,7 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
     else {
         return;
     };
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
     tx.instant();
     if super::state_mut(s)
         .groups
@@ -275,11 +278,12 @@ pub fn start_rename(s: &mut App, group_id: &str, tx: &mut Tx) {
         .step(RenameEvent::Start { group: group_id, name: &name })
         == RenameEffect::Focus
     {
-        tx.focus(RENAME_FIELD, false);
+        tx.focus_when_shown(RENAME_FIELD, false);
     }
 }
 
 pub fn commit_rename(s: &mut App) {
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
     let pending = match &super::state(s).groups.rename {
         Rename::Arming { group, field } | Rename::Editing { group, field } => {
             Some((group.clone(), field.text.clone()))
@@ -292,13 +296,15 @@ pub fn commit_rename(s: &mut App) {
 }
 
 pub fn cancel_rename(s: &mut App) {
+    s.kernel.slots.untracked(&super::NEW_NAV).rename_arm_polls.set(0);
     if !matches!(super::state(s).groups.rename, Rename::Idle) {
         super::state_mut(s).groups.rename.step(RenameEvent::Done);
     }
 }
 
 enum RenamePoll {
-    Focus(bool),
+    Focus,
+    Retry(u8),
     Commit,
     Cancel,
 }
@@ -307,27 +313,63 @@ fn surface_active(s: &App) -> bool {
     use crate::tabs::actions::NavSurface;
     s.shows_sidebar()
         && (*s.sidebar_open || s.peek_state().open())
+        && !s.settings_open()
+        && !s.window.is_settings()
+        && !s.kernel.overlays.has_kind(opencode_kernel::OverlayKind::Dialog)
         && matches!(s.nav_surface(), NavSurface::NewNavSessions | NavSurface::NewNavTabs)
+}
+
+fn group_rendered(s: &App, doc: &GroupsDoc, group_id: &str) -> bool {
+    if !doc.groups.iter().any(|g| g.id == group_id) {
+        return false;
+    }
+    if s.nav_surface() != crate::tabs::actions::NavSurface::NewNavTabs {
+        return true;
+    }
+    let mut key = String::new();
+    rune::Tracked::untracked(&s.tabs).iter().any(|t| {
+        !t.is_draft()
+            && s.tab_in_strip(t)
+            && !crate::tabs::pins::holds(s, t)
+            && doc.membership.get(nav_key_in(&mut key, &t.server, &t.id)).map(String::as_str)
+                == Some(group_id)
+    })
 }
 
 pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
     let action = {
-        let store = &s.kernel.slots.untracked(&super::NEW_NAV).groups;
+        let nav = s.kernel.slots.untracked(&super::NEW_NAV);
+        let store = &nav.groups;
         match &store.rename {
-            Rename::Idle => return false,
+            Rename::Idle => {
+                if nav.rename_arm_polls.get() != 0 {
+                    nav.rename_arm_polls.set(0);
+                }
+                return false;
+            }
             Rename::Arming { group, field } => {
-                let exists = store.doc.groups.iter().any(|g| g.id == *group);
-                if !exists || !surface_active(s) {
+                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
                     Some(RenamePoll::Cancel)
+                } else if field.focused {
+                    nav.rename_arm_polls.set(0);
+                    Some(RenamePoll::Focus)
                 } else {
-                    Some(RenamePoll::Focus(field.focused))
+                    let tries = nav.rename_arm_polls.get().saturating_add(1);
+                    nav.rename_arm_polls.set(tries);
+                    if tries > 2 {
+                        Some(RenamePoll::Cancel)
+                    } else {
+                        Some(RenamePoll::Retry(tries))
+                    }
                 }
             }
             Rename::Editing { group, field } => {
-                let exists = store.doc.groups.iter().any(|g| g.id == *group);
-                if !exists {
+                if nav.rename_arm_polls.get() != 0 {
+                    nav.rename_arm_polls.set(0);
+                }
+                if !surface_active(s) || !group_rendered(s, &store.doc, group) {
                     Some(RenamePoll::Cancel)
-                } else if !field.focused || !surface_active(s) {
+                } else if !field.focused {
                     Some(RenamePoll::Commit)
                 } else {
                     None
@@ -345,13 +387,20 @@ pub(crate) fn poll_rename(s: &mut App, tx: &mut Tx) -> bool {
             commit_rename(s);
             true
         }
-        Some(RenamePoll::Focus(focused)) => {
-            if super::state_mut(s).groups.rename.step(RenameEvent::Focused(focused))
+        Some(RenamePoll::Focus) => {
+            if super::state_mut(s).groups.rename.step(RenameEvent::Focused(true))
                 == RenameEffect::Focus
             {
-                tx.focus(RENAME_FIELD, false);
+                tx.focus_when_shown(RENAME_FIELD, false);
             }
             true
+        }
+        Some(RenamePoll::Retry(tries)) => {
+            if tries == 1 {
+                tx.focus_when_shown(RENAME_FIELD, false);
+            }
+            tx.wake_after(std::time::Duration::ZERO);
+            false
         }
     }
 }

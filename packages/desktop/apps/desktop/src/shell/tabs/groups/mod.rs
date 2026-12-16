@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 pub use opencode_feature_tab_groups::model::{self, Color, Doc, Group, Kind, ManualGroup, Meta, Mode};
 pub use opencode_feature_tab_groups::{Rename, RenameEffect, RenameEvent, TabGroupsState, drag};
 
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayKind, Slot};
 use rune::Tx;
 
 mod commands;
@@ -80,6 +80,7 @@ pub struct GroupLayout {
     seen_current_ver: Cell<Option<(u64, u64, u64, u64)>>,
     seen_auto: RefCell<Option<(AutoStamp, opencode_kit::servers::ServerKey)>>,
     visible_servers: Cell<Option<(ServerStamp, usize)>>,
+    pub(crate) rename_arm_polls: Cell<u8>,
 }
 
 pub static LAYOUT: Slot<GroupLayout> = Slot::new();
@@ -249,6 +250,7 @@ pub fn restore(s: &mut App) {
     l.seen_current_ver.set(Some(cur_ver));
     *l.seen_auto.borrow_mut() = None;
     l.visible_servers.set(None);
+    l.rename_arm_polls.set(0);
 }
 
 fn save(s: &App) {
@@ -466,14 +468,71 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         layout(s).seen_tabs_ver.set(Some(rune::Tracked::version(&s.tabs)));
     }
 
-    let focused = match &untracked(s).rename {
-        Rename::Arming { field, .. } => Some(field.focused),
-        Rename::Editing { field, .. } if !field.focused => Some(false),
-        Rename::Editing { .. } | Rename::Idle => None,
+    enum RenamePoll {
+        Focused,
+        Retry(u8),
+        Done,
+    }
+    let surface_shown = |s: &App| {
+        on(s)
+            && (*s.sidebar_open || s.peek_state().open())
+            && !s.settings_open()
+            && !s.window.is_settings()
+            && !s.kernel.overlays.has_kind(OverlayKind::Dialog)
     };
-    if let Some(focused) = focused {
-        rename_step(s, RenameEvent::Focused(focused), tx);
-        changed = true;
+    let rename_action = match &untracked(s).rename {
+        Rename::Idle => {
+            if layout(s).rename_arm_polls.get() != 0 {
+                layout(s).rename_arm_polls.set(0);
+            }
+            None
+        }
+        Rename::Arming { group, field } => {
+            let group_exists =
+                surface_shown(s) && groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group));
+            if !group_exists {
+                Some(RenamePoll::Done)
+            } else if field.focused {
+                Some(RenamePoll::Focused)
+            } else {
+                let polls = &layout(s).rename_arm_polls;
+                let tries = polls.get().saturating_add(1);
+                polls.set(tries);
+                if tries > 2 { Some(RenamePoll::Done) } else { Some(RenamePoll::Retry(tries)) }
+            }
+        }
+        Rename::Editing { group, field } => {
+            if layout(s).rename_arm_polls.get() != 0 {
+                layout(s).rename_arm_polls.set(0);
+            }
+            if !field.focused
+                || !surface_shown(s)
+                || !groups_for(s).is_some_and(|gs| gs.iter().any(|g| g.key == *group))
+            {
+                Some(RenamePoll::Done)
+            } else {
+                None
+            }
+        }
+    };
+    match rename_action {
+        None => {}
+        Some(RenamePoll::Focused) => {
+            layout(s).rename_arm_polls.set(0);
+            rename_step(s, RenameEvent::Focused(true), tx);
+            changed = true;
+        }
+        Some(RenamePoll::Retry(tries)) => {
+            if tries == 1 {
+                tx.focus_when_shown("tab-group-name", false);
+            }
+            tx.wake_after(Duration::ZERO);
+        }
+        Some(RenamePoll::Done) => {
+            layout(s).rename_arm_polls.set(0);
+            rename_step(s, RenameEvent::Done, tx);
+            changed = true;
+        }
     }
 
     let cur_ver = current_ver(s);
