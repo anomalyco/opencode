@@ -28,53 +28,40 @@ const MAX_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 
 fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::state::files_bytes(std::slice::from_ref(f)) }
 
-fn enforce_pending_caps(app: &App, plugin: &str, incoming_id: u64, incoming_bytes: usize) -> Result<(), JsError> {
-    let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
-    let (base_stored_count, base_stored_bytes) = store
-        .entries
-        .values()
-        .filter(|e| e.plugin == plugin && e.id != incoming_id)
-        .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
-    if base_stored_count >= MAX_DOCS_PER_PLUGIN
-        || base_stored_bytes.saturating_add(incoming_bytes) > MAX_RETAINED_BYTES_PER_PLUGIN
-    {
+fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) -> Result<(), JsError> {
+    if incoming_bytes > MAX_RETAINED_BYTES_PER_PLUGIN {
         return Err(JsError::runtime("custom diff plugin limit exceeded"));
     }
+    // `with_app` only grants `&App`, and `render::view` borrows `&DiffDocState` directly from
+    // `store.entries`, so stored entries cannot be removed here. Bound `store.pending` alone so
+    // same-turn docs are not evicted before older stored docs and steady-state plugins keep
+    // working without calling `Close()`; `flush_pending` evicts the oldest `store.entries`
+    // entries (lowest `id`, dropped off-UI) when draining `pending` with `&mut App`.
+    let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
     let mut evicted: Vec<CustomDiffEntry> = Vec::new();
     let mut evicted_ids: Vec<u64> = Vec::new();
-    let mut exceeded = false;
     {
         let mut pending = store.pending.borrow_mut();
-        loop {
-            let (stored_count, stored_bytes) = store
-                .entries
-                .values()
-                .filter(|e| {
-                    e.plugin == plugin
-                        && e.id != incoming_id
-                        && !pending.iter().any(|p| p.plugin == plugin && p.id == e.id)
-                })
-                .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
-            let (pend_count, pend_bytes) = pending
+        let (mut pend_count, mut pend_bytes) = pending
+            .iter()
+            .filter(|e| e.plugin == plugin)
+            .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
+        while pend_count >= MAX_DOCS_PER_PLUGIN
+            || pend_bytes.saturating_add(incoming_bytes) > MAX_RETAINED_BYTES_PER_PLUGIN
+        {
+            let Some(idx) = pending
                 .iter()
-                .filter(|e| e.plugin == plugin && e.id != incoming_id)
-                .fold((0usize, 0usize), |(c, b), e| (c + 1, b.saturating_add(e.approx_bytes)));
-            if stored_count.saturating_add(pend_count) < MAX_DOCS_PER_PLUGIN
-                && stored_bytes
-                    .saturating_add(pend_bytes)
-                    .saturating_add(incoming_bytes)
-                    <= MAX_RETAINED_BYTES_PER_PLUGIN
-            {
-                break;
-            }
-            let Some(idx) = pending.iter().position(|e| e.plugin == plugin && e.id != incoming_id) else {
-                exceeded = true;
+                .enumerate()
+                .filter(|(_, e)| e.plugin == plugin)
+                .min_by_key(|(_, e)| e.id)
+                .map(|(i, _)| i)
+            else {
                 break;
             };
             let old = pending.remove(idx);
-            if !store.entries.get(&old.id).is_some_and(|e| e.plugin == plugin) {
-                evicted_ids.push(old.id);
-            }
+            pend_count -= 1;
+            pend_bytes = pend_bytes.saturating_sub(old.approx_bytes);
+            evicted_ids.push(old.id);
             evicted.push(old);
         }
         if !evicted.is_empty() {
@@ -84,9 +71,6 @@ fn enforce_pending_caps(app: &App, plugin: &str, incoming_id: u64, incoming_byte
     drop_entries_off_ui(evicted);
     for id in evicted_ids {
         remove_signal(app, plugin, id);
-    }
-    if exceeded {
-        return Err(JsError::runtime("custom diff plugin limit exceeded"));
     }
     Ok(())
 }
@@ -204,10 +188,12 @@ fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usi
     let id = NEXT_CUSTOM_DIFF_ID.fetch_add(1, Ordering::Relaxed);
     let plugin = vmx.half.id.to_string();
     let vm = vmx.vm.get();
-    let parsed_bytes: usize = file_diffs.iter().map(estimate_file_diff_bytes).sum();
+    let parsed_bytes: usize = file_diffs
+        .iter()
+        .fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
     let approx_bytes = input_bytes.max(parsed_bytes).max(256);
     with_app("Diff.FromFiles", |app| {
-        enforce_pending_caps(app, &plugin, id, approx_bytes)?;
+        enforce_pending_caps(app, &plugin, approx_bytes)?;
         let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
         let active_path = file_diffs.first().map(|f| f.path().to_owned());
         let mut diffs = DiffDocState::new(file_diffs);
