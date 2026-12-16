@@ -14,8 +14,9 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, Refresh, RefreshEffect,
-    RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply, SessionReview,
+    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load, Refresh,
+    RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply,
+    SessionReview,
 };
 
 pub use reads::{
@@ -27,12 +28,13 @@ use reads::{apply_fetched_diffs, apply_fetched_vcs, set_session_mode_with_scope}
 /// Executes a [`ReviewJob`] off the UI thread against the live [`Server`].
 pub fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
     match job {
-        ReviewJob::ReadFolder { session_id, path, mode, generation, url } => {
+        ReviewJob::ReadFolder { session_id, server_base, path, mode, generation, url } => {
             // Matches `REVIEW_DIFF_TIMEOUT_MS = 30_000` (`packages/gui-plugins/src/review/model.ts`).
+            let server_base = if server_base.is_empty() { server.base.clone() } else { server_base };
             let result = server
                 .get_json_within_with(&url, std::time::Duration::from_secs(30), ChangeList::read_json_bytes)
                 .map_err(|e| e.to_string());
-            ReviewReply::FolderLoaded { session_id, path, mode, generation, result }
+            ReviewReply::FolderLoaded { session_id, server_base, path, mode, generation, result }
         }
     }
 }
@@ -40,8 +42,8 @@ pub fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
 /// Applies a completed [`ReviewReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn ReviewHost, reply: ReviewReply, tx: &mut Tx) {
     match reply {
-        ReviewReply::FolderLoaded { session_id, path, mode, generation, result } => {
-            folders::apply_loaded(host, &session_id, &path, mode, generation, result, tx);
+        ReviewReply::FolderLoaded { session_id, server_base, path, mode, generation, result } => {
+            folders::apply_loaded(host, &session_id, &server_base, &path, mode, generation, result, tx);
         }
     }
 }
@@ -74,29 +76,44 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
             focus_change(host, &sid, &path, anchor.as_ref(), tx);
         }
     }
-    if let Some((session_id, path, content)) = host.review().file_fetch.take() {
-        let clear_session = host.review().file_fetch_session.as_deref() == Some(session_id.as_str());
-        if clear_session || host.review().sessions.contains_key(&session_id) {
-            // Without a live server, drop fetched text and fail waiting folds so they do not stall.
-            let content = content.filter(|_| host.live_server().is_some());
+    if let Some(fetched) = host.review().file_fetch.take() {
+        let same_server = host.live_server().is_some_and(|s| s.base == fetched.server_base);
+        let clear_session =
+            host.review().file_fetch_session.as_deref() == Some(fetched.session_id.as_str());
+        let matches_session = host
+            .review()
+            .sessions
+            .get(&fetched.session_id)
+            .is_some_and(|sr| sr.server_base == fetched.server_base);
+        if clear_session || matches_session {
+            let same_dir = same_server
+                && host
+                    .session_directory(&fetched.session_id)
+                    .is_some_and(|d| crate::dir_key(d) == fetched.dir_key);
+            // Only attach text while server and directory still match; otherwise fail waiting
+            // folds on the matching session so switching back does not leave them stuck.
+            let content = fetched.content.filter(|_| same_dir);
             let review = host.review_mut();
             if clear_session {
                 review.file_fetch_session = None;
             }
-            let updated = review.sessions.get_mut(&session_id).is_some_and(|sr| {
+            let updated = review.sessions.get_mut(&fetched.session_id).is_some_and(|sr| {
+                if sr.server_base != fetched.server_base {
+                    return false;
+                }
                 tx.instant();
                 // The ranges waiting on this file's text open as asked, or fold again without it.
-                match content {
+                match &content {
                     Some(text) => {
-                        sr.diffs.attach_file_text(&path, &text);
-                        if let Some(nd) = sr.narrow.diff_mut(&path) {
-                            nd.attach_file_text(&path, &text);
+                        sr.diffs.attach_file_text(&fetched.path, text);
+                        if let Some(nd) = sr.narrow.diff_mut(&fetched.path) {
+                            nd.attach_file_text(&fetched.path, text);
                         }
                     }
                     None => {
-                        sr.diffs.text_failed(&path);
-                        if let Some(nd) = sr.narrow.diff_mut(&path) {
-                            nd.text_failed(&path);
+                        sr.diffs.text_failed(&fetched.path);
+                        if let Some(nd) = sr.narrow.diff_mut(&fetched.path) {
+                            nd.text_failed(&fetched.path);
                         }
                     }
                 }
@@ -104,7 +121,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
                 true
             });
             if updated {
-                host.on_review_changed(&session_id);
+                host.on_review_changed(&fetched.session_id);
                 changed = true;
             }
         }
@@ -153,6 +170,10 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         }
         RefreshEffect::None | RefreshEffect::WakeNow => {}
     }
+    if folders::reopen_expanded(host) {
+        tx.instant();
+        changed = true;
+    }
     changed
 }
 
@@ -192,20 +213,17 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     if !matches!(ty, "filesystem.changed" | "session.execution.succeeded" | "session.step.ended" | "session.revert.committed") {
         return false;
     }
+    if !host.route_matches_server() {
+        invalidate_server(host);
+        return false;
+    }
     if host.is_live() && !event_matches_active(host, data) {
         return false;
     }
     let fs_live = ty == "filesystem.changed" && host.is_live();
     let visible = if fs_live { host.review_surface_visible() } else { host.review_shown() };
     if !visible {
-        let needs_rev_bump = {
-            let r = host.review();
-            r.asked.as_ref().is_some_and(|(_, _, rev, _)| *rev >= r.revision)
-                || r.sessions
-                    .values()
-                    .any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= r.revision))
-        };
-        if needs_rev_bump {
+        if needs_revision_bump(host.review_untracked()) {
             host.review_mut().revision += 1;
         }
         return false;
@@ -220,6 +238,51 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     }
 }
 
+/// Marks sessions (and any matching in-flight diff read) bound to the currently checked-out
+/// non-routed server stale without bumping the shared [`ReviewPane::revision`], so live sessions
+/// on other servers stay valid.
+fn invalidate_server(host: &mut dyn ReviewHost) {
+    let Some(base) = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.is_empty()) else {
+        return;
+    };
+    let r = host.review_untracked();
+    let rev = r.revision;
+    let on_server = |sr: &SessionReview| sr.server_base == base;
+    let stale_asked = r.asked.as_ref().is_some_and(|(sid, _, asked_rev, _)| {
+        *asked_rev >= rev && r.sessions.get(sid.as_str()).is_some_and(on_server)
+    });
+    let stale_sessions = r.sessions.values().any(|sr| {
+        on_server(sr) && sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev)
+    });
+    if !stale_asked && !stale_sessions {
+        return;
+    }
+    let base = base.to_owned();
+    let review = host.review_mut();
+    let rev = review.revision;
+    if stale_asked {
+        review.clear_asked();
+    }
+    if stale_sessions {
+        for sr in review.sessions.values_mut() {
+            if sr.server_base == base
+                && let Load::Ready { revision, .. }
+                | Load::NoVcs { revision, .. }
+                | Load::Failed { revision, .. } = &mut sr.load
+                && *revision >= rev
+            {
+                *revision = 0;
+            }
+        }
+    }
+}
+
+fn needs_revision_bump(r: &ReviewPane) -> bool {
+    let rev = r.revision;
+    r.asked.as_ref().is_some_and(|(_, _, asked_rev, _)| *asked_rev >= rev)
+        || r.sessions.values().any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= rev))
+}
+
 fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
     let Some(active_sid) = host.active_session_id() else { return false };
     fn non_empty(v: &Value) -> Option<&str> { v.as_str().filter(|s| !s.is_empty()) }
@@ -227,7 +290,7 @@ fn event_matches_active(host: &dyn ReviewHost, data: &Value) -> bool {
     if event_sid == Some(active_sid) {
         return true;
     }
-    let Some(cur_dir) = host.session_directory(active_sid).filter(|d| !d.is_empty()) else { return true };
+    let Some(cur_dir) = host.session_directory(active_sid).filter(|d| !d.is_empty()) else { return event_sid.is_none() };
     let event_dir = non_empty(&data["eventLocation"]["directory"])
         .or_else(|| non_empty(&data["directory"]))
         .or_else(|| event_sid.and_then(|sid| host.session_directory(sid)).filter(|d| !d.is_empty()));
@@ -345,17 +408,25 @@ pub fn set_expand_mode(host: &mut dyn ReviewHost, mode: ExpandMode) {
     {
         request_missing_file_texts(host, &sid);
     }
-    stamp_all_sessions(host, |sr| sr.diffs.set_expand_mode(mode));
+    stamp_all_sessions(host, |sr| {
+        sr.diffs.set_expand_mode(mode);
+        sr.narrow.set_expand_mode(mode);
+    });
 }
 
 fn spawn_file_text_fetch(host: &mut dyn ReviewHost, srv: Server, sid: String, path: String) {
     let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
+    let server_base = srv.base.clone();
+    let dir_key = crate::dir_key(&directory);
     let review = host.review_mut();
     review.file_fetch_session = Some(sid.clone());
-    review.file_fetch.request((sid, directory, path), move |(sid, dir, path)| {
-        let content = fetch_live_file_text(&srv, &dir, &path);
-        (sid, path, content)
-    });
+    review.file_fetch.request(
+        (sid, server_base, dir_key, directory, path),
+        move |(session_id, server_base, dir_key, dir, path)| {
+            let content = fetch_live_file_text(&srv, &dir, &path);
+            FetchedFileText { session_id, server_base, dir_key, path, content }
+        },
+    );
 }
 
 /// Re-hydrates a reclaimed, summary-only, or stale-revision session (when no full diff fetch is
