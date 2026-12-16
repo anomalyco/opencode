@@ -182,9 +182,18 @@ export const GithubCopilotPlugin = define({
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
       value.type === "oauth" ? { baseURL: copilotBaseURL(value.metadata) } : {},
     )
+    yield* ctx.integration.transform((editor) => {
+      editor.method.remove("github-copilot", { type: "key" })
+      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
+      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
+      editor.method.update({
+        integrationID: Provider.ID.githubCopilot,
+        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
+      })
+      editor.method.update(oauth(ctx.app))
+    })
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
-      // The connection alone is enough to offer Auto while the first load runs.
       initial: { connection: yield* ctx.integration.connection.active("github-copilot") } as {
         readonly baseURL?: string
         readonly token?: string
@@ -295,16 +304,6 @@ export const GithubCopilotPlugin = define({
       }),
     })
 
-    yield* ctx.integration.transform((editor) => {
-      editor.method.remove("github-copilot", { type: "key" })
-      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
-      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
-      editor.method.update({
-        integrationID: Provider.ID.githubCopilot,
-        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
-      })
-      editor.method.update(oauth(ctx.app))
-    })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
       if (!item) return
@@ -345,8 +344,7 @@ export const GithubCopilotPlugin = define({
             model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
-      // Only the live list says whether the account has Auto, but most do, and on Free and Student plans it is the only
-      // model. Offer it until that list arrives; picking it waits for the list.
+      // Most accounts have Auto, so offer it until the live list confirms it.
       if (loaded.connection)
         evt.models.update(item.provider.id, CopilotModels.auto, (model) =>
           Object.assign(model, CopilotModels.pendingAuto(url)),
@@ -383,7 +381,6 @@ export const GithubCopilotPlugin = define({
       previous: SessionRoute | undefined,
     ) {
       const loaded = discovered.current
-      // Without a pick the request would go out for a model named "auto", which Copilot doesn't serve.
       if (!loaded.baseURL || !loaded.token || !loaded.models)
         return yield* Effect.die(new Error("Copilot Auto is unavailable: could not load the account's model list"))
       if (!CopilotModels.autoModel(loaded.baseURL, loaded.models))
@@ -435,48 +432,37 @@ export const GithubCopilotPlugin = define({
               : `Copilot Auto could not select tier '${tier}'`,
           ),
         )
-      const fallback = CopilotModels.autoFallback(loaded.models)
+      const models = Array.from(loaded.models.values())
+      const fallback =
+        models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
+      // An Auto-only model needs the session token from the router, not a direct request.
       if (!fallback) return yield* Effect.die(new Error("Copilot Auto could not select a model"))
       // Retry routing soon when the router fails or picks a model this client cannot serve.
       return { model: fallback.id, account: loaded.token, until: now + 5 * 60_000 }
     })
-    // A Session's title and first reply resolve at the same time, so the second waits for the first one's pick.
+    // A Session's title and first reply resolve together and share one pick.
     const routing = KeyedMutex.makeUnsafe<Session.ID>()
-    const pick = Effect.fnUntraced(function* (sessionID: Session.ID, tier: string | undefined) {
-      // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
-      if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
-        return yield* Effect.die(new Error(`Copilot Auto tier '${tier}' is not enabled for this account`))
-      const now = yield* Clock.currentTimeMillis
-      const cached = routes.get(sessionID)
-      const usable =
-        cached && cached.until > now && cached.account === discovered.current.token && cached.tier === tier
-          ? cached
-          : undefined
-      const current = usable && !usable.reroute ? usable : yield* route(sessionID, tier, usable)
-      for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
-      routes.set(sessionID, current)
-      return current.model
-    })
     yield* ctx.session.hook(
       "experimental.model.resolve",
       (evt) =>
         Effect.gen(function* () {
           if (evt.model.id !== CopilotModels.auto) return
-          // Titles wait too: the title hook below needs the list to find the utility model.
           if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
-          const picked = pick(evt.sessionID, evt.model.variant === "default" ? undefined : evt.model.variant).pipe(
-            routing.withLock(evt.sessionID),
-          )
-          // The title hook prefers a free utility model. This one serves the title when that is missing or fails, so a
-          // failed pick must not stop the title.
-          const model =
-            evt.kind === "title"
-              ? ((discovered.current.models && CopilotModels.autoFallback(discovered.current.models)?.id) ??
-                (yield* picked.pipe(Effect.catchDefect(() => Effect.succeed(undefined)))))
-              : yield* picked
-          if (!model) return
-          evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(model) })
-        }),
+          const tier = evt.model.variant === "default" ? undefined : evt.model.variant
+          // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
+          if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
+            return yield* Effect.die(new Error(`Copilot Auto tier '${tier}' is not enabled for this account`))
+          const now = yield* Clock.currentTimeMillis
+          const cached = routes.get(evt.sessionID)
+          const usable =
+            cached && cached.until > now && cached.account === discovered.current.token && cached.tier === tier
+              ? cached
+              : undefined
+          const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
+          for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
+          routes.set(evt.sessionID, current)
+          evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(current.model) })
+        }).pipe(routing.withLock(evt.sessionID)),
       { providerID: Provider.ID.githubCopilot },
     )
     // Compaction rewrites the prompt, so the request after it routes again, like Copilot's own clients. The compaction

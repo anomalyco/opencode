@@ -139,7 +139,6 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       return state.current
     },
     refresh: FiberHandle.run(loading, refresh).pipe(Effect.asVoid),
-    /** Waits for the running load, if any. */
     settled: FiberHandle.awaitEmpty(loading),
   }
 })
