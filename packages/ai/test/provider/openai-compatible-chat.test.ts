@@ -583,6 +583,37 @@ describe("OpenAI-compatible Chat route", () => {
     }),
   )
 
+  it.effect("keeps parallel tool calls apart when a new id reuses an index", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "weather", description: "Get weather", inputSchema: { type: "object" } })],
+      }).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({
+                tool_calls: [
+                  { index: 0, id: "call_paris", function: { name: "weather", arguments: '{"city":"Paris"}' } },
+                ],
+              }),
+              deltaChunk({
+                tool_calls: [{ index: 0, id: "call_london", function: { name: "weather", arguments: '{"city":"' } }],
+              }),
+              deltaChunk({ tool_calls: [{ index: 0, function: { arguments: 'London"}' } }] }),
+              deltaChunk({}, "tool_calls"),
+            ),
+          ),
+        ),
+      )
+
+      expect(response.toolCalls).toMatchObject([
+        { id: "call_paris", name: "weather", input: { city: "Paris" } },
+        { id: "call_london", name: "weather", input: { city: "London" } },
+      ])
+    }),
+  )
+
   it.effect("rejects a stream without a required finish reason", () =>
     Effect.gen(function* () {
       const error = yield* ai

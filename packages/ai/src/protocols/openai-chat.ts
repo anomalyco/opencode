@@ -322,6 +322,8 @@ export interface ParserState {
   readonly reasoningEmitted: boolean
   readonly latestToolIndex?: number
   readonly nextToolIndex: number
+  /** Provider indexes that a later call id reused, mapped to that call's own slot. */
+  readonly toolIndexAliases: Partial<Record<number, number>>
   readonly requireFinishReason: boolean
 }
 
@@ -1135,6 +1137,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     let customCalls = state.customCalls
     let latestToolIndex = state.latestToolIndex
     let nextToolIndex = state.nextToolIndex
+    let toolIndexAliases = state.toolIndexAliases
 
     let lifecycle = state.lifecycle
 
@@ -1183,14 +1186,20 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
 
     if (delta?.refusal) lifecycle = Lifecycle.refused(Lifecycle.textDelta(lifecycle, events, "text-0", delta.refusal))
 
-    // Compatible providers may omit indexes. Prefer durable identity, then use
-    // batch position for parallel deltas or the latest call for sparse chunks.
+    // Compatible providers may omit indexes or reuse one for a new call id. Prefer
+    // durable identity, then use batch position for parallel deltas or the latest
+    // call for sparse chunks.
     for (const [position, tool] of toolDeltas.entries()) {
       const matched = toolIndexByID(tools, pendingTools, tool.id || undefined)
-      const fallback = toolDeltas.length > 1 ? position : (latestToolIndex ?? position)
+      const provided = tool.index ?? undefined
+      const slot = provided === undefined ? undefined : (toolIndexAliases[provided] ?? provided)
+      const fallback = slot ?? (toolDeltas.length > 1 ? position : (latestToolIndex ?? position))
       const fallbackTool = tools[fallback] ?? pendingTools[fallback]
-      const index =
-        tool.index ?? matched ?? (tool.id && fallbackTool?.id && fallbackTool.id !== tool.id ? nextToolIndex : fallback)
+      const reused = Boolean(tool.id && fallbackTool?.id && fallbackTool.id !== tool.id)
+      const index = matched ?? (reused ? nextToolIndex : fallback)
+      // Later id-less deltas at the reused provider index belong to the new call.
+      if (provided !== undefined && matched === undefined && reused)
+        toolIndexAliases = { ...toolIndexAliases, [provided]: index }
       const current = tools[index]
       const pending = pendingTools[index]
       const id = current?.id ?? pending?.id ?? (tool.id || undefined)
@@ -1275,6 +1284,7 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         reasoningEmitted,
         latestToolIndex,
         nextToolIndex,
+        toolIndexAliases,
         requireFinishReason: state.requireFinishReason,
       },
       events,
@@ -1364,6 +1374,7 @@ export const protocol = Protocol.make({
       reasoningDetailsObserved: false,
       reasoningEmitted: false,
       nextToolIndex: 0,
+      toolIndexAliases: {},
       requireFinishReason: request.model.compatibility?.requireFinishReason ?? true,
     }),
     step: (state: ParserState, event) => (event === DONE ? Effect.succeed([state, []] as const) : step(state, event)),
