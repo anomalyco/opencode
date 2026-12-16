@@ -674,6 +674,13 @@ impl App {
         }
     }
 
+    /// Leaves any active queue edit for `session` on the currently checked-out server only.
+    pub(crate) fn leave_session_queue_edit_local(&mut self, session: &str) {
+        if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
+            leave_edit(self, session);
+        }
+    }
+
     pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
         if self.queue_ops().get(session).and_then(machine::Queue::editing).is_some() {
             leave_edit(self, session);

@@ -422,9 +422,13 @@ impl Closed {
     fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
         if let Some(key) = target {
-            let at = self.0.iter().rposition(|e| e.tab.uid_eq(key) && !skip(e))
-                .or_else(|| self.0.iter().rposition(|e| e.tab.id == key && !skip(e)))?;
-            return (!is_open(&self.0[at])).then(|| self.0.remove(at));
+            if let Some(at) = self.0.iter().rposition(|e| e.tab.uid_eq(key)) {
+                return (!skip(&self.0[at]) && !is_open(&self.0[at])).then(|| self.0.remove(at));
+            }
+            let mut matched = self.0.iter().enumerate().filter(|(_, e)| e.tab.id == key);
+            let (at, entry) = matched.next()?;
+            let blocked = matched.next().is_some() || skip(entry) || is_open(entry);
+            return (!blocked).then(|| self.0.remove(at));
         }
         let mut i = self.0.len();
         while i > 0 {

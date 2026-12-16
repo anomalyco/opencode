@@ -78,6 +78,20 @@ impl History {
         matches!(self.cursor, Cursor::Idle(i) if self.stack.get(i).is_some_and(|cur| cur.route == *route && cur.settings == *settings))
     }
 
+    /// Whether `Route::Home` with Settings closed must still be observed (leaving a Settings
+    /// entry or settling a traversal to Home or away from Settings).
+    fn tracks_home(&self) -> bool {
+        if self.stack.get(self.index()).is_some_and(|p| p.settings.is_some()) {
+            return true;
+        }
+        matches!(
+            self.cursor,
+            Cursor::Traversing { source, target }
+                if self.stack.get(target).is_some_and(|p| p.route == Route::Home && p.settings.is_none())
+                    || self.stack.get(source).is_some_and(|p| p.settings.is_some())
+        )
+    }
+
     /// Where the app is now.
     fn observe(&mut self, now: Place) {
         if let Cursor::Traversing { source, target } = self.cursor {
@@ -161,7 +175,7 @@ pub fn bracket(ev: &KeyEvent, tx: &Tx) -> Option<bool> {
 impl App {
     /// Notes where the app is, so a move made since the last look joins the history.
     pub fn sync_history(&mut self) {
-        if *self.route == Route::Home && !self.settings_open() {
+        if *self.route == Route::Home && !self.settings_open() && !self.nav.tracks_home() {
             return;
         }
         let page = self.settings_open().then(|| self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.clone());
@@ -175,8 +189,16 @@ impl App {
     /// Opens the entry before (or after) this one. False when there's nowhere to go.
     pub fn navigate(&mut self, forward: bool, tx: &mut Tx) -> bool {
         self.sync_history();
-        let dest = if self.settings_open() && self.project_navigation() {
-            self.restore_project_tab().map(|tab| Place { route: tab.route(), settings: None })
+        let dest = if !forward && self.settings_open() {
+            let tab = if self.project_navigation() {
+                self.restore_project_tab().map(|tab| Place { route: tab.route(), settings: None })
+            } else {
+                None
+            };
+            tab.or_else(|| {
+                (self.nav.index() == 0 && *self.route == Route::Home)
+                    .then_some(Place { route: Route::Home, settings: None })
+            })
         } else {
             None
         };
