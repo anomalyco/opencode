@@ -90,6 +90,10 @@ fn main() -> io::Result<()> {
             if id != "en" {
                 locales.entry(id.to_owned()).or_default().1 = Some(path);
             }
+        } else if name_str == "manifest.json" {
+            // `rune_i18n::codegen::generate_later` emits `manifest.json` for manifest-driven
+            // loaders; `opencode-i18n` builds its own `BUNDLE_MANIFEST` and Windows/macOS
+            // packagers stage only `<id>.txt` and `<id>.spans`.
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
