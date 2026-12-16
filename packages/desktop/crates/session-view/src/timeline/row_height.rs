@@ -48,16 +48,11 @@ fn col_bucket(r: [f32; 4]) -> u32 {
     if w >= max_w { u32::MAX } else { (w / 4.0).round() as u32 }
 }
 
-/// Exact clamped column width bits for wrap-sensitive `Calls::Files` height-shape checks.
-pub(super) fn exact_col_w<S: TimelineHost>(s: &S) -> Option<u32> {
-    let bits = |r: [f32; 4]| {
-        let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
-        if !r[2].is_finite() || !max_w.is_finite() || !sides.is_finite() || max_w <= 0.0 { return 0; }
-        let raw = (r[2] - sides).max(0.0);
-        if raw >= max_w { u32::MAX } else { raw.to_bits() }
-    };
-    rune::memo::layout_with("timeline-estimate-width", bits).or_else(|| rune::memo::layout_with("timeline", bits))
-        .or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, bits)))
+/// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
+pub(super) fn files_col_bucket<S: TimelineHost>(s: &S) -> Option<u32> {
+    rune::memo::layout_with("timeline-estimate-width", col_bucket)
+        .or_else(|| rune::memo::layout_with("timeline", col_bucket))
+        .or_else(|| s.timeline_frame().and_then(|f| rune::memo::layout_with(f, col_bucket)))
 }
 
 /// Upper bucket edge keeps settled wrap estimates conservative; skip sub-160 pt columns.
@@ -271,16 +266,20 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
             || super::group_hash::steps_has_shutting_disclosure(expanded, &t.session, &steps)
         { return None; }
         let mut h = DefaultHasher::new();
+        let mut script_disc = 0u64;
         if let Some(sl) = eff_script {
             let st = sl.step(slice, script_diffs)?;
             let tp = st.tool_ref()?;
             if *tp.status != opencode_kit::model::ToolStatus::Completed || expanded.any_shutting_parts("tool:", tp.id, "") { return None; }
-            (tp.id, tp.summary().metadata_hash, tp.summary().input.input_hash, expanded.stamp_parts("tool:", tp.id, "")).hash(&mut h);
+            script_disc = expanded.stamp_parts("tool:", tp.id, "");
+            (tp.id, tp.summary().metadata_hash, tp.summary().input.input_hash, script_disc).hash(&mut h);
         }
-        let col_w = exact_col_w(s);
+        let disc = super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps);
+        let wraps = disc != 0 || script_disc != 0 || s.timeline_detail().expanded(crate::detail::Category::Edit)
+            || steps.iter().any(|st| st.tool_ref().is_some_and(|tp| !tp.summary().diagnostics().is_empty()));
+        let col_w = wraps.then(|| files_col_bucket(s)).flatten();
         ((layout, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
-            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session),
-            super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps))).hash(&mut h);
+            (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session), disc)).hash(&mut h);
         for st in &steps {
             if let Some(tp) = st.tool_ref() { (tp.summary().metadata_hash, tp.summary().input.input_hash).hash(&mut h); }
             else if let crate::turns::Step::Change { file, payload, .. } = st {

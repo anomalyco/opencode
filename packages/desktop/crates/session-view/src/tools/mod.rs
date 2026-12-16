@@ -89,7 +89,7 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     files::forget_sessions(session_ids);
     diff_cache::rest_trim(false);
 }
-pub(crate) use lists::{column_below, column_min};
+pub(crate) use lists::{column_below, column_layout, column_min};
 pub use lists::{read_group, skill_group, skill_name};
 pub use plain::strip_ansi;
 

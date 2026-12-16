@@ -25,7 +25,7 @@ struct SpecSigHost<'a> {
     user_mentions_hash: &'a dyn Fn(&str, &ProseText) -> u64,
     subagent_stamp: &'a dyn Fn(&Step<'_>) -> (SubagentRowStamp, bool),
     group_header_stamp: &'a dyn Fn(&str, bool) -> (u64, u64),
-    exact_col_w: &'a dyn Fn() -> Option<u32>,
+    files_col_bucket: &'a dyn Fn() -> Option<u32>,
     working_sealed_footer: &'a dyn Fn(&str) -> bool,
     now_minute_ms: &'a dyn Fn() -> i64,
     model_name: &'a dyn Fn(&ModelRef) -> String,
@@ -206,6 +206,23 @@ fn disc_shutting(expanded: &Disclosures, key: &str) -> bool {
     matches!(expanded.get(key), Some(Disclosure::Shutting { .. }))
 }
 
+fn files_wrap_sensitive(
+    t: &Transcript, start: usize, script_loc: Option<crate::turns::Loc>,
+    group: &[crate::turns::Loc], ctx: &TimelineRowCtx, expanded: &Disclosures,
+) -> Option<bool> {
+    if ctx.detail.expanded(crate::detail::Category::Edit) { return Some(true); }
+    let eff = script_loc.filter(|_| ctx.script_diffs && !ctx.flatten_cm);
+    let hi = eff.map_or(0, |sl| sl.entry).max(group.last()?.entry);
+    let slice = t.messages.get(start..(start + hi as usize + 1).min(t.messages.len()))?;
+    let has_diag = |st: &Step<'_>| st.tool_ref().is_some_and(|tp| !tp.summary().diagnostics().is_empty());
+    if expanded.none_touched() {
+        return group.iter().try_fold(false, |acc, l| Some(acc || has_diag(&l.step(slice, ctx.script_diffs)?)));
+    }
+    if let Some(sl) = eff && sl.step(slice, ctx.script_diffs)?.tool_ref().is_some_and(|tp| expanded.stamp_parts("tool:", tp.id, "") != 0) { return Some(true); }
+    let steps = group_hash::steps_from_locs(group, slice, ctx.script_diffs)?;
+    Some(group_hash::steps_disclosure_stamp(expanded, &t.session, &steps) != 0 || steps.iter().any(has_diag))
+}
+
 #[allow(clippy::too_many_lines)]
 #[inline(never)]
 fn spec_sig_inner(
@@ -379,8 +396,10 @@ fn spec_sig_inner(
                     script_loc,
                     group,
                 } if !group.is_empty() => {
-                    let files_geom = (*kind == crate::turns::Calls::Files)
-                        .then(|| ((host.exact_col_w)(), rune::text::font_epoch()));
+                    let files_geom = (*kind == crate::turns::Calls::Files).then(|| {
+                        let w = files_wrap_sensitive(t, *start, *script_loc, group.as_ref(), ctx, (host.expanded)()).unwrap_or(true);
+                        (w.then(|| (host.files_col_bucket)()).flatten(), rune::text::font_epoch())
+                    });
                     (
                         TAG_CALLS,
                         *start,
@@ -539,7 +558,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
                     .marks(&t.session)
                     .group_header_stamp(disc, mounted)
             },
-            exact_col_w: &|| super::super::row_height::exact_col_w(s),
+            files_col_bucket: &|| super::super::row_height::files_col_bucket(s),
             working_sealed_footer: &|key| {
                 s.working_state().sealed_footer(&t.session, key).is_some()
             },

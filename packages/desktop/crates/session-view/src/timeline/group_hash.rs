@@ -562,18 +562,17 @@ fn has_indented_fence(body: &str) -> bool {
     })
 }
 
-/// Table widths affect wrapping, but changes smaller than a painted pixel
-/// near the end of a split animation need not rebuild the whole reply.
+/// Floor-bucket table widths to 4 pt steps below `content_w` across all pane resizes.
 pub(super) fn block_width<S: TimelineHost>(s: &S) -> f32 {
-    if rune::memo::layout_with("timeline-estimate-width", |_| ()).is_some() {
-        let scale = crate::scroller::device_scale();
-        let bits = rune::memo::layout_with("timeline-area", move |r| {
-            let w = (r[2] - crate::style::sides()).max(0.0);
-            ((w * scale).round() / scale).min(crate::style::content_w()).to_bits()
-        });
-        if let Some(bits) = bits { return f32::from_bits(bits); }
-    }
-    crate::genui::width(s)
+    let bucket = |r: [f32; 4]| {
+        let max_w = crate::style::content_w().max(0.0);
+        let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
+        (if w >= max_w { max_w } else { (w / 4.0).floor() * 4.0 }).to_bits()
+    };
+    rune::memo::layout_with("timeline-area", bucket).or_else(|| s.timeline_frame().map_or_else(
+        || s.active_session_id().and_then(|id| rune::memo::layout_with(&format!("scroll-{id}"), bucket)),
+        |f| rune::memo::layout_with(f, bucket),
+    )).map_or_else(crate::style::content_w, f32::from_bits)
 }
 
 /// Resolves the `MarkdownStyle` width for `body` without subscribing plain prose or top-level
