@@ -17,7 +17,7 @@ const MCP_THRESHOLD_CAP: usize = 16;
 
 enum McpWidths {
     Exact(Box<[f32]>),
-    Bucketed,
+    ExactClamped,
 }
 
 impl Default for McpWidths {
@@ -124,12 +124,12 @@ impl Dependencies {
         deps.shells = shells.into_boxed_slice();
         deps.sessions = sessions.into_boxed_slice();
         mcp.sort_by(f32::total_cmp);
-        deps.mcp_widths = if mcp_overflow { McpWidths::Bucketed } else { McpWidths::Exact(mcp.into_boxed_slice()) };
+        deps.mcp_widths = if mcp_overflow { McpWidths::ExactClamped } else { McpWidths::Exact(mcp.into_boxed_slice()) };
         deps
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        let mcp = match &self.mcp_widths { McpWidths::Exact(ts) => size_of_val(ts.as_ref()), McpWidths::Bucketed => 0 };
+        let mcp = match &self.mcp_widths { McpWidths::Exact(ts) => size_of_val(ts.as_ref()), McpWidths::ExactClamped => 0 };
         size_of::<Self>() + mcp + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
             .map(|ids| size_of_val(ids.as_ref()) + ids.iter().map(|id| id.len()).sum::<usize>()).sum::<usize>()
     }
@@ -206,10 +206,8 @@ impl Dependencies {
                 let (max_w, hit) = crate::tools::column_layout(s, session, count);
                 hit.unwrap_or_else(|| count(max_w))
             }
-            McpWidths::Bucketed => {
-                let max_w = crate::style::content_w().max(0.0);
-                let bucket = move |w: f32| if w >= max_w { u32::MAX } else { (w / 16.0).floor() as u32 };
-                crate::tools::column_layout(s, session, bucket).1.unwrap_or(u32::MAX)
+            McpWidths::ExactClamped => {
+                crate::tools::column_min(s, session, crate::style::content_w()).to_bits()
             }
         };
         mcp_stamp.hash(&mut h);

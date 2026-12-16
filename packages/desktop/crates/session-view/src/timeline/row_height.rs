@@ -33,7 +33,7 @@ const USER_PAD_Y: f32 = 12.0;
 const USER_FOLDED_CAP: f32 = (crate::fold::SHOW as f32) * USER_LINE_H + 20.0;
 
 #[derive(Clone, Copy)]
-pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) col_w: Option<f32> }
+pub(super) struct LayoutInfo { pub(super) hash: u64, pub(super) widthless: u64, pub(super) col_w: Option<f32> }
 
 /// Clamp to the reading column; narrower panes round to 4 pt buckets, invalid widths to zero.
 fn col_bucket(r: [f32; 4]) -> u32 {
@@ -78,12 +78,13 @@ pub(super) fn layout<S: TimelineHost>(s: &S, p: &Pal, scroll_key: &str) -> Layou
         .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket));
     let mut h = DefaultHasher::new();
     (
-        s.transcript_source_id(),
-        [s.content_width().to_bits(), max_w.to_bits(), sides.to_bits(), crate::scroller::device_scale().to_bits()],
-        (held.is_some(), bucket), p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
+        s.transcript_source_id(), crate::scroller::device_scale().to_bits(),
+        p.generation, p.readable, opencode_ui::readability::stamp(), opencode_i18n::locale().id(),
         s.timeline_detail(), [s.wrap_code_blocks(), s.timeline_tiles()],
     ).hash(&mut h);
-    LayoutInfo { hash: h.finish(), col_w: col_width_from_bucket(bucket, max_w) }
+    let widthless = h.finish();
+    ([s.content_width().to_bits(), max_w.to_bits(), sides.to_bits()], held.is_some(), bucket).hash(&mut h);
+    LayoutInfo { hash: h.finish(), widthless, col_w: col_width_from_bucket(bucket, max_w) }
 }
 
 thread_local! {
@@ -195,16 +196,16 @@ pub(super) fn is_turn_text_settling<S: TimelineHost>(s: &S, session: &str, row_k
     s.working_state().is_settling_row_key(session, row_key)
 }
 
-pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+pub(super) fn shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo) -> Option<u64> {
     shape_inner(s, t, r, layout, false)
 }
 
 /// Prefix edits have their own revision; pause reveal/working reads to keep the suffix cache hot.
-pub(super) fn prefix_shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64) -> Option<u64> {
+pub(super) fn prefix_shape<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo) -> Option<u64> {
     shape_inner(s, t, r, layout, true)
 }
 
-fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64, prefix: bool) -> Option<u64> {
+fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: LayoutInfo, prefix: bool) -> Option<u64> {
     if let RowContent::User { message, above, below, top } = &r.content {
         let Message::User { id, text, .. } = t.messages.get(*message)? else { return None };
         if s.user_glow_at(id).is_some()
@@ -243,7 +244,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         };
         let mut h = DefaultHasher::new();
         (
-            layout, &t.session, &r.key, id.as_str(), text,
+            layout.hash, &t.session, &r.key, id.as_str(), text,
             [*above, *below, fold_user, open, s.assistive()],
             [top.to_bits(), viewport.to_bits()],
             quotes, s.user_status_version(id), md_shape,
@@ -277,8 +278,8 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
         let disc = super::group_hash::steps_disclosure_stamp(expanded, &t.session, &steps);
         let wraps = disc != 0 || script_disc != 0 || s.timeline_detail().expanded(crate::detail::Category::Edit)
             || steps.iter().any(|st| st.tool_ref().is_some_and(|tp| !tp.summary().diagnostics().is_empty()));
-        let col_w = wraps.then(|| files_col_bucket(s)).flatten();
-        ((layout, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
+        let (layout_h, col_w) = if wraps { (layout.hash, files_col_bucket(s)) } else { (layout.widthless, None) };
+        ((layout_h, col_w, rune::text::font_epoch(), &t.session, &r.key, *start, pt.to_bits()),
             (*after_changes, eff_script, group.as_ref(), script_diffs, flatten_cm, s.session_directory(&t.session), disc)).hash(&mut h);
         for st in &steps {
             if let Some(tp) = st.tool_ref() { (tp.summary().metadata_hash, tp.summary().input.input_hash).hash(&mut h); }
@@ -301,7 +302,7 @@ fn shape_inner<S: TimelineHost>(s: &S, t: &Transcript, r: &RowSpec, layout: u64,
     let mut h = DefaultHasher::new();
     let hidden_diagram = scan.has(FLAG_FENCE).then(|| body.with_str(|b| s.diagrams().hidden_in(b))).flatten();
     let mermaid_gen = scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation);
-    (layout, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
+    (layout.hash, &t.session, &r.key, &a.id, part, scan.hash, body.len(), pt.to_bits(),
         hidden_diagram, mermaid_gen, s.expanded().stamp(&r.key)).hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     super::group_hash::code_wrap_stamp(s.code_wrap_overrides(), &r.key).hash(&mut h);
