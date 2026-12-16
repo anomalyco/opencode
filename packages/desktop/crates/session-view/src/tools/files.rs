@@ -22,7 +22,7 @@ use rune_kit::diff::{FileDiff, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
-use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, sub_key, trigger};
+use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, trigger, write_file_disclosure_key};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -426,7 +426,8 @@ fn group_entries<'a, S: TimelineHost>(
 #[allow(clippy::too_many_arguments)]
 fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool, shape: RowShape) -> El {
     let shown = super::session_relative(s, cx.session, item.path);
-    let k = sub_key(group, format!("file:{shown}"));
+    let mut k = String::new();
+    write_file_disclosure_key(&mut k, group, shown);
     // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
     let open = crate::disclosure::is_open(s, &k, default_open);
     let first_entry = &item.entries[0];

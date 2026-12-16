@@ -256,11 +256,8 @@ pub(in super::super) fn files_steps_wrap(
                     if patchless_del || !seen.contains(&path) {
                         if !patchless_del { seen.push(path); }
                         let shown = crate::tools::relative(path, session_dir);
-                        key_buf.clear();
-                        let _ = std::fmt::Write::write_fmt(
-                            &mut key_buf, format_args!("tool:{msg}-{sc}-file-{index}/file:{shown}"),
-                        );
-                        if disc_open(expanded, &key_buf, default_open) { return true; }
+                        let key = crate::tools::write_script_file_disclosure_key(&mut key_buf, msg, sc, *index, shown);
+                        if disc_open(expanded, key, default_open) { return true; }
                     }
                 }
                 if split_after == Some(i + off) { seen.clear(); }
@@ -272,9 +269,8 @@ pub(in super::super) fn files_steps_wrap(
                 let mut check = |path: &str| {
                     if !touched { return default_open; }
                     let shown = crate::tools::relative(path, session_dir);
-                    key_buf.clear();
-                    let _ = std::fmt::Write::write_fmt(&mut key_buf, format_args!("tool:{first_id}/file:{shown}"));
-                    disc_open(expanded, &key_buf, default_open)
+                    let key = crate::tools::write_file_disclosure_key(&mut key_buf, first_id, shown);
+                    disc_open(expanded, key, default_open)
                 };
                 if sum.files_len().is_some_and(|len| len > 0) {
                     if sum.files().iter().any(|f| f.patch_card && check(&f.file)) { return true; }
