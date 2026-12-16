@@ -200,12 +200,6 @@ export const GatewayDiscoveryPlugin = define({
       return found.filter((target) => target !== undefined)
     })
 
-    const apply = Effect.fnUntraced(function* (next: ReadonlyMap<string, State>) {
-      if (isDeepStrictEqual(next, states.current)) return
-      states.current = new Map(next)
-      yield* ctx.provider.reload()
-    })
-
     const refresh = Effect.fn("GatewayDiscovery.refresh")(function* () {
       const prepared = yield* Effect.forEach(
         yield* targets(),
@@ -240,20 +234,21 @@ export const GatewayDiscoveryPlugin = define({
         }),
       )
       // A different endpoint or account never shows the previous one's models, even while its own list loads.
-      yield* apply(
-        new Map(
-          prepared.flatMap((item) => {
-            const state = states.current.get(item.target.providerID)
-            return state && (item.keep || state.key === item.key) ? [[item.target.providerID, state] as const] : []
-          }),
-        ),
+      const current = new Map(
+        prepared.flatMap((item) => {
+          const state = states.current.get(item.target.providerID)
+          return state && (item.keep || state.key === item.key) ? [[item.target.providerID, state] as const] : []
+        }),
       )
-      const loaded = yield* Effect.forEach(
+      const removed = current.size !== states.current.size
+      states.current = current
+      if (removed) yield* ctx.provider.reload()
+
+      yield* Effect.forEach(
         prepared,
         Effect.fnUntraced(function* (item) {
-          const previous = states.current.get(item.target.providerID)
           const auth = item.auth
-          if (!item.key || !auth) return item.keep && previous ? [[item.target.providerID, previous] as const] : []
+          if (!item.key || !auth) return
           // A refused key isn't hidden behind its last list. An identity's token can't be renewed on demand yet, so its
           // refusal keeps the list, as any other failure does.
           const named = Boolean(item.target.identity)
@@ -275,15 +270,20 @@ export const GatewayDiscoveryPlugin = define({
               connection: auth.connection,
               status: refused ? { status: "needs_auth", message: refused.message } : undefined,
             })
-          if (Result.isSuccess(result))
-            return [[item.target.providerID, { key: item.key, models: result.success }] as const]
+          // Publish into this refresh's map only. Shared loads can outlive a change of endpoint or account.
+          if (current !== states.current) return
+          const id = item.target.providerID
+          if (Result.isSuccess(result)) {
+            const next = { key: item.key, models: result.success }
+            if (isDeepStrictEqual(current.get(id), next)) return
+            current.set(id, next)
+            return yield* ctx.provider.reload()
+          }
           // A refused key's models go until a new one works.
-          if (refused && !named) return []
-          return previous?.key === item.key ? [[item.target.providerID, previous] as const] : []
+          if (refused && !named && current.delete(id)) yield* ctx.provider.reload()
         }),
-        { concurrency: "unbounded" },
+        { concurrency: "unbounded", discard: true },
       )
-      yield* apply(new Map(loaded.flat()))
     })
 
     // What decides each provider's list, without secrets, to tell a change that needs a new load from any other event.
