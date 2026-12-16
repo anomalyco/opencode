@@ -2,7 +2,7 @@
 //! mutations (packages/app/src/automations/source.ts, model.ts, opencode#66393).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use opencode_kit::client::{AutomationEndpoint, Server};
@@ -25,6 +25,12 @@ pub use mutate::{MutatePhase, Operation, is_running, mutate, seed_fixture};
 const RUNNING_INTERVAL_SECS: f64 = 1.0;
 const OPEN_INTERVAL_SECS: f64 = 5.0;
 const BG_INTERVAL_SECS: f64 = 30.0;
+
+static NEXT_CMD_GEN: AtomicU64 = AtomicU64::new(1);
+
+fn next_cmd_gen() -> u64 {
+    NEXT_CMD_GEN.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Input version stamp gating open and background Automations polling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,7 +229,7 @@ pub fn invalidate_commands(
         }
     };
     if dropped {
-        srv.cmd_gen = srv.cmd_gen.wrapping_add(1);
+        srv.cmd_gen = next_cmd_gen();
         srv.commands.retain(|_, c| *c != CmdOffer::Pending);
     }
     if let Some(phase) = next_phase(&srv.phase) {
@@ -474,7 +480,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
             let before = srv.commands.len();
             srv.commands.retain(|_, c| *c == CmdOffer::Offered);
             if srv.commands.len() != before {
-                srv.cmd_gen = srv.cmd_gen.wrapping_add(1);
+                srv.cmd_gen = next_cmd_gen();
             }
         }
         changed = true;
@@ -625,7 +631,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         st.servers
             .retain(|k, _| listed.iter().any(|l| !l.signed_out && l.key == *k));
         for item in listed.iter().filter(|l| !l.signed_out) {
-            let srv = st.servers.entry(item.key.clone()).or_default();
+            let srv = st.servers.entry(item.key.clone()).or_insert_with(|| ServerState {
+                cmd_gen: next_cmd_gen(),
+                ..ServerState::default()
+            });
             srv.server = Some(item.server.clone());
             if item.key == active_srv && let (Some(dir), Some(offer)) = (shared_dir, cached)
                 && srv.commands.get(dir) != Some(&offer)
