@@ -72,6 +72,7 @@ const WINDOW_HEADROOM = 0.01
 const OUTPUT_TOKEN_MIN = 1_024
 
 export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
+/** Tool failures and interactions that stop the step or require a new Location. */
 export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {

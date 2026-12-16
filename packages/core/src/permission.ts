@@ -77,7 +77,7 @@ export class DeclinedError extends Schema.TaggedError<DeclinedError>()("Permissi
 
 export class CancelledError extends Schema.TaggedError<CancelledError>()("Permission.CancelledError", {}) {
   override get message() {
-    return "Permission request cancelled because the location shut down. Retry the request in the next step."
+    return "Permission request cancelled because the location shut down."
   }
 }
 
@@ -367,8 +367,8 @@ const layer = Layer.effect(
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
             return yield* restore(Deferred.await(item.deferred)).pipe(
-              // Keep declines and shutdowns out of tool mapError handlers. SessionModelRequest
-              // recovers them as interaction errors. Corrections stay typed so the model gets the feedback.
+              // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
+              // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
               Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
               Effect.ensuring(
                 Effect.sync(() => {

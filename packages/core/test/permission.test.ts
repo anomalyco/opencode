@@ -915,7 +915,12 @@ describe("Permission", () => {
       const late = yield* service.assert(assertion()).pipe(Effect.exit)
       for (const exit of [pending, late]) {
         expect(exit._tag).toBe("Failure")
-        if (exit._tag === "Failure") expect(Cause.squash(exit.cause)).toBeInstanceOf(Permission.CancelledError)
+        if (exit._tag === "Failure")
+          expect(
+            exit.cause.reasons.some(
+              (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.CancelledError,
+            ),
+          ).toBe(true)
       }
       expect(yield* service.list()).toEqual([])
       expect(yield* service.ask(assertion())).toMatchObject({ effect: "deny" })

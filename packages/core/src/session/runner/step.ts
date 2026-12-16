@@ -237,13 +237,13 @@ export const make = Effect.gen(function* () {
         if (!streamInterrupted && Exit.isFailure(joined) && fibers.length > 0) yield* stopTools
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
-        const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined))
+        const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), input.isLocationClosed())
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
         // commands still running for them. Any other interrupt settles the calls here.
         if (
           (streamInterrupted || tools.interrupted) &&
-          tools.declines.length === 0 &&
+          tools.interactions.length === 0 &&
           input.interruption?.() !== "user" &&
           handingOff()
         )
@@ -359,12 +359,12 @@ export const make = Effect.gen(function* () {
         }
         if (llmError) yield* publisher.failAssistant(llmError)
 
-        for (const decline of tools.declines)
-          yield* publisher.failTool(decline.call.id, {
+        for (const interaction of tools.interactions)
+          yield* publisher.failTool(interaction.call.id, {
             type: "aborted",
-            message: interactionMessage(decline.reason, input.isLocationClosed()),
+            message: interaction.message,
           })
-        const interrupted = tools.declines.length > 0 || streamInterrupted || tools.interrupted
+        const interrupted = tools.interactions.length > 0 || streamInterrupted || tools.interrupted
         const toolFailure = interrupted
           ? TOOLS_INTERRUPTED
           : tools.failure !== undefined
@@ -411,14 +411,18 @@ export const make = Effect.gen(function* () {
             })
         }
 
-        if (llmError && retry?.retry && tools.declines.length === 0 && !tools.interrupted)
+        if (llmError && retry?.retry && tools.interactions.length === 0 && !tools.interrupted)
           return Outcome.Retry({ error: llmError, decision: retry, freshAssistant: true })
 
         if (Exit.isFailure(stream)) return yield* Effect.failCause(stream.cause)
-        if (tools.declines.length > 0) {
+        if (tools.interactions.length > 0) {
+          // A user rejection still stops the session if a sibling was cancelled by a reload.
+          if (tools.interactions.some((interaction) => interaction.user)) {
+            if (input.stopReason) yield* input.stopReason("user")
+            return yield* Effect.interrupt
+          }
+          // Only a closed Location hands off to a new one. Otherwise keep the claim for restart.
           if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
-          // A decline is the user stopping the turn, not a shutdown: it must release the claim, not resume on restart.
-          if (input.stopReason) yield* input.stopReason("user")
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)
@@ -437,11 +441,12 @@ export const make = Effect.gen(function* () {
   return { attempt }
 })
 
-function interactionMessage(error: SessionModelRequest.InteractionError, closed: boolean) {
-  if (error._tag === "Permission.CancelledError") return error.message
-  if (closed) return "Interaction cancelled because the location shut down"
-  if (error._tag === "QuestionTool.CancelledError") return error.message
-  return "The user declined this tool call"
+function classifyInteraction(error: SessionModelRequest.InteractionError, closed: boolean) {
+  if (error._tag === "Permission.DeclinedError") return { user: true, message: "The user declined this tool call" }
+  if (error._tag === "Permission.CancelledError") return { user: false, message: error.message }
+  // Questions use the same error for a dismissal and for a form closed by shutdown.
+  if (closed) return { user: false, message: "Interaction cancelled because the location shut down" }
+  return { user: true, message: error.message }
 }
 
 // Thinking the route streamed with an empty signature goes back the same way unless config requires signatures.
@@ -467,11 +472,12 @@ const classifyToolExits = (
   runs: ReadonlyArray<{ readonly call: ToolCall }>,
   // The step was interrupted while it waited for its tools.
   interruptedWhileWaiting: boolean,
+  closed: boolean,
 ) => {
-  const declines = exits.flatMap((exit, index) =>
+  const interactions = exits.flatMap((exit, index) =>
     Exit.isFailure(exit)
       ? exit.cause.reasons.flatMap((reason) =>
-          Cause.isFailReason(reason) ? [{ call: runs[index].call, reason: reason.error }] : [],
+          Cause.isFailReason(reason) ? [{ call: runs[index].call, ...classifyInteraction(reason.error, closed) }] : [],
         )
       : [],
   )
@@ -483,7 +489,7 @@ const classifyToolExits = (
       return reasons.length > 0 ? [Cause.fromReasons<never>(reasons)] : []
     })
     .at(0)
-  return { interrupted: interruptedWhileWaiting || causes.some(Cause.hasInterrupts), declines, failure }
+  return { interrupted: interruptedWhileWaiting || causes.some(Cause.hasInterrupts), interactions, failure }
 }
 
 // How long a user's stop waits for the tools it asked to stop before interrupting them.
