@@ -12,6 +12,7 @@ pub mod attachments;
 mod chrome;
 mod delivery;
 mod dividers;
+pub mod favorite_host;
 pub mod fork_origin;
 pub(crate) mod group_hash;
 pub(crate) mod lru;

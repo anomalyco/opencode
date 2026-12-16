@@ -1,7 +1,7 @@
 //! Settled turn footers (`settled_tail`) and shared footer widgets for `TurnTail` / `TurnFooter`.
 
 use opencode_kit::model::{Message, Part, Transcript};
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, icon, row, text};
 
 use super::super::parts::{META, reply_meta, settled_hover, sources_of};
 use super::{render_turn_media, turn_footer_info};
@@ -9,13 +9,14 @@ use crate::TimelineHost;
 use crate::focus::FocusExt as _;
 use crate::palette::Pal;
 use crate::style::{INSTANT, interrupted_label};
+use crate::timeline::{STAR, STAR_FILLED};
 use crate::working::{COPY, COPY_AT, COPY_GLYPH};
 
 /// One lane, one footer, two sibling Live owners. Empty slots are inert but
 /// never leave the tree: Rune follows the node path *and* the Live source.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn footer<S: TimelineHost>(
-    s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, sources: Option<&crate::sources_chip::Chip>,
+    s: &S, p: &Pal, t: &Transcript, reply: Option<usize>, anchor: usize, sources: Option<&crate::sources_chip::Chip>,
     interrupted: bool, shown: bool, keep_copy: bool, tracks: Option<&crate::working::Fades>,
     mask: Option<[bool; 3]>, y: f32,
 ) -> El {
@@ -31,6 +32,9 @@ pub(super) fn footer<S: TimelineHost>(
         let button = copy_button(s, p, &t.session, t.messages[i].id(), shown);
         let margin = if chip.is_some() { 4.0 } else if label { 0.0 } else { COPY_AT.0 };
         let mut content = row().key("actions").h(COPY).gap(4.0).center_y().child(button.ml(margin));
+        if let Some(favorite) = favorite_button(s, p, t, i, anchor, shown) {
+            content = content.child(favorite);
+        }
         if shown || leaving {
             let meta = reply_meta(s, t, i);
             if !meta.is_empty() { content = content.child(meta_row(p, meta)); }
@@ -83,7 +87,7 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
         }
     }
     if reply.is_none() && !interrupted { return super::wrap_tail(lane, None, Vec::new()); }
-    let lane = lane.child(footer(s, p, t, reply, sources.as_ref(), interrupted, shown, keep_copy, tracks, mask, y));
+    let lane = lane.child(footer(s, p, t, reply, anchor, sources.as_ref(), interrupted, shown, keep_copy, tracks, mask, y));
     let plugin_footer = if s.message_footer_version() != 0 {
         turn_footer_info(t, reply.unwrap_or(anchor), true).map_or_else(Vec::new, |info| s.message_footer(p, &info))
     } else {
@@ -91,6 +95,65 @@ pub(in crate::timeline) fn sealed_row<S: TimelineHost>(
     };
     let turn_media = if !interrupted { reply.and_then(|i| render_turn_media(s, p, t, i)) } else { None };
     super::wrap_tail(lane, turn_media, plugin_footer)
+}
+
+/// The 20 pt star icon button that saves or removes assistant reply `reply` as a favorite.
+/// Wired for press when `enabled`, inert placeholder while hidden so its fade stays bound on
+/// the active lane.
+fn favorite_button<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, reply: usize, anchor: usize, enabled: bool) -> Option<El> {
+    if !s.favorites_enabled() {
+        return None;
+    }
+    let Message::Assistant(a) = t.messages.get(reply)? else {
+        return None;
+    };
+    let saved = s.message_favorite_has(&t.session, &a.id);
+    let label = if saved {
+        opencode_i18n::t!("rune.message.unfavorite")
+    } else {
+        opencode_i18n::t!("rune.message.favorite")
+    };
+    let glyph = if saved { &STAR_FILLED } else { &STAR };
+    let anchor = anchor.min(t.messages.len().saturating_sub(1));
+    let anchor_id = t.messages[..=anchor].iter().rev().find_map(|m| match m {
+        Message::User { id, .. } => Some(id.clone()),
+        _ => None,
+    });
+    let text = a
+        .parts
+        .iter()
+        .filter_map(|part| match part {
+            Part::Text { text } => Some(text.as_cow()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let (session, id, created) = (t.session.clone(), a.id.clone(), a.created);
+    let button = row()
+        .key("favorite")
+        .role("button")
+        .label_static(label)
+        .checked(saved)
+        .size(COPY, COPY)
+        .center()
+        .radius(4.0)
+        .child(icon(glyph, COPY_GLYPH).color(if saved { p.icon } else { p.icon_muted }));
+    if enabled {
+        Some(
+            button
+                .help(label)
+                .help_above()
+                .focus_inset(p)
+                .hover(p.hover)
+                .press(p.pressed)
+                .hover_motion(INSTANT, INSTANT)
+                .on_press(move |s: &mut S, _tx: &mut Tx| {
+                    s.message_favorite_toggle(&session, &id, anchor_id.as_deref(), text.clone(), created);
+                }),
+        )
+    } else {
+        Some(button.inert().a11y_hidden())
+    }
 }
 
 /// The 20 pt Copy icon button: wired for press when `enabled`, inert placeholder while hidden so

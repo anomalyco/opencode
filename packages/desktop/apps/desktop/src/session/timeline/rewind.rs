@@ -243,6 +243,18 @@ impl RewindHost for App {
     fn fork_from_message(&mut self, session: &str, message_id: &str, tx: &mut Tx) {
         let _ = App::fork_from(self, session, message_id, tx);
     }
+
+    fn favorites_enabled(&self) -> bool {
+        true
+    }
+
+    fn favorite_has(&self, session: &str, message_id: &str) -> bool {
+        crate::favorites::favorite_has(self, session, message_id)
+    }
+
+    fn favorite_toggle(&mut self, session: &str, input: crate::favorites::FavoriteInput) {
+        crate::favorites::toggle_favorite(self, session, input);
+    }
 }
 
 impl App {

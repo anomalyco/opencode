@@ -284,6 +284,10 @@ impl SessionMenuHost for App {
         self.on_sessions_removed_impl(server, gone, tx);
     }
 
+    fn open_favorites(&mut self, tx: &mut Tx) {
+        self.open_favorites_dialog(tx);
+    }
+
     fn on_archive_replied(&mut self, session: String, ok: bool, tx: &mut Tx) {
         self.archive_move_replied(&session, true, ok, tx);
     }

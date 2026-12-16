@@ -1,6 +1,7 @@
 pub mod agent_rows;
 pub mod auto_accept;
 pub mod diagram;
+pub mod favorites;
 pub mod find;
 pub mod fork;
 pub mod genui;

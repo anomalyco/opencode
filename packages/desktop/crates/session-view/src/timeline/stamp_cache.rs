@@ -186,6 +186,7 @@ impl TimelineRowCtx {
             code_links_ver: s.code_links_version(session),
             reply_media_ver: s.reply_media_version(session),
             message_footer_ver: s.message_footer_version(),
+            favorite_ver: s.favorite_version(),
         });
         inner::build_row_ctx(
             inner::RowCtxInputs {

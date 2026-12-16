@@ -182,6 +182,7 @@ pub(super) struct DynamicHashInputs<'a> {
     pub(super) code_links_ver: u64,
     pub(super) reply_media_ver: u64,
     pub(super) message_footer_ver: u64,
+    pub(super) favorite_ver: u64,
 }
 
 #[inline(never)]
@@ -221,6 +222,7 @@ pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
         inp.code_links_ver,
         inp.reply_media_ver,
         inp.message_footer_ver,
+        inp.favorite_ver,
         model::prompt_extras_generation(),
     )
         .hash(&mut h);
@@ -435,6 +437,7 @@ pub(super) struct TurnTailHashInputs<'a> {
     pub(super) meta: Option<u64>,
     pub(super) hint: u64,
     pub(super) footer_ver: u64,
+    pub(super) favorite_ver: u64,
     pub(super) turn_media_ver: Option<u64>,
     pub(super) working: &'a crate::working::Working,
     pub(super) knobs: &'a rune_knobs::Knobs,
@@ -495,7 +498,7 @@ pub(super) fn hash_turn_tail_ver(t: &Transcript, inp: TurnTailHashInputs<'_>) ->
         (inp.lane, working_ver, inp.fade_ver, frozen.as_deref()),
         tail_geom,
         (inp.sources, inp.favicons, inp.meta),
-        (inp.hint, inp.footer_ver, footer_info, inp.turn_media_ver),
+        (inp.hint, inp.footer_ver, inp.favorite_ver, footer_info, inp.turn_media_ver),
     );
     hash_content_ver(TAG_TURN_TAIL, ver)
 }

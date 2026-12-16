@@ -270,6 +270,9 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn run_tab_menu_extra(&mut self, _uid: &str, _menu_id: &str, _tx: &mut Tx) -> bool {
         false
     }
+    /// Opens the Favorite messages dialog for session `target`'s active session.
+    fn open_favorites(&mut self, _tx: &mut Tx) {}
+
     /// Closes window tab `uid`.
     fn close_tab(&mut self, uid: &str, tx: &mut Tx) {
         let _ = (uid, tx);

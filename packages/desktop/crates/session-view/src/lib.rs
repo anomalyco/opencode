@@ -140,7 +140,7 @@ macro_rules! delegate_view_state {
 }
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
-pub trait TimelineHost: Sized + 'static {
+pub trait TimelineHost: Sized + 'static + timeline::favorite_host::FavoriteHost {
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's

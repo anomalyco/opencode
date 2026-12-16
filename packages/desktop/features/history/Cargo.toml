@@ -1,7 +1,7 @@
 [package]
 name = "opencode-feature-history"
 version = "0.0.1"
-description = "Session timeline message navigation, Jump to message, Rewind, and Fork for OpenCode (Rune)"
+description = "Session timeline message navigation, Jump to message, saved message favorites, Rewind, and Fork for OpenCode (Rune)"
 edition = "2024"
 license.workspace = true
 publish = false

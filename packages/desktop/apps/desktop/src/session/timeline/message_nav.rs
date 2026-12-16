@@ -112,6 +112,7 @@ impl MessageNavHost for App {
         // (`packages/ui/src/context/dialog-machine.ts:5-8,166-181`,
         // `packages/app/src/session/commands/use-session-commands.tsx:286-292`).
         let restore = self.composer.focused || self.kernel.slots.get(&crate::switcher::SWITCHER).restore_composer();
+        crate::favorites::close(self, false);
         self.close_fork_dialog(false);
         self.close_picker(false);
         self.close_switcher(false);
@@ -221,6 +222,20 @@ impl Feature<App> for HistoryFeature {
             .bind_id(Bind::JumpToMessage.id())
             .when(|s| s.active_session_id().is_some()),
         );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.favorites",
+                opencode_i18n::key!("rune.favorites.title"),
+                crate::commands::order::SESSION_FAVORITES,
+                |s, tx| {
+                    s.open_favorites_dialog(tx);
+                },
+            )
+            .describe(opencode_i18n::key!("rune.favorites.commandDescription"))
+            .keybind("mod+alt+s")
+            .section("session")
+            .when(|s| s.active_session_id().is_some()),
+        );
         // `use-session-commands.tsx:636-653`: offered over any open session.
         builder.add_command(
             CommandEntry::<App>::from_key(
@@ -244,6 +259,7 @@ impl Feature<App> for HistoryFeature {
             .bind_id(Bind::MessageNext.id())
             .when(|s| s.active_session_id().is_some()),
         );
+        builder.register_slot(&crate::favorites::FAVORITES);
         builder.register_slot(&MESSAGE_NAV);
         builder.register_slot(&JUMP);
         builder.register_slot(&crate::fork::FORK);
@@ -281,10 +297,30 @@ impl Feature<App> for HistoryFeature {
                 .after_key(crate::fork::FORK_OVERLAY_ID)
                 .with_dismiss(|s, _| jump::close(s, true)),
         );
+        builder.register_overlay(
+            OverlayRegistration::<App>::new(crate::favorites::FAVORITES_OVERLAY_ID)
+                .with_render(crate::overlays::layer::DIALOG, |s, cx| {
+                    if s.kernel.slots.get(&crate::favorites::FAVORITES).dialog_open() {
+                        let p = &crate::palette::pal(s.dark(cx));
+                        crate::favorites::view(s, p, cx).into()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .above(JUMP_OVERLAY_ID)
+                .with_key_in(crate::overlays::key_band::MID, |s, ev, tx| crate::favorites::key(s, ev, tx))
+                .after_key(JUMP_OVERLAY_ID)
+                .with_dismiss(|s, _| crate::favorites::close(s, true)),
+        );
         builder.schedule(
             crate::tick::stage::INGEST_SESSION_PRE,
             "history.message_nav",
             |s, _, tx| poll(s, tx),
+        );
+        builder.schedule(
+            crate::tick::stage::INGEST_SESSION_PRE,
+            "history.favorites",
+            |s, _, tx| crate::favorites::poll(s, tx),
         );
         // Known: `tick.stream` delivers revert settlements/events before timeout checks.
         builder

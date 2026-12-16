@@ -456,10 +456,10 @@ fn status_toast_bytes(
 }
 
 /// Estimates heap bytes owned by session menus/preferences/unread (`MENUS`), status toasts
-/// (`app.toast`), navigation/message history (`app.nav`, `MESSAGE_NAV`, `JUMP`), fork/rewind
-/// draft stashes (`FORK`, `REWIND`), and the question/permission/secret dock (`QUESTION`).
-/// (`turn_errors` retry countdown state lives in `app.timeline_fx.working`, already counted under
-/// `app.timeline.fx`.)
+/// (`app.toast`), navigation/message history (`app.nav`, `MESSAGE_NAV`, `JUMP`), saved message
+/// favorites (`FAVORITES`), fork/rewind draft stashes (`FORK`, `REWIND`), and the
+/// question/permission/secret dock (`QUESTION`). (`turn_errors` retry countdown state lives in
+/// `app.timeline_fx.working`, already counted under `app.timeline.fx`.)
 pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {
     let slots = &app.kernel.slots;
     slots
@@ -467,6 +467,11 @@ pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>)
         .map_or(0, |m| m.estimated_bytes(seen_bytes, super::session_heap_bytes))
         .saturating_add(crate::session_menu::unread::estimated_bytes())
         .saturating_add(crate::session_menu::preferences::estimated_bytes())
+        .saturating_add(
+            slots
+                .try_untracked(&crate::favorites::FAVORITES)
+                .map_or(0, |f| f.estimated_bytes()),
+        )
         .saturating_add(status_toast_bytes(rune::Tracked::untracked(&app.toast), seen_bytes))
         .saturating_add(rune::Tracked::untracked(&app.nav).estimated_bytes(seen_bytes))
         .saturating_add(

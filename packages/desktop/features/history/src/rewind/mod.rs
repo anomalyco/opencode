@@ -29,6 +29,9 @@ use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::palette::Pal;
 
+use crate::favorites::menu::{created_ms, favorite_item, reply_anchor, reply_created};
+use crate::favorites::{FavoriteInput, FavoriteRole};
+
 pub use session_view::composer::history::Entry;
 
 use machine::{Doubt, Effect, Event, Operation, Rollback, SessionRevert, State};
@@ -137,6 +140,12 @@ pub trait RewindHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn queue_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn withdraw_pending(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
     fn fork_from_message(&mut self, _session: &str, _message_id: &str, _tx: &mut Tx) {}
+    /// Whether message menus offer Add to favorites / Remove from favorites.
+    fn favorites_enabled(&self) -> bool { false }
+    /// Whether message `message_id` of `session` is a saved favorite.
+    fn favorite_has(&self, _session: &str, _message_id: &str) -> bool { false }
+    /// Saves or removes message `input` in `session` as a favorite.
+    fn favorite_toggle(&mut self, _session: &str, _input: FavoriteInput) {}
 }
 
 fn session_revert_owned(host: &dyn RewindHost, session: &str) -> Option<String> {
@@ -567,9 +576,14 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
         if let Some(when) = sent_label(mid, now_ms) {
             menu = menu.group(when).separator();
         }
-        return Some(menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty())));
+        menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!reply.trim().is_empty()));
+        if host.favorites_enabled() {
+            menu = menu.item(favorite_item(host, session, mid));
+        }
+        return Some(menu);
     }
     let delivered = message_body(host, session, mid);
+    let has_delivered = delivered.is_some();
     let pending = delivered.is_none();
     let body = delivered.or_else(|| pending_body(host, session, mid))?;
     let root = can_rewind_session(host, session);
@@ -582,6 +596,9 @@ pub fn message_items(host: &dyn RewindHost, session: &str, mid: &str, mut menu: 
         menu = menu.item(Item::new("queue", opencode_i18n::t!("ui.message.moveToQueue")).icon(&ic::BULLET_LIST).enabled(!busy));
     }
     menu = menu.item(Item::new("copy", opencode_i18n::t!("ui.message.copyMessage")).icon(&ic::OUTLINE_COPY).enabled(!body.trim().is_empty()));
+    if host.favorites_enabled() && has_delivered {
+        menu = menu.item(favorite_item(host, session, mid));
+    }
     if !root {
         // Official `timeline-actions.ts:36-45`: child sessions omit fork, revert, and pending actions.
         return Some(menu);
@@ -609,6 +626,28 @@ pub fn run_message_item(host: &mut dyn RewindHost, sid: &str, mid: &str, id: &st
             }
         }
         "fork" => host.fork_from_message(sid, mid, tx),
+        "favorite" => {
+            let input = if let Some(body) = reply_body(host, sid, mid) {
+                Some(FavoriteInput {
+                    message_id: mid.to_owned(),
+                    anchor_id: reply_anchor(host, sid, mid),
+                    role: FavoriteRole::Assistant,
+                    text: body,
+                    created: reply_created(host, sid, mid),
+                })
+            } else {
+                message_body(host, sid, mid).map(|body| FavoriteInput {
+                    message_id: mid.to_owned(),
+                    anchor_id: None,
+                    role: FavoriteRole::User,
+                    text: body,
+                    created: created_ms(mid).unwrap_or(0),
+                })
+            };
+            if let Some(input) = input {
+                host.favorite_toggle(sid, input);
+            }
+        }
         "revert" => {
             // The menu closes in its frame, but the rows it reverts leave on their own exits, as
             // a revert from anywhere else does.
@@ -719,10 +758,7 @@ fn restore_pills(
 /// 6:03 AM" or "Yesterday, …" by the local calendar, then "Nov 7, 6:03 AM" this year, then
 /// "Nov 7, 2025, 6:03 AM". `now` is the app's clock (ms).
 pub fn sent_label(id: &str, now: i64) -> Option<String> {
-    let ms = mention::user_created(id).or_else(|| {
-        let hex = id.strip_prefix("msg_")?.get(..12)?;
-        u64::from_str_radix(hex, 16).ok().map(|v| (v >> 12) as i64).filter(|&v| v > 1_500_000_000_000)
-    })?;
+    let ms = created_ms(id)?;
     use opencode_i18n::date::{self, Style};
     let (sent, today) = (session_view::turn_errors::moment(LocalTime::at(ms)), session_view::turn_errors::moment(LocalTime::at(now)));
     let days = today.days() - sent.days();

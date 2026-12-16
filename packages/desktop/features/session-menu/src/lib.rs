@@ -7,7 +7,7 @@
 //! | --- | --- |
 //! | Sidebar tab | Rename, Close tab, Close other tabs, Close tabs to the right, —, Delete session… |
 //! | Home row | Open, Open in background, —, Rename, Export…, Mark as read or unread, —, Delete… |
-//! | Session header | Rename, Export…, —, Delete… |
+//! | Session header | Rename, Export…, Favorite messages…, —, Delete… |
 //! | Recent row | Pin (or Unpin, Move up, Move down), Mute or Unmute, Hide, —, Rename, Archive, —, Delete… |
 //! | Inbox card, project sidebar row | Rename (a dialog: `rename_dialog`), Export…, Mark as read or unread, Archive (the inbox), —, Delete… |
 //!
@@ -311,6 +311,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
                 item("regenerate-title", opencode_i18n::t!("common.regenerateTitle"), !editing && !regenerating),
                 item("export", asks(opencode_i18n::t!("common.export")), !exporting(host, &t.server, &t.id)),
+                item("favorites", asks(opencode_i18n::t!("rune.favorites.title")), true),
                 Line::Sep,
                 item("delete", asks(opencode_i18n::t!("common.delete")), true),
             ]
@@ -511,6 +512,7 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
             }
         }
         "export" => export::export_session_on(host, &t.server, &t.id),
+        "favorites" => host.open_favorites(tx),
         "archive" => host.archive_session(&t.server, &t.id, tx),
         "unarchive" => host.unarchive_session(&t.server, &t.id),
         "duplicate" => host.duplicate_session(&t.server, &t.id, tx),

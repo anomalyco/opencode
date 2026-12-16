@@ -111,6 +111,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 crate::session_menu::unread::set(s, &server, id, false);
                 crate::notifications::seen(s, id);
                 crate::session_menu::preferences::forget(s, &server, id);
+                crate::favorites::forget_favorites(s, &server, &ids);
                 crate::pickers::saved::forget(s, id);
                 for del in &ids {
                     crate::panels::width::forget_session_compact(s, del);

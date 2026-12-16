@@ -132,6 +132,8 @@ impl TimelineHost for Host {
     crate::delegate_view_state!(view);
 }
 
+impl crate::timeline::favorite_host::FavoriteHost for Host {}
+
 impl ComposerHost for Host {
     fn composer_edit(&self) -> &TextEdit {
         &self.edit

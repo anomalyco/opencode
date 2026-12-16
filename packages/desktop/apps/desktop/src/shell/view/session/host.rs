@@ -700,3 +700,38 @@ impl session_view::TimelineHost for App {
         self.dismiss_form(form_id);
     }
 }
+
+impl session_view::timeline::favorite_host::FavoriteHost for App {
+    fn favorites_enabled(&self) -> bool {
+        true
+    }
+
+    fn message_favorite_has(&self, session: &str, message_id: &str) -> bool {
+        crate::favorites::favorite_has(self, session, message_id)
+    }
+
+    fn message_favorite_toggle(
+        &mut self,
+        session: &str,
+        message_id: &str,
+        anchor_id: Option<&str>,
+        text: String,
+        created: i64,
+    ) {
+        crate::favorites::toggle_favorite(
+            self,
+            session,
+            crate::favorites::FavoriteInput {
+                message_id: message_id.to_owned(),
+                anchor_id: anchor_id.map(str::to_owned),
+                role: crate::favorites::FavoriteRole::Assistant,
+                text,
+                created,
+            },
+        );
+    }
+
+    fn favorite_version(&self) -> u64 {
+        crate::favorites::favorite_version(self)
+    }
+}

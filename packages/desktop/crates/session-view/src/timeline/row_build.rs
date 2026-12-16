@@ -277,7 +277,7 @@ impl RowSpec {
                         ([*interrupted, *sources, keep_copy, draining], sealing, extra.to_bits()),
                         crate::copied::stamp(s),
                         (meta, chip),
-                        (favicons, footer_ver, footer_info, turn_media_ver),
+                        (favicons, footer_ver, s.favorite_version(), footer_info, turn_media_ver),
                     );
                     let ver_hash = stamp_cache::hash_content_ver(stamp_cache::TAG_TURN_FOOTER, ver);
                     if let Some(w) = cache && sealing.is_none() && !draining {

@@ -19,6 +19,20 @@ pub use crate::style::{
     BUBBLE_MAX, markdown_style, markdown_tinted, markdown_with_highlights, readable,
 };
 
+/// Outline star icon from `packages/ui/src/icons/catalog.ts` (`opencode#69456`).
+pub static STAR: rune::Icon = rune::Icon {
+    name: "star",
+    view: 16.0,
+    body: r#"<path d="M8 1.75L9.9 5.64L14.18 6.26L11.09 9.27L11.82 13.52L8 11.51L4.18 13.52L4.91 9.27L1.82 6.26L6.1 5.64L8 1.75Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
+/// Filled star icon from `packages/ui/src/icons/catalog.ts` (`opencode#69456`).
+pub static STAR_FILLED: rune::Icon = rune::Icon {
+    name: "star-filled",
+    view: 16.0,
+    body: r#"<path d="M8 1.75L9.9 5.64L14.18 6.26L11.09 9.27L11.82 13.52L8 11.51L4.18 13.52L4.91 9.27L1.82 6.26L6.1 5.64L8 1.75Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+
 /// Where a prompt's bubble sits in its run (see `user_bubble`), and where it lays out.
 #[derive(Clone, Copy)]
 pub struct Place {
