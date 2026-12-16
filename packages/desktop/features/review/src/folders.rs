@@ -58,11 +58,16 @@ impl SessionReview {
 }
 
 /// Joins a relative untracked folder path beneath `root`, preserving `root`'s separator style
-/// while rejecting empty roots, null bytes, absolute/drive-prefixed paths, empty segments, and
-/// `.` / `..` traversal segments.
+/// while rejecting empty or whitespace-only roots, null bytes, absolute/drive-prefixed paths,
+/// empty segments, and `.` / `..` traversal segments.
 fn join_untracked_subdir(root: &str, rel: &str) -> Option<String> {
     let base = opencode_kit::path::trim(root);
-    if base.is_empty() || root.contains('\0') || rel.contains('\0') || opencode_kit::path::is_absolute(rel) {
+    if base.trim().is_empty()
+        || root.trim().is_empty()
+        || root.contains('\0')
+        || rel.contains('\0')
+        || opencode_kit::path::is_absolute(rel)
+    {
         return None;
     }
     let clean = rel.trim_matches(opencode_kit::path::SEPARATORS);
