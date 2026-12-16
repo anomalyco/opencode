@@ -416,6 +416,31 @@ impl App {
         false
     }
 
+    /// Handles a server-pushed `session.archived` event for session `id` on `server`.
+    /// Preserves [`Self::on_server_inbox_removed`] in Inbox layout; in tab-strip layouts, queues
+    /// matching open non-draft session tabs not already pending close through
+    /// [`crate::tabs::strip_motion::close`] so the active page switches away and closed tabs
+    /// remain recoverable via recently closed (`⇧⌘T`). Returns `true` when navigation moved or a
+    /// tab was closed.
+    pub(crate) fn on_server_session_archived(&mut self, server: &ServerKey, id: &str, tx: &mut rune::Tx) -> bool {
+        if self.tab_layout() == crate::layout_state::TabLayout::Inbox {
+            return self.on_server_inbox_removed(server, id, &[], true, tx);
+        }
+        let uids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| !t.is_draft() && t.server == *server && t.id == id && !crate::tabs::strip_motion::closing(self, t))
+            .map(crate::tabs::Tab::uid)
+            .collect();
+        if uids.is_empty() {
+            return false;
+        }
+        for uid in &uids {
+            crate::tabs::strip_motion::close(self, uid, tx);
+        }
+        true
+    }
+
     /// Whether the inbox shows root session `id` of `server` on its Working shelf: Working is
     /// placed there and the session is in `inbox_sections`' Working group (running, and not
     /// archived, pinned or an automation's). One session's lookup rather than the whole order, so
