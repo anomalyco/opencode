@@ -7,33 +7,22 @@ const decode = require("./decode");
 
 const TARBALL_RE = /^https:\/\/registry\.npmjs\.org\/@opencode\/cli-[A-Za-z0-9-]+\/-\/cli-[A-Za-z0-9.+-]+\.tgz$/;
 const EXIT_CODE_RE = /^\{"exitCode":(?:-?\d+|null)\}$/;
-const SSH_TRANSPORT_RE =
-    /^(?:ssh:|Pseudo-terminal|kex_exchange_identification|Connection (?:closed|refused|reset|timed out)|Permission denied|Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|channel \d+:|ssh_exchange_identification|Corrupted MAC|No route to host|Could not resolve hostname)/im;
-const CLI_ERROR_RE = /(?:^|[\r\n])\s*(?:(?:[A-Z][A-Za-z]*)?Error:|error:)/;
 
 function safeExitDetail(detail) {
     return typeof detail === "string" && EXIT_CODE_RE.test(detail.trim()) ? detail.trim() : "";
 }
 
 // OpenSSH exits 255 on transport/auth drops and forwards the remote command's exit status
-// otherwise. Classify non-255 exits (and explicit CLI errors without an `ssh:` transport banner)
-// as `service` failures while preserving the sanitized failure detail.
+// otherwise. Only non-255 exit codes classify as `service` failures; exit 255 and missing
+// exit codes always remain `connection` failures with their sanitized detail preserved.
 function serviceOrConnectionFailure(res) {
     if (res.failure.code === "ssh-missing") {
         return res.failure;
     }
-    const hasExitCode = res.exitCode !== null && res.exitCode !== undefined;
-    if (hasExitCode && res.exitCode !== 255) {
-        return command.failure("service", res.failure.detail);
+    if (res.exitCode === 255 || res.exitCode === null || res.exitCode === undefined) {
+        return command.failure("connection", res.failure.detail);
     }
-    const text =
-        command.diagnosticDetail(res.failure.detail) ||
-        command.diagnosticDetail(command.failureDetail(res.exitCode, res.stdout || "", res.stderr || "")) ||
-        "";
-    if (text.length > 0 && !SSH_TRANSPORT_RE.test(text) && (CLI_ERROR_RE.test(text) || command.isPortInUse(text))) {
-        return command.failure("service", res.failure.detail);
-    }
-    return res.failure;
+    return command.failure("service", res.failure.detail);
 }
 
 function combineDetail(detail, priorDetail) {
@@ -114,6 +103,12 @@ module.exports = function createBootstrap(deps) {
                     await tunnel(attempt, target, registration.url, registration.password);
                     return;
                 }
+                const detail = command.failureDetail(0, startedExisting.stdout || "", startedExisting.stderr || "");
+                if (command.isPortInUse(detail)) {
+                    fail(attempt, command.failure("service", detail));
+                    return;
+                }
+                lastServiceDetail = command.diagnosticDetail(detail) || "";
             } else {
                 const existingFailure = serviceOrConnectionFailure(startedExisting);
                 if (
@@ -205,7 +200,7 @@ module.exports = function createBootstrap(deps) {
         }
         const registration = command.parseRegistration(started.stdout);
         if (!registration) {
-            const detail = command.failureDetail(0, started.stdout, "");
+            const detail = command.failureDetail(0, started.stdout || "", started.stderr || "");
             fail(attempt, command.failure("service", combineDetail(detail, lastServiceDetail)));
             return;
         }

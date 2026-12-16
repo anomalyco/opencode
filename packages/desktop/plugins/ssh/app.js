@@ -13,6 +13,7 @@ const decode = require("./decode");
 const createBootstrap = require("./bootstrap");
 
 const UNCACHEABLE_PROMPT_RE = /verification code|one-time|otp|token|authenticator|2fa|mfa/i;
+const EXIT_CODE_RE = /^\{"exitCode":(?:-?\d+|null)\}$/;
 const hasOwn = (obj, key) => obj != null && Object.prototype.hasOwnProperty.call(obj, key);
 function cacheableSecretKey(prompt) {
     if (!prompt || prompt.Secret !== true || typeof prompt.Prompt !== "string") return null;
@@ -42,6 +43,7 @@ module.exports = plugin.defineApp((ctx) => {
     const Askpass = ctx.GetService("Askpass");
 
     const program = App.Platform === "windows" ? "ssh.exe" : "ssh";
+    const canCacheSecrets = (conn) => App.Platform === "windows" && conn.control === null;
 
     // The saved hosts (`servers`); earlier versions saved them as JSON text.
     const saved = Store.Value("servers", []);
@@ -236,8 +238,10 @@ module.exports = plugin.defineApp((ctx) => {
             return;
         }
         stopConn(attempt);
-        Console.Error(`[ssh] connect failed (${failure.code}): ${failure.detail.trim()}`);
-        dispatch({ type: "failed", id: conn.id, attempt, code: failure.code, detail: failure.detail });
+        const raw = typeof failure.detail === "string" ? failure.detail.trim() : "";
+        const detail = command.diagnosticDetail(raw) || (EXIT_CODE_RE.test(raw) ? raw : "");
+        Console.Error(`[ssh] connect failed (${failure.code}): ${detail}`);
+        dispatch({ type: "failed", id: conn.id, attempt, code: failure.code, detail });
     }
 
     // Runs `ssh args` (with `stdin`) for `attempt`: its stdout, or why it failed. The attempt's
@@ -276,7 +280,7 @@ module.exports = plugin.defineApp((ctx) => {
             return null;
         }
         const succeeded = !exit.error && !exit.timedOut && exit.code === 0;
-        if (succeeded && conn.pendingSecrets && conn.verifiedSecrets) {
+        if (succeeded && canCacheSecrets(conn) && conn.pendingSecrets && conn.verifiedSecrets) {
             for (const key of Object.keys(conn.pendingSecrets)) conn.verifiedSecrets[key] = conn.pendingSecrets[key];
         }
         resetProcSecrets(conn);
@@ -288,7 +292,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (exit.timedOut) {
             return { ok: false, exitCode: null, stdout: out, stderr: err, failure: command.failure("connection", "timed out") };
         }
-        if (exit.code === 0) return { ok: true, stdout: out };
+        if (exit.code === 0) return { ok: true, stdout: out, stderr: err };
         const exitCode = exit.code ?? null;
         return { ok: false, exitCode, stdout: out, stderr: err, failure: command.failure("connection", command.failureDetail(exitCode, out, err)) };
     }
@@ -348,7 +352,7 @@ module.exports = plugin.defineApp((ctx) => {
                 }
             }
             if (!authenticating && System.Now() - conn.deadline >= READY_SECONDS * 1000) {
-                fail(attempt, command.failure("service", conn.tail));
+                fail(attempt, command.failure("service", command.diagnosticDetail(conn.tail) || ""));
                 return;
             }
             await task.wait(0.1);
@@ -395,10 +399,7 @@ module.exports = plugin.defineApp((ctx) => {
             if (!c) {
                 return;
             }
-            let detail = c.tail.trim();
-            if (detail.length === 0) {
-                detail = '{"exitCode":' + (exit.code !== null && exit.code !== undefined ? String(exit.code) : "null") + "}";
-            }
+            const detail = command.failureDetail(exit.code, "", c.tail || "");
             fail(attempt, command.failure("connection", detail));
         });
         conn.deadline = System.Now();
@@ -412,6 +413,7 @@ module.exports = plugin.defineApp((ctx) => {
     const bootstrap = createBootstrap({ Http, Server, isActive: (a) => Boolean(conns[a]), ssh, tunnel, fail });
 
     async function connect(id, attempt, config) {
+        const cacheSecrets = App.Platform === "windows";
         const conn = {
             id,
             listener: null,
@@ -422,9 +424,9 @@ module.exports = plugin.defineApp((ctx) => {
             host: null,
             tail: "",
             deadline: System.Now(),
-            pendingSecrets: Object.create(null),
-            verifiedSecrets: Object.create(null),
-            replayedOnProc: new Set(),
+            pendingSecrets: cacheSecrets ? Object.create(null) : null,
+            verifiedSecrets: cacheSecrets ? Object.create(null) : null,
+            replayedOnProc: cacheSecrets ? new Set() : null,
         };
         conns[attempt] = conn;
         try {
@@ -435,7 +437,7 @@ module.exports = plugin.defineApp((ctx) => {
                     prompt.Respond(null);
                     return;
                 }
-                const key = cacheableSecretKey(prompt);
+                const key = canCacheSecrets(conn) ? cacheableSecretKey(prompt) : null;
                 if (key && ((conn.replayedOnProc && conn.replayedOnProc.has(key)) || hasOwn(conn.pendingSecrets, key))) {
                     if (conn.verifiedSecrets) delete conn.verifiedSecrets[key];
                     if (conn.pendingSecrets) delete conn.pendingSecrets[key];
@@ -478,6 +480,7 @@ module.exports = plugin.defineApp((ctx) => {
         if (control) {
             conn.control = control;
             conn.host = target.host;
+            resetProcSecrets(conn, true);
             target.args.unshift(
                 "-o",
                 "ControlMaster=auto",
@@ -534,7 +537,7 @@ module.exports = plugin.defineApp((ctx) => {
             const conn = conns[effect.attempt];
             const prompt = conn && conn.prompts[effect.prompt];
             if (prompt) {
-                const key = cacheableSecretKey(prompt);
+                const key = canCacheSecrets(conn) ? cacheableSecretKey(prompt) : null;
                 if (key && conn.pendingSecrets && typeof effect.value === "string") conn.pendingSecrets[key] = effect.value;
                 prompt.Respond(effect.value);
             }
