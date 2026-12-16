@@ -269,7 +269,7 @@ impl App {
     /// filesystem/system/broad-home root), if any.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn broad_workspace_refusal(&self, sid: Option<&str>) -> Option<browser_policy::Refusal> {
-        let dir = self.link_directory(sid?);
+        let dir = self.browser_session_directory(sid?);
         if dir.is_empty() {
             return None;
         }
@@ -298,7 +298,7 @@ impl App {
         target: &str,
     ) -> Option<browser_policy::Refusal> {
         let broad = self.broad_workspace_refusal(sid)?;
-        let dir = self.link_directory(sid?);
+        let dir = self.browser_session_directory(sid?);
         if browser_policy::path_within_root_lex(target, &dir) {
             return Some(broad);
         }

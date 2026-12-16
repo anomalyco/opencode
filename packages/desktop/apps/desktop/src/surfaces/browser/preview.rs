@@ -94,10 +94,51 @@ impl App {
         crate::servers::runtime::is_local_sidecar(crate::servers::runtime::active(self))
     }
 
+    /// Resolves `sid`'s workspace directory strictly on its owning server (never falling back to
+    /// `self.draft_dir()` for a parked server or an inactive live session).
+    pub(crate) fn browser_session_directory(&self, sid: &str) -> String {
+        let owner_key = crate::servers::runtime::session_server_key(self, sid)
+            .or_else(|| crate::surfaces::browser::rpc::server_for_session(self, sid));
+        let active = crate::servers::runtime::active(self);
+        let tab_dir = |key: &ServerKey| {
+            self.tabs
+                .iter()
+                .find(|t| !t.is_draft() && t.server == *key && t.id == sid && !t.directory.is_empty())
+                .map(|t| t.directory.clone())
+        };
+        if let Some(key) = owner_key
+            && key != *active
+        {
+            return crate::servers::runtime::with_parked_session_data(self, &key, |sessions, _| {
+                sessions
+                    .iter()
+                    .find(|info| info.id == sid && !info.directory.is_empty())
+                    .map(|info| info.directory.clone())
+            })
+            .flatten()
+            .or_else(|| self.browser_rpc_session_directory(&key, sid))
+            .or_else(|| tab_dir(&key))
+            .unwrap_or_default();
+        }
+        self.session_untracked(sid)
+            .map(|info| info.directory.as_str())
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.browser_rpc_session_directory(active, sid))
+            .or_else(|| tab_dir(active))
+            .unwrap_or_else(|| {
+                if !self.live() || self.active_session_id() == Some(sid) {
+                    self.draft_dir().to_owned()
+                } else {
+                    String::new()
+                }
+            })
+    }
+
     /// Whether session `sid` can open its workspace files in the pane (`policy.ts:398`).
     pub(crate) fn browser_offers_workspace(&self, sid: Option<&str>) -> bool {
         !self.browser_file_roots(sid).is_empty()
-            || sid.is_some_and(|id| !self.session_server_is_local(Some(id)) && browser_pane::policy::is_safe_workspace_root(&self.link_directory(id), None))
+            || sid.is_some_and(|id| !self.session_server_is_local(Some(id)) && browser_pane::policy::is_safe_workspace_root(&self.browser_session_directory(id), None))
     }
 
     /// Classifies `url` for session `sid` into either a normal web navigation, a refusal code,
@@ -128,7 +169,7 @@ impl App {
                 return PreviewTarget::Refused("browser.address.web");
             };
             let prefix = workspace_prefix(sid);
-            let dir = self.link_directory(sid);
+            let dir = self.browser_session_directory(sid);
             let Some(rel) = parse_prefixed_path(trimmed, &prefix, root_is_windows(&dir)) else {
                 return PreviewTarget::Refused("browser.address.workspace");
             };
@@ -232,7 +273,7 @@ impl App {
         if let Some(broad) = self.broad_workspace_refusal(Some(sid)) {
             return PreviewTarget::Refused(broad.code());
         }
-        let dir = self.link_directory(sid);
+        let dir = self.browser_session_directory(sid);
         let is_win = root_is_windows(&dir);
         if dir.is_empty()
             || !preview_path_valid(rel, is_win)
