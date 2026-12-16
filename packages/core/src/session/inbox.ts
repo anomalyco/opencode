@@ -32,6 +32,14 @@ import { SessionHistory } from "./history.js"
 
 type DatabaseService = Database.Interface["db"]
 
+export const retireWake = (db: DatabaseService, sessionID: SessionSchema.ID, id: SessionMessage.ID) =>
+  db
+    .update(SessionInboxTable)
+    .set({ wake_on_restart: false })
+    .where(and(eq(SessionInboxTable.id, id), eq(SessionInboxTable.session_id, sessionID)))
+    .run()
+    .pipe(Effect.orDie, Effect.asVoid)
+
 export const retireWakes = (db: DatabaseService, sessionID: SessionSchema.ID, throughSeq?: number) =>
   db
     .update(SessionInboxTable)
