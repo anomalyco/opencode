@@ -38,10 +38,11 @@ fn point_in_panel_regions(s: &App, at: [f32; 2]) -> bool {
     if side.menu.is_open() && side.drawn_rects.menu.get().is_some_and(|r| point_in_rect(r, at)) {
         return true;
     }
-    if s.side_open() && side.drawn_rects.side.get().is_some_and(|r| point_in_rect(r, at)) {
+    let (side_shown, bottom_shown) = crate::panels::panes_shown(s);
+    if side_shown && side.drawn_rects.side.get().is_some_and(|r| point_in_rect(r, at)) {
         return true;
     }
-    if s.bottom_open() && side.drawn_rects.bottom.get().is_some_and(|r| point_in_rect(r, at)) {
+    if bottom_shown && side.drawn_rects.bottom.get().is_some_and(|r| point_in_rect(r, at)) {
         return true;
     }
     false
@@ -71,6 +72,17 @@ pub(crate) fn sync_main_focus(s: &mut App) -> bool {
         return blur_side_focus(s);
     }
     false
+}
+
+pub(super) fn on_panel_focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: bool) {
+    crate::plugin_host::panels::focused(app, plugin, session, tab, restored);
+    if plugin == "review"
+        && tab == "changes"
+        && !app.kernel.slots.untracked(&SIDE).background_open.is_active()
+        && app.active_session_id() == Some(session)
+    {
+        crate::plugin_host::native::diff::open_review(app, session);
+    }
 }
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) {

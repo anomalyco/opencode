@@ -9,7 +9,10 @@ use opencode_plugin_spec as spec;
 use rune_kit::diff::{FileDiff, FileStatus};
 
 use super::document::document;
-use super::{CUSTOM_DIFFS, CustomDiffEntry, MAX_DOCS_PER_PLUGIN, MAX_RETAINED_BYTES_PER_PLUGIN, remove_signal};
+use super::{
+    CUSTOM_DIFFS, CustomDiffEntry, MAX_DOCS_PER_PLUGIN, MAX_RETAINED_BYTES_PER_PLUGIN,
+    drop_entries_off_ui, remove_signal, shrink_pending_vec,
+};
 use crate::App;
 use crate::code_view::DiffDocState;
 use super::super::super::cx::{self, Request};
@@ -27,20 +30,44 @@ fn estimate_file_diff_bytes(f: &FileDiff) -> usize { crate::code_view::diff::sta
 
 fn enforce_pending_caps(app: &App, plugin: &str, incoming_bytes: usize) {
     let store = app.kernel.slots.untracked(&CUSTOM_DIFFS);
-    let mut pending = store.pending.borrow_mut();
-    loop {
-        let pend_count = pending.iter().filter(|e| e.plugin == plugin).count();
-        let pend_bytes: usize = pending.iter().filter(|e| e.plugin == plugin).map(|e| e.approx_bytes).sum();
-        if pend_count < MAX_DOCS_PER_PLUGIN
-            && pend_bytes + incoming_bytes <= MAX_RETAINED_BYTES_PER_PLUGIN
-        {
-            break;
+    let stored_count = store.entries.values().filter(|e| e.plugin == plugin).count();
+    let stored_bytes: usize = store
+        .entries
+        .values()
+        .filter(|e| e.plugin == plugin)
+        .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes));
+    let mut evicted: Vec<CustomDiffEntry> = Vec::new();
+    let mut evicted_ids: Vec<u64> = Vec::new();
+    {
+        let mut pending = store.pending.borrow_mut();
+        loop {
+            let pend_count = pending.iter().filter(|e| e.plugin == plugin).count();
+            let pend_bytes: usize = pending
+                .iter()
+                .filter(|e| e.plugin == plugin)
+                .fold(0usize, |acc, e| acc.saturating_add(e.approx_bytes));
+            if stored_count.saturating_add(pend_count) < MAX_DOCS_PER_PLUGIN
+                && stored_bytes
+                    .saturating_add(pend_bytes)
+                    .saturating_add(incoming_bytes)
+                    <= MAX_RETAINED_BYTES_PER_PLUGIN
+            {
+                break;
+            }
+            let Some(idx) = pending.iter().position(|e| e.plugin == plugin) else {
+                break;
+            };
+            let old = pending.remove(idx);
+            evicted_ids.push(old.id);
+            evicted.push(old);
         }
-        let Some(idx) = pending.iter().position(|e| e.plugin == plugin) else {
-            break;
-        };
-        let evicted = pending.remove(idx);
-        remove_signal(app, plugin, evicted.id);
+        if !evicted.is_empty() {
+            shrink_pending_vec(&mut pending);
+        }
+    }
+    drop_entries_off_ui(evicted);
+    for id in evicted_ids {
+        remove_signal(app, plugin, id);
     }
 }
 
@@ -104,12 +131,28 @@ pub(in super::super) fn from_patch_spec(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, pa
             file_diffs.len()
         )));
     }
+    let mut total_parsed_bytes = 0usize;
     for f in &file_diffs {
         let line_count: usize = f.hunks.iter().map(|h| h.lines.len()).sum();
         if line_count > MAX_LINES_PER_FILE {
             return Err(JsError::runtime(format!(
                 "Diff.FromPatch: file {:?} exceeds {MAX_LINES_PER_FILE} line limit",
                 f.path()
+            )));
+        }
+        let file_bytes = estimate_file_diff_bytes(f);
+        if file_bytes > MAX_BYTES_PER_CALL {
+            return Err(JsError::runtime(format!(
+                "Diff.FromPatch: parsed file {:?} exceeds {} MiB limit",
+                f.path(),
+                MAX_BYTES_PER_CALL / (1024 * 1024)
+            )));
+        }
+        total_parsed_bytes = total_parsed_bytes.saturating_add(file_bytes);
+        if total_parsed_bytes > MAX_RETAINED_BYTES_PER_PLUGIN {
+            return Err(JsError::runtime(format!(
+                "Diff.FromPatch: parsed patch exceeds {} MiB limit",
+                MAX_RETAINED_BYTES_PER_PLUGIN / (1024 * 1024)
             )));
         }
     }
