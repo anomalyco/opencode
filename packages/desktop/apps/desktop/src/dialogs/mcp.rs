@@ -28,6 +28,14 @@ impl McpHost for App {
         crate::servers::runtime::active(self).clone()
     }
 
+    fn foreground_server(&self) -> ServerKey {
+        if self.live() {
+            crate::servers::runtime::desired(self)
+        } else {
+            crate::servers::runtime::active(self).clone()
+        }
+    }
+
     fn active_directory(&self) -> String {
         match &*self.route {
             crate::Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).unwrap_or_default(),

@@ -331,7 +331,17 @@ impl App {
         self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
-        self.kernel.slots.get_mut(&crate::mcp::MCP).forget_server(key);
+        let dropped_mcp = self.kernel.slots.get_mut(&crate::mcp::MCP).forget_server(key);
+        if !dropped_mcp.is_empty() {
+            let target = key.clone();
+            self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::servers::runtime::with_server(s, &target, |s| {
+                    for (dir, attempt) in dropped_mcp {
+                        s.start_mcp_settled(&dir, attempt, false, tx);
+                    }
+                });
+            }) as Apply);
+        }
         self.forget_server_queues(key);
         if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
         crate::session::meta::flags::connection_replaced(self, key);

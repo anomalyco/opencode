@@ -113,6 +113,12 @@ pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + open
     fn active_server(&self) -> ServerKey {
         ServerKey::sidecar()
     }
+    /// The server the window's foreground page is on (defaults to [`Self::active_server`]).
+    /// Hosts that temporarily check out parked servers while polling background jobs override
+    /// this so background replies are not mistaken for the foreground server.
+    fn foreground_server(&self) -> ServerKey {
+        self.active_server()
+    }
     /// Folder opened when toggling the MCPs dialog (the active session's or draft's directory).
     fn active_directory(&self) -> String;
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
@@ -217,9 +223,18 @@ impl Mcp {
 
     /// Drops cached server lists and in-flight toggles for `server` when its connection is
     /// removed or replaced, leaving `open` and `sign_in` untouched so `OverlayStack` stays in sync.
-    pub fn forget_server(&mut self, server: &ServerKey) {
+    /// Returns each dropped toggle's `(dir, attempt)` so callers can settle waiting session starts.
+    pub fn forget_server(&mut self, server: &ServerKey) -> Vec<(String, Attempt)> {
         self.servers.retain(|(s, _), _| s != server);
-        self.toggles.retain(|t| t.server != *server);
+        let mut dropped = Vec::new();
+        self.toggles.retain(|t| {
+            if t.server != *server {
+                return true;
+            }
+            dropped.push((t.dir.clone(), t.attempt));
+            false
+        });
+        dropped
     }
 
     pub fn is_open(&self) -> bool {
@@ -486,12 +501,18 @@ fn run_toggle(host: &mut dyn McpHost, toggle: Toggle, enabled: bool) {
 /// What toggle `toggle` came to: a sign-in it started, then its server's refreshed status.
 fn apply_settled(host: &mut dyn McpHost, toggle: &Toggle, outcome: ToggleOutcome, tx: &mut Tx) {
     tx.instant();
+    let mut auth_rejected = false;
     let (event, list) = match outcome {
         ToggleOutcome::Threw(error) => (Event::ToggleFailed { toggle, error, server: false }, None),
         ToggleOutcome::Listed { list, started } => {
             if let Some((integration, auth)) = started {
-                let effects = step(host.mcp_mut(), Event::ToggleAuthorizing { toggle, integration, auth });
-                apply_effects(host, effects, tx);
+                if auth.paste && host.mcp().toggles.contains(toggle) && sign_in::blocks_open(host, &toggle.server, &integration, &auth.attempt) {
+                    sign_in::cancel_attempt(host, &toggle.server, toggle.dir.clone(), integration, auth.attempt);
+                    auth_rejected = true;
+                } else {
+                    let effects = step(host.mcp_mut(), Event::ToggleAuthorizing { toggle, integration, auth });
+                    apply_effects(host, effects, tx);
+                }
             }
             let failed = list.iter().find(|x| x.name == toggle.name).and_then(|x| match &x.status {
                 McpStatus::Failed(e) => Some(e.clone()),
@@ -505,7 +526,7 @@ fn apply_settled(host: &mut dyn McpHost, toggle: &Toggle, outcome: ToggleOutcome
         }
     };
     let live = host.mcp().toggles.contains(toggle);
-    let ok = matches!(event, Event::ToggleSucceeded { .. });
+    let ok = matches!(event, Event::ToggleSucceeded { .. }) && !auth_rejected;
     let effects = step(host.mcp_mut(), event);
     apply_effects(host, effects, tx);
     if live {

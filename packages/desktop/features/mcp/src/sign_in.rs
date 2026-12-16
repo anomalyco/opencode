@@ -134,7 +134,7 @@ fn step(x: &mut SignIn, event: Event) -> Vec<Effect> {
     // finished sign-in already saved its credential, which still has to reach the list.
     if let Event::Disposed = event {
         return match x.state {
-            State::Waiting { accepted: true, .. } => vec![Effect::Refresh],
+            State::Waiting { accepted: true, .. } | State::Completing { .. } => vec![Effect::Refresh],
             State::Waiting { .. } | State::Submitting { .. } => vec![Effect::Cancel],
             _ => vec![],
         };
@@ -223,9 +223,54 @@ fn sync_effect(x: &mut SignIn) -> Vec<Effect> {
     vec![Effect::Sync { sync }]
 }
 
+/// Whether an open sign-in dialog already tracks `(server, integration, attempt)`.
+fn same_attempt(x: &SignIn, server: &ServerKey, integration: &str, attempt: &str) -> bool {
+    x.server == *server && x.integration == integration && x.attempt == attempt
+}
+
+/// Whether an open sign-in dialog blocks opening a different attempt from a non-foreground server.
+pub(crate) fn blocks_open(host: &dyn McpHost, server: &ServerKey, integration: &str, attempt: &str) -> bool {
+    host.mcp().sign_in.as_ref().is_some_and(|x| !same_attempt(x, server, integration, attempt))
+        && *server != host.foreground_server()
+}
+
+/// Ends a remote OAuth attempt on `server` so a late browser callback cannot connect it.
+pub(crate) fn cancel_attempt(host: &mut dyn McpHost, server: &ServerKey, dir: String, integration: String, attempt: String) {
+    host.spawn_job_on(
+        server,
+        McpJob::Server {
+            delay: Duration::ZERO,
+            request: McpRequest::OauthCancel { dir, integration, attempt },
+        },
+    );
+}
+
+/// Disposes the open sign-in and closes its overlay without restoring composer focus.
+fn dispose(host: &mut dyn McpHost, tx: &mut Tx) -> bool {
+    let effects = {
+        let Some(x) = host.mcp_mut().sign_in.as_mut() else { return false };
+        step(x, Event::Disposed)
+    };
+    run(host, effects, tx);
+    host.mcp_mut().sign_in = None;
+    host.on_overlay_closed(SIGN_IN_OVERLAY_ID);
+    true
+}
+
 /// Opens the sign-in dialog for server `name` of `dir` that the browser just started
 /// (`startMcpSignIn`).
 pub fn open(host: &mut dyn McpHost, server: ServerKey, dir: String, name: String, integration: String, auth: Authorization, tx: &mut Tx) {
+    match host.mcp().sign_in.as_ref().map(|x| same_attempt(x, &server, &integration, &auth.attempt)) {
+        Some(true) => return,
+        Some(false) if server != host.foreground_server() => {
+            cancel_attempt(host, &server, dir, integration, auth.attempt);
+            return;
+        }
+        Some(false) => {
+            dispose(host, tx);
+        }
+        None => {}
+    }
     let lifetime = Duration::from_millis((auth.expires - auth.created).max(0) as u64);
     let mut field = TextEdit::new("");
     field.focused = true;
@@ -319,17 +364,7 @@ fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
                 );
             }
             Effect::Refresh => crate::sync_on(host, &server, &dir),
-            Effect::Cancel => host.spawn_job_on(
-                &server,
-                McpJob::Server {
-                    delay: Duration::ZERO,
-                    request: McpRequest::OauthCancel {
-                        dir: dir.clone(),
-                        integration: integration.clone(),
-                        attempt: attempt.clone(),
-                    },
-                },
-            ),
+            Effect::Cancel => cancel_attempt(host, &server, dir.clone(), integration.clone(), attempt.clone()),
             Effect::Close => {
                 tx.animated();
                 host.mcp_mut().sign_in = None;
@@ -343,14 +378,10 @@ fn run(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
 /// Esc, the close cross or a press outside: an attempt still waiting ends, and an accepted
 /// paste or a finished sign-in still reaches the list.
 pub fn close(host: &mut dyn McpHost, tx: &mut Tx) {
-    let effects = {
-        let Some(x) = host.mcp_mut().sign_in.as_mut() else { return };
-        tx.animated();
-        step(x, Event::Disposed)
-    };
-    run(host, effects, tx);
-    host.mcp_mut().sign_in = None;
-    host.on_overlay_closed(SIGN_IN_OVERLAY_ID);
+    if !dispose(host, tx) {
+        return;
+    }
+    tx.animated();
     host.auto_focus_composer(tx);
 }
 
@@ -407,6 +438,15 @@ pub(crate) fn apply_submitted(host: &mut dyn McpHost, server: &ServerKey, attemp
 }
 
 pub(crate) fn apply_synced(host: &mut dyn McpHost, server: &ServerKey, dir: &str, attempt: &str, sync: Attempt, result: Result<Vec<McpServer>, String>, tx: &mut Tx) {
+    let matches_current = host.mcp().sign_in.as_ref().is_some_and(|x| {
+        x.server == *server
+            && x.dir == dir
+            && x.attempt == attempt
+            && matches!(&x.state, State::Completing { sync: due } if *due == sync)
+    });
+    if !matches_current {
+        return;
+    }
     let event = match result {
         Ok(list) => {
             crate::apply_listed(host, server, dir, list, tx);
