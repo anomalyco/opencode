@@ -452,7 +452,7 @@ impl VeniceParserState {
                     let index = co
                         .get("index")
                         .and_then(Value::as_u64)
-                        .map(|n| n as usize)
+                        .map(|n| self.shared.tool_slot(n as usize))
                         .or_else(|| self.shared.latest_tool_index());
                     let id = co
                         .get("id")
