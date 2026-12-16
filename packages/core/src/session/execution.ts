@@ -149,8 +149,9 @@ export const layer = Layer.effect(
         .transaction(() =>
           Effect.gen(function* () {
             if (!(yield* coordinator.isActive(sessionID)) || coordinator.interruption(sessionID)) return false
+            if (!(yield* coordinator.interrupt(sessionID, reason))) return false
             yield* SessionInbox.retireWakes(db, sessionID)
-            return yield* coordinator.interrupt(sessionID, reason)
+            return true
           }),
         )
         .pipe(Effect.orDie)

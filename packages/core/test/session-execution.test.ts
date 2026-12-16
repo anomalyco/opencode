@@ -2108,6 +2108,83 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("an interrupt during settlement keeps admitted wakes for the successor drain", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const sessionID = Session.ID.make("ses_settle_interrupt_wake")
+      yield* seedSessions(database, [sessionID])
+
+      const firstDrain = yield* Deferred.make<void>()
+      const settlementReached = yield* Deferred.make<void>()
+      const releaseSettlement = yield* Deferred.make<void>()
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const baseJobs = yield* Job.make.pipe(Scope.provide(scope))
+      let holdSettlement = true
+      const jobs = Job.Service.of({
+        ...baseJobs,
+        prepareSubagentReport: (id, boundGeneration) => {
+          if (!holdSettlement) return baseJobs.prepareSubagentReport(id, boundGeneration)
+          holdSettlement = false
+          return Deferred.succeed(settlementReached, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseSettlement)),
+            Effect.andThen(baseJobs.prepareSubagentReport(id, boundGeneration)),
+          )
+        },
+      })
+      let drains = 0
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID, promotable }) =>
+          Effect.suspend(() => {
+            if (++drains === 1) return Deferred.succeed(firstDrain, undefined)
+            return SessionInbox.promote(database.db, bus, sessionID, promotable ?? "input").pipe(Effect.asVoid)
+          }),
+        undefined,
+        jobs,
+      )
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* execution.wake(sessionID)
+      yield* Deferred.await(firstDrain)
+      yield* Deferred.await(settlementReached)
+
+      const admitted = yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID,
+        item: {
+          type: "user",
+          delivery: "steer",
+          payload: SessionInbox.UserPayload.make({ text: "admitted during settlement" }),
+        },
+      })
+      yield* database.db
+        .update(SessionInboxTable)
+        .set({ wake_on_restart: true })
+        .where(eq(SessionInboxTable.id, admitted.id))
+        .run()
+        .pipe(Effect.orDie)
+      yield* execution.wake(sessionID)
+
+      expect(yield* execution.interrupt(sessionID)).toBeFalse()
+      const stored = yield* database.db
+        .select({ wake: SessionInboxTable.wake_on_restart })
+        .from(SessionInboxTable)
+        .where(eq(SessionInboxTable.id, admitted.id))
+        .get()
+        .pipe(Effect.orDie)
+      expect(stored?.wake).toBe(true)
+
+      yield* Deferred.succeed(releaseSettlement, undefined)
+      yield* execution.awaitIdle(sessionID)
+
+      expect(drains).toBe(2)
+      expect(yield* SessionInbox.list(database.db, sessionID)).toEqual([])
+      expect(yield* execution.active).toEqual(new Set())
+    }),
+  )
+
   it.effect("wakes the parent of an admitted report if the restart sweep fails afterward", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service

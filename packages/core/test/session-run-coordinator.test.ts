@@ -689,7 +689,7 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
-  it.effect("an interrupt during terminal settlement claims the recorded wake", () =>
+  it.effect("an interrupt during terminal settlement leaves the recorded wake for a successor", () =>
     Effect.gen(function* () {
       const settling = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
@@ -704,13 +704,13 @@ describe("SessionRunCoordinator", () => {
       expect(yield* coordinator.isActive("session")).toBe(true)
       // The owner has exited; this wake lands on the settling execution's doorbell.
       yield* coordinator.wake("session")
-      // The interrupt claims it: settle must not start a successor for the dead intent.
-      yield* coordinator.interrupt("session")
+      // Nothing is running to interrupt, and the admitted wake still needs its successor.
+      expect(yield* coordinator.interrupt("session")).toBeFalse()
       yield* Deferred.succeed(release, undefined)
       yield* coordinator.awaitIdle("session")
 
-      expect(drains).toBe(1)
-      expect(yield* coordinator.active).toEqual(new Set())
+      expect(drains).toBe(2)
+      expect(Array.from(yield* coordinator.active)).toEqual([])
       expect(yield* coordinator.isActive("session")).toBe(false)
     }),
   )

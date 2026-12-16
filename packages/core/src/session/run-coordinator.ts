@@ -161,10 +161,9 @@ export const make = <Key, E, Reason = never>(options: {
         const execution = executions.get(key)
         if (execution === undefined || execution.stopping) return false
         if (execution.owner === undefined) {
-          // Settlement window: the owner exited but the settled hook has not finished. The
-          // terminal outcome is already decided, so no reason attaches — but the interrupt
-          // still claims the recorded wakes so settle does not start a dead-intent successor.
-          execution.pendingWake = undefined
+          // Settlement window: the owner exited but the settled hook has not finished. There
+          // is no running work to interrupt, and wakes admitted during settlement belong to
+          // the successor execution that settle will start.
           return false
         }
         execution.stopping = true
