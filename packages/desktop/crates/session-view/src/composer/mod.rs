@@ -47,6 +47,40 @@ pub fn launch_queued(from: &str, target: String, landed: rune::Live<f32>, tx: &m
     }
 }
 
+/// A short typed steer can leave immediately while the timeline catches up.
+/// Read the width of this pane before the send commits: a byte limit alone
+/// doesn't tell us whether the bubble will wrap.
+pub fn land_steer<S: TimelineHost>(s: &mut S, session: &str, local: &str, text: &str, tx: &mut Tx) {
+    if s.ends().at_end(session) || !s.smooth_timeline() || !s.smooth_scroll() || s.reduced_motion()
+        || s.ends().recall.marks(session).has_activity_lane()
+        || text.len() > 54 || text.trim().is_empty() || text.contains(['\r', '\n'])
+        || crate::user_markdown::scan_str(text).is_active()
+        || !opencode_kit::mention::session_tokens(text).is_empty()
+        || !opencode_kit::mention::plain_session_ids(text).is_empty()
+    {
+        return land(s, session, local, "prompt", tx);
+    }
+    tx.animated();
+    tx.motion(opencode_ui::roll::SLIDE);
+    tx.follow_edge();
+    let scroll = format!("scroll-{session}");
+    let bubble = format!("u-{local}/bubble");
+    let words = text.to_owned();
+    tx.read_layout_erased(scroll.clone(), move |_, rect, tx| {
+        let fits = rect.is_some_and(|r| {
+            let width = crate::fold::text_width(r[2], false);
+            crate::fold::fits_one_line(&words, width)
+        });
+        if fits {
+            tx.scroll_to_glide(scroll, 0.0, f32::MAX, rune::ScrollGlide::new()
+                .spring(Spring::new(0.225, 0.0)).pre_jump(false));
+            tx.launch_rising("prompt", bubble, 106.0);
+        } else {
+            tx.scroll_to(scroll, 0.0, f32::MAX);
+        }
+    });
+}
+
 /// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).
 /// While catching up, let the new row rise with the scroll rather than launching
 /// toward a mounted but off-screen destination behind the composer.

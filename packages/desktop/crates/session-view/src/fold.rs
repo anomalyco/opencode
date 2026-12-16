@@ -433,7 +433,18 @@ pub fn text_width(viewport: f32, quotes: bool) -> f32 {
 /// The size of prompt `text` wrapped at `width`, laid out as the bubble draws it: a long word
 /// with no spaces (a link) breaks inside itself.
 pub fn measure(text: &str, width: f32) -> (f32, f32) {
-    rune::text::measure_with(text, &[], crate::style::bubble_font(true), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
+    measure_bubble(text, width, true)
+}
+
+fn measure_bubble(text: &str, width: f32, dark: bool) -> (f32, f32) {
+    rune::text::measure_with(text, &[], crate::style::bubble_font(dark), Some(width.max(1.0)), rune::text::RichLayoutOptions::new().wrap_anywhere())
+}
+
+/// Submission runs outside view construction. Readable mode uses different
+/// weights in light and dark, so only fly text that fits in either palette.
+pub(crate) fn fits_one_line(text: &str, width: f32) -> bool {
+    let fits = |dark| measure_bubble(text, width, dark).1 <= crate::style::bubble_font(dark).line_px() + 0.5;
+    fits(true) && (!opencode_ui::readability::active() || fits(false))
 }
 
 /// Single-pass plain-text fold check returning `(line_count, capped_height)` without shaping
