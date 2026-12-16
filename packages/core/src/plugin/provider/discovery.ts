@@ -390,7 +390,7 @@ export function fetchModels(
   headers: Readonly<Record<string, string>>,
   app: App.Info,
 ): Effect.Effect<readonly Listed[], unknown> {
-  const get = (url: string, params: Record<string, string> = {}) =>
+  const get = <S extends Schema.Top>(url: string, schema: S, params: Record<string, string> = {}) =>
     http
       .execute(
         HttpClientRequest.get(url).pipe(
@@ -412,13 +412,13 @@ export function fetchModels(
             })
           }),
         ),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
         Effect.timeout("15 seconds"),
       )
   const url = target.url
   if (target.source.format === "openai")
     return pages((cursor) =>
-      get(url, cursor ? { after: cursor } : {}).pipe(
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(OpenAIPage)),
+      get(url, OpenAIPage, cursor ? { after: cursor } : {}).pipe(
         Effect.map((page) => {
           const items = page.data
             .flatMap((raw) => Option.toArray(decodeID(raw)))
@@ -429,8 +429,7 @@ export function fetchModels(
     )
   if (target.source.format === "openrouter")
     return pages((cursor) =>
-      get(url, cursor ? { page_token: cursor } : {}).pipe(
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(OpenRouterPage)),
+      get(url, OpenRouterPage, cursor ? { page_token: cursor } : {}).pipe(
         Effect.map((page) => ({
           items: page.data.flatMap((raw) => Option.toArray(decodeOpenRouter(raw))).map(openrouter),
           next: page.next_page_token || undefined,
@@ -438,8 +437,7 @@ export function fetchModels(
       ),
     )
   // A key limited to inference routes can't read model info, but its plain list still names what it can call.
-  const listed = get(`${target.baseURL.origin}${target.baseURL.pathname.replace(/\/+$/, "")}/models`).pipe(
-    Effect.flatMap(HttpClientResponse.schemaBodyJson(LiteLLMList)),
+  const listed = get(`${target.baseURL.origin}${target.baseURL.pathname.replace(/\/+$/, "")}/models`, LiteLLMList).pipe(
     Effect.map((response) =>
       response.data
         .flatMap((raw) => Option.toArray(decodeLiteLLMListed(raw)))
@@ -454,8 +452,7 @@ export function fetchModels(
         ),
     ),
   )
-  return get(url).pipe(
-    Effect.flatMap(HttpClientResponse.schemaBodyJson(LiteLLMList)),
+  return get(url, LiteLLMList).pipe(
     Effect.flatMap((response) => {
       const deployments = response.data.flatMap((raw) => Option.toArray(decodeDeployment(raw)))
       // A gateway in front of the proxy may answer every path with a plain list.
