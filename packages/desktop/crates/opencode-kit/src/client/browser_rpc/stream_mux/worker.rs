@@ -42,6 +42,7 @@ pub(super) fn run_mux_loop(
     let mut last_heard = Instant::now();
     let mut next_ping = Instant::now() + hb_interval;
     let mut pending_ws_bytes: usize = 0;
+    let mut pending_flush = false;
     let mut retry_frame: Option<Message> = None;
     let mut retry_after_flush = false;
     let mut events = polling::Events::new();
@@ -131,6 +132,7 @@ pub(super) fn run_mux_loop(
                     // `tungstenite` 0.28 appends the frame to `out_buffer` before writing to the
                     // stream, so `WouldBlock`/`Interrupted` means the frame is already buffered.
                     pending_ws_bytes = pending_ws_bytes.saturating_add(len);
+                    pending_flush = true;
                     wrote_any = true;
                     writes_done += 1;
                     write_blocked = true;
@@ -149,13 +151,15 @@ pub(super) fn run_mux_loop(
         if wrote_any {
             mux.cv.notify_all();
         }
-        if !write_blocked && (pending_ws_bytes > 0 || wrote_any || retry_frame.is_some()) {
+        if !write_blocked && (pending_ws_bytes > 0 || wrote_any || pending_flush || retry_frame.is_some()) {
             match ws.flush() {
                 Ok(()) => {
                     pending_ws_bytes = 0;
+                    pending_flush = false;
                     retry_after_flush = retry_frame.is_some();
                 }
                 Err(WsError::Io(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    pending_flush = true;
                     write_blocked = true;
                 }
                 Err(e) => {
@@ -186,8 +190,21 @@ pub(super) fn run_mux_loop(
                 Ok(Message::Ping(_)) => {
                     last_heard = Instant::now();
                     reads_done += 1;
-                    if ws.flush().is_err() {
-                        retry_after_flush = false;
+                    match ws.flush() {
+                        Ok(()) => {
+                            pending_ws_bytes = 0;
+                            pending_flush = false;
+                        }
+                        Err(WsError::Io(ref e))
+                            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                        {
+                            pending_flush = true;
+                            write_blocked = true;
+                            retry_after_flush = false;
+                        }
+                        Err(_) => {
+                            retry_after_flush = false;
+                        }
                     }
                 }
                 Ok(Message::Pong(_) | Message::Frame(_)) => {
@@ -221,7 +238,7 @@ pub(super) fn run_mux_loop(
         if reads_done > 0 {
             mux.cv.notify_all();
         }
-        if reads_done >= MAX_READS_PER_TURN || has_more_writes {
+        if reads_done >= MAX_READS_PER_TURN || (has_more_writes && !write_blocked) {
             continue;
         }
         let queued_now = retry_frame.is_some()
@@ -236,7 +253,7 @@ pub(super) fn run_mux_loop(
         }
 
         events.clear();
-        let interest = if write_blocked || pending_ws_bytes > 0 || retry_frame.is_some() {
+        let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush || retry_frame.is_some() {
             polling::Event::all(0)
         } else {
             polling::Event::readable(0)

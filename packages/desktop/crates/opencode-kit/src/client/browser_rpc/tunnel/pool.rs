@@ -568,10 +568,13 @@ fn pump_chunked_response(reader: &mut StreamBufReader<'_>, client: &mut TcpStrea
         let Ok(size_line) = reader.read_line_crlf(MAX_CHUNK_LINE_BYTES) else {
             return false;
         };
-        let Ok(text) = std::str::from_utf8(&size_line[..size_line.len() - 2]) else {
+        let Ok(text) = std::str::from_utf8(&size_line) else {
             return false;
         };
-        let hex = text.split(';').next().unwrap_or("").trim();
+        let Some(line) = text.strip_suffix("\r\n") else {
+            return false;
+        };
+        let hex = line.split(';').next().unwrap_or("");
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
