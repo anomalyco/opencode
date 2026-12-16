@@ -47,6 +47,8 @@ pub(super) struct Row {
     pub clock: Option<f64>,
     /// Shown while a filter flattens the tree.
     pub parent: Option<String>,
+    /// Formatted session spend (`$0.45`), shown before the badge when positive (muted, or focused foreground).
+    pub cost: Option<String>,
     pub badge: String,
     pub tone: Tone,
     /// The viewed session or the shown terminal: the subtle `▪` the model picker gives its current item.
@@ -162,7 +164,7 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
                 let parent = info.parent_id.as_ref().and_then(|parent| state.session(parent));
                 rows.push(Row {
                     parent: parent.filter(|parent| parent.parent_id.is_some()).map(super::title),
-                    ..session_row(info, facts, 0, None, id == session.as_str(), tree.names)
+                    ..session_row(info, facts, state.cost(id), 0, None, id == session.as_str(), tree.names)
                 });
             }
         }
@@ -171,7 +173,7 @@ pub(super) fn build(state: &State, session: &SessionID, tree: &Tree<'_>) -> Buil
     let viewing: HashSet<&str> = std::iter::once(session.as_str())
         .chain(super::ancestors(state, session).into_iter().map(|info| info.id.as_str()))
         .collect();
-    let cx = Level { family: &family, facts: &facts, session, viewing: &viewing, tree };
+    let cx = Level { state, family: &family, facts: &facts, session, viewing: &viewing, tree };
     level(&cx, family.root, 0, &mut rows, &mut HashSet::new());
     Built { rows, failed, working }
 }
@@ -216,6 +218,7 @@ fn fill<'a>(
 fn session_row(
     info: &SessionInfo,
     facts: &Facts,
+    cost: f64,
     depth: usize,
     fold: Option<bool>,
     current: bool,
@@ -250,6 +253,7 @@ fn session_row(
         }),
         clock,
         parent: None,
+        cost: (cost.is_finite() && cost > 0.0).then(|| crate::plugins::sidebar_context::money(cost)),
         badge,
         tone,
         current,
@@ -260,6 +264,7 @@ fn session_row(
 }
 
 struct Level<'a, 'b> {
+    state: &'b State,
     family: &'b Family<'a>,
     facts: &'b HashMap<&'a str, Facts>,
     session: &'b SessionID,
@@ -341,7 +346,15 @@ fn level<'a>(cx: &Level<'a, '_>, parent: &'a str, depth: usize, rows: &mut Vec<R
         let Some(facts) = cx.fact(info) else { return };
         let key = Key::Session(info.id.clone());
         let fold = cx.unfolds(info).then(|| !cx.tree.folded.contains(&key));
-        rows.push(session_row(info, &facts, depth, fold, info.id == *cx.session, cx.tree.names));
+        rows.push(session_row(
+            info,
+            &facts,
+            cx.state.cost(&info.id),
+            depth,
+            fold,
+            info.id == *cx.session,
+            cx.tree.names,
+        ));
         if fold == Some(true) {
             level(cx, info.id.as_str(), depth + 1, rows, seen);
         }

@@ -202,13 +202,24 @@ pub struct Patch {
     pub running: Option<bool>,
     pub status: Option<Cow<'static, str>>,
     pub usage: Option<Option<Usage>>,
+    /// True when `usage` includes a new `session.step.ended` measurement whose context percent
+    /// should be computed; false for `session.usage.updated`, which preserves the prior step's percent.
+    pub step_usage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     pub tokens: u64,
     pub percent: Option<u64>,
+    pub cache_hit_percent: Option<f64>,
     pub cost: Option<f64>,
+}
+
+/// Token usage captured from the latest `session.step.ended`, preserved across `session.usage.updated`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StepUsage {
+    tokens: u64,
+    cache_hit_percent: Option<f64>,
 }
 
 /// What one message or event produced.
@@ -234,15 +245,23 @@ impl Output {
 
     pub(crate) fn patch(running: bool, status: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            patch: Some(Patch { running: Some(running), status: Some(status.into()), usage: None }),
+            patch: Some(Patch { running: Some(running), status: Some(status.into()), ..Patch::default() }),
             ..Self::default()
         }
     }
 
     pub fn extend(&mut self, other: Output) {
         self.commits.extend(other.commits);
-        if other.patch.is_some() {
-            self.patch = other.patch;
+        if let Some(other) = other.patch {
+            self.patch = Some(match self.patch.take() {
+                Some(prev) => Patch {
+                    running: other.running.or(prev.running),
+                    status: other.status.or(prev.status),
+                    usage: other.usage.or(prev.usage),
+                    step_usage: prev.step_usage || other.step_usage,
+                },
+                None => other,
+            });
         }
         if other.title.is_some() {
             self.title = other.title;
@@ -306,6 +325,11 @@ pub struct Transcript {
     admitted: HashSet<String>,
     /// The prompt turn this client waits for (`state.wait`).
     wait: Option<Wait>,
+    /// Authoritative cumulative session cost from `session.usage.updated`.
+    session_cost: Option<f64>,
+    /// Sum of positive `session.step.ended` costs, used when `session.usage.updated` has not caught up.
+    fallback_cost: Option<f64>,
+    last_usage: Option<StepUsage>,
 }
 
 /// Where the stream stands.
@@ -394,6 +418,9 @@ impl Transcript {
             active_compaction: None,
             admitted: HashSet::new(),
             wait: None,
+            session_cost: None,
+            fallback_cost: None,
+            last_usage: None,
         }
     }
 
@@ -1119,22 +1146,61 @@ impl Transcript {
                     if previous.is_empty() { format!("Thinking: {text}") } else { suffix(text, &previous).to_owned() };
                 Output::commits(vec![reasoning_commit(message, fragment, text)])
             }
+            V2Event::SessionUsageUpdated(updated) => {
+                self.session_cost =
+                    (updated.data.cost.is_finite() && updated.data.cost > 0.0).then_some(updated.data.cost);
+                if self.last_usage.is_none() && self.session_cost.is_none() {
+                    return Output::default();
+                }
+                Output {
+                    patch: Some(Patch {
+                        usage: Some(Some(Usage {
+                            tokens: self.last_usage.map_or(0, |usage| usage.tokens),
+                            percent: None,
+                            cache_hit_percent: self.last_usage.and_then(|usage| usage.cache_hit_percent),
+                            cost: self.session_cost,
+                        })),
+                        ..Patch::default()
+                    }),
+                    ..Output::default()
+                }
+            }
             V2Event::SessionStepEnded(ended) => {
                 let data = &ended.data;
                 let tokens = &data.tokens;
                 let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-                let cost = Some(data.cost).filter(|cost| *cost != 0.0);
+                let cache_hit = (tokens.cache.read > 0.0)
+                    .then(|| {
+                        opencode_tui_ui::locale::cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                    })
+                    .flatten();
                 let quiet = self.flush_quiet(data.assistant_message_id.as_str());
+                let total_tokens = total as u64;
+                let step_usage = (total.is_finite() && total_tokens > 0)
+                    .then_some(StepUsage { tokens: total_tokens, cache_hit_percent: cache_hit });
+                if data.cost.is_finite() && data.cost > 0.0 {
+                    let sum = self.fallback_cost.unwrap_or(0.0) + data.cost;
+                    if sum.is_finite() {
+                        self.fallback_cost = Some(sum);
+                    }
+                }
+                // Never add step cost onto authoritative session_cost (avoids double-counting when
+                // session.usage.updated arrives before session.step.ended).
+                let next_cost = match self.session_cost {
+                    Some(session_cost) => Some(session_cost.max(self.fallback_cost.unwrap_or(0.0))),
+                    None => self.fallback_cost,
+                }
+                .filter(|cost| cost.is_finite() && *cost > 0.0);
+                self.last_usage = step_usage;
+                let usage = (step_usage.is_some() || next_cost.is_some()).then(|| Usage {
+                    tokens: step_usage.map_or(0, |usage| usage.tokens),
+                    percent: None,
+                    cache_hit_percent: step_usage.and_then(|usage| usage.cache_hit_percent),
+                    cost: next_cost,
+                });
                 Output {
                     commits: quiet,
-                    patch: Some(Patch {
-                        usage: Some((total > 0.0 || cost.is_some()).then_some(Usage {
-                            tokens: total as u64,
-                            percent: None,
-                            cost,
-                        })),
-                        ..Patch::default()
-                    }),
+                    patch: Some(Patch { usage: Some(usage), step_usage: true, ..Patch::default() }),
                     ..Output::default()
                 }
             }
@@ -1445,6 +1511,7 @@ pub(crate) fn session_of(event: &V2Event) -> Option<&str> {
         V2Event::SessionTextEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningDelta(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningEnded(event) => event.data.session_id.as_str(),
+        V2Event::SessionUsageUpdated(event) => event.data.session_id.as_str(),
         V2Event::SessionStepEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionStepFailed(event) => event.data.session_id.as_str(),
         V2Event::SessionExecutionStarted(event) => event.data.session_id.as_str(),
@@ -2178,6 +2245,96 @@ mod tests {
         let tool = json!({ "assistantMessageID": "msg_b", "id": "call_1", "input": {}, "executed": true });
         assert!(transcript.event(&event("session.tool.called", tool)).commits.is_empty());
         assert!(transcript.event(&step("msg_b")).commits.is_empty());
+    }
+
+    #[test]
+    fn usage_tracks_cache_hit_and_deduplicates_session_and_step_cost() {
+        let mut transcript = Transcript::new("ses_1", true, true, true, None);
+        let tokens = |input: f64, output: f64, read: f64, write: f64| json!({ "input": input, "output": output, "reasoning": 0, "cache": { "read": read, "write": write } });
+        let step = |id: &str, cost: f64, tok: Value| {
+            event(
+                "session.step.ended",
+                json!({ "assistantMessageID": id, "finish": "stop", "cost": cost, "tokens": tok }),
+            )
+        };
+        let updated = |cost: f64, tok: Value| event("session.usage.updated", json!({ "cost": cost, "tokens": tok }));
+
+        // Zero-cost usage.updated before any step emits no patch.
+        assert_eq!(transcript.event(&updated(0.0, tokens(0.0, 0.0, 0.0, 0.0))).patch, None);
+
+        // Authoritative usage.updated before step.ended is not double-counted when step.ended lands.
+        let out = transcript.event(&updated(0.25, tokens(0.0, 0.0, 0.0, 0.0)));
+        assert_eq!(
+            out.patch.and_then(|p| p.usage),
+            Some(Some(Usage { tokens: 0, percent: None, cache_hit_percent: None, cost: Some(0.25) }))
+        );
+        // cache.write > 0 with cache.read == 0 leaves cache_hit_percent unset (matches TS stream-v2).
+        let out = transcript.event(&step("m1", 0.25, tokens(500.0, 50.0, 0.0, 100.0)));
+        assert_eq!(
+            out.patch.and_then(|p| p.usage),
+            Some(Some(Usage { tokens: 650, percent: None, cache_hit_percent: None, cost: Some(0.25) }))
+        );
+
+        // Second step with warm cache accumulates fallback_cost (0.60) and emits 99.5%.
+        let out = transcript.event(&step("m2", 0.35, tokens(500.0, 100.0, 99_500.0, 0.0)));
+        let u = out.patch.and_then(|p| p.usage).flatten().unwrap();
+        assert_eq!((u.tokens, u.cache_hit_percent), (100_100, Some(99.5)));
+        assert!((u.cost.unwrap() - 0.60).abs() < 1e-12, "{:?}", u.cost);
+
+        // usage.updated preserves last step tokens and cache_hit_percent while replacing cost.
+        let out = transcript.event(&updated(0.75, tokens(0.0, 0.0, 0.0, 0.0)));
+        assert_eq!(
+            out.patch.and_then(|p| p.usage),
+            Some(Some(Usage { tokens: 100_100, percent: None, cache_hit_percent: Some(99.5), cost: Some(0.75) }))
+        );
+
+        // Foreign session usage.updated routes to subagents and does not mutate this session.
+        let foreign: V2Event = serde_json::from_value(json!({
+            "id": "evt_f", "created": 9, "type": "session.usage.updated",
+            "data": { "sessionID": "ses_other", "cost": 99.0, "tokens": tokens(0.0, 0.0, 0.0, 0.0) },
+        }))
+        .unwrap();
+        let out = transcript.event(&foreign);
+        assert_eq!(out.patch, None);
+        assert_eq!(out.subagents.len(), 1);
+
+        // usage.updated clearing cost back to 0 drops cost while keeping last step tokens/cache.
+        let out = transcript.event(&updated(0.0, tokens(0.0, 0.0, 0.0, 0.0)));
+        assert_eq!(
+            out.patch.and_then(|p| p.usage),
+            Some(Some(Usage { tokens: 100_100, percent: None, cache_hit_percent: Some(99.5), cost: None }))
+        );
+
+        // Zero-token step clears last_usage (tokens/cache) while retaining positive fallback cost.
+        let out = transcript.event(&step("m3", 0.0, tokens(0.0, 0.0, 0.0, 0.0)));
+        let u = out.patch.and_then(|p| p.usage).flatten().unwrap();
+        assert_eq!((u.tokens, u.cache_hit_percent), (0, None));
+        assert!((u.cost.unwrap() - 0.60).abs() < 1e-12, "{:?}", u.cost);
+
+        // Buffered replay preserves usage patch when a subsequent idle patch has usage: None.
+        transcript.begin_replay();
+        transcript.event(&step("m4", 0.40, tokens(100.0, 0.0, 900.0, 0.0)));
+        transcript.event(&event("session.execution.succeeded", json!({})));
+        let patch = transcript.replayed(&[], false).patch.unwrap();
+        assert_eq!(patch.running, Some(false));
+        assert!(patch.step_usage);
+        let u = patch.usage.flatten().unwrap();
+        assert_eq!((u.tokens, u.cache_hit_percent), (1000, Some(90.0)));
+        assert!((u.cost.unwrap() - 1.0).abs() < 1e-12, "{:?}", u.cost);
+
+        // Standalone usage.updated leaves step_usage false so shell preserves the prior step's percent,
+        // while a buffered step.ended followed by usage.updated keeps step_usage true.
+        assert!(!transcript.event(&updated(1.10, tokens(0.0, 0.0, 0.0, 0.0))).patch.unwrap().step_usage);
+        transcript.begin_replay();
+        transcript.event(&step("m5", 0.10, tokens(200.0, 0.0, 800.0, 0.0)));
+        transcript.event(&updated(1.20, tokens(0.0, 0.0, 0.0, 0.0)));
+        let patch = transcript.abort_replay().patch.unwrap();
+        assert!(patch.step_usage);
+        assert_eq!(patch.usage.flatten().unwrap().cost, Some(1.20));
+
+        // Sub-token fractional total does not emit an orphan cache_hit_percent with tokens == 0.
+        let mut frac = Transcript::new("ses_1", true, true, true, None);
+        assert_eq!(frac.event(&step("m1", 0.0, tokens(0.0, 0.0, 0.4, 0.0))).patch.unwrap().usage, Some(None));
     }
 
     /// A live call prints its start, new output and end once; a buffered start does not reset a listed running call.
