@@ -56,7 +56,6 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         batches.set(batches.get().saturating_sub(1));
         changed |= path_index::apply_dir_batch(host, batch, tx);
     }
-    changed |= poll_tree_timers(host, tx);
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
     if !host.files().pending_script_reads.borrow().is_empty() {
@@ -276,6 +275,9 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
         host.files().last_vis_stamp.set(if tree_settled { host.visibility_stamp() } else { None });
     }
+    // Run after visibility updates so `Cooldown -> Scheduled` transitions from `watch::shown`
+    // or `ops::on_tree_shown` arm `tx.wake_after` in the same tick.
+    changed |= poll_tree_timers(host, tx);
     // Sync active file's live find query if open, borrowing `shown` without cloning when closed
     // or syncing a plain code document.
     let find_plan = {
@@ -524,8 +526,9 @@ fn wake_or_due(now: Instant, at: Instant, tx: &mut Tx) -> bool {
     }
 }
 
-/// Fires due scheduled trailing refreshes and automatic root-load retries without mutating
-/// tracked state or requesting wakes while idle.
+/// Fires due visible scheduled trailing refreshes and automatic root-load retries, parking
+/// off-screen or disconnected timers back to `Stale`/`Idle` without mutating tracked state
+/// or requesting wakes while idle.
 fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let has_timer = host.files().sessions.values().any(|ws| {
         matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. })
@@ -534,44 +537,71 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if !has_timer {
         return false;
     }
+    let shown_tree = host.files_tree_shown_session();
     let now = Instant::now();
-    let mut due_refreshes = Vec::new();
+    let mut due_refresh = None;
     let mut due_retry = None;
-    let mut shown_tree: Option<Option<String>> = None;
+    let mut park = Vec::new();
     for (sid, ws) in host.files().sessions.iter() {
+        let has_sched = matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. });
+        let has_retry = matches!(ws.tree_load, TreeLoad::RetryWait { .. });
+        if !has_sched && !has_retry {
+            continue;
+        }
+        let is_shown = shown_tree.as_deref() == Some(sid.as_str());
+        if !is_shown {
+            park.push((sid.clone(), has_sched, has_retry));
+            continue;
+        }
         if let TreeRefresh::Scheduled { due } = ws.tree_refresh
             && wake_or_due(now, due, tx)
         {
-            due_refreshes.push(sid.clone());
+            due_refresh = Some(sid.clone());
         }
         if let TreeLoad::RetryWait { retry_at, .. } = ws.tree_load
-            && shown_tree.get_or_insert_with(|| host.files_tree_shown_session()).as_deref() == Some(sid.as_str())
             && wake_or_due(now, retry_at, tx)
         {
             due_retry = Some(sid.clone());
         }
     }
-    let mut changed = false;
-    for sid in due_refreshes {
-        if host.live_server().is_none() {
-            break;
+    if !park.is_empty() {
+        let pane = host.files_mut();
+        for (sid, park_refresh, park_retry) in park {
+            if let Some(ws) = pane.sessions.get_mut(&sid) {
+                if park_refresh {
+                    ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+                }
+                if park_retry {
+                    ws.tree_load.step(TreeLoadEvent::ResetFailed);
+                }
+            }
         }
-        let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) else { continue };
-        if host.files().sessions.get(&sid).is_some_and(|w| !w.matches_live_dir(&srv.base, &directory)) {
-            ops::ensure_workspace_files(host, &sid);
-            tx.instant();
-            changed = true;
-            continue;
-        }
-        ops::step_and_spawn_refresh(host, srv, &sid, directory, TreeRefreshEvent::Poll(now));
     }
-    if let Some(sid) = due_retry
-        && let Some((srv, directory)) = ops::live_server_and_dir(host, &sid)
-        && !ops::spawn_root_load(host, srv, &sid, directory, TreeLoadEvent::Poll(now))
-        && host.files().sessions.get(&sid).is_some_and(|w| w.tree_load.is_ready())
-    {
-        tx.instant();
-        changed = true;
+    let mut changed = false;
+    if let Some(sid) = due_refresh {
+        if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
+            if host.files().sessions.get(&sid).is_some_and(|w| !w.matches_live_dir(&srv.base, &directory)) {
+                ops::ensure_workspace_files(host, &sid);
+                tx.instant();
+                changed = true;
+            } else {
+                ops::step_and_spawn_refresh(host, srv, &sid, directory, TreeRefreshEvent::Poll(now));
+            }
+        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+            ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+        }
+    }
+    if let Some(sid) = due_retry {
+        if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
+            if !ops::spawn_root_load(host, srv, &sid, directory, TreeLoadEvent::Poll(now))
+                && host.files().sessions.get(&sid).is_some_and(|w| w.tree_load.is_ready())
+            {
+                tx.instant();
+                changed = true;
+            }
+        } else if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+            ws.tree_load.step(TreeLoadEvent::ResetFailed);
+        }
     }
     changed
 }

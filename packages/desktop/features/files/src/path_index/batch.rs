@@ -178,8 +178,8 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
         .results
         .iter()
         .any(|(rel, entries)| rel.is_empty() && entries.is_none());
-    let tree_visible = has_failed_root
-        && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
+    let tree_shown = host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str());
+    let tree_visible = has_failed_root && tree_shown;
     let pane = host.files_mut();
     if !pane.sessions.contains_key(&batch.session_id) {
         return false;
@@ -254,7 +254,11 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
         {
             match ws.tree_refresh.step(TreeRefreshEvent::Finished(now)) {
                 TreeRefreshEffect::WakeAfter(d) => {
-                    wake_delay = Some(d);
+                    if tree_shown {
+                        wake_delay = Some(d);
+                    } else {
+                        ws.tree_refresh.step(TreeRefreshEvent::MarkStale);
+                    }
                     false
                 }
                 _ => root_succeeded,
