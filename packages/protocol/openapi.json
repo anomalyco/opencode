@@ -21870,6 +21870,9 @@
               "codemode_vm": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "all_flags": {
                 "type": "boolean"
               },
@@ -21928,9 +21931,6 @@
                 "type": "boolean"
               },
               "compaction_jobs": {
-                "type": "boolean"
-              },
-              "session_tools": {
                 "type": "boolean"
               },
               "sqlite_fts": {
