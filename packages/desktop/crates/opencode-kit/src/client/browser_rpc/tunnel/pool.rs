@@ -574,7 +574,10 @@ fn pump_chunked_response(reader: &mut StreamBufReader<'_>, client: &mut TcpStrea
         let Some(line) = text.strip_suffix("\r\n") else {
             return false;
         };
-        let hex = line.split(';').next().unwrap_or("");
+        let hex = match line.split_once(';') {
+            Some((sz, _)) => sz.trim_end_matches([' ', '\t']),
+            None => line,
+        };
         if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return false;
         }
