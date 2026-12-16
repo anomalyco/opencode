@@ -147,7 +147,7 @@ impl Host {
         self.last = now;
         rt.frame(dt);
         for url in rt.take_url_requests() {
-            eprintln!("rune-drive: not opening {url}");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rune-drive: not opening {url}\n")).ok();
         }
         drop(rt.take_url_scheme_requests());
         drop(rt.take_path_requests());

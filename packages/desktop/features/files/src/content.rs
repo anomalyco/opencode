@@ -332,7 +332,7 @@ impl Reads {
             guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {
-            eprintln!("file read didn't start: {e}");
+            opencode_kernel::diag_eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
     }
