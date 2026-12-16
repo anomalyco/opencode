@@ -83,6 +83,14 @@ const catalog = Effect.fn(function* () {
       ],
     })
     editor.add({
+      info: { ...Provider.Info.empty(Provider.ID.make("deepseek")), package: "@opencode/ai/providers/deepseek" },
+      models: [
+        model("deepseek", "deepseek-v4-pro", {
+          variants: ["none", "low", "high", "max"].map((id) => ({ id: Model.VariantID.make(id) })),
+        }),
+      ],
+    })
+    editor.add({
       info: { ...Provider.Info.empty(Provider.ID.make("anthropic")), package: "@opencode/ai/providers/anthropic" },
       models: [
         model("anthropic", "claude-sonnet-5-5", {
@@ -336,14 +344,17 @@ describe("GatewayDiscoveryPlugin", () => {
               max_output_tokens: 32_000,
               architecture: { input_modalities: ["text", "image", "file"], output_modalities: ["text"] },
               supported_parameters: ["tools", "reasoning"],
+              reasoning: { supported_efforts: null },
               pricing: { prompt: "0.000002", completion: "0.000008", input_cache_read: "0.0000005" },
             },
             { id: "acme/plain", supported_parameters: ["temperature"] },
+            { id: "openai/gpt-6-astra", reasoning: { supported_efforts: ["xhigh"] } },
             { id: "acme/painter", architecture: { output_modalities: ["image"] } },
           ],
         },
       })
       yield* configure({ providers: { "acme-ai": acme(acmeGateway.origin, { discovery: { format: "openrouter" } }) } })
+      yield* catalog()
       yield* install()
 
       expect(yield* discovered("acme/vision-coder")).toMatchObject({
@@ -353,7 +364,45 @@ describe("GatewayDiscoveryPlugin", () => {
       })
       expect((yield* discovered("acme/vision-coder"))?.variants.length).toBeGreaterThan(0)
       expect(yield* discovered("acme/plain")).toMatchObject({ capabilities: { tools: false, input: ["text"] } })
-      expect(yield* modelIDs).toEqual(["acme/plain", "acme/vision-coder"])
+      expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([
+        { id: Model.VariantID.make("xhigh"), settings: { reasoningEffort: "xhigh" } },
+      ])
+      expect(yield* modelIDs).toEqual(["acme/plain", "acme/vision-coder", "openai/gpt-6-astra"])
+    }),
+  )
+
+  it.effect("uses OpenRouter's supported efforts ahead of the maker's variants, behind explicit config", () =>
+    Effect.gen(function* () {
+      const acmeGateway = yield* gateway
+      const id = "deepseek/deepseek-v4-pro"
+      acmeGateway.state.list = [
+        {
+          id,
+          supported_parameters: ["tools", "reasoning"],
+          reasoning: { supported_efforts: ["none", "high", "xhigh"] },
+        },
+        { id: "pinned", reasoning: { supported_efforts: ["high"] } },
+      ]
+      yield* configure({
+        providers: {
+          "acme-ai": acme(acmeGateway.origin, {
+            package: "@opencode/ai/providers/openrouter",
+            discovery: { format: "openrouter" },
+            models: { pinned: { capabilities: { reasoning: { supported: true, effort: ["low"] } } } },
+          }),
+        },
+      })
+      yield* catalog()
+      yield* install()
+
+      expect((yield* discovered(id))?.variants).toEqual([
+        { id: Model.VariantID.make("none"), settings: { reasoning: { effort: "none" } } },
+        { id: Model.VariantID.make("high"), settings: { reasoning: { effort: "high" } } },
+        { id: Model.VariantID.make("xhigh"), settings: { reasoning: { effort: "xhigh" } } },
+      ])
+      expect((yield* discovered("pinned"))?.variants).toEqual([
+        { id: Model.VariantID.make("low"), settings: { reasoning: { effort: "low" } } },
+      ])
     }),
   )
 
@@ -381,11 +430,14 @@ describe("GatewayDiscoveryPlugin", () => {
               supports_function_calling: true,
               supports_vision: false,
             }),
+            info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: true }),
+            info("openai/gpt-6-astra", { mode: "chat", supports_reasoning: false }),
             info("embedder", { mode: "embedding" }),
           ],
         },
       })
       yield* configure({ providers: { "acme-ai": acme(acmeGateway.origin, { discovery: { format: "litellm" } }) } })
+      yield* catalog()
       yield* install()
 
       expect(yield* discovered("coder")).toMatchObject({
@@ -393,7 +445,8 @@ describe("GatewayDiscoveryPlugin", () => {
         limit: { context: 128_000, output: 64_000 },
         cost: [{ input: 3, output: 15, cache: { read: 3, write: 3 } }],
       })
-      expect(yield* modelIDs).toEqual(["coder"])
+      expect((yield* discovered("openai/gpt-6-astra"))?.variants).toEqual([])
+      expect(yield* modelIDs).toEqual(["coder", "openai/gpt-6-astra"])
 
       acmeGateway.state.replies.set("/v1/model/info", { status: 404, body: {} })
       acmeGateway.state.replies.set("/v1/models", { status: 200, body: { data: [{ id: "coder" }, { id: "other" }] } })
