@@ -43,8 +43,6 @@ pub(super) fn run_mux_loop(
     let mut next_ping = Instant::now() + hb_interval;
     let mut pending_ws_bytes: usize = 0;
     let mut pending_flush = false;
-    let mut retry_frame: Option<Message> = None;
-    let mut retry_after_flush = false;
     let mut events = polling::Events::new();
     let mut exit_reason: Option<(u16, String, bool)> = None;
 
@@ -77,7 +75,6 @@ pub(super) fn run_mux_loop(
             if now >= next_ping {
                 next_ping = now + hb_interval;
                 ws.write(Message::Ping(Vec::new().into())).ok();
-                retry_after_flush = false;
                 let mut token = [0u8; 8];
                 getrandom::fill(&mut token).ok();
                 mux.lock().enqueue_control(&Frame::Ping { token });
@@ -88,43 +85,23 @@ pub(super) fn run_mux_loop(
         let mut writes_done = 0usize;
         let mut write_blocked = false;
         while writes_done < MAX_WRITES_PER_TURN {
-            let msg = if retry_frame.is_some() && pending_ws_bytes > 0 {
-                // `tungstenite` 0.28 checks `max_write_buffer_size` before flushing `out_buffer`,
-                // so drain buffered bytes below before retrying the deferred frame.
-                break;
-            } else if let Some(frame) = retry_frame.take() {
-                frame
-            } else {
-                let next_frame = {
-                    let mut g = mux.lock();
-                    if !g.control_queue.is_empty() && pending_ws_bytes < max_ws_buf * 2 {
-                        g.control_queue.pop_front()
-                    } else if pending_ws_bytes < max_ws_buf {
-                        g.pop_next_data_frame()
-                    } else {
-                        None
-                    }
-                };
-                let Some(frame_bytes) = next_frame else { break };
-                Message::Binary(frame_bytes.into())
+            let next_frame = {
+                let mut g = mux.lock();
+                if !g.control_queue.is_empty() && pending_ws_bytes < max_ws_buf * 2 {
+                    g.control_queue.pop_front()
+                } else if pending_ws_bytes < max_ws_buf {
+                    g.pop_next_data_frame()
+                } else {
+                    None
+                }
             };
-            let len = msg.len();
-            match ws.write(msg) {
+            let Some(frame_bytes) = next_frame else { break };
+            let len = frame_bytes.len();
+            match ws.write(Message::Binary(frame_bytes.into())) {
                 Ok(()) => {
                     pending_ws_bytes = pending_ws_bytes.saturating_add(len);
                     wrote_any = true;
                     writes_done += 1;
-                    retry_after_flush = false;
-                }
-                Err(WsError::WriteBufferFull(_)) if retry_after_flush => {
-                    exit_reason = Some((1006, "Browser tunnel write failed: write buffer is full".into(), true));
-                    break;
-                }
-                Err(WsError::WriteBufferFull(back)) => {
-                    // Leave `write_blocked` false so `ws.flush()` runs below to drain `out_buffer`
-                    // (otherwise `tungstenite` would keep rejecting `retry_frame` without flushing).
-                    retry_frame = Some(*back);
-                    break;
                 }
                 Err(WsError::Io(ref e))
                     if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
@@ -136,7 +113,6 @@ pub(super) fn run_mux_loop(
                     wrote_any = true;
                     writes_done += 1;
                     write_blocked = true;
-                    retry_after_flush = false;
                     break;
                 }
                 Err(e) => {
@@ -151,12 +127,11 @@ pub(super) fn run_mux_loop(
         if wrote_any {
             mux.cv.notify_all();
         }
-        if !write_blocked && (pending_ws_bytes > 0 || wrote_any || pending_flush || retry_frame.is_some()) {
+        if !write_blocked && (pending_ws_bytes > 0 || wrote_any || pending_flush) {
             match ws.flush() {
                 Ok(()) => {
                     pending_ws_bytes = 0;
                     pending_flush = false;
-                    retry_after_flush = retry_frame.is_some();
                 }
                 Err(WsError::Io(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
                     pending_flush = true;
@@ -200,11 +175,8 @@ pub(super) fn run_mux_loop(
                         {
                             pending_flush = true;
                             write_blocked = true;
-                            retry_after_flush = false;
                         }
-                        Err(_) => {
-                            retry_after_flush = false;
-                        }
+                        Err(_) => {}
                     }
                 }
                 Ok(Message::Pong(_) | Message::Frame(_)) => {
@@ -241,19 +213,18 @@ pub(super) fn run_mux_loop(
         if reads_done >= MAX_READS_PER_TURN || (has_more_writes && !write_blocked) {
             continue;
         }
-        let queued_now = retry_frame.is_some()
-            || {
-                let g = mux.lock();
-                g.is_closing()
-                    || (!g.control_queue.is_empty() && pending_ws_bytes < max_ws_buf * 2)
-                    || (!g.round_robin.is_empty() && pending_ws_bytes < max_ws_buf)
-            };
+        let queued_now = {
+            let g = mux.lock();
+            g.is_closing()
+                || (!g.control_queue.is_empty() && pending_ws_bytes < max_ws_buf * 2)
+                || (!g.round_robin.is_empty() && pending_ws_bytes < max_ws_buf)
+        };
         if queued_now && !write_blocked {
             continue;
         }
 
         events.clear();
-        let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush || retry_frame.is_some() {
+        let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush {
             polling::Event::all(0)
         } else {
             polling::Event::readable(0)
