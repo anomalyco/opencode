@@ -47,16 +47,24 @@ fn draft_has_content_untracked(s: &App, key: &str) -> bool {
 }
 
 fn draft_text_borrowed<'a>(s: &'a App, r: &'a crate::restore::Restore, id: &str) -> Option<&'a str> {
-    if composer_holds_untracked(s, r, id)
+    let held = composer_holds_untracked(s, r, id);
+    if held
         && let Some(edit) = s.kernel.slots.untracked(&crate::queue::QUEUE_OPS).edit_any(id)
     {
         return Some(edit.stash.entry.text.as_str()).filter(|t| !t.trim().is_empty());
     }
-    if r.shown.as_deref() == Some(id) {
+    if held {
         Some(rune::Tracked::untracked(&s.composer).text.as_str()).filter(|t| !t.trim().is_empty())
     } else {
         r.draft_first_line(id)
     }
+}
+
+/// Untracked preview text for `id`: the live composer (or active queue-edit stash) whenever the
+/// composer holds `id` (including frame-0 unhydrated `Route::Draft`), else the parked draft's
+/// first non-empty line. Shared with `drafts_restore_stamp`, `draft_card`, and navigation.
+pub(crate) fn draft_text_untracked<'a>(s: &'a App, id: &str) -> Option<&'a str> {
+    draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), id)
 }
 
 fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
@@ -72,12 +80,18 @@ fn hash_draft_title(raw: Option<&str>, h: &mut std::hash::DefaultHasher) {
 /// with zero allocations: hashes Inbox disclosures/cutoffs plus draft-tab presence and first-line
 /// titles so unrelated `restore.persist` writes never invalidate sidebar regions.
 pub(in super::super) fn restore_stamp(s: &App) -> u64 {
+    if !s.shows_sidebar() { return 0; }
+    drafts_restore_stamp(s)
+}
+
+/// Inner untracked `RESTORE` and live-draft stamp without the `shows_sidebar()` guard, shared
+/// with sidebar caches queried even while the sidebar is hidden or narrow.
+pub(crate) fn drafts_restore_stamp(s: &App) -> u64 {
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::hash::{DefaultHasher, Hash, Hasher};
     type Key = ([(u64, u64); 7], u64, u8);
     thread_local! { static CACHE: RefCell<VecDeque<(Key, u64)>> = const { RefCell::new(VecDeque::new()) }; }
-    if !s.shows_sidebar() { return 0; }
     let (is_inbox, settings_open, slots) = (s.nav_surface() == crate::tabs::actions::NavSurface::Inbox, s.settings_open(), &s.kernel.slots);
     let r = slots.untracked(&crate::restore::RESTORE);
     let parked_ver = r.parked_drafts_version();
@@ -141,7 +155,7 @@ pub(super) fn draft_card(s: &App, p: &Pal, tab: &crate::tabs::Tab) -> El {
     let selected = matches!(&*s.route, Route::Draft(id) if *id == tab.id);
     let project = (tab.server == crate::servers::runtime::current()).then(|| s.project_at(&tab.directory)).flatten();
     let name = project_or_dir(project, &tab.directory);
-    let title = crate::tabs::draft_title(draft_text_borrowed(s, s.kernel.slots.untracked(&crate::restore::RESTORE), &tab.id));
+    let title = crate::tabs::draft_title(draft_text_untracked(s, &tab.id));
     let _ = &*s.appearance_state.icons;
     let project_key = project.map(|pr| {
         (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str())

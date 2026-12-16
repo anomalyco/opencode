@@ -31,8 +31,7 @@ type CellVer = (u64, u64);
 #[derive(PartialEq, Eq)]
 struct CustomizeStamp {
     source: CellVer,
-    sessions_structural: CellVer,
-    recent_page: CellVer,
+    sessions: ((u8, u64, u64), u64, u64),
     route: CellVer,
     settings_open: bool,
     tabs: CellVer,
@@ -89,6 +88,10 @@ struct CustomizeSnapshot {
     rows: Rc<[Row]>,
     items: Rc<[CachedItem]>,
     groups: Rc<[Group]>,
+    listed: Rc<[usize]>,
+    filter_projects: Rc<[(String, String)]>,
+    unread_ids: Rc<[String]>,
+    tab_to_row: Rc<FxHashMap<usize, usize>>,
     visible_entries: Rc<[VisibleEntry]>,
     visible_uids: Rc<[String]>,
 }
@@ -333,9 +336,8 @@ pub(super) struct VisibleEntry {
     pub archivable: bool,
 }
 
-fn collect_visible(s: &App, rows: &[Row], items: &[CachedItem], groups: &[Group]) -> (Vec<VisibleEntry>, Vec<String>) {
+fn collect_visible(s: &App, rows: &[Row], items: &[CachedItem], groups: &[Group], listed: &[usize]) -> (Vec<VisibleEntry>, Vec<String>) {
     let sessions = rune::Tracked::untracked(&s.sessions);
-    let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let plans = plans(rows, items, groups);
     let current = if s.settings_open() { None } else { s.current_tab() };
@@ -402,13 +404,48 @@ fn build_snapshot(s: &App) -> CustomizeSnapshot {
     let grouping = if visible_servers > 1 || !st.grouping.by_server() { st.grouping } else { Grouping::Project };
     let (rows, items) = gather(s, st.show.subagents);
     let groups = m::view(&rows, &ViewState { grouping, ordering: st.ordering, show: st.show, filters: &st.filters, collapsed: &st.collapsed });
-    let (visible_entries, visible_uids) = collect_visible(s, &rows, &items, &groups);
+    let listed: Vec<usize> = groups
+        .iter()
+        .flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g)))
+        .flat_map(|g| g.rows.iter().copied())
+        .collect();
+    let (visible_entries, visible_uids) = collect_visible(s, &rows, &items, &groups, &listed);
+    let sessions = rune::Tracked::untracked(&s.sessions);
+    let projects_slice = rune::Tracked::untracked(&s.projects);
+    let tabs_slice = rune::Tracked::untracked(&s.tabs);
+    let mut seen_projects: HashSet<&str> = HashSet::new();
+    let mut filter_projects: Vec<(String, String)> = Vec::new();
+    for it in &items {
+        if let Some(proj) = item_project(s, projects_slice, tabs_slice, it)
+            && seen_projects.insert(proj.id.as_str())
+        {
+            filter_projects.push((proj.id.clone(), proj.name.clone()));
+        }
+    }
+    let here = s.checkout.active_untracked();
+    let unread_ids: Vec<String> = listed
+        .iter()
+        .filter_map(|&i| {
+            item_session(sessions, &items[i])
+                .filter(|ses| items[i].server == *here && (ses.unread() || crate::session_menu::unread::manual(s, here, &ses.id)))
+                .map(|ses| ses.id.to_string())
+        })
+        .collect();
+    let tab_to_row: FxHashMap<usize, usize> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(row_idx, it)| it.tab.map(|tab_idx| (tab_idx, row_idx)))
+        .collect();
     CustomizeSnapshot {
         visible_servers,
         server_opts,
         rows: Rc::from(rows),
         items: Rc::from(items),
         groups: Rc::from(groups),
+        listed: Rc::from(listed),
+        filter_projects: Rc::from(filter_projects),
+        unread_ids: Rc::from(unread_ids),
+        tab_to_row: Rc::new(tab_to_row),
         visible_entries: Rc::from(visible_entries),
         visible_uids: Rc::from(visible_uids),
     }
@@ -420,8 +457,11 @@ fn cached_snapshot(s: &App) -> CustomizeSnapshot {
     let _ = &s.project_state.customize;
     let stamp = CustomizeStamp {
         source: tracked(&s.source),
-        sessions_structural: crate::session_cost::sessions_structural_version(s),
-        recent_page: tracked(&s.recent_page),
+        sessions: (
+            super::list_stamp::stamp(s, crate::tabs::actions::NavSurface::Customize),
+            crate::view::tab_strip::open_tabs_sessions_stamp(s, false),
+            crate::view::inbox::drafts_restore_stamp(s),
+        ),
         route: tracked(&s.route),
         settings_open: s.settings_open(),
         tabs: tracked(&s.tabs),
@@ -455,17 +495,21 @@ fn cached_snapshot(s: &App) -> CustomizeSnapshot {
         prefs_gen: crate::session_menu::preferences::current_generation(),
         locale: opencode_i18n::locale().id(),
     };
+    let build = || {
+        let _paused = rune::tracked::Paused::new();
+        build_snapshot(s)
+    };
     if let Some(cache) = s.kernel.slots.try_untracked(&CUSTOMIZE_VIEW_CACHE) {
         if let Some(prev) = cache.0.borrow().as_ref()
             && prev.stamp == stamp
         {
             return prev.snap.clone();
         }
-        let snap = build_snapshot(s);
+        let snap = build();
         *cache.0.borrow_mut() = Some(CachedCustomize { stamp, snap: snap.clone() });
         snap
     } else {
-        build_snapshot(s)
+        build()
     }
 }
 
@@ -487,8 +531,7 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
     let sessions = rune::Tracked::untracked(&s.sessions);
     let projects_slice = rune::Tracked::untracked(&s.projects);
     let tabs_slice = rune::Tracked::untracked(&s.tabs);
-    let (rows, items, groups) = (&*snap.rows, &*snap.items, &*snap.groups);
-    let listed: Vec<usize> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().copied()).collect();
+    let (rows, items, groups, listed) = (&*snap.rows, &*snap.items, &*snap.groups, &*snap.listed);
     let by_key: HashMap<&str, usize> = listed.iter().map(|&i| (rows[i].key.as_str(), i)).collect();
     let group_of: HashMap<usize, &Group> = groups.iter().flat_map(|g| g.children.iter().flatten().chain(std::iter::once(g))).flat_map(|g| g.rows.iter().map(move |&i| (i, g))).collect();
     let ctx = Ctx {
@@ -501,6 +544,7 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
         tabs: tabs_slice,
         by_key: &by_key,
         group_of: &group_of,
+        tab_to_row: &snap.tab_to_row,
         visible_servers: snap.visible_servers,
     };
 
@@ -510,25 +554,7 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
         list = list.child(no_match(p));
     }
 
-    // Projects and servers to filter by, and the unread sessions Mark all as read clears.
-    let mut projects: Vec<(String, String)> = vec![];
-    for it in items {
-        if let Some(proj) = item_project(s, projects_slice, tabs_slice, it).filter(|proj| !projects.iter().any(|(id, _)| *id == proj.id)) {
-            projects.push((proj.id.clone(), proj.name.clone()));
-        }
-    }
-    let server_opts = snap.server_opts.to_vec();
-    let here = crate::servers::runtime::active(s).clone();
-    let unread: Vec<String> = listed
-        .iter()
-        .filter_map(|&i| {
-            item_session(sessions, &items[i])
-                .filter(|ses| items[i].server == here && (ses.unread() || crate::session_menu::unread::manual(s, &here, &ses.id)))
-                .map(|ses| ses.id.to_string())
-        })
-        .collect();
-
-    let header = header(s, p, server_opts, projects, unread);
+    let header = header(s, p, Rc::clone(&snap.server_opts), Rc::clone(&snap.filter_projects), Rc::clone(&snap.unread_ids));
     let viewport = col()
         .grow(1.0)
         .shrink()
@@ -543,10 +569,10 @@ pub(crate) fn customized(s: &App, p: &Pal) -> El {
 }
 
 /// The Sessions header (`sidebar-customized.tsx:675-697`): its label, View options and New session.
-fn header(s: &App, p: &Pal, servers: Vec<(String, String)>, projects: Vec<(String, String)>, unread: Vec<String>) -> El {
+fn header(s: &App, p: &Pal, servers: Rc<[(String, String)]>, projects: Rc<[(String, String)]>, unread: Rc<[String]>) -> El {
     let open = s.popup.open_at(super::menu::TRIGGER);
     let options = super::super::home::projects::icon_button(p, super::menu::TRIGGER, t!("sidebar.view.options"), &ic::OUTLINE_SLIDERS, open).menu_button(super::menu::TRIGGER, move |s: &mut App, tx: &mut Tx| {
-        let o = super::menu::Options { servers: servers.clone(), projects: projects.clone(), can_mark_read: !unread.is_empty(), unread: unread.clone() };
+        let o = super::menu::Options { servers: servers.to_vec(), projects: projects.to_vec(), can_mark_read: !unread.is_empty(), unread: unread.to_vec() };
         super::menu::open(s, o, tx)
     });
     let new = super::super::home::projects::icon_button(p, "customize-new", t!("command.session.new"), &ic::PLUS, false).on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx));
@@ -590,6 +616,7 @@ struct Ctx<'a, 'g> {
     tabs: &'a [crate::tabs::Tab],
     by_key: &'a HashMap<&'a str, usize>,
     group_of: &'a HashMap<usize, &'g Group>,
+    tab_to_row: &'a FxHashMap<usize, usize>,
     visible_servers: usize,
 }
 
@@ -722,7 +749,7 @@ impl Ctx<'_, '_> {
     /// Trailing server label for an open tab row (`tabLabel`,
     /// `packages/app/src/shell/titlebar/sidebar-customized.tsx:954-965`).
     fn tab_label(&self, tab_idx: usize) -> Option<String> {
-        let row_idx = self.items.iter().position(|it| it.tab == Some(tab_idx))?;
+        let row_idx = self.tab_to_row.get(&tab_idx).copied()?;
         self.row_label(row_idx)
     }
 

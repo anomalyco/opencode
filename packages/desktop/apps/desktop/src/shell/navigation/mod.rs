@@ -54,7 +54,7 @@ struct NavInputStamp {
     permission_sent: CellVer,
     menus: CellVer,
     new_worktree: CellVer,
-    draft_composer: Option<[CellVer; 3]>,
+    draft_stamp: u64,
     servers_ver: u64,
     servers_runtime_ver: u64,
     servers_health_ver: u64,
@@ -531,22 +531,15 @@ fn can_fast_path_selection(
 /// touching every `Tracked` and `Slot` dependency (`collect_input` + `project`) up front through
 /// [`tracked`] and [`slot`] so Rune's region invalidation set and the cache stamp can never drift.
 ///
-/// `route`, `recent_page`, and `RESTORE` stay untracked here (active route selection is tracked by
-/// `list::view` while `NavCacheStamp.route` keys the cache; session/list changes enter via
-/// `list_stamp::stamp`, `sidebar_sessions_stamp`, and `inbox::restore_stamp`), and `s.plugins` is
+/// `route`, `recent_page`, `RESTORE`, and live draft composer/attachment/quote state stay untracked
+/// here (active route selection is tracked by `list::view` while `NavCacheStamp.route` keys the
+/// cache; session/list and draft changes enter via `list_stamp::stamp`, `sidebar_sessions_stamp`,
+/// and `inbox::restore_stamp` / `inbox::drafts_restore_stamp`), and `s.plugins` is
 /// omitted because navigation reads only `server_sources::version()` (never `PluginHost` itself).
 pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListView>) {
     let nav_state = state(s);
-    let restore_ref = s.kernel.slots.untracked(&crate::restore::RESTORE);
     let now_min = s.now_minute_ms();
     let settings_open = s.settings_open();
-    let shown_draft = matches!(rune::Tracked::untracked(&s.route), crate::Route::Draft(_))
-        || restore_ref.shown.as_deref().is_some_and(|sh| s.tabs.iter().any(|t| t.is_draft() && t.id == sh));
-    let draft_composer = shown_draft.then(|| [
-        tracked(&s.composer),
-        tracked(s.composer_ext.attach.queue_tracked()),
-        slot(s, &crate::quote::QUOTE),
-    ]);
     let stamp = NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
@@ -569,7 +562,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-            draft_composer,
+            draft_stamp: crate::view::inbox::drafts_restore_stamp(s),
             servers_ver: crate::servers::version(),
             servers_runtime_ver: crate::servers::runtime::version(),
             servers_health_ver: crate::servers::health::version(),
