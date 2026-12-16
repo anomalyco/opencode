@@ -6,12 +6,17 @@ import { ConflictError, InvalidRequestError } from "../errors.js"
 export const CredentialGroup = HttpApiGroup.make("server.credential")
   .add(
     HttpApiEndpoint.get("credential.list", "/api/credential", {
+ query: Schema.Struct({
+ reveal: Schema.optional(Schema.Boolean).annotateKey({
+ description: "Include secret values. Omitted or false masks every secret with a placeholder.",
+ }),
+ }),
       success: Schema.Struct({ data: Schema.Array(Credential.Entry) }),
     }).annotateMerge(
       OpenApi.annotations({
         identifier: "credential.list",
         summary: "List credentials",
-        description: "List every stored integration credential, including its secret value.",
+        description: "List every stored integration credential. Secrets are masked unless reveal is true; the response then includes each credential's secret value.",
       }),
     ),
   )

@@ -178,6 +178,7 @@ import type {
   ExperimentalMcpAppCallOutput,
   ExperimentalMcpClientTokenInput,
   ExperimentalMcpClientTokenOutput,
+  CredentialListInput,
   CredentialListOutput,
   CredentialCreateInput,
   CredentialCreateOutput,
@@ -2708,9 +2709,16 @@ export function make(options: ClientOptions) {
       },
     },
     credential: {
-      list: (requestOptions?: RequestOptions) =>
+      list: (input?: CredentialListInput, requestOptions?: RequestOptions) =>
         request<{ readonly data: CredentialListOutput }>(
-          { method: "GET", path: `/api/credential`, successStatus: 200, declaredStatuses: [400, 401], empty: false },
+          {
+            method: "GET",
+            path: `/api/credential`,
+            query: { reveal: input?.["reveal"] },
+            successStatus: 200,
+            declaredStatuses: [400, 401],
+            empty: false,
+          },
           requestOptions,
         ).then((value) => value.data),
       create: (input: CredentialCreateInput, requestOptions?: RequestOptions) =>
