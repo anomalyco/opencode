@@ -178,14 +178,26 @@ impl Server {
     pub fn terminal_connect_url(&self, pty_id: &str, cursor: i64, attachment_id: &str, observer: bool) -> Result<String, WireError> {
         let id = encode_component(pty_id);
         let path = format!("/api/experimental/persistent-pty/{id}/connect-token");
-        let (v, ..) = self.exchange("POST", &path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])?.json("POST", &path)?;
+        let (ws, existing_query) = ws_base_and_query(&self.base)
+            .map_err(|scheme| WireError::new("POST", &path, WireKind::Other(format!("unsupported URL scheme: {scheme}"))))?;
+        let without_frag = self.base.trim().split('#').next().unwrap_or("");
+        let clean_base = without_frag.split_once('?').map_or(without_frag, |(b, _)| b).trim_end_matches('/');
+        let post_path = if existing_query.is_empty() { path.clone() } else { format!("{path}?{existing_query}") };
+        let normalized = (clean_base != self.base.as_str()).then(|| {
+            let mut s = self.clone();
+            s.base = clean_base.to_owned();
+            s.agent = std::sync::Arc::new(std::sync::OnceLock::new());
+            s
+        });
+        let target = normalized.as_ref().unwrap_or(self);
+        let (v, ..) = target
+            .exchange("POST", &post_path, Some(&b"{}"[..]), Some(Duration::from_secs(15)), &[("x-opencode-ticket", "1")])?
+            .json("POST", &path)?;
         let ticket = v["data"]["ticket"]
             .as_str()
             .or_else(|| v["ticket"].as_str())
             .filter(|t| !t.is_empty())
             .ok_or_else(|| missing("POST", &path, "missing ticket in reply"))?;
-        let (ws, existing_query) = ws_base_and_query(&self.base)
-            .map_err(|scheme| WireError::new("POST", &path, WireKind::Other(format!("unsupported URL scheme: {scheme}"))))?;
         let sep = if existing_query.is_empty() { "" } else { "&" };
         let role = if observer { "&role=observer" } else { "&takeover=true" };
         Ok(format!(

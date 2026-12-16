@@ -40,10 +40,13 @@ pub(super) fn dial(server: &Server, url: &str) -> ConnectOutcome {
     let Some(tcp) = connect_first_tcp(&addrs, deadline, Duration::from_millis(500)) else {
         return ConnectOutcome::Failed;
     };
-    let timeout = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(250));
+    let rem = deadline.saturating_duration_since(Instant::now());
+    if rem.is_zero() {
+        return ConnectOutcome::Failed;
+    }
     tcp.set_nodelay(true).ok();
-    tcp.set_read_timeout(Some(timeout)).ok();
-    tcp.set_write_timeout(Some(timeout)).ok();
+    tcp.set_read_timeout(Some(rem)).ok();
+    tcp.set_write_timeout(Some(rem)).ok();
     // A `wss://` server's certificate is checked as the operating system checks it (`net_trust`);
     // a `ws://` one (the local server) builds no TLS configuration.
     let tls = url.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("wss:"));

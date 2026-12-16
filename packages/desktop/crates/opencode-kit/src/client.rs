@@ -146,19 +146,27 @@ pub(crate) fn resolve_url_addrs(url: &str) -> Vec<SocketAddr> {
     if authority.is_empty() {
         return Vec::new();
     }
-    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+    let parse_port = |p: &str| -> Option<u16> {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse::<u16>().ok()
+    };
+    if let Some(after_open) = authority.strip_prefix('[') {
         let Some((h, after_close)) = after_open.split_once(']') else { return Vec::new() };
+        let Ok(v6) = h.parse::<Ipv6Addr>() else { return Vec::new() };
         let port = if let Some(p) = after_close.strip_prefix(':') {
-            let Ok(port) = p.parse::<u16>() else { return Vec::new() };
+            let Some(port) = parse_port(p) else { return Vec::new() };
             port
         } else if after_close.is_empty() {
             default_port
         } else {
             return Vec::new();
         };
-        (h, port)
-    } else if let Some((h, p)) = authority.rsplit_once(':') {
-        let Ok(port) = p.parse::<u16>() else { return Vec::new() };
+        return vec![SocketAddr::new(IpAddr::V6(v6), port)];
+    }
+    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+        let Some(port) = parse_port(p) else { return Vec::new() };
         if h.contains(':') {
             return Vec::new();
         }
