@@ -119,8 +119,13 @@ impl binding::Service for BrowserServiceHost {
                     return Ok(Vec::new());
                 };
                 Some(target)
+            } else if let Some(req) = sid.as_deref() {
+                let Some(target) = scope.resolve_in_flight(req) else {
+                    return Ok(Vec::new());
+                };
+                Some(target.to_owned())
             } else {
-                sid
+                None
             };
             let host = &app.workspace_panes.browser.host;
             Ok(match scoped {
@@ -303,7 +308,7 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
             return done.complete(Data::Nil);
         }
         let sid = scope.target_session(s, spec.session_id.as_deref());
-        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser) {
+        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
             return done.complete(Data::Nil);
         }
         let url = if spec.url.trim().is_empty() { "about:blank" } else { spec.url.as_str() };
