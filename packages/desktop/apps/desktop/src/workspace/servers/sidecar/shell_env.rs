@@ -224,16 +224,25 @@ fn is_nushell(shell: &str) -> bool {
 }
 
 #[cfg(unix)]
+fn is_valid_env_key(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+#[cfg(unix)]
 fn parse_shell_env(out: &[u8]) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
-    for entry in String::from_utf8_lossy(out).split('\0') {
-        if entry.is_empty() {
-            continue;
-        }
-        if let Some((k, v)) = entry.split_once('=')
-            && !k.is_empty()
-        {
-            env.insert(k.to_owned(), v.to_owned());
+    for (idx, entry) in String::from_utf8_lossy(out).split('\0').enumerate() {
+        if let Some((k, v)) = entry.split_once('=') {
+            let k = if idx == 0 && !is_valid_env_key(k) {
+                k.rsplit_once('\n').map_or(k, |(_, tail)| tail)
+            } else {
+                k
+            };
+            if is_valid_env_key(k) {
+                env.insert(k.to_owned(), v.to_owned());
+            }
         }
     }
     env
@@ -247,7 +256,7 @@ enum Probe {
 }
 
 #[cfg(unix)]
-fn probe_shell(shell: &str, mode: &str) -> Probe {
+fn probe_shell(shell: &str, args: &[&str]) -> Probe {
     use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -257,7 +266,7 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
         cmd.env_remove(key);
     }
     let mut child = match cmd
-        .args([mode, "-c", "env -0"])
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -308,20 +317,56 @@ fn probe_shell(shell: &str, mode: &str) -> Probe {
     if env.is_empty() { Probe::Unavailable } else { Probe::Loaded(env) }
 }
 
+#[cfg(unix)]
+fn default_posix_shell() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else if Path::new("/bin/bash").is_file() {
+        "/bin/bash"
+    } else {
+        "/bin/sh"
+    }
+}
+
+/// Probes Nushell with separate short flags (Nushell does not combine `-il`) and an explicit
+/// external `env -0` so older versions where bare `env` was a built-in still emit NUL-delimited
+/// pairs. Falls back once to the platform default POSIX login shell while preserving `SHELL`.
+#[cfg(unix)]
+fn load_nushell_env(shell: String) -> Option<BTreeMap<String, String>> {
+    let has_usr_bin_env = Path::new("/usr/bin/env").is_file();
+    let nu_cmd = if has_usr_bin_env { "/usr/bin/env -0" } else { "^env -0" };
+    let nu_probe = match probe_shell(&shell, &["-i", "-l", "-c", nu_cmd]) {
+        Probe::Unavailable => probe_shell(&shell, &["-l", "-c", nu_cmd]),
+        other => other,
+    };
+    if let Probe::Loaded(env) = nu_probe {
+        return Some(env);
+    }
+    let posix_cmd = if has_usr_bin_env { "/usr/bin/env -0" } else { "env -0" };
+    let Probe::Loaded(mut env) = probe_shell(default_posix_shell(), &["-l", "-c", posix_cmd])
+    else {
+        return None;
+    };
+    env.insert("SHELL".into(), shell);
+    Some(env)
+}
+
 /// `loadShellEnv` (`packages/desktop/src/main/service/shell-env.ts:99-129`): tries `-il` first,
 /// returns `None` on timeout without falling back, falls back to `-l` on non-zero/error.
+/// Unlike the legacy Electron implementation, Nushell is probed via [`load_nushell_env`] instead
+/// of returning `None` immediately (`opencode#70716`).
 #[cfg(unix)]
 fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
     let env_shell = std::env::var_os("SHELL").and_then(|s| s.into_string().ok());
     let login = super::process::login_shell();
     let shell = resolve_user_shell(env_shell.as_deref(), login.as_deref());
     if is_nushell(&shell) {
-        return None;
+        return load_nushell_env(shell);
     }
-    match probe_shell(&shell, "-il") {
+    match probe_shell(&shell, &["-il", "-c", "env -0"]) {
         Probe::Loaded(env) => Some(env),
         Probe::Timeout => None,
-        Probe::Unavailable => match probe_shell(&shell, "-l") {
+        Probe::Unavailable => match probe_shell(&shell, &["-l", "-c", "env -0"]) {
             Probe::Loaded(env) => Some(env),
             Probe::Timeout | Probe::Unavailable => None,
         },
