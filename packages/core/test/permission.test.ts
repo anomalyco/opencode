@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -904,6 +904,34 @@ describe("Permission", () => {
             (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.DeclinedError,
           ),
         ).toBe(true)
+      expect(yield* service.list()).toEqual([])
+    }),
+  )
+
+  it.effect("keeps allow and deny decisions after the location closes and refuses requests that need an answer", () =>
+    Effect.gen(function* () {
+      yield* setup([
+        { action: "read", resource: "allowed.ts", effect: "allow" },
+        { action: "read", resource: "denied.ts", effect: "deny" },
+      ])
+      const service = yield* Permission.Service
+      // A location shutdown closes Permission while the current step may still run its calls.
+      yield* service.close
+
+      yield* service.assert(assertion({ resources: ["allowed.ts"] }))
+      expect((yield* service.ask(assertion({ resources: ["allowed.ts"] }))).effect).toBe("allow")
+      expect(yield* service.allows(assertion({ resources: ["allowed.ts"] }))).toBe(true)
+      expect(yield* service.assert(assertion({ resources: ["denied.ts"] })).pipe(Effect.flip)).toBeInstanceOf(
+        Permission.BlockedError,
+      )
+      expect((yield* service.ask(assertion({ resources: ["other.ts"] }))).effect).toBe("deny")
+      const exit = yield* Effect.exit(service.assert(assertion({ resources: ["other.ts"] })))
+      expect(
+        Exit.isFailure(exit) &&
+          exit.cause.reasons.some(
+            (reason) => Cause.isDieReason(reason) && reason.defect instanceof Permission.DeclinedError,
+          ),
+      ).toBe(true)
       expect(yield* service.list()).toEqual([])
     }),
   )

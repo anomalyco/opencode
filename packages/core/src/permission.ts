@@ -341,8 +341,10 @@ const layer = Layer.effect(
       )
 
     const ask = Effect.fn("Permission.ask")(function* (input: AssertInput) {
-      if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input)
+      // A closing location settles the current step: allowed and denied calls keep their decision,
+      // and only a request that would wait for an answer is refused.
+      if (closed && result.effect === "ask") return { id: input.id ?? ID.create(), effect: "deny" as const }
       const value = request(input, result)
       if (result.effect === "ask") yield* create(value, input.agent)
       return { id: value.id, effect: result.effect }
@@ -350,7 +352,6 @@ const layer = Layer.effect(
 
     const assert = Effect.fn("Permission.assert")((input: AssertInput) =>
       Effect.gen(function* () {
-        if (closed) return yield* Effect.die(new DeclinedError())
         const result = yield* evaluateInput(input)
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -385,7 +386,6 @@ const layer = Layer.effect(
     })
 
     const allows = Effect.fn("Permission.allows")(function* (input: AssertInput) {
-      if (closed) return false
       return (yield* evaluateInput(input)).effect === "allow"
     })
 
