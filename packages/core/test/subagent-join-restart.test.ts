@@ -353,6 +353,25 @@ describe("subagent_join held subagent restart recovery", () => {
           .pipe(Effect.orDie),
       ).toEqual({ wake: true })
 
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+
+      // A sweep while the revert is still staged must suppress the parent drain and keep the wake marker.
+      yield* restart.resumeSuspendedSessions
+      expect(drains).toEqual([])
+      expect(
+        yield* database.db
+          .select({ wake: SessionInboxTable.wake_on_restart })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.id, job.notificationID))
+          .get()
+          .pipe(Effect.orDie),
+      ).toEqual({ wake: true })
+
       yield* database.db
         .update(SessionTable)
         .set({ revert: null })
@@ -360,12 +379,6 @@ describe("subagent_join held subagent restart recovery", () => {
         .run()
         .pipe(Effect.orDie)
 
-      const drains: SessionID[] = []
-      const scope = yield* Scope.make()
-      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildRestart(scope, () => Effect.void, drains)
-      const restart = Context.get(context, SessionRestart.Service)
-      const execution = Context.get(context, SessionExecution.Service)
       yield* restart.resumeSuspendedSessions
       yield* execution.awaitIdle(parent)
 
