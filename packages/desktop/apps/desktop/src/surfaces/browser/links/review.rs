@@ -99,7 +99,7 @@ impl std::ops::Deref for AppLinkReview {
 }
 
 enum ReviewEvent<'a> {
-    SyncTab { tab_url: &'a str, loading: bool, shows_owner: bool, side_open: bool, active: bool, now: Instant },
+    SyncTab { tab_url: &'a str, loading: bool, shows_owner: bool, pane_open: bool, active: bool, now: Instant },
     BarLayout { rect: [f32; 4], visible_now: bool, now: Instant },
     PointerDown { is_action: bool, now: Instant },
     PointerCancel { is_action: bool },
@@ -154,7 +154,7 @@ fn update_fit(r: &mut AppLinkReview, next_box: Option<[f32; 4]>, next_text: Opti
 
 fn step_review(r: &mut AppLinkReview, ev: ReviewEvent<'_>) -> ReviewEffect {
     match ev {
-        ReviewEvent::SyncTab { tab_url, loading, shows_owner, side_open, active, now } => {
+        ReviewEvent::SyncTab { tab_url, loading, shows_owner, pane_open, active, now } => {
             // Match official (`pane.ts:470-481`, `chromium.ts:886-890`): committed navigation
             // clears a settled notice; `about:blank`/mid-load tabs keep unsettled conversation reviews.
             match &r.anchor {
@@ -171,7 +171,7 @@ fn step_review(r: &mut AppLinkReview, ev: ReviewEvent<'_>) -> ReviewEffect {
                     }
                 }
             }
-            if !shows_owner || (!matches!(r.phase, AppLinkPhase::Unshown) && (!side_open || !active)) {
+            if !shows_owner || (!matches!(r.phase, AppLinkPhase::Unshown) && (!pane_open || !active)) {
                 return ReviewEffect::Destroy;
             }
             if now >= r.expires_at && matches!(r.action, AppSchemeAction::Open | AppSchemeAction::Mail) {

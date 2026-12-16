@@ -10,6 +10,8 @@ pub(super) use visible_tabs::{
 
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use rune::Tracked;
 use rune::time::Instant;
@@ -139,6 +141,8 @@ pub(crate) struct BrowserPollCache {
     pub(crate) residency_transcript_busy: Cell<Option<ResidencyBusyCache>>,
     /// Cached `(stamp, hash)` for `plugin_host::native::browser::version(app)`.
     pub(crate) dep_version: Cell<Option<(BrowserVersionStamp, u64)>>,
+    /// Lock-free flag set by preview fetch workers right after sending on `preview_errors`.
+    pub(crate) preview_errors_pending: Arc<AtomicBool>,
 }
 
 impl BrowserPollCache {
@@ -375,7 +379,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
         || (app.persists() && b.cookies.needs_migration_start(connected, ready, host.engine_cookies()))
         || (connected && ready && host.engine_cookies() && b.cookies.has_disk_count_active())
         || b.app_icons.has_landed()
-        || !b.preview_bindings.is_empty()
+        || app.has_pending_preview_work(b)
         || host.has_preview_fetches()
         || !matches!(b.overlay.state, super::comment::Overlay::Idle)
         || !b.overlay.describe.is_idle()
@@ -449,6 +453,7 @@ pub(crate) fn is_browser_poll_quiet(app: &App, now: Instant, now_clock: f64) -> 
             && prompts.dialog_target.is_none()
             && prompts.auth_target.is_none()
             && prompts.perm_target.is_none()
+            && prompts.forms_empty()
             && b.visibility.poll_wake.get().is_settled(now_clock, filter_wake);
     }
     is_live_tabs_poll_quiet(app, b, now, now_clock, connected, hard_hidden, filter_wake)
@@ -480,8 +485,7 @@ fn is_live_tabs_poll_quiet(
     if visible.iter().any(|&id| host.tab(id).is_some_and(|t| t.residency().is_hibernated())) {
         return false;
     }
-    let (side_open, bottom_open) = (app.side_open(), app.bottom_open());
-    let prompt_tab_id = (side_open && !app.narrow()).then(|| app.active_browser_tab_id()).flatten();
+    let prompt_tab_id = super::prompts::active_open_browser_tab_id(app);
     let prompts = app.kernel.slots.untracked(&super::prompts::BROWSER_PROMPTS);
     if prompts.visible_tab != prompt_tab_id {
         return false;
@@ -498,36 +502,22 @@ fn is_live_tabs_poll_quiet(
     if prompts.dialog_target != dialog_key
         || prompts.auth_target != auth_key
         || prompts.perm_target != perm_key
+        || prompts.has_unsynced_visible_forms(host)
     {
         return false;
     }
-    if !hard_hidden && (side_open || bottom_open) {
-        let focus_id = if side_open { prompt_tab_id } else { app.active_browser_tab_id() };
-        if let (Some(sid), Some(id)) = (app.panel_session_id(), focus_id)
-            && app
-                .kernel
-                .slots
-                .untracked(&crate::panels::SIDE)
-                .sessions
-                .get(sid)
-                .and_then(|st| {
-                    Some(crate::panels::tabs::session_tab_pane(
-                        &st.tab_state.tabs,
-                        st.tab_state.tabs.active.as_deref()?,
-                    ))
-                })
-                .is_some_and(|pane| super::poll::pane_is_open(pane, side_open, bottom_open))
-            && host.tab(id).is_some()
-            && host.focused_tab_id() != Some(id)
-        {
-            return false;
-        }
+    if !hard_hidden
+        && let Some(focus_id) = prompt_tab_id
+        && host.tab(focus_id).is_some()
+        && host.focused_tab_id() != Some(focus_id)
+    {
+        return false;
     }
     let (prompts_need_tick, prompts_wake) = host.prompt_tick_or_wake(now);
     if prompts_need_tick {
         return false;
     }
-    let residency_wake = if connected && host.engine_tab_hibernation() {
+    let residency_wake = if (connected && host.engine_tab_hibernation()) || host.has_retained_hidden_surfaces() {
         let stamp = residency_wake_stamp(app, connected);
         match b.visibility.cache.residency_wake.get() {
             Some((prev, wake)) if prev == stamp && wake.is_none_or(|at| now < at) => wake,
