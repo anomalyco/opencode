@@ -283,6 +283,7 @@ impl SendFailedHost for App {
         self.composer_ext.attach.files.clear();
         self.composer_ext.attach.paths.clear();
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
+        crate::session::composer::secrets::clear_attached(self);
     }
 
     fn add_composer_file(&mut self, file: Attachment) {
@@ -297,8 +298,16 @@ impl SendFailedHost for App {
         self.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote);
     }
 
-    fn restore_composer_secrets(&mut self, secrets: Vec<opencode_kit::model::AttachedSecret>) {
-        crate::session::composer::secrets::restore(self, secrets);
+    fn composer_secrets(&self) -> Vec<opencode_kit::model::AttachedSecret> {
+        crate::session::composer::secrets::capture(self)
+    }
+
+    fn restore_composer_secrets(&mut self, session: Option<&str>, secrets: Vec<opencode_kit::model::AttachedSecret>) {
+        let key = match session {
+            Some(sid) => crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), sid),
+            None => crate::session::composer::secrets::scope_key(self),
+        };
+        crate::session::composer::secrets::restore_for(self, key, secrets);
     }
 
     fn retain_echoes_without(&mut self, id: &str) {
