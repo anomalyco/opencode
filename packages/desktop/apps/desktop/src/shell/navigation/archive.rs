@@ -105,7 +105,7 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
     }
     let (_, view) = super::cached_view(s);
     if let Some(next_uid) = next_after_removal(&view, uid) {
-        s.select_tab(&next_uid, tx);
+        s.nav_select_uid(&next_uid, tx);
     }
 }
 

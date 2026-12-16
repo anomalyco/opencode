@@ -2,7 +2,7 @@
 //! `navigation.groups` and `navigation.pins` (`packages/app/src/shell/navigation/migrate.ts`,
 //! `opencode#67795`). Legacy pin folders remain intact so Consolidated still reads them.
 
-use opencode_kit::servers::ServerKey;
+use opencode_kit::servers::{ServerKey, TabKey};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::groups::{self, GroupsDoc, NavGroup, nav_key};
@@ -55,14 +55,31 @@ pub fn run(s: &mut App) {
             })
             .collect();
         let mut members = Vec::new();
+        let mut seen: FxHashSet<String> = FxHashSet::default();
         for t in &s.tabs {
             if t.is_draft() {
                 continue;
             }
-            if let Some(gid) = tg.manual_assignments.get(&t.uid())
+            if let Some(gid) = tg.manual_assignments.get(&crate::tabs::groups::tab_key(t))
                 && ids.contains(gid.as_str())
             {
-                members.push((nav_key(&t.server, &t.id), gid.clone()));
+                let key = nav_key(&t.server, &t.id);
+                if seen.insert(key.clone()) {
+                    members.push((key, gid.clone()));
+                }
+            }
+        }
+        // `manual_assignments` is a `BTreeMap`, so remaining entries visit in sorted `raw_key` order.
+        for (raw_key, gid) in &tg.manual_assignments {
+            if ids.contains(gid.as_str())
+                && let Some(TabKey::Session { server, session_id }) = TabKey::parse(raw_key)
+                && !server.as_str().is_empty()
+                && !session_id.is_empty()
+            {
+                let key = nav_key(&server, &session_id);
+                if seen.insert(key.clone()) {
+                    members.push((key, gid.clone()));
+                }
             }
         }
         (sources, members)
