@@ -199,6 +199,15 @@ function parseCatalogDefs(src, label) {
     const { value } = readRustString(src, m.index + m[0].length);
     consts.set(name, value);
   }
+  // Shared bodies pinned through the catalog's `static_body!(NAME, br"...")` macro.
+  const staticBodyRe = /\bstatic_body!\s*\(\s*([A-Z0-9_]+)\s*,/g;
+  for (const m of src.matchAll(staticBodyRe)) {
+    const name = m[1];
+    const i = skipWsAndComments(src, m.index + m[0].length);
+    if (src[i] !== "b") throw new Error(`${label}: static_body!(${name}, ...) expects a byte string literal`);
+    const { value } = readRustString(src, i + 1);
+    consts.set(name, value);
+  }
 
   const icons = new Map();
   const staticRe = /\bstatic\s+([A-Z0-9_]+)\s*:\s*Icon\s*=\s*Icon\s*\{/g;
