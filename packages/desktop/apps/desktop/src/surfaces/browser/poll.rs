@@ -525,15 +525,7 @@ impl App {
         {
             let browser = &mut *self.workspace_panes.browser;
             let vis = &mut browser.visibility;
-            let host = &browser.host;
             vis.slide.step(now, hard_hidden, session_id.as_deref(), panes, &current, &vis.track);
-            if let CloseSlide::Sliding { tabs, .. } = &vis.slide {
-                for &id in tabs {
-                    if host.tab(id).is_some() && !effective.contains(&id) {
-                        effective.push(id);
-                    }
-                }
-            }
             vis.occluded_pane_tabs = next_occluded;
             vis.track = PaneTrack::Observed {
                 session_id,
@@ -541,6 +533,18 @@ impl App {
                 visible: current,
                 visible_panes: current_panes.clone(),
             };
+        }
+        if let CloseSlide::Sliding { tabs, .. } = &rune::Tracked::untracked(&self.workspace_panes.browser).visibility.slide {
+            let active_srv = crate::servers::runtime::active(self);
+            let host = &rune::Tracked::untracked(&self.workspace_panes.browser).host;
+            for &id in tabs {
+                if host.tab(id).is_some()
+                    && self.browser_tab_owner(id).is_none_or(|(srv, _)| *srv == *active_srv)
+                    && !effective.contains(&id)
+                {
+                    effective.push(id);
+                }
+            }
         }
         // Also keep any live tab held by `side.closing` visible while its region slides shut.
         if !hard_hidden && let Some(sid) = self.panel_session_id() {

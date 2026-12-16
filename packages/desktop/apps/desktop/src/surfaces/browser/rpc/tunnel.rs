@@ -100,10 +100,6 @@ struct DesiredTunnel {
 /// Sends `experimental.browser/tunnel.grant` on the active remote [`TunnelProxy`] for a trusted
 /// desktop navigation URL (`packages/gui-plugins/src/browser/pane.ts:609-644`, opencode#66217).
 /// No-op for local servers, non-HTTP(S) URLs, or legacy servers that did not advertise `tunnel.ws.v1`.
-pub fn grant_remote_navigation(app: &App, sid: Option<&str>, url: &str) {
-    grant_remote_navigation_for(app, None, sid, url);
-}
-
 pub fn grant_remote_navigation_for(app: &App, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) {
     let inferred;
     let server_key = match owner {
