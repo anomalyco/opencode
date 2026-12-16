@@ -2030,6 +2030,7 @@ type SessionRowViewProps = {
 }
 
 function SessionRowView(props: SessionRowViewProps) {
+  const data = useData()
   const [target, setTarget] = createSignal<BoxRenderable>()
   useEntryAnchor({
     entry: () => (props.row.type === "group" ? undefined : props.row),
@@ -2045,6 +2046,7 @@ function SessionRowView(props: SessionRowViewProps) {
               message={props.message}
               entry={(entry, images) => <SessionEntryView row={entry} message={props.message} images={images} />}
               images={(tools) => <ToolImages tools={tools()} />}
+              running={(sessionID) => data.session.status(sessionID) === "running"}
             />
           )}
         </Match>
