@@ -356,20 +356,18 @@ fn push_unique(out: &mut Vec<String>, ids: impl IntoIterator<Item = String>) {
     for id in ids { if !out.contains(&id) { out.push(id); } }
 }
 
-/// Live saved windows not yet registered in `OPEN`: in-flight `OPENING`, promoted torn
-/// `PreReg::PendingKept`, and deferred launch windows still queued in `open::REST`.
+/// Spawned live saved windows not yet registered in `OPEN`: in-flight `OPENING` (excluding closed
+/// handles) and promoted torn `PreReg::PendingKept`. Excludes deferred launch windows still queued
+/// in `open::REST`, which only open when a registered window polls `open_rest`.
 #[cfg(not(target_arch = "wasm32"))]
 fn pending_saved_ids() -> Vec<String> {
-    // Snapshot `REST` before `OPENING` so a `REST -> OPENING` handoff is never missed, without
-    // holding both locks or crossing into `PRE_REG`/`OPEN`.
-    let rest = open::rest_ids();
     let mut out = opening_ids();
     push_unique(&mut out, pre_reg_ids(|st| st == PreReg::PendingKept));
-    push_unique(&mut out, rest);
     out
 }
 
-/// Whether any live saved window other than `exclude_id` is open, opening, promoted, or deferred.
+/// Whether any spawned live saved window other than `exclude_id` is open, opening, or promoted
+/// (excludes un-opened deferred windows still queued in `open::REST`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn has_other_saved(exclude_id: &str) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|w| w.id != exclude_id && w.life.saved()))
@@ -625,15 +623,19 @@ pub fn life(id: &str, event: life::LifeEvent) -> life::LifeEffect {
     effect
 }
 
-/// The windows that open again next launch, in the order they opened: the open ones, and one
-/// kept at its close (`Life::Kept`: the last window's close button or Alt+F4, which the app's
-/// quit follows).
+/// The windows that open again next launch, in the order they opened: the open ones, one kept at
+/// its close (`Life::Kept`: the last window's close button or Alt+F4, which the app's quit
+/// follows), spawned in-flight windows, and deferred launch windows still queued in `open::REST`.
 #[cfg(not(target_arch = "wasm32"))]
 fn saved_ids() -> Vec<String> {
+    // Snapshot `REST` before `OPENING` (via `pending_saved_ids`) so a `REST -> OPENING` handoff is
+    // never missed, without holding both locks or crossing into `PRE_REG`/`OPEN`.
+    let rest = open::rest_ids();
     let pending = pending_saved_ids();
     let mut ids: Vec<String> = OPEN.with(|o| o.borrow().iter().filter(|w| w.life.listed()).map(|w| w.id.clone()).collect());
     push_unique(&mut ids, pending);
     push_unique(&mut ids, pre_reg_ids(|st| st == PreReg::Kept));
+    push_unique(&mut ids, rest);
     ids
 }
 
@@ -644,7 +646,8 @@ pub fn host_window_count() -> usize {
     0
 }
 
-/// Number of currently open main host windows (`App:HostWindowCount`).
+/// Number of currently open or spawned opening main host windows (`App:HostWindowCount`),
+/// excluding un-opened deferred windows still queued in `open::REST`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn host_window_count() -> usize {
     let pending = pending_saved_ids();
