@@ -63,7 +63,7 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         let sid = fetched.session_id.clone();
         let (did_change, focus) = apply_fetched_diffs(host, fetched);
         let r = host.review();
-        if !r.diff_fetch.is_pending() && r.asked.is_some() {
+        if !r.diff_fetch.is_busy() && r.asked.is_some() {
             host.review_mut().asked = None;
         }
         if did_change || focus.is_some() {
@@ -173,14 +173,7 @@ fn ask_known(host: &mut dyn ReviewHost) {
             if host.review_surface_visible() { ensure_session(host, &sid); } else { ensure_session_summary(host, &sid); }
         } else {
             // Read again, with its saved source, when a page next shows it.
-            let review = host.review_mut();
-            review.waiting.remove(&sid);
-            if !review.diff_fetch.is_pending()
-                && review.asked.as_ref().is_some_and(|(id, ..)| id == &sid)
-            {
-                review.asked = None;
-            }
-            if let Some(old) = review.sessions.remove(&sid) { old.drop_heavy_off_ui(); }
+            host.review_mut().remove_session(&sid);
         }
     }
 }
@@ -207,24 +200,7 @@ pub fn note_event(host: &mut dyn ReviewHost, ty: &str, data: &Value) -> bool {
     if !visible {
         let needs_rev_bump = {
             let r = host.review();
-            let asked_current = match &r.asked {
-                Some((_, _, rev, _)) => *rev >= r.revision,
-                None => {
-                    // Discard an orphaned fetch whose `asked` entry was cleared (e.g.
-                    // `remove_session`) so it neither bumps `revision` per event nor lands stale.
-                    if r.diff_fetch.is_busy() {
-                        if let Some(fetched) = r.diff_fetch.take() {
-                            if let Ok(prepared) = fetched.changes {
-                                opencode_code_view::prepared::drop_off_ui(prepared);
-                            }
-                        } else {
-                            r.diff_fetch.cancel();
-                        }
-                    }
-                    false
-                }
-            };
-            asked_current
+            r.asked.as_ref().is_some_and(|(_, _, rev, _)| *rev >= r.revision)
                 || r.sessions
                     .values()
                     .any(|sr| sr.load.loaded_revision().is_some_and(|(_, lr)| lr >= r.revision))
