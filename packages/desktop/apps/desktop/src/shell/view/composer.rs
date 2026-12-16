@@ -16,7 +16,8 @@ pub(super) use dock::composer_dock;
 pub(crate) use dock::composer_in;
 pub(crate) use dock::COMPOSER_EDITOR_REGION;
 pub(super) use dock::{
-    composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with,
+    composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -440,8 +441,26 @@ impl ComposerHost for App {
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
             && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
-            && slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self))
-            && let Some(token) = slot.region.mount_token()
+            && let Some(token) = match rune::Tracked::untracked(&self.route) {
+                Route::Session { .. }
+                    if slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    slot.region.mount_token()
+                }
+                Route::Draft(_)
+                    if !super::draft::egg_live(self)
+                        && slot.last_draft_chrome_stamp.get()
+                            == Some(dock::composer_chrome_stamp_hash(self))
+                        && (!self.shows_sidebar()
+                            || (!*rune::Tracked::untracked(&self.sidebar_open)
+                                && !self.peek_state().shown())
+                            || slot.last_draft_title_hash.get()
+                                == Some(dock::draft_title_hash(self))) =>
+                {
+                    slot.draft_region.mount_token()
+                }
+                _ => None,
+            }
         {
             tx.retained_only(token);
             tx.request_poll();
