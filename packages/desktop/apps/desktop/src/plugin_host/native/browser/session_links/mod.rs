@@ -9,9 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
 use opencode_kit::model::Message;
-use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsError, JsResult, Val, arg_str, arg_val, data_to_val, map, method,
-};
+use opencode_plugin_runtime::js::{Data, HostCtx, JsResult, Val, arg_str, arg_val, data_to_val, map};
 use url::Url;
 
 use self::classify::{
@@ -19,7 +17,7 @@ use self::classify::{
     message_tail_len, normalize_local_host, session_link_key,
 };
 use super::github_pr;
-use super::{App, Dep, builtin_method, cx, scope, with_app};
+use super::{App, Dep, builtin_method, cx, with_app};
 
 const DEFAULT_LIMIT: usize = 8;
 const MAX_CACHED_SESSIONS: usize = 50;
@@ -233,23 +231,18 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         let key = with_app(what, |app| Ok(session_link_key(&url, server_url(app))))?;
         Ok(ctx.new_str(&key))
     });
-    method(ctx, obj, "SessionLinks", |ctx, args| {
-        let scope = scope::TabScope::capture(ctx);
-        if !scope.is_builtin_browser {
-            return Err(JsError::runtime("Browser.SessionLinks is restricted to the built-in browser."));
-        }
+    builtin_method(ctx, obj, "SessionLinks", |ctx, args, what| {
         let sid = arg_str(ctx, args, 0)?;
         let visits_val = arg_val(args, 1);
         cx::read(Dep::Browser);
+        if !sid.is_empty() {
+            cx::read(Dep::Session(sid.clone()));
+        }
         let visits = parse_visits(ctx, visits_val);
-        let rows: Vec<Data> = with_app("Browser.SessionLinks", |app| {
+        let rows: Vec<Data> = with_app(what, |app| {
             if sid.is_empty() {
                 return Ok(Vec::new());
             }
-            let Some(sid) = scope.target_session(app, Some(&sid)).filter(|s| !s.is_empty()) else {
-                return Ok(Vec::new());
-            };
-            cx::read(Dep::Session(sid.clone()));
             let active_server = crate::servers::runtime::active(app);
             let builtin_server = crate::servers::runtime::is_local_sidecar(active_server);
             let session_key = format!("{}:{sid}", active_server.as_str());

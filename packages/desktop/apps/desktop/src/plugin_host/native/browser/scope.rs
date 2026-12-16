@@ -193,7 +193,7 @@ impl TabScope {
     }
 
     /// Resolves which session ID a caller may target for `Browser:Tabs`, `Active`, `Selected`,
-    /// `NormalizeUrl`, `OpenAsync`, `SessionLinks`, or `BrowserTab:Show`. Returns `None` when a
+    /// `NormalizeUrl`, `OpenAsync`, or `BrowserTab:Show`. Returns `None` when a
     /// scoped caller tries to cross into another session or an in-flight caller is ambiguous.
     pub(super) fn target_session(&self, app: &App, requested: Option<&str>) -> Option<String> {
         if self.check_local_mcp_allowed(app).is_err() {
