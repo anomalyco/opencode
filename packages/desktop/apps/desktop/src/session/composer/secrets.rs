@@ -105,6 +105,23 @@ impl ComposerSecrets {
         self.entries.keys().any(|k| scope_matches_server(k, server))
     }
 
+    pub(crate) fn has_pending_save(&self, server: &ServerKey) -> bool {
+        self.entries
+            .iter()
+            .any(|(k, entry)| entry.draft.as_ref().is_some_and(|bar| bar.busy) && scope_matches_server(k, server))
+    }
+
+    pub(crate) fn cancel_pending_saves(&mut self, server: &ServerKey) {
+        for (k, entry) in &mut self.entries {
+            if let Some(bar) = entry.draft.as_mut()
+                && bar.busy
+                && scope_matches_server(k, server)
+            {
+                bar.busy = false;
+            }
+        }
+    }
+
     pub(crate) fn forget_server(&mut self, server: &ServerKey) {
         self.entries.retain(|k, entry| {
             if !scope_matches_server(k, server) {
@@ -140,6 +157,14 @@ fn scope_matches_server(scope_key: &str, server: &ServerKey) -> bool {
 pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
     if app.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|s| s.has_server(server)) {
         app.kernel.slots.get_mut(&COMPOSER_SECRETS).forget_server(server);
+    }
+}
+
+/// Clears interrupted in-flight save flags for `server` while preserving open secret drafts and
+/// attached secret chips when `refit` replaces a connection and drops its job queue.
+pub(crate) fn cancel_pending_saves(app: &mut App, server: &ServerKey) {
+    if app.kernel.slots.try_untracked(&COMPOSER_SECRETS).is_some_and(|s| s.has_pending_save(server)) {
+        app.kernel.slots.get_mut(&COMPOSER_SECRETS).cancel_pending_saves(server);
     }
 }
 
