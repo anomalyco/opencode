@@ -53,6 +53,8 @@ pub(crate) enum Undoable {
     DeletedMany(Vec<crate::session_menu::DeletedEntry>),
     /// Tab `uid`, snoozed (`tabs::snooze`): it comes back in its place, shown if it was.
     Snoozed { uid: String, shown: bool },
+    /// Restore the previous server deadline without offering another Undo.
+    SessionSnoozed { server: ServerKey, session: String, prev_until: opencode_kit::model::OptTimestamp },
 }
 
 impl Undoable {
@@ -230,6 +232,17 @@ pub(crate) fn withdraw_archived(s: &mut App, server: &ServerKey, session: &str) 
     }
     let _ = s.composer_ext.undos.step(Event::ToastClosed(toast));
     crate::status_toast::dismiss_id(s, toast);
+}
+
+/// A refused or superseded snooze can no longer be undone.
+pub(crate) fn withdraw_session_snooze(s: &mut App, server: &ServerKey, id: &str) {
+    let toast = s.composer_ext.undos.offers.iter().find_map(|o| match &o.what {
+        Undoable::SessionSnoozed { server: on, session, .. } if on == server && session == id => Some(o.toast),
+        _ => None,
+    });
+    if let Some(toast) = toast {
+        dismiss_offer(s, toast);
+    }
 }
 
 /// Toast `toast`'s Undo.
@@ -455,6 +468,9 @@ fn run(s: &mut App, what: Undoable, toast: u64, tx: &mut Tx) {
             for entry in all.into_iter().rev() {
                 s.undelete(&entry.server, &entry.session, entry.hidden, entry.tabs, tx);
             }
+        }
+        Undoable::SessionSnoozed { server, session, prev_until } => {
+            crate::servers::runtime::with_server(s, &server, |s| s.restore_session_snooze(&session, prev_until));
         }
         Undoable::Snoozed { uid, shown } => crate::tabs::snooze::wake(s, &uid, crate::tabs::snooze::How::Undone { shown }, tx),
     }

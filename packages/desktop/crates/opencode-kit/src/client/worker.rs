@@ -506,6 +506,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                     let session_write = match &w {
                         Write::Rename { session, title } => Some(serde_json::json!({ "kind": "rename", "sessionID": session, "title": title })),
                         Write::Delete(session) => Some(serde_json::json!({ "kind": "delete", "sessionID": session })),
+                        Write::Snooze { session, until } => Some(serde_json::json!({ "kind": "snooze", "sessionID": session, "until": until })),
+                        Write::Unsnooze(session) => Some(serde_json::json!({ "kind": "unsnooze", "sessionID": session })),
                         Write::Archive(session) => Some(serde_json::json!({ "kind": "archive", "sessionID": session })),
                         Write::Unarchive(session) => Some(serde_json::json!({ "kind": "unarchive", "sessionID": session })),
                         _ => None,
@@ -593,6 +595,8 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         Write::Shell { session, id, command } => server.shell(&session, id.as_deref(), &command),
                         Write::Rename { session, title } => server.rename_session(&session, &title),
                         Write::Delete(session) => server.delete_session(&session),
+                        Write::Snooze { session, until } => server.snooze(&session, until),
+                        Write::Unsnooze(session) => server.unsnooze(&session),
                         Write::Archive(session) => server.archive(&session),
                         Write::Unarchive(session) => server.unarchive(&session),
                         Write::View { session, idle } => server.view(&session, idle),

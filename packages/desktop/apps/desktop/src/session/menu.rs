@@ -17,6 +17,7 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::keymap::Bind;
+use crate::tabs::snooze::For;
 use crate::App;
 
 /// A right-click on `e` opens `t`'s menu (specialized to [`App`]).
@@ -292,6 +293,10 @@ impl SessionMenuHost for App {
         self.on_sessions_removed_impl(server, gone, tx);
     }
 
+    fn on_snooze_replied(&mut self, session: &str, until: Option<i64>, ok: bool) {
+        self.snooze_replied(session, until, ok);
+    }
+
     fn on_archive_replied(&mut self, session: String, ok: bool, tx: &mut Tx) {
         self.archive_move_replied(&session, true, ok, tx);
     }
@@ -376,6 +381,19 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
             }
         }) as crate::jobs::Apply
     });
+}
+
+fn snoozable(s: &App) -> Option<&SessionInfo> {
+    let root = s.root_of(s.active_session_id()?);
+    let info = s.session(root)?;
+    (info.parent.is_none() && !info.is_archived()
+        && crate::session::inbox::snooze::enabled(s, crate::servers::runtime::active(s))).then_some(info)
+}
+
+fn snooze_open(s: &mut App, preset: For, tx: &mut Tx) {
+    if let Some(id) = snoozable(s).map(|i| i.id.clone()) {
+        s.snooze_session(&id, preset.until(*s.now_ms), tx);
+    }
 }
 
 /// Kernel feature registration for session context menus, rename, delete, unread, and preferences.
@@ -477,6 +495,60 @@ impl Feature<App> for SessionMenuFeature {
             )
             .section("session")
             .when(|s| s.active_session_id().is_some()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.snooze.hour",
+                opencode_i18n::key!("rune.command.session.snooze.hour"),
+                crate::commands::order::SESSION_SNOOZE_HOUR,
+                |s, tx| snooze_open(s, For::Hour, tx),
+            )
+            .section("session")
+            .when(|s| snoozable(s).is_some()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.snooze.threeHours",
+                opencode_i18n::key!("rune.command.session.snooze.threeHours"),
+                crate::commands::order::SESSION_SNOOZE_THREE_HOURS,
+                |s, tx| snooze_open(s, For::ThreeHours, tx),
+            )
+            .section("session")
+            .when(|s| snoozable(s).is_some()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.snooze.tomorrow",
+                opencode_i18n::key!("rune.command.session.snooze.tomorrow"),
+                crate::commands::order::SESSION_SNOOZE_TOMORROW,
+                |s, tx| snooze_open(s, For::TomorrowMorning, tx),
+            )
+            .section("session")
+            .when(|s| snoozable(s).is_some()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.snooze.nextWeek",
+                opencode_i18n::key!("rune.command.session.snooze.nextWeek"),
+                crate::commands::order::SESSION_SNOOZE_NEXT_WEEK,
+                |s, tx| snooze_open(s, For::NextWeek, tx),
+            )
+            .section("session")
+            .when(|s| snoozable(s).is_some()),
+        );
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.unsnooze",
+                opencode_i18n::key!("rune.command.session.unsnooze"),
+                crate::commands::order::SESSION_UNSNOZE,
+                |s, _| {
+                    if let Some(id) = snoozable(s).map(|i| i.id.clone()) {
+                        s.unsnooze_session(&id);
+                    }
+                },
+            )
+            .section("session")
+            .when(|s| snoozable(s).is_some_and(|i| i.is_snoozed(*s.now_ms))),
         );
         // Archive session (`use-session-commands.tsx` `session.archive`, opencode#65428): the open root
         // session; its tab closes, as archiving it from the sidebar does. It toggles, so the one

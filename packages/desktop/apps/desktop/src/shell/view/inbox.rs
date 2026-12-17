@@ -9,6 +9,8 @@ use opencode_i18n::t;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod archived_peek_scene;
+#[cfg(not(target_arch = "wasm32"))]
+mod snooze_scene;
 mod drafts;
 mod menu;
 mod working;
@@ -20,8 +22,8 @@ use self::drafts::draft_card;
 use self::menu::{open_menu, open_working_menu};
 
 // Inbox: Desktop's Inbox layout in the sidebar (`shell/titlebar/inbox.tsx`): Drafts, Needs
-// attention, the pinned and the recent sessions and Archived in a scrolling list, and Working
-// on a shelf below it or in the list above Archived.
+// attention, pinned and recent sessions, Snoozed and Archived in a scrolling list, and
+// Working on a shelf below it or in the list above Snoozed.
 
 /// A card's title (`text-[13px] leading-4 font-medium tracking-[-0.04px]`).
 const TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(16.0).tracking(-0.04);
@@ -205,6 +207,10 @@ fn items(order: &Order, ui: InboxUi, drafts: usize) -> Vec<Line> {
             card(&mut out, Group::Working, &shown);
         }
     }
+    if !order.group(Group::Snoozed).is_empty() {
+        out.push(Line::Toggle(Group::Snoozed));
+        card(&mut out, Group::Snoozed, &order.shows(Group::Snoozed, folds));
+    }
     if !order.group(Group::Archived).is_empty() {
         out.push(Line::Toggle(Group::Archived));
         card(&mut out, Group::Archived, &order.shows(Group::Archived, folds));
@@ -374,6 +380,10 @@ impl Line {
                 Some(tab) => draft_card(s, p, tab, pos, size),
                 None => el().key(self.element_key(order, drafts)).h(CARD_H),
             },
+            Line::Toggle(Group::Snoozed) => {
+                let open = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.snoozed_expanded;
+                toggle_header(s, p, order, Group::Snoozed, open, false, App::toggle_inbox_snoozed)
+            }
             Line::Toggle(Group::Archived) => {
                 let open = s.kernel.slots.untracked(&crate::restore::RESTORE).inbox.archived_expanded;
                 toggle_header(s, p, order, Group::Archived, open, false, App::toggle_inbox_archived)
@@ -423,6 +433,7 @@ fn group_id(g: Group) -> &'static str {
         Group::Needs => "needs",
         Group::Recent => "recent",
         Group::Working => "working",
+        Group::Snoozed => "snoozed",
         Group::Archived => "archived",
     }
 }
@@ -431,6 +442,7 @@ fn group_label(g: Group) -> &'static str {
     match g {
         Group::Needs => t!("sidebar.inbox.section.needsAttention"),
         Group::Working => t!("sidebar.inbox.section.working"),
+        Group::Snoozed => t!("rune.tabs.snooze.snoozed"),
         Group::Archived => t!("sidebar.inbox.section.archived"),
         Group::Current | Group::Recent => t!("sidebar.inbox.section.recent"),
     }
@@ -457,14 +469,22 @@ fn toggle_header(s: &App, p: &Pal, order: &Order, g: Group, open: bool, shimmer:
     };
     let chevron = icon(&ic::FILL_TRIANGLE_DOWN, 14.0).key("chevron").color(p.muted).group_color(p.text)
         .icon_rotation(if open { 0.0 } else { -std::f32::consts::FRAC_PI_2 }).mirror_in_rtl().motion(TURN);
-    let button = row().key(format!("inbox-{}-header", group_id(g))).role("button").label_static(group_label(g)).expanded(open)
+    let count = (g == Group::Snoozed).then(|| order.group(g).len());
+    let base = row().key(format!("inbox-{}-header", group_id(g))).role("button");
+    let button = match count {
+        Some(n) => base.label(format!("{} {n}", group_label(g))),
+        None => base.label_static(group_label(g)),
+    }
+    .expanded(open)
         .h(24.0).w_full().px(8.0).gap(6.0).center_y().radius(6.0).focus_inset(p).hover_group()
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if !tx.by_keys() { s.inbox_focus.note_pointer(); }
             tx.instant();
             on_toggle(s);
         })
-        .child(label).child(chevron);
+        .child(label)
+        .children(count.map(|n| text(n.to_string()).key("count").font(AGE).color(p.faint)))
+        .child(chevron);
     drafts::folded_header(s, p, order, g, open, button)
 }
 
@@ -542,9 +562,11 @@ fn card(
     let has_draft = super::sidebar::pins::session_has_draft(s, e.server, &info.id, selected);
     let server_tag = crate::servers::runtime::tag(e.server);
     let min_ms = s.now_minute_ms();
-    let live_age = e.status == InboxStatus::Working
+    let wake = info.snoozed_until().get().filter(|&u| group == Group::Snoozed && u > *s.now_ms)
+        .map(|until| crate::tabs::snooze::when(until, min_ms));
+    let live_age = wake.is_none() && e.status == InboxStatus::Working
         && e.since.is_some_and(|since| min_ms.saturating_sub(since) < 60_000);
-    let age_label = (!live_age)
+    let age_label = (wake.is_none() && !live_age)
         .then(|| age(e.status, e.since, min_ms))
         .flatten();
     let routed = matches!(&*s.route, Route::Session { id: r, server } if server == e.server && s.root_of(r) == info.id);
@@ -561,7 +583,7 @@ fn card(
             session_view::scroller::device_scale().to_bits(),
             (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons)),
             (key.as_str(), &*info.title, info.directory.as_str(), project_key, server_tag.as_deref()),
-            (e.worktree, e.branch, e.status, e.since, live_age, age_label.as_deref(), e.waiting(), archived),
+            (e.worktree, e.branch, e.status, e.since, live_age, age_label.as_deref(), wake.as_deref(), e.waiting(), archived),
             (selected, highlighted, pinned, has_draft, in_shelf, group, card_epoch, pos_size, shelf_reduced_motion),
             (routed, switch_spring.map(|sp| (sp.duration.to_bits(), sp.bounce.to_bits()))),
         )
@@ -586,6 +608,7 @@ fn card(
         let mut end = row().key("end").gap(6.0).center_y();
         if has_draft { end = end.child(super::sidebar::pins::draft_mark_right(p)); }
         match e.status {
+            InboxStatus::Done | InboxStatus::Queued(_) if wake.is_some() => {}
             InboxStatus::Ready => {}
             InboxStatus::Queued(count) => {
                 end = end.child(text(opencode_i18n::plural!("session.queue.count", count)).key("queued").font(AGE).color(p.muted));
@@ -601,7 +624,10 @@ fn card(
                 end = end.child(el().key("dot").child(status_dot(p, dot, DOT)));
             }
         }
-        if let Some(since) = e.since.filter(|_| live_age) {
+        if let Some(label) = &wake {
+            end = end.child(icon(&crate::surfaces::automations::CLOCK, 12.0).key("snooze-icon").color(p.faint))
+                .child(text(label.as_str()).key("snooze-until").font(AGE).color(p.faint));
+        } else if let Some(since) = e.since.filter(|_| live_age) {
             end = end.child(working::working_age_leaf(
                 s,
                 in_shelf,
@@ -646,6 +672,8 @@ fn card(
         // attention then (`inbox.tsx` `InboxSessionCard`, opencode#66327).
         if archived && !highlighted && !e.waiting() {
             card = card.opacity(0.5);
+        } else if wake.is_some() && !highlighted {
+            card = card.opacity(0.7);
         }
         if let Some((pos, size)) = pos_size {
             card = card.position_in_set(pos, size);

@@ -24,7 +24,7 @@ pub(super) fn open_working_menu(s: &mut App, at: rune::PointerPress, tx: &mut Tx
     });
 }
 
-/// A card's right-click menu: Pin (or Unpin), Rename, Export…, the read mark, Archive (or
+/// A card's right-click menu: Pin (or Unpin), Rename, Export…, the read mark, Snooze, Archive (or
 /// Unarchive), then Delete…, each on the card's server.
 pub(super) fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::PointerPress, tx: &mut Tx) {
     crate::session_menu::hydrate(s);
@@ -49,9 +49,16 @@ pub(super) fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::Pointe
     if let Some(crate::session_menu::Line::Sub { id: sub_id, title, menu: sub }) = copy_sub {
         menu = menu.submenu(sub_id, title, sub);
     }
-    let menu = menu
+    menu = menu
         .item(Item::new("export", format!("{}\u{2026}", t!("common.export"))).enabled(!s.exporting(&server, &id)))
-        .separator()
+        .separator();
+    if !archived && !subagent && crate::session::inbox::snooze::enabled(s, &server) {
+        if s.inbox_entry_of(&server, &id).is_some_and(|e| e.session.is_snoozed(*s.now_ms)) {
+            menu = menu.item(Item::new("unsnooze", t!("rune.tabs.snooze.unsnooze")));
+        }
+        menu = menu.submenu("snooze", t!("rune.tabs.snooze"), crate::tabs::snooze::presets_menu(s.now_minute_ms()));
+    }
+    let menu = menu
         .item(if archived { Item::new("unarchive", t!("sidebar.inbox.unarchive")) } else { Item::new("archive", t!("common.archive")) })
         .item(Item::new("delete", format!("{}…", t!("common.delete"))));
     let key = key.to_owned();
@@ -64,13 +71,19 @@ pub(super) fn open_menu(s: &mut App, key: &str, archived: bool, at: rune::Pointe
             Some("rename") => s.open_rename_dialog(&target),
             Some(action @ ("regenerate-title" | "export" | "read" | "unread")) => crate::session_menu::run(s, &target, action, tx),
             Some(action) if action.starts_with("copy:") => crate::session_menu::run(s, &target, action, tx),
+            Some("unsnooze") => s.on_inbox_row(&key, |s, id| s.unsnooze_session(id)),
             Some("archive") => s.on_inbox_row(&key, |s, id| s.archive_session(id, tx)),
             Some("unarchive") => s.on_inbox_row(&key, |s, id| s.unarchive_session(id)),
             Some("delete") => {
                 let (server, id) = s.inbox_target(&key);
                 s.ask_delete_on(&server, &id);
             }
-            _ => {}
+            Some(action) => {
+                if let Some(preset) = crate::tabs::snooze::For::from_id(action) {
+                    s.on_inbox_row(&key, |s, id| s.snooze_session(id, preset.until(*s.now_ms), tx));
+                }
+            }
+            None => {}
         }
     });
 }

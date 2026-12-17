@@ -4,13 +4,14 @@
 use super::*;
 use crate::popup::{self, Item, Menu};
 
-/// Working and Archived keep the selected row visible even when folded.
+/// Working, Snoozed and Archived keep the selected row visible even when folded.
 pub(super) fn folded_header(s: &App, p: &Pal, order: &Order, group: Group, open: bool, header: El) -> El {
     if open {
         return header;
     }
     let visible = match group {
         Group::Working => order.selected_working,
+        Group::Snoozed => order.selected_snoozed,
         Group::Archived => order.selected_archived,
         _ => return header,
     };

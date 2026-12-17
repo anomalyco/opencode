@@ -333,6 +333,15 @@ impl App {
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
         done.selected = self.apply_selected(ty, data, sid);
         done.info = done.selected.as_ref().is_some_and(|s| s.has_durable) | self.apply_created(ty, data, sid, now) | self.apply_archive(ty, data, sid);
+        match ty {
+            "session.snoozed" => {
+                if let Some(until) = data["until"].as_i64() {
+                    done.info |= self.apply_session_snooze(sid, opencode_kit::model::OptTimestamp::some(until));
+                }
+            }
+            "session.unsnoozed" => done.info |= self.apply_session_snooze(sid, opencode_kit::model::OptTimestamp::NONE),
+            _ => {}
+        }
         if ty == "session.deleted" && !sid.is_empty() {
             let (removed, deleted, deleted_parent) = self.apply_deleted(sid);
             (done.info, done.deleted, done.deleted_parent) = (done.info | removed, deleted, deleted_parent);

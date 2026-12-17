@@ -1,5 +1,5 @@
 //! Snooze tabs (Settings › Experimental › Snooze tabs, off by default; Rune's own, official has
-//! none). A session tab's menu offers Snooze › 30 minutes, 1 hour, 3 hours or Tomorrow morning:
+//! none). A session tab's menu offers Snooze › 30 minutes, 1 hour, 3 hours, Tomorrow morning or Next week:
 //! the tab closes as Close tab closes it (focus moves the same way), a toast says until when and
 //! offers Undo, and when the time comes the tab comes back at the end of the strip without being
 //! shown. The same submenu, and `+`'s Recently closed menu, list the snoozed tabs: picking one
@@ -37,26 +37,34 @@ pub enum For {
     ThreeHours,
     /// 9:00 the next morning, local time.
     TomorrowMorning,
+    /// 9:00 next Monday, local time.
+    NextWeek,
 }
 
 impl For {
-    pub const ALL: [For; 4] = [For::HalfHour, For::Hour, For::ThreeHours, For::TomorrowMorning];
+    pub const ALL: [For; 5] = [For::HalfHour, For::Hour, For::ThreeHours, For::TomorrowMorning, For::NextWeek];
 
-    fn id(self) -> &'static str {
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.id() == id)
+    }
+
+    pub(crate) fn id(self) -> &'static str {
         match self {
             For::HalfHour => "snooze:30m",
             For::Hour => "snooze:1h",
             For::ThreeHours => "snooze:3h",
             For::TomorrowMorning => "snooze:tomorrow",
+            For::NextWeek => "snooze:next-week",
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             For::HalfHour => opencode_i18n::t!("rune.tabs.snooze.halfHour"),
             For::Hour => opencode_i18n::t!("rune.tabs.snooze.hour"),
             For::ThreeHours => opencode_i18n::t!("rune.tabs.snooze.threeHours"),
             For::TomorrowMorning => opencode_i18n::t!("rune.tabs.snooze.tomorrow"),
+            For::NextWeek => opencode_i18n::t!("rune.tabs.snooze.nextWeek"),
         }
     }
 
@@ -67,17 +75,22 @@ impl For {
             For::HalfHour => now_ms + 30 * MIN,
             For::Hour => now_ms + 60 * MIN,
             For::ThreeHours => now_ms + 180 * MIN,
-            For::TomorrowMorning => {
-                let t = LocalTime::at(now_ms);
-                let into_day = (i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second)) * 1000 + now_ms.rem_euclid(1000);
-                // 33 hours past today's midnight at today's offset; a daylight saving change
-                // between now and then moves the offset, so take the difference back out (a
-                // spring-forward night would otherwise land at 10:00, a fall-back one at 8:00).
-                let guess = now_ms - into_day + (24 + 9) * 60 * MIN;
-                guess + i64::from(t.offset - LocalTime::at(guess).offset) * 1000
+            For::TomorrowMorning => local_morning(now_ms, 1),
+            For::NextWeek => {
+                let wd = opencode_ui::style::moment(LocalTime::at(now_ms)).weekday();
+                let delta = (8 - i64::from(wd)) % 7;
+                local_morning(now_ms, if delta == 0 { 7 } else { delta })
             }
         }
     }
+}
+
+/// 09:00 local time. Correct the first guess for any DST change since today.
+fn local_morning(now_ms: i64, days_ahead: i64) -> i64 {
+    let t = LocalTime::at(now_ms);
+    let into_day = (i64::from(t.hour) * 3600 + i64::from(t.minute) * 60 + i64::from(t.second)) * 1000 + now_ms.rem_euclid(1000);
+    let guess = now_ms - into_day + (days_ahead * 24 + 9) * 3_600_000;
+    guess + i64::from(t.offset - LocalTime::at(guess).offset) * 1000
 }
 
 /// One snoozed tab: away until `until_ms` (epoch ms), from place `index` on the strip.
@@ -438,7 +451,7 @@ pub fn wake(s: &mut App, uid: &str, how: How, tx: &mut Tx) {
 }
 
 /// `3:40 PM` today, `Dec 4, 9:00 AM` past it.
-fn when(at_ms: i64, now_ms: i64) -> String {
+pub(crate) fn when(at_ms: i64, now_ms: i64) -> String {
     let (at, now) = (LocalTime::at(at_ms), LocalTime::at(now_ms));
     let today = (at.year, at.month, at.day) == (now.year, now.month, now.day);
     let style = if today { opencode_i18n::date::Style::Time } else { opencode_i18n::date::Style::MonthDayTime };
@@ -482,12 +495,15 @@ pub fn menu_lines(s: &App, uid: &str) -> Vec<Line> {
     vec![Line::Sub { id: "snooze".into(), title: opencode_i18n::t!("rune.tabs.snooze").into(), menu: submenu(s) }]
 }
 
-/// The Snooze submenu itself.
-pub fn submenu(s: &App) -> Menu {
-    let now = s.now_minute_ms();
-    let mut menu = Menu::new(opencode_i18n::t!("rune.tabs.snooze"))
+/// Shared presets for tabs and Inbox sessions.
+pub(crate) fn presets_menu(now_ms: i64) -> Menu {
+    Menu::new(opencode_i18n::t!("rune.tabs.snooze"))
         .min_width(272.0)
-        .items(For::ALL.map(|f| Item::new(f.id(), f.label()).note(when(f.until(now), now))));
+        .items(For::ALL.map(|f| Item::new(f.id(), f.label()).note(when(f.until(now_ms), now_ms))))
+}
+
+pub fn submenu(s: &App) -> Menu {
+    let mut menu = presets_menu(s.now_minute_ms());
     let snoozed = rows(s, |_| true);
     if !snoozed.is_empty() {
         menu = menu.separator().group(opencode_i18n::t!("rune.tabs.snooze.snoozed")).items(snoozed);
@@ -501,7 +517,7 @@ pub fn run_menu(s: &mut App, uid: &str, id: &str, tx: &mut Tx) -> bool {
         wake(s, woken, How::Picked, tx);
         return true;
     }
-    let Some(f) = For::ALL.into_iter().find(|f| f.id() == id) else { return false };
+    let Some(f) = For::from_id(id) else { return false };
     let until = f.until(*s.now_ms);
     snooze(s, uid, until, tx);
     true

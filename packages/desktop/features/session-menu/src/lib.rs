@@ -605,6 +605,7 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
             let server = host.active_server();
             delete::sent_event(host, delete::SentEvent::Replied { session, server, ok }, why, tx);
         }
+        Some("snooze" | "unsnooze") => host.on_snooze_replied(&session, data["until"].as_i64(), ok),
         Some("archive") => host.on_archive_replied(session, ok, tx),
         Some("unarchive") => host.on_unarchive_replied(session, ok, why, tx),
         _ => {}
@@ -614,7 +615,7 @@ pub fn session_write_replied(host: &mut dyn SessionMenuHost, data: &serde_json::
         // server's words under it (`shell/titlebar/tab-nav.tsx:354-357`, `project-session-row.tsx:
         // 276-279`, `session/timeline/controller.tsx:480-482`,
         // `session/commands/use-session-commands.tsx:367`, `:383`).
-        (Some(e), Some("rename" | "archive" | "unarchive")) => host.toast_wire_error_titled(opencode_i18n::t!("common.requestFailed"), e),
+        (Some(e), Some("rename" | "archive" | "unarchive" | "snooze" | "unsnooze")) => host.toast_wire_error_titled(opencode_i18n::t!("common.requestFailed"), e),
         (Some(e), _) => host.toast_wire_error(e),
         (None, _) => {}
     }

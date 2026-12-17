@@ -344,6 +344,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.fork_source() != info.fork_source()
                         || old.outcome_str() != info.outcome_str()
                         || old.archived() != info.archived()
+                        || old.snoozed_until() != info.snoozed_until()
                         || old.browser != info.browser
                         || old.model != info.model
                         || old.agent != info.agent;

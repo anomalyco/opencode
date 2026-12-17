@@ -25,25 +25,27 @@ pub enum Group {
     Recent,
     /// The shelf below the list, or a group in it (`workingPlacement`).
     Working,
+    Snoozed,
     /// Under a header that folds, shut at first.
     Archived,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [Group::Current, Group::Needs, Group::Recent, Group::Working, Group::Archived];
+    pub const ALL: [Group; 6] = [Group::Current, Group::Needs, Group::Recent, Group::Working, Group::Snoozed, Group::Archived];
 }
 
-/// Which of the list's folds are open (`recentExpanded`, `workingExpanded`, `archivedExpanded`).
+/// Which of the list's folds are open (`recentExpanded`, `workingExpanded`, `snoozedExpanded`, `archivedExpanded`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Folds {
     pub recent: bool,
     pub working: bool,
+    pub snoozed: bool,
     pub archived: bool,
 }
 
 impl From<crate::restore::InboxUi> for Folds {
     fn from(ui: crate::restore::InboxUi) -> Folds {
-        Folds { recent: ui.recent_expanded, working: ui.working_expanded, archived: ui.archived_expanded }
+        Folds { recent: ui.recent_expanded, working: ui.working_expanded, snoozed: ui.snoozed_expanded, archived: ui.archived_expanded }
     }
 }
 
@@ -70,7 +72,7 @@ impl Shown {
 pub struct Order {
     pub rows: Rc<[Shown]>,
     /// Where each group's rows are in `rows`, in [`Group::ALL`]'s order.
-    pub groups: [Range<usize>; 5],
+    pub groups: [Range<usize>; 6],
     /// How many of Recent's rows are pinned: they lead it, whatever Show more says.
     pub pinned: usize,
     /// Recent has more than it shows shut.
@@ -81,6 +83,7 @@ pub struct Order {
     /// The selected working session's place in `rows`, if any: kept visible in the collapsed
     /// Working section so the open session never drops out of the list (`opencode#66500`).
     pub selected_working: Option<usize>,
+    pub selected_snoozed: Option<usize>,
     /// The selected archived session's place in `rows`, if any: kept visible in the collapsed
     /// Archived section instead of lifting it to the top (`packages/app/src/shell/titlebar/inbox.tsx:188-196`, `opencode#67280`).
     pub selected_archived: Option<usize>,
@@ -100,6 +103,7 @@ impl Order {
             Group::Recent if !folds.recent => range.take(self.pinned + RECENT_LIMIT).collect(),
             // Collapsed Working still shows the selected session (`inbox.tsx:176-184`, `opencode#66500`).
             Group::Working if !folds.working => self.selected_working.into_iter().collect(),
+            Group::Snoozed if !folds.snoozed => self.selected_snoozed.into_iter().collect(),
             // Collapsed Archived still shows the selected session (`inbox.tsx:188-196`, `opencode#67280`).
             Group::Archived if !folds.archived => self.selected_archived.into_iter().collect(),
             Group::Current => {
@@ -127,15 +131,13 @@ impl Order {
         push_group(Group::Current);
         push_group(Group::Needs);
         push_group(Group::Recent);
-        match ui.working_placement {
-            crate::restore::WorkingPlacement::Inline => {
-                push_group(Group::Working);
-                push_group(Group::Archived);
-            }
-            crate::restore::WorkingPlacement::Shelf => {
-                push_group(Group::Archived);
-                push_group(Group::Working);
-            }
+        if ui.working_placement == crate::restore::WorkingPlacement::Inline {
+            push_group(Group::Working);
+        }
+        push_group(Group::Snoozed);
+        push_group(Group::Archived);
+        if ui.working_placement == crate::restore::WorkingPlacement::Shelf {
+            push_group(Group::Working);
         }
         out
     }
@@ -147,8 +149,8 @@ impl Order {
 
     fn of(app: &App, sections: &Sections<'_>) -> Order {
         let mut rows = Vec::new();
-        let mut groups: [Range<usize>; 5] = Default::default();
-        for (g, entries) in [&sections.current, &sections.needs, &sections.recent, &sections.working, &sections.archived].into_iter().enumerate() {
+        let mut groups: [Range<usize>; 6] = Default::default();
+        for (g, entries) in [&sections.current, &sections.needs, &sections.recent, &sections.working, &sections.snoozed, &sections.archived].into_iter().enumerate() {
             let start = rows.len();
             rows.extend(entries.iter().map(shown));
             groups[g] = start..rows.len();
@@ -157,18 +159,11 @@ impl Order {
         let open = [(Group::Recent, &sections.recent), (Group::Archived, &sections.archived)]
             .into_iter()
             .find_map(|(g, entries)| entries.iter().position(|e| app.inbox_selected(e)).map(|k| groups[g as usize].start + k));
-        let selected_working = sections
-            .working
-            .iter()
-            .position(|e| app.inbox_selected(e))
-            .map(|k| groups[Group::Working as usize].start + k);
-        let selected_archived = sections
-            .archived
-            .iter()
-            .position(|e| app.inbox_selected(e))
-            .map(|k| groups[Group::Archived as usize].start + k);
+        let selected_working = sections.selected_working.map(|k| groups[Group::Working as usize].start + k);
+        let selected_snoozed = sections.selected_snoozed.map(|k| groups[Group::Snoozed as usize].start + k);
+        let selected_archived = sections.selected_archived.map(|k| groups[Group::Archived as usize].start + k);
         GENERATION.set(GENERATION.get() + 1);
-        Order { rows: Rc::from(rows), groups, pinned: sections.pinned, more: sections.more, open, selected_working, selected_archived, generation: GENERATION.get() }
+        Order { rows: Rc::from(rows), groups, pinned: sections.pinned, more: sections.more, open, selected_working, selected_snoozed, selected_archived, generation: GENERATION.get() }
     }
 }
 
@@ -199,7 +194,7 @@ thread_local! {
 struct CachedEntries {
     key: u64,
     rows: Rc<[Shown]>,
-    groups: [Range<usize>; 5],
+    groups: [Range<usize>; 6],
     pinned: usize,
     more: bool,
 }
@@ -212,17 +207,18 @@ struct CachedOrder {
 struct LocatedSelection {
     open: Option<usize>,
     selected_working: Option<usize>,
+    selected_snoozed: Option<usize>,
     selected_archived: Option<usize>,
     found: bool,
 }
 
 fn locate_selected(
     rows: &[Shown],
-    groups: &[Range<usize>; 5],
+    groups: &[Range<usize>; 6],
     selected: Option<(&ServerKey, &str)>,
 ) -> LocatedSelection {
     let Some((server, root)) = selected else {
-        return LocatedSelection { open: None, selected_working: None, selected_archived: None, found: true };
+        return LocatedSelection { open: None, selected_working: None, selected_snoozed: None, selected_archived: None, found: true };
     };
     let is_selected = |r: &Shown| &r.server == server && r.id.as_str() == root;
     let find_in = |g: Group| {
@@ -230,11 +226,12 @@ fn locate_selected(
         rows[range.clone()].iter().position(is_selected).map(|k| range.start + k)
     };
     let in_recent = find_in(Group::Recent);
+    let selected_snoozed = find_in(Group::Snoozed);
     let selected_archived = find_in(Group::Archived);
     let open = in_recent.or(selected_archived);
     let selected_working = find_in(Group::Working);
-    let found = open.is_some() || selected_working.is_some() || find_in(Group::Needs).is_some();
-    LocatedSelection { open, selected_working, selected_archived, found }
+    let found = open.is_some() || selected_working.is_some() || selected_snoozed.is_some() || find_in(Group::Needs).is_some();
+    LocatedSelection { open, selected_working, selected_snoozed, selected_archived, found }
 }
 
 /// The order last read, and what it was read from.
@@ -461,12 +458,12 @@ impl App {
             return false;
         }
         self.inbox_entry_of(server, id).is_some_and(|e| {
-            e.status == crate::inbox_model::InboxStatus::Working && !e.session.is_archived() && !crate::view::is_automation(&e.session.title)
+            e.status == crate::inbox_model::InboxStatus::Working && !e.session.is_archived() && !e.session.is_snoozed(*self.now_ms) && !crate::view::is_automation(&e.session.title)
         })
     }
 
     /// The inbox's rows in order (`inbox_sections`), read again only when something they're read
-    /// from changed. Route-only changes derive `(open, selected_working, selected_archived)` in O(N)
+    /// from changed. Route-only changes derive `(open, selected_working, selected_snoozed, selected_archived)` in O(N)
     /// over the cached route-independent `rows` slice without re-sorting or cloning row strings.
     pub fn inbox_order(&self) -> Rc<Order> {
         let entries_key = self.inbox_entries_key();
@@ -494,6 +491,7 @@ impl App {
                         more: c.more,
                         open: loc.open,
                         selected_working: loc.selected_working,
+                        selected_snoozed: loc.selected_snoozed,
                         selected_archived: loc.selected_archived,
                         generation: GENERATION.get(),
                     })
@@ -555,6 +553,7 @@ impl App {
         crate::servers::runtime::active(self).hash(&mut h);
         crate::servers::runtime::version().hash(&mut h);
         let inbox = &*self.sidebar_inbox;
+        inbox.snooze_epoch.get().hash(&mut h);
         // The requests' ages, whatever order the map keeps them in.
         inbox.asked.len().hash(&mut h);
         inbox.asked.iter().fold(0u64, |acc, kv| {

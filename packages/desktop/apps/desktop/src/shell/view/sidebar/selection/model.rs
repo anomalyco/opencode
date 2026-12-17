@@ -243,8 +243,8 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
             let folds = Folds::from(ui);
             let order = s.inbox_order();
             let groups = match ui.working_placement {
-                crate::restore::WorkingPlacement::Inline => [Group::Current, Group::Needs, Group::Recent, Group::Working, Group::Archived],
-                crate::restore::WorkingPlacement::Shelf => [Group::Current, Group::Needs, Group::Recent, Group::Archived, Group::Working],
+                crate::restore::WorkingPlacement::Inline => [Group::Current, Group::Needs, Group::Recent, Group::Working, Group::Snoozed, Group::Archived],
+                crate::restore::WorkingPlacement::Shelf => [Group::Current, Group::Needs, Group::Recent, Group::Snoozed, Group::Archived, Group::Working],
             };
             for group in groups {
                 for idx in order.shows(group, folds) {

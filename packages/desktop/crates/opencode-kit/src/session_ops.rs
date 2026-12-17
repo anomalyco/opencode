@@ -71,6 +71,14 @@ impl Server {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "metadata": metadata }))).map(|_| ())
     }
 
+    pub fn snooze(&self, session: &str, until: i64) -> Result<(), WireError> {
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "snoozedUntil": until }))).map(|_| ())
+    }
+
+    pub fn unsnooze(&self, session: &str) -> Result<(), WireError> {
+        self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "snoozedUntil": null }))).map(|_| ())
+    }
+
     /// Archives `session` (`PATCH /api/session/:id` with `{ archived: true }`, Desktop's `session.update`).
     pub fn archive(&self, session: &str) -> Result<(), WireError> {
         self.write("PATCH", &format!("/api/session/{session}"), Some(serde_json::json!({ "archived": true }))).map(|_| ())

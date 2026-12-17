@@ -340,7 +340,7 @@ fn create_fixture_fork(host: &mut dyn ForkHost, session: &str, before_message: O
         })
         .unwrap_or_default();
     host.fork_mut().fixture_cut.insert(forked_id.clone(), copied.len());
-    let cold = SessionCold::pack(None, None, OptTimestamp::NONE, intern_parent(session));
+    let cold = SessionCold::pack(None, None, OptTimestamp::NONE, OptTimestamp::NONE, intern_parent(session));
     let info = match host.session(session).cloned() {
         Some(parent) => SessionInfo {
             id: SharedStr::from(forked_id.as_str()),

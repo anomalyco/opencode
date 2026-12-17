@@ -221,6 +221,12 @@ impl App {
 
     /// The Working shelf opens or shuts (`workingExpanded`).
     pub fn toggle_inbox_working(&mut self) { let w = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.working_expanded; *w = !*w; self.record_inbox_shown(); }
+    /// Snoozed opens or shuts (`snoozedExpanded`).
+    pub fn toggle_inbox_snoozed(&mut self) {
+        let ui = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox;
+        ui.snoozed_expanded = !ui.snoozed_expanded;
+        self.record_inbox_shown();
+    }
     /// Archived opens or shuts (`archivedExpanded`).
     pub fn toggle_inbox_archived(&mut self) { let a = &mut self.kernel.slots.get_mut(&crate::restore::RESTORE).inbox.archived_expanded; *a = !*a; self.record_inbox_shown(); }
     /// Working sessions go to the shelf or into the list (`workingPlacement`).
@@ -303,6 +309,8 @@ pub struct SidebarInboxState {
     /// `view::inbox`'s isolated `RetainedRegion` without invalidating `"sidebar-contents"`.
     tick_minute: std::cell::Cell<i64>,
     tick_wake: std::cell::Cell<TickWake>,
+    pub(super) snooze_epoch: std::cell::Cell<u64>,
+    pub(super) next_snooze_ms: std::cell::Cell<Option<i64>>,
     /// Each server's newest archived root sessions (its session list leaves them out), read
     /// while the window works against it.
     pub(crate) archives: HashMap<ServerKey, Archive>,
@@ -392,6 +400,11 @@ impl<'a> IntoIterator for &'a ParkedServers {
 }
 
 impl SidebarInboxState {
+    /// The window clock stops during sleep. Rearm the wall-clock timer on the first poll back.
+    pub(super) fn reset_tick_wake(&self) {
+        self.tick_wake.set(TickWake::Idle);
+    }
+
     /// O(1) generation stamp over the other servers' cached rows (`inbox_order`,
     /// `sidebar::list_stamp`), bumped only when `servers` mutates.
     pub(crate) fn other_servers_hash(&self, h: &mut impl std::hash::Hasher) {
@@ -556,7 +569,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let nav_dirs = crate::shell::navigation::source::branch_dirs(s);
     if s.tab_layout() != TabLayout::Inbox {
-        s.sidebar_inbox.state_untracked().tick_wake.set(TickWake::Idle);
+        let inbox = s.sidebar_inbox.state_untracked();
+        inbox.reset_tick_wake();
+        if inbox.next_snooze_ms.take().is_some() {
+            // Rebuild on re-entry even if the deadline passed in another layout.
+            inbox.snooze_epoch.set(inbox.snooze_epoch.get().wrapping_add(1));
+        }
         let archived = needs_archived(s) && load_archived(s, now, tx);
         if draft_dir.is_none() && hovered.is_none() && revealed.is_empty() && nav_dirs.is_empty() { return archived; }
         return archived | sync_branches(s, draft_dir, hovered.into_iter().chain(revealed).chain(nav_dirs), now, tx);
@@ -575,11 +593,18 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= load_archived(s, now, tx);
+    let now_ms = *s.now_ms;
+    let inbox = s.sidebar_inbox.state_untracked();
+    if inbox.next_snooze_ms.get().is_some_and(|due| now_ms >= due) {
+        inbox.snooze_epoch.set(inbox.snooze_epoch.get().wrapping_add(1));
+        s.sidebar_inbox.redraw = true;
+        changed = true;
+    }
     let order = s.inbox_order();
     s.record_inbox_shown_with(&order);
-    let now_ms = *s.now_ms;
-    let working_sub_minute = order.rows.iter().any(|r| {
+    let working_sub_minute = order.rows.iter().enumerate().any(|(idx, r)| {
         r.working
+            && !order.groups[crate::inbox_order::Group::Snoozed as usize].contains(&idx)
             && s.inbox_entry_of(&r.server, &r.id)
                 .and_then(|e| e.since)
                 .is_some_and(|since| now_ms.saturating_sub(since) < 60_000)
@@ -588,6 +613,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // Check untracked so idle polls never bump `Tracked`, and write through `DerefMut` when
     // `order.generation` advances so visible row-order changes always invalidate `sidebar-contents`.
     let dirs: Vec<String> = if s.sidebar_inbox.state_untracked().enqueued != order.generation {
+        // Order changes include deadlines, server visibility and expiry. Idle frames do no scan.
+        let due = super::snooze::next_expiry(s, now_ms);
+        s.sidebar_inbox.state_untracked().next_snooze_ms.set(due);
         s.sidebar_inbox.enqueued = order.generation;
         order.rows.iter().map(|r| r.directory.clone()).collect()
     } else {
@@ -601,8 +629,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     let step = if working_sub_minute { 1000 } else { 60_000 };
     let next_due_ms = (now_ms.div_euclid(step) + 1) * step;
+    let next_due_ms = inbox_untracked.next_snooze_ms.get().map_or(next_due_ms, |d| next_due_ms.min(d));
     let wake_cell = &inbox_untracked.tick_wake;
-    if !matches!(wake_cell.get(), TickWake::Armed { due_ms, due_clock } if due_clock > now + 1e-6 && due_ms <= next_due_ms) {
+    if !matches!(wake_cell.get(), TickWake::Armed { due_ms, due_clock } if due_clock > now + 1e-6 && due_ms > now_ms && due_ms <= next_due_ms) {
         let wait_ms = (next_due_ms - now_ms).max(1) as u64;
         wake_cell.set(TickWake::Armed { due_ms: next_due_ms, due_clock: now + wait_ms as f64 / 1000.0 });
         tx.wake_after(Duration::from_millis(wait_ms));

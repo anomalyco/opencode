@@ -171,7 +171,7 @@ pub(crate) fn card_location(order: &Order, folds: Folds, placement: WorkingPlace
     if order.shows(Group::Working, folds).iter().any(|&at| order.rows[at].key == key) {
         return (Some(Group::Working), placement == WorkingPlacement::Shelf);
     }
-    for g in [Group::Current, Group::Needs, Group::Recent, Group::Archived] {
+    for g in [Group::Current, Group::Needs, Group::Recent, Group::Snoozed, Group::Archived] {
         if order.shows(g, folds).iter().any(|&at| order.rows[at].key == key) {
             return (Some(g), false);
         }

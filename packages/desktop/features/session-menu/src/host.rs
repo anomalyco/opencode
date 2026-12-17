@@ -341,6 +341,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn on_sessions_removed(&mut self, server: &ServerKey, gone: &[String], tx: &mut Tx) {
         let _ = (server, gone, tx);
     }
+    /// The Inbox snooze write completed on the checked-out server.
+    fn on_snooze_replied(&mut self, session: &str, until: Option<i64>, ok: bool) {
+        let _ = (session, until, ok);
+    }
     /// Handles a server reply to an `archive` session write: a refusal puts the session back.
     fn on_archive_replied(&mut self, session: String, ok: bool, tx: &mut Tx) {
         let _ = (session, ok, tx);

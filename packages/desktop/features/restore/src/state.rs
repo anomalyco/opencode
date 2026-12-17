@@ -165,11 +165,12 @@ impl WorkingPlacement {
 }
 
 /// The inbox's disclosures, as Desktop's `sidebar.inbox` (`inbox.tsx`): Working open, Recent
-/// showing its first ten, Archived shut, Working on its shelf; and Home's automation folds, shut.
+/// showing its first ten, Snoozed and Archived shut, Working on its shelf; and Home's automation folds, shut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct InboxUi {
     pub working_expanded: bool,
     pub recent_expanded: bool,
+    pub snoozed_expanded: bool,
     pub archived_expanded: bool,
     pub working_placement: WorkingPlacement,
     pub home_automations: bool,
@@ -180,6 +181,7 @@ impl Default for InboxUi {
         InboxUi {
             working_expanded: true,
             recent_expanded: false,
+            snoozed_expanded: false,
             archived_expanded: false,
             working_placement: WorkingPlacement::Shelf,
             home_automations: false,
@@ -196,6 +198,7 @@ impl InboxUi {
         let mut out = json!({
             "workingExpanded": self.working_expanded,
             "recentExpanded": self.recent_expanded,
+            "snoozedExpanded": self.snoozed_expanded,
             "archivedExpanded": self.archived_expanded,
             "workingPlacement": self.working_placement.name(),
             "homeAutomationsExpanded": self.home_automations,
@@ -213,6 +216,7 @@ impl InboxUi {
         InboxUi {
             working_expanded: v["workingExpanded"].as_bool().unwrap_or(d.working_expanded),
             recent_expanded: v["recentExpanded"].as_bool().unwrap_or(d.recent_expanded),
+            snoozed_expanded: v["snoozedExpanded"].as_bool().unwrap_or(d.snoozed_expanded),
             archived_expanded: v["archivedExpanded"]
                 .as_bool()
                 .unwrap_or(d.archived_expanded),

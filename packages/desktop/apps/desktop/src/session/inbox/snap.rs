@@ -65,6 +65,7 @@ fn same_face(a: &Row, b: &Row) -> bool {
         && a.session.title == b.session.title
         && a.session.updated == b.session.updated
         && a.session.archived() == b.session.archived()
+        && a.session.snoozed_until() == b.session.snoozed_until()
         && a.status == b.status
         && a.since == b.since
         && a.branch == b.branch

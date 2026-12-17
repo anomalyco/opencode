@@ -306,6 +306,8 @@ pub enum Write {
     Archive(String),
     /// Brings an archived session back (`PATCH /api/session/:id` with `{ archived: false }`).
     Unarchive(String),
+    Snooze { session: String, until: i64 },
+    Unsnooze(String),
     /// Marks a session read up to its `idle` (`POST /api/session/:id/view`).
     View { session: String, idle: i64 },
     /// Replaces a session's `metadata` (`PATCH /api/session/:id`).
@@ -400,6 +402,7 @@ impl Write {
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)
             | Self::Unarchive(session) | Self::RevertClear(session)
+            | Self::Snooze { session, .. } | Self::Unsnooze(session)
             | Self::RevertCommit(session) => Some(session),
             Self::Tracked { write, .. } => write.session(),
             #[cfg(not(target_arch = "wasm32"))]

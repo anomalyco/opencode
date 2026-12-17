@@ -449,6 +449,7 @@ pub(crate) fn stamp(s: &App, surface: NavSurface) -> (u8, u64, u64) {
                 .hash(&mut h);
             match surface {
                 NavSurface::Inbox => {
+                    i.snoozed_until().hash(&mut h);
                     let settled_ts = i.idle.unwrap_or(i.updated);
                     let passes = inbox_cutoff.is_none_or(|c| {
                         c <= 0 || settled_ts.max(i.updated).max(i.created) >= c

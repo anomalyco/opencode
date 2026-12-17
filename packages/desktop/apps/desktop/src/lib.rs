@@ -456,9 +456,10 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
                 incoming::on_focus(s, focused, tx);
             })
             .on_open_url(deep_links::open)
-            // A sleep stops the window's clock but not the wall's: snoozed tabs re-check on wake,
+            // A sleep stops the window's clock but not the wall's: tabs and Inbox re-check snoozes on wake,
             // and stream backlogs discard + resync instead of replaying as live.
             .on_power(|s, event, tx| {
+                session::inbox::snooze::on_power(s, &event, tx);
                 tabs::snooze::on_power(s, event, tx);
                 incoming::on_power(s, event, tx);
             })

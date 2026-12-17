@@ -270,6 +270,7 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::tabs::navigation::NavigationFeature);
     b.with_feature(&crate::tabs::sections::SidebarSectionsFeature);
     b.with_feature(&crate::view::sidebar::selection::SidebarSelectionFeature);
+    b.register_slot(&crate::session::inbox::snooze::MOVES);
     b.with_feature(&crate::tabs::snooze::SnoozeFeature);
     b.with_feature(&crate::tabs::strip_motion::StripMotionFeature);
     b.with_feature(&crate::shell::navigation::NewNavigationFeature);

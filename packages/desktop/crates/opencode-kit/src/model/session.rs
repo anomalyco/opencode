@@ -67,32 +67,33 @@ impl SessionRare {
     }
 }
 
-/// Rarely populated per-session fields boxed out of [`SessionInfo`] (`8 B` when `None`, `16 B` boxed).
+/// Rarely populated fields boxed out of [`SessionInfo`]. Two 6-byte timestamps and a
+/// pointer occupy 24 B on 64-bit (including padding) and 16 B on 32-bit.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct SessionCold {
     /// When the session was archived (`time.archived`).
     pub archived: OptTimestamp,
+    /// The Inbox wake deadline (`time.snoozedUntil`), retained even after expiry.
+    pub snoozed_until: OptTimestamp,
     /// Staged revert boundary, fork source, and non-standard outcome fallback (`8 B` when `None`).
     pub rare: Option<Box<SessionRare>>,
 }
 
 impl SessionCold {
     pub const fn is_empty(&self) -> bool {
-        self.archived.is_none() && self.rare.is_none()
+        self.archived.is_none() && self.snoozed_until.is_none() && self.rare.is_none()
     }
 
     pub fn pack(
         revert: Option<Box<str>>,
         custom_outcome: Option<Box<str>>,
         archived: OptTimestamp,
+        snoozed_until: OptTimestamp,
         fork_source: OptParentId,
     ) -> Option<Box<Self>> {
         let rare = SessionRare::pack(revert, custom_outcome, fork_source);
-        if archived.is_none() && rare.is_none() {
-            None
-        } else {
-            Some(Box::new(Self { archived, rare }))
-        }
+        let cold = Self { archived, snoozed_until, rare };
+        (!cold.is_empty()).then(|| Box::new(cold))
     }
 }
 
@@ -109,7 +110,7 @@ pub struct SessionInfo {
     /// The session's agent and when it was created (`time.created`).
     pub agent: OptInternedStr,
     pub created: i64,
-    /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
+    /// Rarely populated fields (`archived`, `snoozed_until` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
     /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B + 1 B = 20 B`): when the session last went
@@ -155,14 +156,14 @@ impl Clone for SessionInfo {
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(size_of::<SessionRare>() == 56);
-    assert!(size_of::<SessionCold>() == 16);
+    assert!(size_of::<SessionCold>() == 24);
     assert!(size_of::<SessionInfo>() == 144);
 };
 
 #[cfg(target_pointer_width = "32")]
 const _: () = {
     assert!(size_of::<SessionRare>() == 28);
-    assert!(size_of::<SessionCold>() == 12);
+    assert!(size_of::<SessionCold>() == 16);
     assert!(size_of::<SessionInfo>() <= 112);
 };
 
@@ -307,6 +308,25 @@ impl SessionInfo {
 
     pub fn set_revert(&mut self, value: Option<String>) {
         self.update_rare(value.map(Box::<str>::from), |r| &mut r.revert);
+    }
+
+    pub fn snoozed_until(&self) -> OptTimestamp {
+        self.cold().map_or(OptTimestamp::NONE, |c| c.snoozed_until)
+    }
+
+    pub fn is_snoozed(&self, now_ms: i64) -> bool {
+        self.snoozed_until().get().is_some_and(|until| now_ms < until)
+    }
+
+    pub fn set_snoozed_until(&mut self, until: OptTimestamp) {
+        if until.is_some() {
+            self.cold.get_or_insert_with(Default::default).snoozed_until = until;
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.snoozed_until = OptTimestamp::NONE;
+            if cold.is_empty() {
+                self.cold = None;
+            }
+        }
     }
 
     pub fn set_archived(&mut self, archived: OptTimestamp) {

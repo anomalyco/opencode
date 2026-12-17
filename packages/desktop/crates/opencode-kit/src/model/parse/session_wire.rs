@@ -113,6 +113,7 @@ struct WireTime {
     viewed: OptTimestamp,
     busy: OptTimestamp,
     archived: OptTimestamp,
+    snoozed_until: OptTimestamp,
 }
 
 map_visitor!('de, WireTime, WireTime::default(), |map| {
@@ -124,6 +125,7 @@ map_visitor!('de, WireTime, WireTime::default(), |map| {
             "idle" => out.idle = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64()),
             "viewed" => out.viewed = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64()),
             "busy" => out.busy = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64()),
+            "snoozedUntil" => out.snoozed_until = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64()),
             "archived" => out.archived = OptTimestamp::from_option(map.next_value::<Atom<'de>>()?.as_i64()),
             _ => {
                 map.next_value::<IgnoredAny>()?;
@@ -298,7 +300,7 @@ impl SessionFields {
             agent: self.agent,
             created: self.time.created,
             outcome: self.outcome,
-            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
+            cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.time.snoozed_until, self.fork_source),
             browser: self.browser,
         };
         info.set_workspace_id(self.location.1);

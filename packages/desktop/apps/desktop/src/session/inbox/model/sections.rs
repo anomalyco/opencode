@@ -1,5 +1,5 @@
 //! The Inbox's sidebar groups (`inbox.tsx` `sections`): Needs attention, Recent (pins first),
-//! Working and Archived, with the selected row kept reachable while a group is collapsed.
+//! Working, Snoozed and Archived, with the selected row kept reachable while a group is collapsed.
 
 use super::super::cutoff;
 use super::{Entry, InboxStatus, RECENT_LIMIT, working_since};
@@ -21,6 +21,9 @@ pub struct Sections<'a> {
     pub working: Vec<Entry<'a>>,
     /// Selected session index in `working`, kept visible while collapsed (`opencode#66500`).
     pub selected_working: Option<usize>,
+    /// Snoozed sessions, soonest wake first, with the selected row visible even when folded.
+    pub snoozed: Vec<Entry<'a>>,
+    pub selected_snoozed: Option<usize>,
     /// Selected session index in `archived`, kept visible while collapsed (`opencode#67280`).
     pub selected_archived: Option<usize>,
     /// Archived sessions, newest archived first: listed under a header that folds.
@@ -32,14 +35,15 @@ fn peek_slice<'s, 'a>(items: &'s [Entry<'a>], expanded: bool, selected: Option<u
 }
 
 impl<'a> Sections<'a> {
-    /// Reachable rows under `ui`: collapsed Working (`#66500`) and Archived (`#67280`) peek their selected row.
+    /// Reachable rows under `ui`: folded groups keep the selected row visible.
     pub fn rows(&self, ui: crate::restore::InboxUi) -> Vec<&Entry<'a>> {
         let working = peek_slice(&self.working, ui.working_expanded, self.selected_working);
+        let snoozed = peek_slice(&self.snoozed, ui.snoozed_expanded, self.selected_snoozed);
         let archived = peek_slice(&self.archived, ui.archived_expanded, self.selected_archived);
         let list = self.current.iter().chain(&self.needs).chain(&self.recent);
         match ui.working_placement {
-            crate::restore::WorkingPlacement::Shelf => list.chain(archived).chain(working).collect(),
-            crate::restore::WorkingPlacement::Inline => list.chain(working).chain(archived).collect(),
+            crate::restore::WorkingPlacement::Shelf => list.chain(snoozed).chain(archived).chain(working).collect(),
+            crate::restore::WorkingPlacement::Inline => list.chain(working).chain(snoozed).chain(archived).collect(),
         }
     }
 }
@@ -55,14 +59,24 @@ impl App {
     /// whatever the window's toggles say.
     pub fn inbox_sections_with(&self, expanded: bool, archived: bool) -> Sections<'_> {
         let list = self.inbox_entries();
+        // Running, waiting and pinned rows stay here until expiry, Unsnooze or a send.
+        // Pins keep their rank for when they return. The Recent cutoff never hides a snooze.
+        let now_ms = *self.now_ms;
+        let is_snoozed = |e: &Entry<'_>| !e.session.is_archived() && e.session.is_snoozed(now_ms);
+        let mut snoozed: Vec<_> = list.iter().copied().filter(is_snoozed)
+            .filter(|e| !crate::view::is_automation(&e.session.title)).collect();
+        snoozed.sort_unstable_by(|a, b| a.session.snoozed_until().cmp(&b.session.snoozed_until())
+            .then_with(|| a.server.cmp(b.server)).then_with(|| a.session.id.cmp(&b.session.id)));
+        let selected_snoozed = snoozed.iter().position(|e| self.inbox_selected(e));
+        let awake = || list.iter().filter(|e| !is_snoozed(e));
         // Pins are shared with the other sidebar layouts. They lead Recent in their own order,
         // whatever the session's state (`inbox.tsx` `sections`).
         let pins = &crate::tabs::pins::state(self).doc;
         let rank = |e: &Entry<'_>| pins.refs().position(|r| r.server == *e.server && r.session_id == e.session.id);
-        let mut top: Vec<(usize, Entry<'_>)> = list.iter().filter_map(|e| rank(e).map(|at| (at, *e))).collect();
+        let mut top: Vec<(usize, Entry<'_>)> = awake().filter_map(|e| rank(e).map(|at| (at, *e))).collect();
         top.sort_unstable_by_key(|(at, _)| *at);
         // An automation's sessions (Flow's) stay out of it; the open one still shows, as `current`.
-        let rest: Vec<Entry<'_>> = list.iter().filter(|e| rank(e).is_none() && !crate::view::is_automation(&e.session.title)).copied().collect();
+        let rest: Vec<Entry<'_>> = awake().filter(|e| rank(e).is_none() && !crate::view::is_automation(&e.session.title)).copied().collect();
         let active = || rest.iter().filter(|e| !e.session.is_archived()).copied();
         // An archived session that asks for something joins Needs attention until it's answered,
         // then goes back to Archived (`inbox.tsx` `sections`, opencode#66327).
@@ -108,9 +122,9 @@ impl App {
         });
         let selected_archived = filed.iter().position(|e| self.inbox_selected(e));
         let listed = peek_slice(&filed, archived, selected_archived);
-        let shown = |e: &Entry<'_>| [&needs[..], &recent[..], &working[..], listed].iter().any(|g| g.iter().any(|x| x.server == e.server && x.session.id == e.session.id));
+        let shown = |e: &Entry<'_>| [&needs[..], &recent[..], &working[..], &snoozed[..], listed].iter().any(|g| g.iter().any(|x| x.server == e.server && x.session.id == e.session.id));
         let selected_working = working.iter().position(|e| self.inbox_selected(e));
         let current = list.iter().find(|e| self.inbox_selected(e)).filter(|e| !shown(e)).copied().into_iter().collect();
-        Sections { current, needs, recent, pinned, more, working, selected_working, selected_archived, archived: filed }
+        Sections { current, needs, recent, pinned, more, working, selected_working, snoozed, selected_snoozed, selected_archived, archived: filed }
     }
 }
