@@ -130,19 +130,6 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, w
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {
     let suggest = s.suggest();
-    if !suggest.state.is_open() {
-        let height = if s.has_composer() {
-            cx.layout_with("composer", |r| {
-                (r[3].is_finite() && r[3] > 0.0).then(|| r[3].round().to_bits())
-            })
-            .flatten()
-            .map(f32::from_bits)
-            .filter(|&h| h > 0.0)
-        } else {
-            None
-        };
-        suggest.composer_height.set(height);
-    }
     if !suggest.state.is_history() {
         return None;
     }
