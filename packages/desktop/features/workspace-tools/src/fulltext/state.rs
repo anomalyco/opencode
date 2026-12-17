@@ -4,19 +4,56 @@ use std::sync::Arc;
 
 use super::{MIN_CHARS, Row, Shown};
 
+/// Which archived states a full-text query includes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchivedMode {
+    #[default]
+    ActiveOnly,
+    ArchivedOnly,
+    IncludeArchived,
+}
+
+impl ArchivedMode {
+    /// Whether storage must return archived rows alongside active ones.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn include_archived(self) -> bool {
+        !matches!(self, Self::ActiveOnly)
+    }
+
+    /// Whether a session with archived state `archived` matches this mode.
+    pub(super) fn matches(self, archived: bool) -> bool {
+        match self {
+            Self::ActiveOnly => !archived,
+            Self::ArchivedOnly => archived,
+            Self::IncludeArchived => true,
+        }
+    }
+}
+
 /// Surface-level search filter scope paired with each full-text query.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QueryScope {
     pub server: String,
-    pub include_archived: bool,
+    pub archived: ArchivedMode,
     pub project: Option<String>,
+    pub project_dir: Option<String>,
+}
+
+/// Borrowed view of a [`QueryScope`] for allocation-free matching during polls.
+#[derive(Clone, Copy)]
+pub(super) struct ScopeRef<'a> {
+    pub(super) server: &'a str,
+    pub(super) archived: ArchivedMode,
+    pub(super) project: Option<&'a str>,
+    pub(super) project_dir: Option<&'a str>,
 }
 
 impl QueryScope {
-    pub(super) fn matches(&self, server: &str, include_archived: bool, project: Option<&str>) -> bool {
-        self.server == server
-            && self.include_archived == include_archived
-            && self.project.as_deref() == project
+    pub(super) fn matches(&self, other: ScopeRef<'_>) -> bool {
+        self.server == other.server
+            && self.archived == other.archived
+            && self.project.as_deref() == other.project
+            && self.project_dir.as_deref() == other.project_dir
     }
 }
 
@@ -80,12 +117,12 @@ impl State {
     }
 
     /// Returns `true` iff `step(Event::Typed { query: q, scope })` would change state or return an effect.
-    pub(super) fn needs_typed(&self, q: &str, server: &str, include_archived: bool, project: Option<&str>) -> bool {
+    pub(super) fn needs_typed(&self, q: &str, want: ScopeRef<'_>) -> bool {
         match self {
             State::Idle => !too_short(q),
             State::Asking { query, scope, .. }
             | State::Answered { query, scope, .. }
-            | State::Off { query, scope } => q != query || !scope.matches(server, include_archived, project),
+            | State::Off { query, scope } => q != query || !scope.matches(want),
         }
     }
 

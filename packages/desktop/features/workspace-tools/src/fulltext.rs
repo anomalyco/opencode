@@ -26,8 +26,8 @@ mod state;
 
 use plain::collapse_ws;
 use rank::{Stored, fulltext_rank};
-pub use state::QueryScope;
-use state::{Coverage, Effect, Event, Last, State};
+pub use state::{ArchivedMode, QueryScope};
+use state::{Coverage, Effect, Event, Last, ScopeRef, State};
 
 /// The fewest characters a question has: one letter matches nearly every message.
 const MIN_CHARS: usize = 2;
@@ -52,17 +52,34 @@ pub trait FulltextHost: opencode_kernel::AppEnv {
     fn palette_archived(&self) -> bool {
         false
     }
-    /// Whether `which` is currently searching archived sessions.
-    fn surface_archived(&self, which: Surface) -> bool {
+    /// Which archived states `which` is currently searching.
+    fn surface_archived(&self, which: Surface) -> ArchivedMode {
         match which {
-            Surface::Palette => self.palette_archived(),
-            Surface::Home => false,
+            Surface::Palette if self.palette_archived() => ArchivedMode::ArchivedOnly,
+            Surface::Palette | Surface::Home => ArchivedMode::ActiveOnly,
         }
+    }
+    /// Active session id when it belongs to `server`.
+    fn active_session_id_for(&self, server: &str) -> Option<&str> {
+        (self.active_server_key() == server).then(|| self.active_session_id()).flatten()
     }
     /// Selected Home project id filter, if any.
     fn home_selected_id(&self) -> Option<String> {
         None
     }
+    /// Selected Home project `(id, normalized_dir)` filter on `server`, if any.
+    fn home_selected_for(&mut self, server: &str) -> Option<(String, Option<String>)> {
+        (self.active_server_key() == server)
+            .then(|| self.home_selected_id().map(|id| (id, None)))
+            .flatten()
+    }
+    /// Normalizes a project directory for equality checks within a [`QueryScope`].
+    fn project_dir_key<'a>(&self, dir: &'a str) -> Cow<'a, str> {
+        Cow::Borrowed(opencode_kit::path::trim(dir.trim()))
+    }
+    /// Runs `op` with `root_of`, `session`, `search_session`, and `project_for_session` scoped to
+    /// `server` when it has a checked-out or parked window half. Returns `true` when `op` ran.
+    fn with_server_scope(&mut self, server: &str, op: &mut dyn FnMut(&dyn FulltextHost)) -> bool;
 
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
         id
@@ -273,16 +290,37 @@ fn fulltext_query(host: &dyn FulltextHost, which: Surface) -> Cow<'_, str> {
 pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
     let mut changed = false;
     for which in [Surface::Palette, Surface::Home] {
+        let (has_inbox, q_short, staged) = {
+            let q = fulltext_query(host, which);
+            let ft = host.fulltext().get(which);
+            let has_inbox = ft.has_inbox.load(Ordering::Acquire);
+            let q_short = state::too_short(&q);
+            if !has_inbox && matches!(ft.state, State::Idle) && q_short {
+                continue;
+            }
+            (has_inbox, q_short, ft.staged)
+        };
+        let home_server = (which == Surface::Home && (has_inbox || !q_short || staged))
+            .then(|| host.surface_server_key(which).into_owned());
+        let (project, project_dir) = home_server
+            .as_deref()
+            .and_then(|srv| host.home_selected_for(srv))
+            .map_or((None, None), |(id, dir)| (Some(id), dir));
         let (matched, typed, bind_staged) = {
             let q = fulltext_query(host, which);
             let ft = host.fulltext().get(which);
             let has_inbox = ft.has_inbox.load(Ordering::Acquire);
-            if !has_inbox && matches!(ft.state, State::Idle) && state::too_short(&q) {
-                continue;
-            }
-            let server = host.surface_server_key(which);
-            let include_archived = host.surface_archived(which);
-            let project = (which == Surface::Home).then(|| host.home_selected_id()).flatten();
+            let server = match &home_server {
+                Some(s) => Cow::Borrowed(s.as_str()),
+                None => host.surface_server_key(which),
+            };
+            let archived = host.surface_archived(which);
+            let want = ScopeRef {
+                server: &server,
+                archived,
+                project: project.as_deref(),
+                project_dir: project_dir.as_deref(),
+            };
             let matched = if has_inbox {
                 let landed = {
                     let mut guard = ft.inbox.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,23 +329,21 @@ pub fn poll_fulltext(host: &mut dyn FulltextHost) -> bool {
                     items
                 };
                 landed.into_iter().rev().find(|a| {
-                    a.query == *q
-                        && a.scope.matches(&server, include_archived, project.as_deref())
-                        && ft.is_current(a.generation)
+                    a.query == *q && a.scope.matches(want) && ft.is_current(a.generation)
                 })
             } else {
                 None
             };
             if ft.staged && ft.state.query() == &*q {
-                (None, None, Some(QueryScope { server: server.into_owned(), include_archived, project }))
+                (None, None, Some(QueryScope { server: server.into_owned(), archived, project, project_dir }))
             } else {
                 // `Event::Landed` only transitions states whose `(query, scope)` already matches
                 // `(q, scope)` (and keeps both), so `needs_typed` is unchanged whether or not
                 // `matched` lands.
                 let typed = ft
                     .state
-                    .needs_typed(&q, &server, include_archived, project.as_deref())
-                    .then(|| (q.into_owned(), QueryScope { server: server.into_owned(), include_archived, project }));
+                    .needs_typed(&q, want)
+                    .then(|| (q.into_owned(), QueryScope { server: server.into_owned(), archived, project, project_dir }));
                 (matched, typed, None)
             }
         };
@@ -360,7 +396,7 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String, scope: Q
     let storage_scope = Scope {
         server: Some(scope.server.clone()),
         session: None,
-        include_archived: scope.include_archived,
+        include_archived: scope.archived.include_archived(),
     };
     host.with_storage(Box::new(move |storage| {
         let asked = query.clone();
