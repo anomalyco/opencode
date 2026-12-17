@@ -119,10 +119,27 @@ if (-not $NoBuild) {
     $prevEncodedRustflags = $env:CARGO_ENCODED_RUSTFLAGS
     $prevRustflags = $env:RUSTFLAGS
     $prevWasmRustflags = $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS
+    $prevRuneVersion = $env:OPENCODE_RUNE_VERSION
+    $prevRuneChannel = $env:OPENCODE_RUNE_BUILD_CHANNEL
     try {
       $env:RUSTFLAGS = $null
       $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
       $env:CARGO_ENCODED_RUSTFLAGS = ($flags.ToArray()) -join $sep
+      # Forward release-workflow OPENCODE_VERSION / OPENCODE_CHANNEL (from .github/workflows/release.yml)
+      # into OPENCODE_RUNE_* across the wasm32 workspace unless already overridden by the caller,
+      # matching desktop build jobs' channel mapping (`latest` -> `stable`, `pr`/other -> `dev`).
+      if ([string]::IsNullOrWhiteSpace($env:OPENCODE_RUNE_VERSION) -and -not [string]::IsNullOrWhiteSpace($env:OPENCODE_VERSION)) {
+        $env:OPENCODE_RUNE_VERSION = $env:OPENCODE_VERSION.Trim()
+      }
+      if ([string]::IsNullOrWhiteSpace($env:OPENCODE_RUNE_BUILD_CHANNEL) -and -not [string]::IsNullOrWhiteSpace($env:OPENCODE_CHANNEL)) {
+        $env:OPENCODE_RUNE_BUILD_CHANNEL = switch ($env:OPENCODE_CHANNEL.Trim().ToLowerInvariant()) {
+          'latest' { 'stable' }
+          'stable' { 'stable' }
+          'beta' { 'beta' }
+          'local' { 'local' }
+          default { 'dev' }
+        }
+      }
       if ($CaptureDesktopOutDir) {
         $script:opencodeDesktopOutDir = $null
         & $runCargo @wrap @CargoArgs --message-format=json-render-diagnostics | ForEach-Object {
@@ -145,6 +162,8 @@ if (-not $NoBuild) {
       $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
       $env:RUSTFLAGS = $prevRustflags
       $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $prevWasmRustflags
+      $env:OPENCODE_RUNE_VERSION = $prevRuneVersion
+      $env:OPENCODE_RUNE_BUILD_CHANNEL = $prevRuneChannel
     }
   }
 
