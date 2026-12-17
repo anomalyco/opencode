@@ -39,7 +39,8 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             // Its rows are built here, not as they lay out: what they show is read here.
             cx::read(Dep::NarrowReview(sid.clone()));
             let title = std::mem::take(&mut a.children).into_iter().next().unwrap_or_else(rune::el);
-            let notes = crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Narrow)
+            let server = app.comment_server_for_session(&sid);
+            let notes = crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Narrow)
                 as Rc<dyn crate::code_view::notes::LineNotes<App>>;
             return Ok(crate::review::mobile::view(app, &pal, &sid, title, Some(notes)));
         }
@@ -119,7 +120,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         })
         .overview(true)
         .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
-        .notes(crate::line_comments::host::Notes::new(&sid, crate::line_comments::Surface::Review))
+        .notes(crate::line_comments::host::Notes::new(app.comment_server_for_session(&sid), &sid, crate::line_comments::Surface::Review))
         .build(app, &pal);
         let bar = sr.filter(|sr| sr.diffs.find_open()).map(|sr| {
             let d = &sr.diffs;

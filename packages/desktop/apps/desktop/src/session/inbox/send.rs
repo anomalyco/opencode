@@ -594,8 +594,15 @@ impl App {
         // What the composer holds steps aside while the comment goes on its own.
         let composer = std::mem::replace(&mut *self.composer, TextEdit::new(""));
         let saved_lc = self.active_session_id().map(str::to_owned).and_then(|sid| {
-            let list = self.kernel.slots.get(&crate::line_comments::LINE_COMMENTS).sessions.get(&sid)?.list.clone();
-            Some((sid, list))
+            let server = self.comment_server_for_session(&sid);
+            let list = self
+                .kernel
+                .slots
+                .get(&crate::line_comments::LINE_COMMENTS)
+                .session_matching(&server, &sid, crate::servers::runtime::same_peer_key)?
+                .list
+                .clone();
+            Some((server, sid, list))
         });
         let q = self.kernel.slots.get_mut(&crate::quote::QUOTE);
         let others: Vec<_> = q.items.iter().filter(|q| q.key != key).cloned().collect();
@@ -608,8 +615,12 @@ impl App {
         let saved_secrets = crate::session::composer::secrets::take_attached_for(self, &comment_secret_scope);
         let mode = if alternate { SubmitMode::Alternate } else { SubmitMode::Default };
         self.send_prompt(mode, launch_from, false, tx);
-        if let Some((sid, list)) = saved_lc
-            && let Some(session) = self.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).sessions.get_mut(&sid)
+        if let Some((server, sid, list)) = saved_lc
+            && let Some(session) = self
+                .kernel
+                .slots
+                .get_mut(&crate::line_comments::LINE_COMMENTS)
+                .session_mut_matching(&server, &sid, crate::servers::runtime::same_peer_key)
         {
             session.list = list;
         }

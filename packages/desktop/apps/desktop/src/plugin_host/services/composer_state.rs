@@ -445,6 +445,14 @@ pub fn apply_attach_note(app: &mut App, plugin: &str, id: String, spec: Composer
     app.kernel.slots.get_mut(&COMPOSER_ATTACHMENTS).id_to_entry.insert(id, (plugin.to_owned(), key));
 }
 
+fn active_comment_session(app: &App) -> Option<(opencode_kit::servers::ServerKey, String)> {
+    let Route::Session { server, id } = &*app.route else {
+        return None;
+    };
+    crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(app))
+        .then(|| (server.clone(), id.clone()))
+}
+
 pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: ComposerAttachmentPatch, tx: &mut Tx) {
     if !app.has_composer() || app.settings_open() {
         return;
@@ -488,8 +496,8 @@ pub fn apply_update_attachment(app: &mut App, plugin: &str, id: String, patch: C
             }
         }
     }
-    if let (Some(lc_id), Some(comment), Some(sid)) = (linked_lc_id, new_comment, app.active_session_id().map(str::to_owned)) {
-        crate::line_comments::update_comment_by_id(app, &sid, &lc_id, comment);
+    if let (Some(lc_id), Some(comment), Some((server, sid))) = (linked_lc_id, new_comment, active_comment_session(app)) {
+        crate::line_comments::update_comment_by_id(app, &server, &sid, &lc_id, comment);
     }
 }
 
@@ -521,8 +529,8 @@ pub fn apply_detach_attachment(app: &mut App, plugin: &str, id: String, tx: &mut
         .find(|q| q.key == key)
         .and_then(|q| q.comment.file())
         .and_then(|f| f.id.clone());
-    if let (Some(lc_id), Some(sid)) = (linked_lc_id, app.active_session_id().map(str::to_owned)) {
-        crate::line_comments::remove_line_comment(app, &sid, &lc_id);
+    if let (Some(lc_id), Some((server, sid))) = (linked_lc_id, active_comment_session(app)) {
+        crate::line_comments::remove_line_comment(app, &server, &sid, &lc_id);
     }
     app.kernel.slots.get_mut(&crate::quote::QUOTE).remove(key);
     app.kernel
@@ -559,10 +567,11 @@ pub fn apply_send_attachment(app: &mut App, plugin: &str, id: String, tx: &mut T
         .find(|q| q.key == key)
         .and_then(|q| q.comment.file())
         .and_then(|f| f.id.clone());
+    let comment_target = active_comment_session(app);
     tx.instant();
     if app.send_comment(key, false, None, tx).is_some() {
-        if let (Some(lc_id), Some(sid)) = (linked_lc_id, app.active_session_id().map(str::to_owned)) {
-            crate::line_comments::remove_line_comment(app, &sid, &lc_id);
+        if let (Some(lc_id), Some((server, sid))) = (linked_lc_id, comment_target) {
+            crate::line_comments::remove_line_comment(app, &server, &sid, &lc_id);
         }
         app.kernel.slots.get_mut(&crate::quote::QUOTE).remove(key);
         app.kernel

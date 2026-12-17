@@ -426,6 +426,29 @@ pub(crate) fn prune_unqueued_for_server(s: &mut App, server: &ServerKey) {
     }
 }
 
+/// Drops pending [`Undoable::Comment`] offers belonging to `server` and dismisses their toasts.
+pub(crate) fn prune_comments_for_server(s: &mut App, server: &ServerKey) {
+    use crate::servers::runtime::same_peer_key;
+    let any = rune::Tracked::untracked(&s.composer_ext.undos).offers.iter().any(|offer| {
+        matches!(&offer.what, Undoable::Comment(discarded) if same_peer_key(discarded.server(), server))
+    });
+    if !any {
+        return;
+    }
+    let mut dismissed = Vec::new();
+    s.composer_ext.undos.offers.retain(|offer| {
+        if matches!(&offer.what, Undoable::Comment(discarded) if same_peer_key(discarded.server(), server)) {
+            dismissed.push(offer.toast);
+            false
+        } else {
+            true
+        }
+    });
+    for toast in dismissed {
+        crate::status_toast::dismiss_id(s, toast);
+    }
+}
+
 /// The app quits: everything still waiting on its toast is done now.
 pub(crate) fn commit_all(s: &mut App) {
     let toasts: Vec<u64> = s.composer_ext.undos.offers.iter().filter(|o| o.what.deferred()).map(|o| o.toast).collect();

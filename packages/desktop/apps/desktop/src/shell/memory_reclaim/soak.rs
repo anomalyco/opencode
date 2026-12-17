@@ -349,16 +349,33 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>) {
     {
         let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).retain_sessions(|id| kept_ids.contains(id));
     }
-    if s.kernel
-        .slots
-        .try_untracked(&crate::line_comments::LINE_COMMENTS)
-        .is_some_and(|lc| lc.has_prunable_sessions(|id| kept_ids.contains(id)))
     {
-        let _ = s
-            .kernel
+        let tabs = Tracked::untracked(&s.tabs);
+        let route = Tracked::untracked(&s.route);
+        let opening = Tracked::untracked(&s.opening);
+        let running = Tracked::untracked(&s.running);
+        let starts = Tracked::untracked(&s.queue.starts);
+        let keep_lc = |srv: &ServerKey, sid: &str| {
+            let same = |k: &ServerKey| crate::servers::runtime::same_peer_key(k, srv);
+            tabs.iter().any(|t| !t.is_draft() && same(&t.server) && t.id == sid)
+                || matches!(route, Route::Session { server, id } if same(server) && id == sid)
+                || opening.as_ref().is_some_and(|o| {
+                    matches!(&o.from, Route::Session { server, id } if same(server) && id == sid)
+                        || (o.id == sid && same(&active_srv))
+                })
+                || (same(&active_srv) && (running.contains(sid) || starts.has(sid)))
+        };
+        if s.kernel
             .slots
-            .get_mut(&crate::line_comments::LINE_COMMENTS)
-            .retain_sessions(|id| kept_ids.contains(id));
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_sessions(&keep_lc))
+        {
+            let _ = s
+                .kernel
+                .slots
+                .get_mut(&crate::line_comments::LINE_COMMENTS)
+                .retain_sessions(&keep_lc);
+        }
     }
     let now_ms = *s.now_ms;
     if s.kernel
