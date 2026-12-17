@@ -441,27 +441,15 @@ fn render_session_row(
                 (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
                 (false, e) => e,
             };
-            let (leading, slot) = if under_project || sr.depth > 0 {
-                let show_muted = muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
-                let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
-                (mark, slot)
-            } else {
-                // 16 pt project avatar: activity ring while working, and every status as a dot on its
-                // corner (blue unread, yellow waiting on you, red failed), so nothing trails the title.
+            // Status sits at the right end of the row: the activity ring while working, a dot when
+            // unread (blue), waiting on you (yellow) or failed (red). The project icon stays put.
+            let status = status_mark(p, sr.status).map(|m| el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+            let show_muted = status.is_none() && muted;
+            let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
+            let leading = (!(under_project || sr.depth > 0)).then(|| {
                 let project = session_project(s, sr);
-                let dot = |d| crate::icons::marked_avatar(s, p, project.as_deref(), &info.project_name, opencode_ui::style::dot_color(p, d)).key("avatar");
-                let leading = match sr.status {
-                    Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-                    Status::Unread => crate::icons::session_avatar(s, p, project.as_deref(), &info.project_name, false, true).key("avatar"),
-                    Status::Approval | Status::Question => dot(opencode_ui::style::Dot::Attention),
-                    Status::Failed => dot(opencode_ui::style::Dot::Failed),
-                    Status::Idle => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)),
-                };
-                let show_muted = muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
-                (Some(leading), slot)
-            };
+                el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name))
+            });
             let body = match &subtitle {
                 Some(sub) => col()
                     .grow(1.0)
@@ -471,8 +459,7 @@ fn render_session_row(
                     .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).truncate().dir(rune::Direction::Auto)),
                 None => slot,
             };
-            let align = if subtitle.is_some() { row().grow(1.0).shrink().min_w(0.0).gap(8.0).items_start() } else { row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y() };
-            align.children(leading.map(|l| if subtitle.is_some() { l.mt(1.0) } else { l })).child(body)
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(leading).child(body).children(status)
         };
 
         // A subtitle row grows to fit its two lines instead of fixing a height they can outgrow.
