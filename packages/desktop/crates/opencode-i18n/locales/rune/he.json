@@ -143,6 +143,7 @@
   "rune.image.openPreview": "פתיחה ב-Preview",
   "rune.image.save": "שמירת התמונה בשם…",
   "rune.jobs.readOnly": "החלון הזה לקריאה בלבד. הפעילו מחדש בלי --read-only כדי לבצע פעולות.",
+  "rune.location.filesStay": "הקבצים נשארים בתיקייה המקורית שלהם",
   "rune.menu.edit.find": "חיפוש…",
   "rune.menu.edit.findNext": "מצא את הבא",
   "rune.menu.edit.findPrevious": "מצא את הקודם",

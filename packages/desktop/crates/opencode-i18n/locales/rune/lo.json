@@ -143,6 +143,7 @@
   "rune.image.openPreview": "ເປີດໃນ Preview",
   "rune.image.save": "ບັນທຶກຮູບພາບເປັນ…",
   "rune.jobs.readOnly": "ໜ້າຕ່າງນີ້ອ່ານໄດ້ຢ່າງດຽວ. ເປີດໃໝ່ໂດຍບໍ່ມີ --read-only ເພື່ອດຳເນີນການ.",
+  "rune.location.filesStay": "ໄຟລ໌ຈະຢູ່ໃນໂຟນເດີເດີມຂອງມັນ",
   "rune.menu.edit.find": "ຊອກຫາ…",
   "rune.menu.edit.findNext": "ຊອກຫາຕໍ່ໄປ",
   "rune.menu.edit.findPrevious": "ຊອກຫາກ່ອນໜ້າ",
