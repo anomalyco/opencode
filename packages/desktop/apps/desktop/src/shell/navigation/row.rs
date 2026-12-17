@@ -319,8 +319,8 @@ fn render_session_row(
     let subtitle = (!enabled && !detailed).then(|| {
         let nav = &s.settings.new_navigation;
         let (show_project, show_server) = compact_subtitle_parts(
-            nav.show_project,
-            nav.show_server,
+            nav.effective_show_project(),
+            nav.effective_show_server(),
             &info.project_name,
             servers_multi,
             under_project,

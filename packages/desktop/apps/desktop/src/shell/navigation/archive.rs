@@ -39,6 +39,14 @@ fn window_ready(s: &App) -> bool {
         && !crate::storage::seed_deferred()
 }
 
+/// Sidebar auto-archive is a production preference independent of the navigation experiment.
+fn sweep_eligible(s: &App) -> bool {
+    s.settings.new_navigation.auto_archive != AutoArchive::Never
+        && s.settings.new_navigation.mode == NavMode::Sessions
+        && s.persists()
+        && window_ready(s)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
     crate::windows::web_archive::other_open(s)
@@ -267,17 +275,14 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
 
 /// Periodic navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    // Publish this window's open rows even when it is in Tabs mode, has auto-archive off, or is
-    // not yet ready, so sibling web tabs can protect them.
+    // Publish this window's open rows in every mode/setting (even while ineligible) so sibling
+    // web tabs can protect them; the same eligibility gates the sweep and web sweeper election.
+    let eligible = sweep_eligible(s);
     #[cfg(target_arch = "wasm32")]
-    crate::windows::web_archive::sync(s);
+    crate::windows::web_archive::sync(s, eligible);
     let mut changed = super::hide::prune_replied(s);
     let setting = s.settings.new_navigation.auto_archive;
-    if setting == AutoArchive::Never
-        || s.settings.new_navigation.mode != NavMode::Sessions
-        || !s.persists()
-        || !window_ready(s)
-    {
+    if !eligible {
         return changed;
     }
     let nav = s.kernel.slots.untracked(&super::NEW_NAV);

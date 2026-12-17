@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/{contract,seed}.ts`, `settings/model.tsx`, `opencode#67793`).
 
 use opencode_i18n::t;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::prefs::named_enum;
 use crate::row_layout::RowLayout;
@@ -15,7 +15,13 @@ pub fn options_available() -> bool {
 }
 
 /// Explicit opt-in key inside the navigation object; distinct from the legacy `enabled` key.
+/// Absent means follow the channel default: on for local/dev, off for PR/stable/other.
 pub const EXPERIMENTAL_ENABLED_KEY: &str = "experimentalEnabled";
+
+/// Channel default when `experimentalEnabled` is absent: local/dev only.
+fn default_enabled() -> bool {
+    matches!(crate::build_channel(), "local" | "dev")
+}
 
 named_enum! {
     NavMode {
@@ -162,13 +168,15 @@ named_enum! {
 
 /// Persisted under `settings.v3` -> `navigation`.
 ///
-/// Active fields always hold the behavior in force. A legacy object with `enabled: false` parks its
-/// old choices under `dormant` and exposes production defaults while off; toggling the explicit
-/// opt-in swaps active and dormant preferences.
+/// Active fields always hold the behavior in force. Legacy-object `dormant` preferences stay parked
+/// while off or channel-default on; explicit toggling swaps active and dormant choices.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavigationSettings {
-    /// Explicit opt-in stored as `experimentalEnabled`; false on every channel by default.
+    /// Effective opt-in: stored `experimentalEnabled` when explicit, else the channel default.
     pub enabled: bool,
+    /// Whether `experimentalEnabled` is explicit and must be persisted; implied channel defaults
+    /// are omitted from serialization.
+    enabled_explicit: bool,
     /// Preserved profile seed marker; an existing saved object without it reads as seeded.
     pub seeded: bool,
     /// Legacy experiment `enabled` value, preserved but never treated as the new opt-in.
@@ -192,11 +200,13 @@ pub struct NavigationSettings {
     pub auto_archive: AutoArchive,
 }
 
-/// Existing production defaults: Top tabs, compact rows, no grouping, All sessions, Pin on hover.
+/// Existing production layout defaults: Top tabs, compact rows, no grouping, All sessions, Pin on
+/// hover. The experiment opt-in follows the channel default.
 impl Default for NavigationSettings {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: default_enabled(),
+            enabled_explicit: false,
             seeded: false,
             legacy_enabled: None,
             dormant: None,
@@ -218,28 +228,53 @@ impl Default for NavigationSettings {
     }
 }
 
+fn put(obj: &mut Map<String, Value>, key: &'static str, value: Option<Value>) {
+    if let Some(value) = value {
+        obj.insert(key.to_owned(), value);
+    } else {
+        obj.remove(key);
+    }
+}
+
 impl NavigationSettings {
-    fn preferences_json(&self) -> Value {
+    fn write_preferences(&self, obj: &mut Map<String, Value>) {
         let actions: Vec<&str> = self.row_actions.iter().map(|a| a.name()).collect();
-        let mut obj = json!({
-            "mode": self.mode.name(),
-            "tabPosition": self.tab_position.name(),
-            "groupBy": self.group_by.name(),
-            "rowDetails": self.row_details.name(),
-            "show": self.show.name(),
-            "showDays": self.show_days,
-            "showProject": self.show_project,
-            "showServer": self.show_server,
-            "rowActions": actions,
-            "subagents": self.subagents,
-            "archived": self.archived,
-            "runningAtBottom": self.running_at_bottom,
-            "autoArchive": self.auto_archive.name(),
-        });
-        if let Some(layout) = &self.row_layout {
-            obj["rowLayout"] = layout.to_json();
-        }
-        obj
+        put(obj, "mode", Some(json!(self.mode.name())));
+        put(obj, "tabPosition", Some(json!(self.tab_position.name())));
+        put(obj, "groupBy", Some(json!(self.group_by.name())));
+        put(obj, "rowDetails", Some(json!(self.row_details.name())));
+        put(obj, "show", Some(json!(self.show.name())));
+        put(obj, "showDays", Some(json!(self.show_days)));
+        put(obj, "showProject", Some(json!(self.show_project)));
+        put(obj, "showServer", Some(json!(self.show_server)));
+        put(obj, "rowActions", Some(json!(actions)));
+        put(obj, "subagents", Some(json!(self.subagents)));
+        put(obj, "archived", Some(json!(self.archived)));
+        put(obj, "runningAtBottom", Some(json!(self.running_at_bottom)));
+        put(obj, "autoArchive", Some(json!(self.auto_archive.name())));
+        put(obj, "rowLayout", self.row_layout.as_ref().map(RowLayout::to_json));
+    }
+
+    fn write_json(&self, obj: &mut Map<String, Value>) {
+        self.write_preferences(obj);
+        put(obj, EXPERIMENTAL_ENABLED_KEY, self.enabled_explicit.then(|| json!(self.enabled)));
+        put(obj, "seeded", Some(json!(self.seeded)));
+        put(obj, "enabled", self.legacy_enabled.map(|enabled| json!(enabled)));
+        put(obj, "dormant", self.dormant.as_ref().map(|dormant| (**dormant).clone()));
+    }
+
+    fn preferences_json(&self) -> Value {
+        let mut obj = Map::new();
+        self.write_preferences(&mut obj);
+        Value::Object(obj)
+    }
+
+    /// Applies the typed fields to an existing raw object, preserving unknown keys and explicitly
+    /// removing owned optional keys that are absent (cleared `rowLayout`, implied opt-in, etc.).
+    pub(crate) fn merge_json(&self, existing: Option<&Map<String, Value>>) -> Value {
+        let mut obj = existing.cloned().unwrap_or_default();
+        self.write_json(&mut obj);
+        Value::Object(obj)
     }
 
     fn load_preferences(&mut self, v: &Value) {
@@ -266,17 +301,13 @@ impl NavigationSettings {
         self.auto_archive = AutoArchive::parse(v["autoArchive"].as_str());
     }
 
-    /// Flips the explicit opt-in. Legacy experiment-off profiles swap active production choices
-    /// with their dormant snapshot so production edits stay active off and experimental choices
-    /// return when re-enabled.
+    /// Stores an explicit opt-in/out. Legacy experiment-off profiles swap active production and
+    /// dormant experimental choices only when moving between production and explicit-experimental
+    /// state; leaving an implied channel-default on keeps production choices active.
     pub fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled == enabled {
-            if enabled {
-                self.seeded = true;
-            }
-            return;
-        }
+        let active_is_experimental = self.enabled_explicit && self.enabled;
         if self.legacy_enabled == Some(false)
+            && active_is_experimental != enabled
             && let Some(dormant) = self.dormant.take()
         {
             let active = self.preferences_json();
@@ -284,6 +315,7 @@ impl NavigationSettings {
             self.dormant = Some(Box::new(active));
         }
         self.enabled = enabled;
+        self.enabled_explicit = true;
         if enabled {
             self.seeded = true;
         }
@@ -345,39 +377,35 @@ impl NavigationSettings {
     }
 
     pub fn to_json(&self) -> Value {
-        let mut obj = self.preferences_json();
-        obj["experimentalEnabled"] = json!(self.enabled);
-        obj["seeded"] = json!(self.seeded);
-        if let Some(enabled) = self.legacy_enabled {
-            obj["enabled"] = json!(enabled);
-        }
-        if let Some(dormant) = &self.dormant {
-            obj["dormant"] = (**dormant).clone();
-        }
-        obj
+        let mut obj = Map::new();
+        self.write_json(&mut obj);
+        Value::Object(obj)
     }
 
     pub fn from_json(v: &Value) -> Self {
         if !v.is_object() {
             return Self::default();
         }
+        let explicit = v.get(EXPERIMENTAL_ENABLED_KEY).and_then(Value::as_bool);
         let mut settings = Self {
-            enabled: v.get(EXPERIMENTAL_ENABLED_KEY).and_then(Value::as_bool).unwrap_or(false),
+            enabled: explicit.unwrap_or_else(default_enabled),
+            enabled_explicit: explicit.is_some(),
             seeded: v.get("seeded").and_then(Value::as_bool).unwrap_or(true),
             legacy_enabled: v.get("enabled").and_then(Value::as_bool),
             dormant: v.get("dormant").filter(|d| d.is_object()).cloned().map(Box::new),
             ..Self::default()
         };
         settings.load_preferences(v);
-        // First upgrade of an old experiment-off object: keep its stored choices parked for
-        // re-enable, and make the active fields the production defaults previous releases exposed.
+        // First upgrade of a legacy experiment-off object: park its stored choices under `dormant`
+        // and keep active raw fields at production defaults unless explicitly opted in.
         if settings.legacy_enabled == Some(false) && settings.dormant.is_none() {
-            if settings.enabled {
+            if settings.enabled_explicit && settings.enabled {
                 settings.dormant = Some(Box::new(Self::default().preferences_json()));
             } else {
                 let dormant = settings.preferences_json();
                 settings = Self {
-                    enabled: false,
+                    enabled: settings.enabled,
+                    enabled_explicit: settings.enabled_explicit,
                     seeded: settings.seeded,
                     legacy_enabled: settings.legacy_enabled,
                     dormant: Some(Box::new(dormant)),

@@ -356,7 +356,8 @@ impl Branches {
         if self.local_observed.iter().any(|((srv, _), _)| srv == server_key) {
             return false;
         }
-        !(self.loading() < BRANCH_BATCH && !self.queue.is_empty())
+        !(self.loading() < BRANCH_BATCH
+            && self.queue.iter().any(|((srv, _), _)| srv == server_key || self.owner_servers.contains_key(srv)))
     }
 
     /// Merely showing a row must not boot its server location: booting advances project recency.

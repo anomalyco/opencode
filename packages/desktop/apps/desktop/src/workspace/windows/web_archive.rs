@@ -2,14 +2,14 @@
 //!
 //! Each tab publishes its non-draft session tabs and current session route (including while
 //! Settings is open) to a per-tab same-origin `localStorage` entry owned by its live-tab instance.
-//! [`other_open`] blocks while any live tab report is pending or from a reloaded document, then
-//! returns other tabs' rows only on the elected eligible Sidebar tab. `None` means wait. Protection
-//! applies regardless of the New navigation experiment or Auto-archive setting.
+//! [`other_open`] blocks while any live tab report is pending, unreadable, or from an older
+//! document, then returns other tabs' rows only on the elected eligible Sidebar tab. `None` means
+//! wait. Publication happens in every mode/setting; `archive::poll` passes the shared sweep
+//! eligibility, and only an eligible tab can be elected.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use opencode_feature_settings::new_navigation::{AutoArchive, NavMode};
 use opencode_kit::servers::ServerKey;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,14 @@ struct Entry {
     keys: Vec<(String, String)>,
 }
 
+/// Shared presence data carried by every state variant: visibility (from the store heartbeat) and
+/// the retry gate for `other_open` deferrals.
+#[derive(Clone, Copy)]
+struct Gate {
+    hidden: bool,
+    denied_until: i64,
+}
+
 struct Published {
     window: String,
     stamp: Stamp,
@@ -61,20 +69,170 @@ struct Blocked {
     attempted_at: i64,
 }
 
-/// `Published` is readable by `other_open`; `Blocked` fails closed and retries after `RETRY_MS`;
-/// `Idle` publishes on the next `sync`.
-#[derive(Default)]
+/// Explicit state machine for this tab's open-session report.
 enum State {
-    #[default]
-    Idle,
-    Published(Published),
-    Blocked(Blocked),
+    /// No report is currently published; the next `sync` rebuilds it.
+    Idle { gate: Gate },
+    /// Report is written and readable by `other_open`.
+    Published { gate: Gate, published: Published },
+    /// A storage write failed; `other_open` fails closed and `sync` retries after `RETRY_MS`.
+    Blocked { gate: Gate, blocked: Blocked },
 }
 
+impl State {
+    fn gate(&self) -> Gate {
+        match self {
+            State::Idle { gate } | State::Published { gate, .. } | State::Blocked { gate, .. } => *gate,
+        }
+    }
+
+    fn gate_mut(&mut self) -> &mut Gate {
+        match self {
+            State::Idle { gate } | State::Published { gate, .. } | State::Blocked { gate, .. } => gate,
+        }
+    }
+}
+
+enum Event<'a> {
+    Sync { window: &'a str, now: i64, stamp: Stamp },
+    Rows { window: &'a str, now: i64, stamp: Stamp, refresh: bool, rows: Rows },
+    Stored { window: &'a str, stamp: Stamp, rows: Rows, eligible: bool, at: i64 },
+    StoreFailed { window: &'a str, now: i64 },
+    Heartbeat { now: i64, hidden: bool },
+    PageHidden,
+    PageShown,
+    Defer { now: i64, delay: i64 },
+    ClearDefer,
+    Touched { window: &'a str, now: i64 },
+}
+
+enum Effect {
+    CollectRows { refresh: bool },
+    WriteEntry { window: String, stamp: Stamp, rows: Rows, eligible: bool, at: i64 },
+    RemoveEntry { window: String },
+}
+
+type Effects = Vec<Effect>;
+
 thread_local! {
-    static STATE: RefCell<State> = const { RefCell::new(State::Idle) };
-    static HIDDEN: Cell<bool> = const { Cell::new(false) };
-    static DENIED_UNTIL: Cell<i64> = const { Cell::new(0) };
+    static STATE: RefCell<State> = const {
+        RefCell::new(State::Idle { gate: Gate { hidden: false, denied_until: 0 } })
+    };
+}
+
+/// The single transition for the report state machine.
+fn step(state: &mut State, event: Event<'_>) -> Effects {
+    match event {
+        Event::Sync { window, now, stamp } => {
+            let gate = state.gate();
+            match &*state {
+                State::Blocked { blocked, .. }
+                    if blocked.window.as_str() == window && now < blocked.attempted_at.saturating_add(RETRY_MS) =>
+                {
+                    Effects::new()
+                }
+                State::Idle { .. } | State::Blocked { .. } => vec![Effect::CollectRows { refresh: false }],
+                State::Published { published, .. } if published.window.as_str() == window => {
+                    let changed = published.stamp != stamp;
+                    let refresh = now >= published.at.saturating_add(REFRESH_MS);
+                    if !changed && !refresh {
+                        Effects::new()
+                    } else if changed {
+                        vec![Effect::CollectRows { refresh }]
+                    } else {
+                        vec![Effect::WriteEntry {
+                            window: published.window.clone(),
+                            stamp: published.stamp,
+                            rows: published.rows.clone(),
+                            eligible: stamp.base_eligible && !gate.hidden,
+                            at: now,
+                        }]
+                    }
+                }
+                State::Published { .. } => vec![Effect::CollectRows { refresh: false }],
+            }
+        }
+        Event::Rows { window, now, stamp, refresh, rows } => {
+            let gate = state.gate();
+            let eligible = stamp.base_eligible && !gate.hidden;
+            if !refresh
+                && let State::Published { published, .. } = &mut *state
+                && published.window.as_str() == window
+                && published.rows == rows
+                && published.eligible == eligible
+            {
+                published.stamp = stamp;
+                return Effects::new();
+            }
+            vec![Effect::WriteEntry { window: window.to_owned(), stamp, rows, eligible, at: now }]
+        }
+        Event::Stored { window, stamp, rows, eligible, at } => {
+            let gate = state.gate();
+            *state = State::Published {
+                gate,
+                published: Published { window: window.to_owned(), stamp, rows, at, eligible },
+            };
+            Effects::new()
+        }
+        Event::StoreFailed { window, now } => {
+            let gate = state.gate();
+            *state = State::Blocked { gate, blocked: Blocked { window: window.to_owned(), attempted_at: now } };
+            Effects::new()
+        }
+        Event::Heartbeat { now, hidden } => {
+            state.gate_mut().hidden = hidden;
+            let write = match &*state {
+                State::Published { published, .. } if now > 0 => {
+                    let next = published.stamp.base_eligible && !hidden;
+                    let refresh = now >= published.at.saturating_add(REFRESH_MS);
+                    (refresh || next != published.eligible).then(|| (published.window.clone(), published.stamp, next))
+                }
+                _ => None,
+            };
+            let Some((window, stamp, eligible)) = write else { return Effects::new() };
+            let rows = match &*state {
+                State::Published { published, .. } if published.window.as_str() == window.as_str() => {
+                    published.rows.clone()
+                }
+                _ => return Effects::new(),
+            };
+            vec![Effect::WriteEntry { window, stamp, rows, eligible, at: now }]
+        }
+        Event::PageHidden => {
+            let gate = state.gate();
+            let window = match &*state {
+                State::Published { published, .. } => Some(published.window.clone()),
+                State::Blocked { blocked, .. } => Some(blocked.window.clone()),
+                State::Idle { .. } => None,
+            };
+            *state = State::Idle { gate };
+            window.map(|window| Effect::RemoveEntry { window }).into_iter().collect()
+        }
+        Event::PageShown => {
+            *state = State::Idle { gate: Gate { hidden: false, denied_until: 0 } };
+            Effects::new()
+        }
+        Event::Defer { now, delay } => {
+            state.gate_mut().denied_until = now.saturating_add(delay);
+            Effects::new()
+        }
+        Event::ClearDefer => {
+            state.gate_mut().denied_until = 0;
+            Effects::new()
+        }
+        Event::Touched { window, now } => {
+            if let State::Published { published, .. } = &mut *state
+                && published.window.as_str() == window
+            {
+                published.at = now;
+            }
+            Effects::new()
+        }
+    }
+}
+
+fn dispatch(event: Event<'_>) -> Effects {
+    STATE.with(|cell| step(&mut *cell.borrow_mut(), event))
 }
 
 fn storage() -> Option<web_sys::Storage> {
@@ -119,19 +277,21 @@ fn write_entry(
     storage.set_item(&scoped_key(window), &raw).is_ok()
 }
 
-fn base_eligible(s: &App) -> bool {
-    let settings = &s.settings.new_navigation;
-    if settings.auto_archive == AutoArchive::Never || settings.mode != NavMode::Sessions || !s.persists() {
-        return false;
+fn finish_write(window: &str, stamp: Stamp, rows: Rows, eligible: bool, at: i64) {
+    let ok = storage().is_some_and(|store| {
+        super::store::web_tab_owner().is_some_and(|owner| write_entry(&store, window, &owner, eligible, &rows, at))
+    });
+    let _ = if ok {
+        dispatch(Event::Stored { window, stamp, rows, eligible, at })
+    } else {
+        dispatch(Event::StoreFailed { window, now: at })
+    };
+}
+
+fn remove_entry(window: &str) {
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(&scoped_key(window));
     }
-    let active = crate::servers::runtime::active(s);
-    matches!(rune::Tracked::untracked(&s.launch).phase(active.as_str()), Some(crate::launch::Phase::Connected))
-        && matches!(
-            rune::Tracked::untracked(&s.source),
-            crate::Source::Live { requests: Some(_), writes: Some(_), .. }
-        )
-        && crate::storage::is_ready()
-        && !crate::storage::seed_deferred()
 }
 
 fn stamp(s: &App, base_eligible: bool) -> Stamp {
@@ -163,87 +323,30 @@ fn push_row(rows: &mut Rows, server: &str, id: &str) {
     }
 }
 
-fn block(window: &str, now: i64) {
-    STATE.with(|cell| *cell.borrow_mut() = State::Blocked(Blocked { window: window.to_owned(), attempted_at: now }));
-}
-
 fn defer(now: i64, delay: i64) {
-    DENIED_UNTIL.with(|cell| cell.set(now.saturating_add(delay)));
+    let _ = dispatch(Event::Defer { now, delay });
 }
 
 /// Called from the auto-archive poll every frame (even with Auto-archive set to Never). Steady
 /// frames do only Rust checks: no JS or allocation until an eligible change or refresh is due.
-pub(crate) fn sync(s: &App) {
+pub(crate) fn sync(s: &App, eligible: bool) {
     let window = s.window.id.as_str();
     let now = *s.now_ms;
     if window.is_empty() || now <= 0 {
         return;
     }
-    let base = base_eligible(s);
-    let eligible = base && !HIDDEN.with(|cell| cell.get());
-    let stamp = stamp(s, base);
-    enum Plan {
-        Skip,
-        Rebuild { refresh: bool },
-        Heartbeat { rows: Rows },
-    }
-    let plan = STATE.with(|cell| match &*cell.borrow() {
-        State::Blocked(blocked) if blocked.window == window && now < blocked.attempted_at.saturating_add(RETRY_MS) => {
-            Plan::Skip
-        }
-        State::Idle | State::Blocked(_) => Plan::Rebuild { refresh: false },
-        State::Published(published) if published.window == window => {
-            let changed = published.stamp != stamp;
-            let refresh = now >= published.at.saturating_add(REFRESH_MS);
-            if !changed && !refresh {
-                Plan::Skip
-            } else if changed {
-                Plan::Rebuild { refresh }
-            } else {
-                Plan::Heartbeat { rows: published.rows.clone() }
+    let stamp = stamp(s, eligible);
+    let mut effects = dispatch(Event::Sync { window, now, stamp });
+    while let Some(effect) = effects.pop() {
+        match effect {
+            Effect::CollectRows { refresh } => {
+                let rows = collect_rows(s);
+                effects.extend(dispatch(Event::Rows { window, now, stamp, refresh, rows }));
             }
+            Effect::WriteEntry { window, stamp, rows, eligible, at } => finish_write(&window, stamp, rows, eligible, at),
+            Effect::RemoveEntry { window } => remove_entry(&window),
         }
-        State::Published(_) => Plan::Rebuild { refresh: false },
-    });
-    let rows = match plan {
-        Plan::Skip => return,
-        Plan::Heartbeat { rows } => rows,
-        Plan::Rebuild { refresh } => {
-            let fresh = collect_rows(s);
-            if !refresh {
-                let unchanged = STATE.with(|cell| {
-                    if let State::Published(published) = &mut *cell.borrow_mut()
-                        && published.window == window
-                        && published.rows == fresh
-                        && published.eligible == eligible
-                    {
-                        published.stamp = stamp;
-                        return true;
-                    }
-                    false
-                });
-                if unchanged {
-                    return;
-                }
-            }
-            fresh
-        }
-    };
-    let Some(owner) = super::store::web_tab_owner() else {
-        block(window, now);
-        return;
-    };
-    let Some(storage) = storage() else {
-        block(window, now);
-        return;
-    };
-    if !write_entry(&storage, window, &owner, eligible, &rows, now) {
-        block(window, now);
-        return;
     }
-    STATE.with(|cell| {
-        *cell.borrow_mut() = State::Published(Published { window: window.to_owned(), stamp, rows, at: now, eligible });
-    });
 }
 
 /// Rows open in other live tabs of this origin, or `None` until all live tabs have current reports
@@ -251,11 +354,13 @@ pub(crate) fn sync(s: &App) {
 pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
     let window = s.window.id.as_str();
     let now = *s.now_ms;
-    if window.is_empty() || now <= 0 || now < DENIED_UNTIL.with(|cell| cell.get()) {
+    if window.is_empty() || now <= 0 || now < STATE.with(|cell| cell.borrow().gate().denied_until) {
         return None;
     }
     let own_rows = STATE.with(|cell| match &*cell.borrow() {
-        State::Published(published) if published.window == window && published.eligible => Some(published.rows.clone()),
+        State::Published { published, .. } if published.window.as_str() == window && published.eligible => {
+            Some(published.rows.clone())
+        }
         _ => None,
     })?;
     let Some(owner) = super::store::web_tab_owner() else {
@@ -263,15 +368,18 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
         return None;
     };
     let Some(storage) = storage() else {
+        rune::marks::mark("auto_archive.postponed.storage_unavailable");
         defer(now, RETRY_MS);
         return None;
     };
     let Some(live) = super::store::live_web_tabs(&storage, now) else {
+        rune::marks::mark("auto_archive.postponed.storage_unavailable");
         defer(now, RETRY_MS);
         return None;
     };
     let live: HashMap<String, String> = live.into_iter().collect();
     let Some(keys) = storage_keys(&storage) else {
+        rune::marks::mark("auto_archive.postponed.storage_unavailable");
         defer(now, RETRY_MS);
         return None;
     };
@@ -289,6 +397,7 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
             Ok(Some(entry)) => entry,
             Ok(None) => continue,
             Err(()) => {
+                rune::marks::mark("auto_archive.postponed.live_report_invalid");
                 defer(now, PENDING_RETRY_MS);
                 return None;
             }
@@ -310,22 +419,18 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
             return None;
         }
         reports.insert(window.to_owned(), (owner.clone(), true));
-        STATE.with(|cell| {
-            if let State::Published(published) = &mut *cell.borrow_mut()
-                && published.window == window
-            {
-                published.at = now;
-            }
-        });
+        let _ = dispatch(Event::Touched { window, now });
     }
     let own_candidate = (window, owner.as_str());
     let mut elected: Option<(&str, &str)> = None;
     for (window_id, expected) in &live {
         let Some((entry_owner, eligible)) = reports.get(window_id) else {
+            rune::marks::mark("auto_archive.postponed.live_report_missing");
             defer(now, PENDING_RETRY_MS);
             return None;
         };
         if entry_owner != expected {
+            rune::marks::mark("auto_archive.postponed.live_report_owner_mismatch");
             defer(now, PENDING_RETRY_MS);
             return None;
         }
@@ -337,6 +442,7 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
         }
     }
     if !reports.get(window).is_some_and(|(entry_owner, eligible)| entry_owner == &owner && *eligible) {
+        rune::marks::mark("auto_archive.postponed.live_report_missing");
         defer(now, PENDING_RETRY_MS);
         return None;
     }
@@ -347,78 +453,35 @@ pub(crate) fn other_open(s: &App) -> Option<Vec<(ServerKey, String)>> {
         defer(now, ELECTION_RETRY_MS);
         return None;
     }
-    DENIED_UNTIL.with(|cell| cell.set(0));
+    let _ = dispatch(Event::ClearDefer);
     Some(rows)
 }
 
 /// Store heartbeat hook: refreshes this tab's entry while hidden tabs keep timers running, and
 /// marks hidden tabs ineligible to sweep. Stale entries from crashed tabs stay fail-safe.
 pub(super) fn heartbeat(now: i64, hidden: bool) {
-    HIDDEN.with(|cell| cell.set(hidden));
-    if now <= 0 {
-        return;
-    }
-    let published = STATE.with(|cell| match &*cell.borrow() {
-        State::Published(published) => {
-            Some((published.window.clone(), published.stamp.base_eligible, published.eligible, published.at))
+    let mut effects = dispatch(Event::Heartbeat { now, hidden });
+    while let Some(effect) = effects.pop() {
+        match effect {
+            Effect::WriteEntry { window, stamp, rows, eligible, at } => finish_write(&window, stamp, rows, eligible, at),
+            Effect::RemoveEntry { window } => remove_entry(&window),
+            Effect::CollectRows { .. } => {}
         }
-        _ => None,
-    });
-    let Some((window, base, eligible, at)) = published else { return };
-    let next = base && !hidden;
-    let refresh = now >= at.saturating_add(REFRESH_MS);
-    if !refresh && next == eligible {
-        return;
     }
-    let rows = STATE.with(|cell| match &*cell.borrow() {
-        State::Published(published) if published.window == window => Some(published.rows.clone()),
-        _ => None,
-    });
-    let Some(rows) = rows else { return };
-    let Some(owner) = super::store::web_tab_owner() else {
-        block(&window, now);
-        return;
-    };
-    let Some(storage) = storage() else {
-        block(&window, now);
-        return;
-    };
-    if !write_entry(&storage, &window, &owner, next, &rows, now) {
-        block(&window, now);
-        return;
-    }
-    STATE.with(|cell| {
-        if let State::Published(published) = &mut *cell.borrow_mut()
-            && published.window == window
-        {
-            published.at = now;
-            published.eligible = next;
-        }
-    });
 }
 
 /// Store `pagehide` hook (non-bfcache): drop this tab's entry right away.
 pub(super) fn page_hidden() {
-    let removed = STATE.with(|cell| {
-        let mut state = cell.borrow_mut();
-        let window = match &*state {
-            State::Published(published) => Some(published.window.clone()),
-            State::Blocked(blocked) => Some(blocked.window.clone()),
-            State::Idle => None,
-        };
-        *state = State::Idle;
-        window
-    });
-    if let Some(window) = removed
-        && let Some(storage) = storage()
-    {
-        let _ = storage.remove_item(&scoped_key(&window));
+    let mut effects = dispatch(Event::PageHidden);
+    while let Some(effect) = effects.pop() {
+        match effect {
+            Effect::RemoveEntry { window } => remove_entry(&window),
+            Effect::WriteEntry { .. } | Effect::CollectRows { .. } => {}
+        }
     }
 }
 
 /// Store `pageshow` hook after bfcache restore: republish on the next poll.
 pub(super) fn page_shown() {
-    STATE.with(|cell| *cell.borrow_mut() = State::Idle);
-    HIDDEN.with(|cell| cell.set(false));
-    DENIED_UNTIL.with(|cell| cell.set(0));
+    let _ = dispatch(Event::PageShown);
 }

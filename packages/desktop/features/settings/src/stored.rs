@@ -74,52 +74,34 @@ pub fn load() -> Settings {
 /// Written behind; an unchanged set writes nothing.
 pub fn save(settings: &Settings) {
     let all = settings.to_json();
-    let current_nav = settings.new_navigation.clone();
     let mut rune = all.as_object().cloned().unwrap_or_default();
     storage::update_json(GLOBAL, V3, |v3| {
         for (flat, section, key) in SHARED {
-            let value = take(&mut rune, flat);
-            let Some(value) = value.map(|v| shared_value(flat, v)) else { continue };
             if flat == "newNavigation" {
+                let _ = take(&mut rune, flat);
                 // Preserve the stored navigation object byte-for-byte when nothing in it changed
-                // (unrelated preference saves while off) and merge unknown/legacy keys when it did.
+                // (unrelated preference saves, including implied channel-default opt-in) and merge
+                // unknown/legacy keys when it did.
                 let stored = v3.get("navigation").filter(|v| v.is_object());
                 let existing = stored.or_else(|| {
                     v3.get("appearance").and_then(|a| a.get("navigation")).filter(|v| v.is_object())
                 });
                 let unchanged = match (stored, existing) {
                     (Some(stored), Some(_)) => {
-                        crate::new_navigation::NavigationSettings::from_json(stored) == current_nav
+                        crate::new_navigation::NavigationSettings::from_json(stored) == settings.new_navigation
                     }
-                    (None, None) => current_nav == crate::new_navigation::NavigationSettings::default(),
+                    (None, None) => settings.new_navigation == crate::new_navigation::NavigationSettings::default(),
                     _ => false,
                 };
                 if unchanged {
                     continue;
                 }
-                let next = match value {
-                    Value::Object(fields) => {
-                        const MANAGED: [&str; 17] = [
-                            "experimentalEnabled", "seeded", "mode", "tabPosition", "groupBy", "rowDetails", "rowLayout",
-                            "show", "showDays", "showProject", "showServer", "rowActions", "subagents", "archived",
-                            "runningAtBottom", "autoArchive", "dormant",
-                        ];
-                        let mut merged = existing.and_then(Value::as_object).cloned().unwrap_or_default();
-                        for key in MANAGED {
-                            if !fields.contains_key(key) {
-                                merged.remove(key);
-                            }
-                        }
-                        for (k, v) in fields {
-                            merged.insert(k, v);
-                        }
-                        Value::Object(merged)
-                    }
-                    other => other,
-                };
+                let next = settings.new_navigation.merge_json(existing.and_then(Value::as_object));
                 v3.insert(key.to_owned(), next);
                 continue;
             }
+            let value = take(&mut rune, flat);
+            let Some(value) = value.map(|v| shared_value(flat, v)) else { continue };
             let target = if section.is_empty() { &mut *v3 } else { object(v3, section) };
             target.insert(key.to_owned(), value);
         }
@@ -157,8 +139,8 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
         }
     }
     // Only derive navigation when no stored navigation object exists. Existing production or
-    // legacy experiment objects are kept intact (including while off with legacy `enabled: false`)
-    // so unrelated saves and toggles never overwrite saved choices.
+    // legacy experiment objects stay intact in storage (legacy `enabled: false` included), so
+    // unrelated saves and toggles never overwrite saved choices.
     if map.get("newNavigation").and_then(Value::as_object).is_none()
         && let Some(v3) = v3
     {
