@@ -653,10 +653,7 @@ impl App {
     pub fn project(&self, id: &str) -> Option<&Project> { self.projects.iter().find(|p| p.id == id) }
 
     /// Whether `id`'s pending inbox work keeps it busy (Working). Parked `Delivery::Queue` items
-    /// sit in the queue tray without keeping the session or timeline busy
-    /// (`packages/app/src/session/composer/adapter.ts:38`, `packages/app/src/session/timeline/controller.tsx:217`),
-    /// and steers or compactions admitted at or before the last idle boundary while neither running
-    /// nor starting are stranded: visible in the inbox, not busy.
+    /// and stranded steers/compactions at or before the last idle boundary stay visible, not busy.
     pub(crate) fn inbox_active_for(&self, id: &str) -> bool {
         let _ = (&*self.inboxes, &*self.running, &*self.queue.starts, &*self.stops);
         crate::session::meta::status::inbox_active_for_untracked(self, id)
