@@ -353,6 +353,16 @@ impl Checkout {
         self.state_untracked().snaps.get(&(server.clone(), id.to_owned())).is_some_and(|s| s.busy)
     }
 
+    /// Whether tab `id`'s session (or its root) was archived on `server` as of its last snapshot
+    /// (untracked). Returns `None` when no snapshot exists or the session was absent from the
+    /// server's list.
+    pub fn snap_archived(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        self.state_untracked()
+            .snaps
+            .get(&(server.clone(), id.to_owned()))
+            .and_then(|s| (s.known || s.archived).then_some(s.archived))
+    }
+
     /// Tab `id`'s project on `server` (its session's, else its folder's), as of when the window
     /// last worked against it.
     pub fn project(&self, server: &ServerKey, id: &str) -> Option<&Project> {

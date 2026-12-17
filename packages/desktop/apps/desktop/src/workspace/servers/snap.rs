@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use opencode_kit::model::Project;
+use opencode_kit::model::{Project, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rustc_hash::FxHashMap;
@@ -26,6 +26,8 @@ pub(super) struct Snap {
     /// Whether this tab's session family was actively busy (running, inbox pending, or permission)
     /// once `active_sync` settled, independent of foreground badge hiding (`status_here`).
     pub(super) busy: bool,
+    /// Whether this tab's session (or its root) is archived.
+    pub(super) archived: bool,
 }
 
 fn same_project(a: &Project, b: &Project) -> bool {
@@ -40,6 +42,7 @@ impl PartialEq for Snap {
             && self.status == other.status
             && self.known == other.known
             && self.busy == other.busy
+            && self.archived == other.archived
             && match (&self.project, &other.project) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_project(a, b),
                 (None, None) => true,
@@ -265,10 +268,13 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
                     &mut shared_projects,
                 );
                 let (known, was_idle) = (info.is_some(), info.is_some_and(|i| i.idle.is_some()));
-                let marks = marks_snap.marks_for_root(s.root_of(&id));
+                let root = s.root_of(&id);
+                let archived = info.is_some_and(SessionInfo::is_archived)
+                    || (root != id.as_str() && s.session_untracked(root).is_some_and(SessionInfo::is_archived));
+                let marks = marks_snap.marks_for_root(root);
                 let busy = synced && marks_snap.family_busy(&id);
                 let read_menu = (!marks.attention && !marks.busy && (marks.unread || was_idle)).then_some(marks.unread);
-                (id, Snap { status, project, known, read_menu, busy })
+                (id, Snap { status, project, known, read_menu, busy, archived })
             })
             .collect()
     };
@@ -293,7 +299,7 @@ fn snap_tabs(s: &mut App, key: &ServerKey) -> bool {
 
 fn hash_snap_entry(server: &ServerKey, id: &str, snap: &Snap) -> u64 {
     let mut h = DefaultHasher::new();
-    (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy).hash(&mut h);
+    (server.as_str(), id, snap.read_menu, snap.status, snap.known, snap.busy, snap.archived).hash(&mut h);
     if let Some(p) = &snap.project {
         let Project { id, name, directory, active, icon } = p.as_ref();
         (
