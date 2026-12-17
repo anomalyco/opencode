@@ -41,7 +41,11 @@ pub fn popover_view(app: &App, p: &Pal) -> Vec<El> {
         let dir = app.composer_pill_directory(sid);
         let view = pl.adopted_script().and_then(|s| super::slots::cached_composer_pill(app, pl, s, key, sid, dir, || show)).map(|(_, v)| v);
         let Some(view) = view else { return Vec::new() };
-        let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, data.clone());
+        let mut menu_data = data.clone();
+        if let Data::Map(m) = &mut menu_data {
+            m.insert("directory".into(), Data::String(dir.to_owned()));
+        }
+        let content = render(app, p, i, &["pill:", id.as_str()].concat(), &menu, menu_data);
         // The host keeps only the frame: everything inside, any heading included, is the
         // plugin's, and the view's title (else its label) names it (`plugin-pills.tsx`).
         let name = view.title.unwrap_or(view.label);

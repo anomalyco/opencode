@@ -61,7 +61,7 @@ pub(crate) fn composer_pill_fresh(
     let Some(script) = pl.adopted_script() else {
         return false;
     };
-    let dir_h = hash_of(&(crate::servers::runtime::active(app).as_str(), directory));
+    let dir_h = hash_of(&(app.checkout.active_untracked().as_str(), directory));
     entry.vm == script.vm_id()
         && entry.version == view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &entry.deps)
 }
@@ -204,7 +204,7 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
 ) -> Option<(u64, opencode_plugin_spec::ComposerPillView)> {
     let plugins = rune::Tracked::untracked(&app.plugins);
     let vm = script.vm_id();
-    let dir_h = hash_of(&(crate::servers::runtime::active(app).as_str(), directory));
+    let dir_h = hash_of(&(app.checkout.active_untracked().as_str(), directory));
     let hit = plugins
         .pill_answers
         .borrow()
