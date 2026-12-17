@@ -354,7 +354,8 @@ impl SubagentsHost for App {
 
     fn reconcile_subagent_stop(&mut self) {
         crate::reconnect::request_active(self, false);
-        if let crate::Route::Session { id, .. } = (*self.route).clone()
+        if let crate::Route::Session { id, server } = (*self.route).clone()
+            && crate::servers::runtime::same_peer_key(&server, crate::servers::runtime::active(self))
             && !self.queue.starts.has(&id)
         {
             jobs::list(self, &id);
@@ -363,6 +364,26 @@ impl SubagentsHost for App {
 
     fn server_scope(&self) -> &str {
         if self.live() { crate::servers::runtime::active(self).as_str() } else { "" }
+    }
+
+    fn same_server_scope(&self, a: &str, b: &str) -> bool {
+        if a.is_empty() || b.is_empty() {
+            return a.is_empty() && b.is_empty();
+        }
+        a == b
+            || crate::servers::runtime::same_peer_key(
+                &opencode_kit::servers::ServerKey::new(a),
+                &opencode_kit::servers::ServerKey::new(b),
+            )
+    }
+
+    fn active_route_matches_server(&self) -> bool {
+        match &*self.route {
+            crate::Route::Session { server, .. } => {
+                crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self))
+            }
+            _ => true,
+        }
     }
 
     fn activity_clock_sec(&self) -> i64 {
@@ -504,7 +525,8 @@ impl Feature<App> for SubagentsFeature {
             opencode_kernel::OverlayRegistration::<App>::new("overlay.subagents")
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
-                    if let crate::Route::Session { id, .. } = &*s.route
+                    if let crate::Route::Session { id, server } = &*s.route
+                        && crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
                         && let Some(panel) = panel(s, p, id)
                     {
                         let dismiss = rune::el()
@@ -551,7 +573,11 @@ impl Feature<App> for SubagentsFeature {
             }
             let changed = shells::poll(s, tx);
             let active = match &*s.route {
-                crate::Route::Session { id, .. } => Some(id.as_str()),
+                crate::Route::Session { id, server }
+                    if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s)) =>
+                {
+                    Some(id.as_str())
+                }
                 _ => None,
             };
             let same_route = prev.is_some_and(|p| {

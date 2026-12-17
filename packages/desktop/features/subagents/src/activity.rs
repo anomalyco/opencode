@@ -137,14 +137,19 @@ pub enum Panel {
     Script { script: crate::jobs::Script, code: String, phase: ScriptPhase, back_lit: bool },
 }
 
-/// The machine: the panel, the counter its attempts come from, and the Stops in flight by row
-/// key (a shell's id, a script's job id, a subagent's session) with their attempts. `armed`: the
-/// row whose Stop was pressed once and waits for a second press to confirm, with when (ms).
+/// The machine: the panel, the counter its attempts come from, and the Stops in flight keyed by
+/// unique attempt (`stopping_entries`: `(scope, key)`, where `key` is a shell's id, a script's job
+/// id, or a subagent's session). `stopping` stays synchronized with every key that still has at
+/// least one in-flight attempt for callers reading `.keys()`. `armed`: the row whose Stop was
+/// pressed once and waits for a second press to confirm, with when (ms).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
     pub panel: Panel,
+    pub panel_scope: String,
+    pub panel_attempt: u64,
     issued: u64,
     pub stopping: BTreeMap<String, u64>,
+    pub stopping_entries: BTreeMap<u64, (String, String)>,
     pub armed: Option<(String, i64)>,
 }
 
@@ -160,20 +165,20 @@ pub struct Work {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    WorkSynced { now: i64 },
+    WorkSynced { scope: String, now: i64 },
     Toggled(bool),
     Selected(Shell),
     ScriptSelected { script: crate::jobs::Script, code: String, now: i64 },
     ScriptEnded { id: String, status: ScriptEndStatus, completed: i64 },
     Back,
     StopRequested { key: String, kind: Kind },
-    StopSettled { attempt: u64, stopped: bool, now: i64 },
+    StopSettled { scope: String, attempt: u64, stopped: bool, now: i64 },
     StopTimedOut { attempt: u64 },
-    EndedSettled { attempt: u64, info: Option<EndInfo>, now: i64 },
+    EndedSettled { scope: String, attempt: u64, info: Option<EndInfo>, now: i64 },
     EndedTimedOut { attempt: u64, now: i64 },
     /// The pointer left Back.
     BackLeft,
-    Tail(TailEvent),
+    Tail { scope: String, panel_attempt: u64, event: TailEvent },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -217,6 +222,11 @@ impl Activity {
             _ => None,
         }
     }
+
+    /// Whether a stop for `key` is currently in flight in `scope`.
+    pub fn is_stopping_in(&self, scope: &str, key: &str, same: impl Fn(&str, &str) -> bool) -> bool {
+        self.stopping_entries.values().any(|(s, k)| k == key && same(s, scope))
+    }
 }
 
 /// A shell that ended while its panel is open still counts until the list closes
@@ -231,9 +241,15 @@ pub fn held_script(state: &Activity, work: &Work) -> bool {
 }
 
 /// `transitionShellPanel`.
-pub fn step(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effect>) {
+pub fn step(
+    state: Activity,
+    event: Event,
+    work: &Work,
+    scope: &str,
+    same_scope: impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
     let before = tail_running(&state);
-    let (mut next, mut effects) = transition(state, event, work);
+    let (mut next, mut effects) = transition(state, event, work, scope, &same_scope);
     // Output stops polling once the shown shell leaves the running list; its final read lands.
     let after = tail_running(&next);
     if before != after
@@ -247,73 +263,133 @@ pub fn step(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effect
     (next, effects)
 }
 
-fn transition(state: Activity, event: Event, work: &Work) -> (Activity, Vec<Effect>) {
+fn transition(
+    state: Activity,
+    event: Event,
+    work: &Work,
+    scope: &str,
+    same_scope: &impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
     match event {
-        Event::WorkSynced { now } => work_synced(state, work, now),
-        Event::StopRequested { key, kind } => request_stop(state, key, kind, work),
-        Event::StopSettled { attempt, stopped, now } => settle_stop(state, attempt, Some((stopped, now)), work),
-        Event::StopTimedOut { attempt } => settle_stop(state, attempt, None, work),
+        Event::WorkSynced { scope: sync_scope, now } => work_synced(state, work, &sync_scope, now, same_scope),
+        Event::StopRequested { key, kind } => request_stop(state, key, kind, work, scope, same_scope),
+        Event::StopSettled { scope: reply_scope, attempt, stopped, now } => {
+            settle_stop(state, attempt, Some((&reply_scope, stopped, now)), work, scope, same_scope)
+        }
+        Event::StopTimedOut { attempt } => settle_stop(state, attempt, None, work, scope, same_scope),
         Event::Toggled(false) if state.panel == Panel::Closed => (state, Vec::new()),
         Event::Toggled(false) => close(state),
         Event::Toggled(true) if state.panel != Panel::Closed || !work.enabled || count(work) == 0 => (state, Vec::new()),
-        Event::Toggled(true) => (Activity { panel: Panel::List, issued: state.issued + 1, ..state }, Vec::new()),
-        Event::Selected(shell) => {
+        Event::Toggled(true) => {
             let issued = state.issued + 1;
+            (Activity { panel: Panel::List, panel_scope: scope.to_owned(), panel_attempt: issued, issued, ..state }, Vec::new())
+        }
+        Event::Selected(shell) => {
             let mut effects = leave(&state);
-            let running = state.stopping.contains_key(&shell.id) || work.shells.contains(&shell.id);
+            let panel_attempt = state.issued + 1;
+            let running = state.is_stopping_in(scope, &shell.id, same_scope) || work.shells.contains(&shell.id);
             let (tail, reads) = tail::start(running);
             effects.extend(reads.into_iter().map(Effect::Tail));
-            // A shell whose Stop is in flight keeps its panel running until the Stop settles.
-            let phase = if running { Phase::Running } else { Phase::Ending { attempt: issued } };
-            if !running {
-                effects.extend(ending(issued, &shell.id));
-            }
-            (Activity { panel: Panel::Shell { shell, phase, back_lit: true, tail }, issued, armed: None, ..state }, effects)
+            // Keep `panel_attempt` distinct from `Ending::attempt` so cancelling the end lookup
+            // timer does not also drop the panel's pending tail read timer.
+            let (issued, phase) = if running {
+                (panel_attempt, Phase::Running)
+            } else {
+                let end_attempt = panel_attempt + 1;
+                effects.extend(ending(end_attempt, &shell.id));
+                (end_attempt, Phase::Ending { attempt: end_attempt })
+            };
+            (
+                Activity {
+                    panel: Panel::Shell { shell, phase, back_lit: true, tail },
+                    panel_scope: scope.to_owned(),
+                    panel_attempt,
+                    issued,
+                    armed: None,
+                    ..state
+                },
+                effects,
+            )
         }
         Event::ScriptSelected { script, code, now } => {
             let issued = state.issued + 1;
             let effects = leave(&state);
-            let running = state.stopping.contains_key(&script.id) || work.jobs.contains(&script.id);
+            let running = state.is_stopping_in(scope, &script.id, same_scope) || work.jobs.contains(&script.id);
             let phase = if running {
                 ScriptPhase::Running
             } else {
                 ScriptPhase::Ended(ScriptEnd { status: ScriptEndStatus::Completed, completed: now.max(script.started) })
             };
-            (Activity { panel: Panel::Script { script, code, phase, back_lit: true }, issued, armed: None, ..state }, effects)
+            (
+                Activity {
+                    panel: Panel::Script { script, code, phase, back_lit: true },
+                    panel_scope: scope.to_owned(),
+                    panel_attempt: issued,
+                    issued,
+                    armed: None,
+                    ..state
+                },
+                effects,
+            )
         }
-        Event::ScriptEnded { id, status, completed } => match state.panel {
-            Panel::Script { script, code, phase: ScriptPhase::Running, back_lit } if script.id == id => {
-                let end = ScriptEnd { status, completed: completed.max(script.started) };
-                (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, Vec::new())
+        Event::ScriptEnded { id, status, completed } => {
+            if !same_scope(&state.panel_scope, scope) {
+                return (state, Vec::new());
             }
-            panel => (Activity { panel, ..state }, Vec::new()),
-        },
+            match state.panel {
+                Panel::Script { script, code, phase: ScriptPhase::Running, back_lit } if script.id == id => {
+                    let end = ScriptEnd { status, completed: completed.max(script.started) };
+                    (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, Vec::new())
+                }
+                panel => (Activity { panel, ..state }, Vec::new()),
+            }
+        }
         Event::Back => match state.panel {
             Panel::Shell { .. } | Panel::Script { .. } if count(work) == 0 => close(state),
             Panel::Shell { .. } | Panel::Script { .. } => {
+                let issued = state.issued + 1;
                 let effects = leave(&state);
-                (Activity { panel: Panel::List, issued: state.issued + 1, armed: None, ..state }, effects)
+                (Activity { panel: Panel::List, panel_scope: scope.to_owned(), panel_attempt: issued, issued, armed: None, ..state }, effects)
             }
             _ => (state, Vec::new()),
         },
-        Event::EndedSettled { attempt, info, now } => ended(state, attempt, info, now),
-        Event::EndedTimedOut { attempt, now } => ended(state, attempt, None, now),
+        Event::EndedSettled { scope: reply_scope, attempt, info, now } => {
+            ended(state, attempt, Some((&reply_scope, info)), now, same_scope)
+        }
+        Event::EndedTimedOut { attempt, now } => ended(state, attempt, None, now, same_scope),
         Event::BackLeft => match state.panel {
             Panel::Shell { shell, phase, tail, .. } => (Activity { panel: Panel::Shell { shell, phase, back_lit: false, tail }, ..state }, Vec::new()),
             Panel::Script { script, code, phase, .. } => (Activity { panel: Panel::Script { script, code, phase, back_lit: false }, ..state }, Vec::new()),
             _ => (state, Vec::new()),
         },
-        Event::Tail(e) => match state.panel {
-            Panel::Shell { shell, phase, back_lit, tail } => {
-                let (tail, effects) = tail::step(tail, e);
-                (Activity { panel: Panel::Shell { shell, phase, back_lit, tail }, ..state }, effects.into_iter().map(Effect::Tail).collect())
+        Event::Tail { scope: reply_scope, panel_attempt, event } => {
+            if panel_attempt != state.panel_attempt || !same_scope(&state.panel_scope, &reply_scope) {
+                return (state, Vec::new());
             }
-            _ => (state, Vec::new()),
-        },
+            match state.panel {
+                Panel::Shell { shell, phase, back_lit, tail } => {
+                    let (tail, effects) = tail::step(tail, event);
+                    (Activity { panel: Panel::Shell { shell, phase, back_lit, tail }, ..state }, effects.into_iter().map(Effect::Tail).collect())
+                }
+                _ => (state, Vec::new()),
+            }
+        }
     }
 }
 
-fn ended(state: Activity, a: u64, info: Option<EndInfo>, now: i64) -> (Activity, Vec<Effect>) {
+fn ended(
+    state: Activity,
+    a: u64,
+    settled: Option<(&str, Option<EndInfo>)>,
+    now: i64,
+    same_scope: &impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
+    if let Some((reply_scope, _)) = settled
+        && !same_scope(&state.panel_scope, reply_scope)
+    {
+        return (state, Vec::new());
+    }
+    let info = settled.and_then(|(_, info)| info);
     match state.panel {
         Panel::Shell { shell, phase: Phase::Ending { attempt }, back_lit, tail } if attempt == a => {
             // Removing a running shell ends it as killed, and the server forgets it.
@@ -324,16 +400,33 @@ fn ended(state: Activity, a: u64, info: Option<EndInfo>, now: i64) -> (Activity,
     }
 }
 
-fn work_synced(state: Activity, work: &Work, now: i64) -> (Activity, Vec<Effect>) {
+fn work_synced(
+    state: Activity,
+    work: &Work,
+    sync_scope: &str,
+    now: i64,
+    same_scope: &impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
+    if state.is_open() && !same_scope(&state.panel_scope, sync_scope) {
+        return close(state);
+    }
     match &state.panel {
         Panel::Closed => (state, Vec::new()),
         Panel::List if active(&state, work) => (state, Vec::new()),
         Panel::List => close(state),
         Panel::Shell { .. } | Panel::Script { .. } if !work.enabled => close(state),
         // A shell being stopped waits for its Stop to report how it ended.
-        Panel::Shell { shell, phase, .. } if *phase != Phase::Running || state.stopping.contains_key(&shell.id) || work.shells.contains(&shell.id) => (state, Vec::new()),
+        Panel::Shell { shell, phase, .. }
+            if *phase != Phase::Running || state.is_stopping_in(sync_scope, &shell.id, same_scope) || work.shells.contains(&shell.id) =>
+        {
+            (state, Vec::new())
+        }
         Panel::Shell { .. } => to_ending(state),
-        Panel::Script { script, phase, .. } if *phase != ScriptPhase::Running || state.stopping.contains_key(&script.id) || work.jobs.contains(&script.id) => (state, Vec::new()),
+        Panel::Script { script, phase, .. }
+            if *phase != ScriptPhase::Running || state.is_stopping_in(sync_scope, &script.id, same_scope) || work.jobs.contains(&script.id) =>
+        {
+            (state, Vec::new())
+        }
         Panel::Script { .. } => match state.panel {
             Panel::Script { script, code, back_lit, .. } => {
                 let end = ScriptEnd { status: ScriptEndStatus::Completed, completed: now.max(script.started) };
@@ -344,13 +437,23 @@ fn work_synced(state: Activity, work: &Work, now: i64) -> (Activity, Vec<Effect>
     }
 }
 
-fn request_stop(state: Activity, key: String, kind: Kind, work: &Work) -> (Activity, Vec<Effect>) {
+fn request_stop(
+    state: Activity,
+    key: String,
+    kind: Kind,
+    work: &Work,
+    scope: &str,
+    same_scope: &impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
+    if state.is_open() && !same_scope(&state.panel_scope, scope) {
+        return (state, Vec::new());
+    }
     let stoppable = match kind {
         Kind::Subagent => work.subagents.contains(&key),
         Kind::Script | Kind::Image | Kind::Video => work.jobs.contains(&key),
         Kind::Shell => work.shells.contains(&key),
     };
-    if state.stopping.contains_key(&key) || !stoppable {
+    if state.is_stopping_in(scope, &key, same_scope) || !stoppable {
         return (state, Vec::new());
     }
     // A shown shell or script that already left the list is ending on its own; stopping it would report it stopped.
@@ -362,20 +465,47 @@ fn request_stop(state: Activity, key: String, kind: Kind, work: &Work) -> (Activ
     let issued = state.issued + 1;
     let mut stopping = state.stopping;
     stopping.insert(key.clone(), issued);
-    (Activity { issued, stopping, ..state }, vec![Effect::RunStop { attempt: issued, key, kind }, Effect::TimerStart { attempt: issued, timer: Timer::Stopping }])
+    let mut stopping_entries = state.stopping_entries;
+    stopping_entries.insert(issued, (scope.to_owned(), key.clone()));
+    (
+        Activity { issued, stopping, stopping_entries, ..state },
+        vec![Effect::RunStop { attempt: issued, key, kind }, Effect::TimerStart { attempt: issued, timer: Timer::Stopping }],
+    )
 }
 
-/// A Stop settled (`Some((stopped, now))`) or timed out.
-fn settle_stop(state: Activity, attempt: u64, settled: Option<(bool, i64)>, work: &Work) -> (Activity, Vec<Effect>) {
-    let Some(key) = state.stopping.iter().find(|(_, a)| **a == attempt).map(|(k, _)| k.clone()) else { return (state, Vec::new()) };
-    let mut stopping = state.stopping.clone();
-    stopping.remove(&key);
+/// A Stop settled (`Some((reply_scope, stopped, now))`) or timed out.
+fn settle_stop(
+    state: Activity,
+    attempt: u64,
+    settled: Option<(&str, bool, i64)>,
+    work: &Work,
+    scope: &str,
+    same_scope: &impl Fn(&str, &str) -> bool,
+) -> (Activity, Vec<Effect>) {
+    let matches = state
+        .stopping_entries
+        .get(&attempt)
+        .is_some_and(|(ss, _)| settled.is_none_or(|(expected, _, _)| same_scope(ss, expected)));
+    if !matches {
+        return (state, Vec::new());
+    }
+    let mut stopping_entries = state.stopping_entries;
+    let Some((stop_scope, key)) = stopping_entries.remove(&attempt) else {
+        return (Activity { stopping_entries, ..state }, Vec::new());
+    };
+    let mut stopping = state.stopping;
+    if let Some(other) = stopping_entries.iter().rev().find_map(|(&a, (_, k))| (*k == key).then_some(a)) {
+        stopping.insert(key.clone(), other);
+    } else {
+        stopping.remove(&key);
+    }
     let cancel = Effect::TimerCancel(Some(attempt));
-    let shown_shell = matches!(&state.panel, Panel::Shell { shell, phase: Phase::Running, .. } if shell.id == key);
-    let shown_script = matches!(&state.panel, Panel::Script { script, phase: ScriptPhase::Running, .. } if script.id == key);
-    let state = Activity { stopping, ..state };
+    let same_panel = same_scope(&state.panel_scope, scope) && same_scope(&state.panel_scope, &stop_scope);
+    let shown_shell = same_panel && matches!(&state.panel, Panel::Shell { shell, phase: Phase::Running, .. } if shell.id == key);
+    let shown_script = same_panel && matches!(&state.panel, Panel::Script { script, phase: ScriptPhase::Running, .. } if script.id == key);
+    let state = Activity { stopping, stopping_entries, ..state };
     if shown_script {
-        if let Some((true, now)) = settled
+        if let Some((_, true, now)) = settled
             && let Panel::Script { script, code, back_lit, .. } = state.panel
         {
             let end = ScriptEnd { status: ScriptEndStatus::Stopped, completed: now.max(script.started) };
@@ -385,7 +515,7 @@ fn settle_stop(state: Activity, attempt: u64, settled: Option<(bool, i64)>, work
             return (state, vec![cancel]);
         }
         if let Panel::Script { script, code, back_lit, .. } = state.panel {
-            let completed = settled.map_or(script.started, |(_, now)| now.max(script.started));
+            let completed = settled.map_or(script.started, |(_, _, now)| now.max(script.started));
             let end = ScriptEnd { status: ScriptEndStatus::Completed, completed };
             return (Activity { panel: Panel::Script { script, code, phase: ScriptPhase::Ended(end), back_lit }, ..state }, vec![cancel]);
         }
@@ -394,7 +524,7 @@ fn settle_stop(state: Activity, attempt: u64, settled: Option<(bool, i64)>, work
     if !shown_shell {
         return (state, vec![cancel]);
     }
-    if let Some((true, now)) = settled
+    if let Some((_, true, now)) = settled
         && let Panel::Shell { shell, back_lit, tail, .. } = state.panel
     {
         let end = End { status: EndStatus::Killed, exit: None, completed: now };
@@ -424,13 +554,17 @@ fn to_ending(state: Activity) -> (Activity, Vec<Effect>) {
 /// the menu is shut. Stops in flight carry on.
 fn close(state: Activity) -> (Activity, Vec<Effect>) {
     let effects = leave(&state);
-    (Activity { panel: Panel::Closed, issued: state.issued + 1, armed: None, ..state }, effects)
+    (Activity { panel: Panel::Closed, panel_scope: String::new(), panel_attempt: 0, issued: state.issued + 1, armed: None, ..state }, effects)
 }
 
-/// Leaving a view drops the shown shell's end lookup.
+/// Leaving a view drops the shown shell's end lookup and pending tail timer.
 fn leave(state: &Activity) -> Vec<Effect> {
     match &state.panel {
+        Panel::Shell { phase: Phase::Ending { attempt }, .. } if state.panel_attempt != 0 && *attempt != state.panel_attempt => {
+            vec![Effect::TimerCancel(Some(*attempt)), Effect::TimerCancel(Some(state.panel_attempt))]
+        }
         Panel::Shell { phase: Phase::Ending { attempt }, .. } => vec![Effect::TimerCancel(Some(*attempt))],
+        Panel::Shell { .. } if state.panel_attempt != 0 => vec![Effect::TimerCancel(Some(state.panel_attempt))],
         _ => Vec::new(),
     }
 }

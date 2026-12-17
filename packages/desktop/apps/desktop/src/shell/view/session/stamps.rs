@@ -19,17 +19,22 @@ use crate::App;
 /// followable shell console outputs (running or ended, including forked transcripts) so shell
 /// activity in Session B changes zero bits for Session A without freezing expanded consoles.
 pub(super) fn running_shells_stamp(s: &App, shown: &str) -> (bool, u64) {
+    use opencode_feature_subagents::SubagentsHost;
     use std::hash::{DefaultHasher, Hash, Hasher};
     let on = s.settings.timeline_tiles();
     let shells = s.kernel.slots.untracked(&crate::subagents::SHELLS);
     let _paused = rune::tracked::Paused::new();
+    let scope = SubagentsHost::server_scope(s);
     let mut sum = 0u64;
     let mut live_ids: Vec<&str> = Vec::new();
-    for sh in shells.running().iter().filter(|sh| sh.session == shown || s.descends(&sh.session, shown)) {
+    for sh in shells
+        .running_in(scope, |a, b| SubagentsHost::same_server_scope(s, a, b))
+        .filter(|sh| sh.session == shown || s.descends(&sh.session, shown))
+    {
         live_ids.push(sh.id.as_str());
         if on { let mut h = DefaultHasher::new(); sh.id.hash(&mut h); sum = sum.wrapping_add(h.finish()); }
     }
-    if on && let Some(tr) = shells.jobs.get(opencode_feature_subagents::SubagentsHost::server_scope(s)) {
+    if on && let Some(tr) = shells.jobs.get(scope) {
         for j in tr.running() {
             if let opencode_kit::model::JobKind::Shell { shell_id, .. } = &j.kind
                 && (j.session_id == shown || s.descends(&j.session_id, shown))
