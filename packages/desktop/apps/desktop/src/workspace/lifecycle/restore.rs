@@ -397,6 +397,7 @@ impl RestoreHost for App {
     }
 
     fn current_server(&self) -> ServerKey { crate::servers::runtime::current() }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
     fn sidecar_launch_waiting(&self) -> bool { self.launch.phase(ServerKey::SIDECAR).is_some_and(crate::launch::Phase::waiting) }
     fn is_cold_transcript(&self, id: &str) -> bool { self.launch.cold_transcripts.contains_key(id) }
     fn is_session_busy(&self, id: &str) -> bool { self.session_busy(id) }
@@ -582,35 +583,20 @@ impl App {
         is_rest: &dyn Fn(&str) -> bool,
     ) -> Vec<&'a str> {
         let max = persist::SIDE_REST_MAX_SESSIONS;
-        if side.count_where(is_rest) <= max {
-            return side.select_keys_where(is_rest, max, |key, _| key);
-        }
+        if side.count_where(is_rest) <= max { return side.select_keys_where(is_rest, max, |key, _| key); }
         let closed = rune::Tracked::untracked(&self.gestures.closed);
-        let closed_sessions: Vec<&str> = closed
-            .entries()
-            .filter(|e| !e.tab.is_draft())
-            .map(|e| e.tab.id.as_str())
-            .collect();
+        let closed_sessions: Vec<&str> = closed.entries().filter(|e| !e.tab.is_draft()).map(|e| e.tab.id.as_str()).collect();
         let mut closed_rank: HashMap<&str, usize> = HashMap::new();
-        for (rank, &id) in closed_sessions.iter().rev().enumerate() {
-            closed_rank.entry(id).or_insert(rank);
-        }
+        for (rank, &id) in closed_sessions.iter().rev().enumerate() { closed_rank.entry(id).or_insert(rank); }
         let mut closed_draft_at: HashMap<String, i64> = HashMap::new();
         if closed.entries().any(|e| e.tab.is_draft()) {
             for item in closed.drafts_json().as_array().into_iter().flatten() {
                 if let (Some(id), Some(at)) = (item["draftID"].as_str(), item["closedAt"].as_i64()) {
-                    closed_draft_at
-                        .entry(id.to_owned())
-                        .and_modify(|cur| *cur = (*cur).max(at))
-                        .or_insert(at);
+                    closed_draft_at.entry(id.to_owned()).and_modify(|cur| *cur = (*cur).max(at)).or_insert(at);
                 }
             }
         }
-        let pinned: HashSet<&str> = self
-            .project_state
-            .recent
-            .pins
-            .iter()
+        let pinned: HashSet<&str> = self.project_state.recent.pins.iter()
             .filter_map(|p| p.split_once('\0').and_then(|(_, id)| (!id.is_empty()).then_some(id)))
             .collect();
         let routed_child = self.routed_child().map(|(_, sid)| sid);
@@ -634,10 +620,7 @@ impl App {
             } else {
                 (4, 0)
             };
-            let recency = [self.session_updated(key), st.latest_closed_ms(), draft_at]
-                .into_iter()
-                .flatten()
-                .max();
+            let recency = [self.session_updated(key), st.latest_closed_ms(), draft_at].into_iter().flatten().max();
             (tier, Reverse(recency))
         })
     }

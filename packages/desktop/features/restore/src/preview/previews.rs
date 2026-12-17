@@ -7,6 +7,29 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use opencode_kit::servers::ServerKey;
+
+use crate::RestoreHost;
+
+type PreviewKey = (String, String);
+
+fn preview_key(server: &str, id: &str) -> PreviewKey { (server.to_owned(), id.to_owned()) }
+
+fn same_server_str(host: &dyn RestoreHost, a: &str, b: &ServerKey) -> bool {
+    a == b.as_str() || host.same_peer_key(&ServerKey::new(a), b)
+}
+
+fn is_open_tab(
+    server: &str,
+    id: &str,
+    keep_server: &ServerKey,
+    keep_id: &str,
+    tabs: &[(ServerKey, String)],
+    same: &dyn Fn(&str, &ServerKey) -> bool,
+) -> bool {
+    (id == keep_id && same(server, keep_server)) || tabs.iter().any(|(ts, ti)| ti.as_str() == id && same(server, ts))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum KeptOlder {
     /// Seeded from a boot preview; refreshed on the first live stamp change without forcing a
@@ -49,12 +72,13 @@ pub(super) struct EncodedPreview {
 
 pub(super) enum WorkerOutcome {
     Finished(EncodedPreview),
-    Aborted { id: String, seq: u64 },
+    Aborted { server: String, id: String, seq: u64 },
 }
 
 /// RAII guard moved into off-UI preview jobs so dropped, stranded, or panicking workers clear
 /// [`PreviewEncodeState::Encoding`] instead of stranding the session forever.
 pub(super) struct EncodeGuard {
+    pub(super) server: String,
     pub(super) id: String,
     pub(super) seq: u64,
     pub(super) completed: bool,
@@ -79,23 +103,24 @@ impl EncodeGuard {
 impl Drop for EncodeGuard {
     fn drop(&mut self) {
         if !self.completed {
+            let server = std::mem::take(&mut self.server);
             let id = std::mem::take(&mut self.id);
-            self.push(WorkerOutcome::Aborted { id, seq: self.seq });
+            self.push(WorkerOutcome::Aborted { server, id, seq: self.seq });
         }
     }
 }
 
 /// Explicit per-session state machine for off-UI preview encoding (`Idle` entries are removed
 /// from `PreviewsInner::encoding` so the map stays empty at rest).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum PreviewEncodeState {
     #[default]
     Idle,
-    Encoding { seq: u64, server: String, stamp: u64, turn: Option<usize> },
+    Encoding { seq: u64, stamp: u64, turn: Option<usize> },
 }
 
 pub(super) enum PreviewEncodeEvent {
-    Start { seq: u64, server: String, stamp: u64, turn: Option<usize> },
+    Start { seq: u64, stamp: u64, turn: Option<usize> },
     Cancel,
     Finished { seq: u64 },
     Aborted { seq: u64 },
@@ -105,13 +130,13 @@ pub(super) enum PreviewEncodeEvent {
 pub(super) enum PreviewEncodeEffect { None, Accept }
 
 impl PreviewEncodeState {
-    fn is_encoding(&self, server: &str, stamp: u64, turn: Option<usize>) -> bool {
-        matches!(self, Self::Encoding { server: s, stamp: st, turn: tu, .. } if s == server && *st == stamp && *tu == turn)
+    fn is_encoding(&self, stamp: u64, turn: Option<usize>) -> bool {
+        matches!(self, Self::Encoding { stamp: st, turn: tu, .. } if *st == stamp && *tu == turn)
     }
 
     fn step(&mut self, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         match (&*self, event) {
-            (_, PreviewEncodeEvent::Start { seq, server, stamp, turn }) => { *self = Self::Encoding { seq, server, stamp, turn }; PreviewEncodeEffect::None }
+            (_, PreviewEncodeEvent::Start { seq, stamp, turn }) => { *self = Self::Encoding { seq, stamp, turn }; PreviewEncodeEffect::None }
             (_, PreviewEncodeEvent::Cancel) => { *self = Self::Idle; PreviewEncodeEffect::None }
             (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Finished { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::Accept }
             (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Aborted { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::None }
@@ -122,19 +147,21 @@ impl PreviewEncodeState {
 
 #[derive(Default)]
 struct PreviewsInner {
-    kept: HashMap<String, KeptPreview>,
+    kept: HashMap<PreviewKey, KeptPreview>,
     next_seq: u64,
-    encoding: HashMap<String, PreviewEncodeState>,
+    encoding: HashMap<PreviewKey, PreviewEncodeState>,
 }
 
 impl PreviewsInner {
-    fn step_encode(&mut self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+    fn step_encode(&mut self, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         match event {
-            PreviewEncodeEvent::Start { .. } => self.encoding.entry(id.to_owned()).or_default().step(event),
+            PreviewEncodeEvent::Start { .. } => self.encoding.entry(preview_key(server, id)).or_default().step(event),
             other => {
-                let Some(state) = self.encoding.get_mut(id) else { return PreviewEncodeEffect::None };
+                if self.encoding.is_empty() { return PreviewEncodeEffect::None; }
+                let key = preview_key(server, id);
+                let Some(state) = self.encoding.get_mut(&key) else { return PreviewEncodeEffect::None };
                 let effect = state.step(other);
-                if *state == PreviewEncodeState::Idle { self.encoding.remove(id); }
+                if *state == PreviewEncodeState::Idle { self.encoding.remove(&key); }
                 effect
             }
         }
@@ -152,33 +179,46 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub(super) fn get(&self, id: &str) -> Option<KeptPreview> { self.inner.borrow().kept.get(id).copied() }
+    pub(super) fn get(&self, server: &str, id: &str) -> Option<KeptPreview> {
+        let inner = self.inner.borrow();
+        if inner.kept.is_empty() { return None; }
+        inner.kept.get(&preview_key(server, id)).copied()
+    }
     pub(super) fn len(&self) -> usize { self.inner.borrow().kept.len() }
-    pub(super) fn retain_kept(&self, keep: impl FnMut(&String, &mut KeptPreview) -> bool) { self.inner.borrow_mut().kept.retain(keep); }
-    pub(super) fn cancel_pending(&self, id: &str) { self.inner.borrow_mut().step_encode(id, PreviewEncodeEvent::Cancel); }
-    pub(super) fn step_outcome(&self, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect { self.inner.borrow_mut().step_encode(id, event) }
-
-    pub(super) fn is_encoding(&self, id: &str, server: &str, stamp: u64, turn: Option<usize>) -> bool {
-        self.inner.borrow().encoding.get(id).is_some_and(|st| st.is_encoding(server, stamp, turn))
+    pub(super) fn cancel_pending(&self, server: &str, id: &str) {
+        self.inner.borrow_mut().step_encode(server, id, PreviewEncodeEvent::Cancel);
+    }
+    pub(super) fn step_outcome(&self, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+        self.inner.borrow_mut().step_encode(server, id, event)
     }
 
-    pub(super) fn insert_kept(&self, id: String, kept: KeptPreview) {
+    pub(super) fn is_encoding(&self, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> bool {
+        let inner = self.inner.borrow();
+        if inner.encoding.is_empty() { return false; }
+        inner.encoding.get(&preview_key(server, id)).is_some_and(|st| st.is_encoding(stamp, turn))
+    }
+
+    pub(super) fn insert_kept(&self, server: String, id: String, kept: KeptPreview) {
         let mut inner = self.inner.borrow_mut();
-        inner.step_encode(&id, PreviewEncodeEvent::Cancel);
-        inner.kept.insert(id, kept);
+        inner.step_encode(&server, &id, PreviewEncodeEvent::Cancel);
+        inner.kept.insert((server, id), kept);
     }
 
-    pub(super) fn start_encode(&self, id: &str, server: String, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
+    pub(super) fn start_encode(&self, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
         let mut inner = self.inner.borrow_mut();
         inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
         let seq = inner.next_seq;
-        inner.step_encode(id, PreviewEncodeEvent::Start { seq, server, stamp, turn });
+        inner.step_encode(server, id, PreviewEncodeEvent::Start { seq, stamp, turn });
         (seq, self.outcomes.clone(), self.has_outcomes.clone())
     }
 
-    pub(super) fn mark_closed_pruned(&self, keep_id: &str, tabs: &[String]) {
-        for (session, entry) in &mut self.inner.borrow_mut().kept {
-            if session != keep_id && entry.older == KeptOlder::Persisted(true) && !tabs.contains(session) {
+    pub(super) fn retain_open(&self, keep_server: &ServerKey, keep_id: &str, tabs: &[(ServerKey, String)], same: &dyn Fn(&str, &ServerKey) -> bool) {
+        self.inner.borrow_mut().kept.retain(|(srv, id), _| is_open_tab(srv, id, keep_server, keep_id, tabs, same));
+    }
+
+    pub(super) fn mark_closed_pruned(&self, keep_server: &ServerKey, keep_id: &str, tabs: &[(ServerKey, String)], same: &dyn Fn(&str, &ServerKey) -> bool) {
+        for ((srv, id), entry) in &mut self.inner.borrow_mut().kept {
+            if entry.older == KeptOlder::Persisted(true) && !is_open_tab(srv, id, keep_server, keep_id, tabs, same) {
                 entry.older = KeptOlder::Pruned;
             }
         }
@@ -188,12 +228,10 @@ impl Previews {
         let mut total = 0usize;
         if let Ok(inner) = self.inner.try_borrow() {
             total = total
-                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<String>() + size_of::<KeptPreview>() + 1))
-                .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<String>() + size_of::<PreviewEncodeState>() + 1));
-            for k in inner.kept.keys() { total = total.saturating_add(k.capacity()); }
-            for (k, st) in &inner.encoding {
-                total = total.saturating_add(k.capacity());
-                if let PreviewEncodeState::Encoding { server, .. } = st { total = total.saturating_add(server.capacity()); }
+                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<KeptPreview>() + 1))
+                .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<PreviewEncodeState>() + 1));
+            for (srv, id) in inner.kept.keys().chain(inner.encoding.keys()) {
+                total = total.saturating_add(srv.capacity()).saturating_add(id.capacity());
             }
         }
         if let Ok(outcomes) = self.outcomes.try_lock() {
@@ -201,10 +239,37 @@ impl Previews {
             for item in outcomes.iter() {
                 match item {
                     WorkerOutcome::Finished(ep) => total = total.saturating_add(ep.server.capacity()).saturating_add(ep.id.capacity()).saturating_add(ep.bytes.capacity()),
-                    WorkerOutcome::Aborted { id, .. } => total = total.saturating_add(id.capacity()),
+                    WorkerOutcome::Aborted { server, id, .. } => total = total.saturating_add(server.capacity()).saturating_add(id.capacity()),
                 }
             }
         }
         total
+    }
+}
+
+/// Prunes closed-tab `Previews` entries (above 64) and refreshes the global `older_key` map.
+pub(super) fn prune_after_commit(
+    host: &mut dyn RestoreHost,
+    server: &str,
+    id: &str,
+    older: bool,
+    update_older: bool,
+    older_key: &str,
+) {
+    let over = host.restore().previews.len() > 64;
+    if !update_older && !over { return; }
+    let tabs: Vec<(ServerKey, String)> = host.tabs().into_iter().filter(|t| !t.is_draft).map(|t| (t.server, t.id)).collect();
+    let keep_server = ServerKey::new(server);
+    {
+        let h: &dyn RestoreHost = host;
+        let same = |a: &str, b: &ServerKey| same_server_str(h, a, b);
+        if over { h.restore().previews.retain_open(&keep_server, id, &tabs, &same); }
+        if update_older { h.restore().previews.mark_closed_pruned(&keep_server, id, &tabs, &same); }
+    }
+    if update_older {
+        host.storage_update_json(crate::GLOBAL, older_key, &mut |map| {
+            map.retain(|session, _| session.as_str() == id || tabs.iter().any(|(_, tid)| tid == session));
+            if older { map.insert(id.to_owned(), true.into()); } else { map.remove(id); }
+        });
     }
 }

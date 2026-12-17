@@ -239,6 +239,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
     /// Server the running turn works against (`servers::runtime::current`).
     fn current_server(&self) -> ServerKey { self.active_server() }
+    /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
     /// Whether the app's own local sidecar server is still in its waiting launch phase.
     fn sidecar_launch_waiting(&self) -> bool { false }
     /// Whether `id` is currently loaded only from the cold boot preview (`launch.cold_transcript`).
