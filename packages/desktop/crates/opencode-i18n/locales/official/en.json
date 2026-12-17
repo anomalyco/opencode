@@ -1089,6 +1089,7 @@
   "plugin.browser.settings.sites.permission.camera": "Camera",
   "plugin.browser.settings.sites.permission.clipboard-read": "Clipboard",
   "plugin.browser.settings.sites.permission.location": "Location",
+  "plugin.browser.settings.sites.permission.loopback-network": "Apps on this device",
   "plugin.browser.settings.sites.permission.microphone": "Microphone",
   "plugin.browser.settings.sites.permission.notifications": "Notifications",
   "plugin.browser.settings.sites.remove": "Forget {{permission}} on {{site}}",

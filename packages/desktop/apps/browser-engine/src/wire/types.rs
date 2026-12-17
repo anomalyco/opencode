@@ -62,6 +62,7 @@ pub enum PermissionKind {
     Location,
     Notifications,
     ClipboardRead,
+    LoopbackNetwork,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

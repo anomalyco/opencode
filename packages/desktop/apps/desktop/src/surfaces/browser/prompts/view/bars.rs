@@ -391,6 +391,7 @@ fn permission_sentence(origin: &str, kinds: &[PermissionKind]) -> String {
             PermissionKind::Location => t!("rune.browser.prompt.perm.file.location"),
             PermissionKind::Notifications => t!("rune.browser.prompt.perm.file.notifications"),
             PermissionKind::ClipboardRead => t!("rune.browser.prompt.perm.file.clipboard"),
+            PermissionKind::LoopbackNetwork => t!("rune.browser.prompt.perm.file.loopback"),
         }
         .to_owned();
     }
@@ -404,5 +405,6 @@ fn permission_sentence(origin: &str, kinds: &[PermissionKind]) -> String {
         PermissionKind::Location => t!("rune.browser.prompt.perm.web.location", host = host),
         PermissionKind::Notifications => t!("rune.browser.prompt.perm.web.notifications", host = host),
         PermissionKind::ClipboardRead => t!("rune.browser.prompt.perm.web.clipboard", host = host),
+        PermissionKind::LoopbackNetwork => t!("rune.browser.prompt.perm.web.loopback", host = host),
     }
 }

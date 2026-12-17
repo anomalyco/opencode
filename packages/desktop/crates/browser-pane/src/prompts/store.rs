@@ -442,6 +442,7 @@ pub(crate) fn scrub_chromium_preferences_for_older_engine(
     let tables: &[(&str, PermissionKind)] = &[
         ("notifications", PermissionKind::Notifications),
         ("clipboard", PermissionKind::ClipboardRead),
+        ("loopback_network", PermissionKind::LoopbackNetwork),
         ("geolocation", PermissionKind::Location),
         ("geolocation_with_options", PermissionKind::Location),
         ("media_stream_camera", PermissionKind::Camera),

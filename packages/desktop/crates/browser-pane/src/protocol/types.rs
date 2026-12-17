@@ -69,6 +69,7 @@ pub enum PermissionKind {
     Location,
     Notifications,
     ClipboardRead,
+    LoopbackNetwork,
 }
 
 impl PermissionKind {
@@ -79,6 +80,7 @@ impl PermissionKind {
             Self::Location => "location",
             Self::Notifications => "notifications",
             Self::ClipboardRead => "clipboard-read",
+            Self::LoopbackNetwork => "loopback-network",
         }
     }
 }
