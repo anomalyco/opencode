@@ -260,11 +260,11 @@ export const syncRetentionCohort = Effect.fn("StatSync.retentionCohort")(functio
         ),
       )).flatMap((row) => toRetentionAggregate(row, catalog)),
   )
-  // Replace only after the query succeeds, so a failed query keeps the last cohort.
+  // Replace all three together after the query succeeds, including tiers with no eligible users.
   yield* retentionStats.replace(rows, {
     cohortDates: item.cohortDates,
     dataset: Resource.DataSyncConfig.dataset,
-    tier: "Go",
+    tiers: ["Go", "Zen", "all"],
   })
 
   const result = { cohortDate: item.cohortDates[0]!, rows: rows.length }
