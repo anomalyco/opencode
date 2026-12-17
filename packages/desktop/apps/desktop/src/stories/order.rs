@@ -30,6 +30,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Sidebar/Archive undo",
     "Sidebar/Archive out",
     "Sidebar/Session motion",
+    "Sidebar/Groups",
     "Home/Session search",
     "Home/No server",
     "Components/Odometer",
