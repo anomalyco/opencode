@@ -305,7 +305,8 @@ pub fn view(s: &App, p: &Pal) -> El {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
         let n = lines.len();
-        let estimate = if layout.is_some() { DETAILED_EST } else { COMPACT_EST };
+        let two_line = layout.is_some() || settings.show_project || (settings.show_server && input.servers.len() > 1);
+        let estimate = if two_line { DETAILED_EST } else { COMPACT_EST };
         let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(lines));
         let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), Rc::clone(lines));
         let built_layout = layout.clone();
@@ -350,7 +351,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let is_first = matches!(line, NavLine::Row { row: 0, .. });
                         let is_last = matches!(line, NavLine::Row { row, size, .. } if row + 1 == size);
                         let rail_top = if is_first { above } else { 0.0 };
-                        let rail_bottom = if !is_last { 0.0 } else if built_layout.is_some() { 8.0 } else { 6.0 };
+                        let rail_bottom = if !is_last { 0.0 } else if two_line { 8.0 } else { 6.0 };
                         el().w_full()
                             .child(el().w_full().pt(above).pl(18.0).child(child))
                             .child(
