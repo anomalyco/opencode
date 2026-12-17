@@ -248,13 +248,13 @@ pub(super) fn bottom_trim(last: &str, open_fence: bool) -> f32 {
 }
 
 /// Bottom half-leading for the last nonblank line using `thought_markdown_style`
-/// (`THOUGHT` for headings 1–4, `thought_font()` otherwise).
+/// (`THOUGHT` for headings 1–6 — `heading_font(4, THOUGHT)` cascades to 5–6 — `thought_font()` otherwise).
 pub(super) fn thought_bottom_trim(last: &str, open_fence: bool) -> f32 {
     if is_non_prose_tail(last, open_fence) {
         return 0.0;
     }
     let style = match atx_heading_level(last) {
-        Some(1..=4) => crate::style::THOUGHT,
+        Some(1..=6) => crate::style::THOUGHT,
         _ => crate::style::thought_font(),
     };
     line_insets(style).1
