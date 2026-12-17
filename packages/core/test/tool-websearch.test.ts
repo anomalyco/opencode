@@ -588,4 +588,66 @@ describe("WebSearchTool registration", () => {
       )
     }),
   )
+
+  it.effect("redacts credentials, truncates details, and covers remaining request error categories", () =>
+    Effect.gen(function* () {
+      const requestError = (cause: unknown) =>
+        new WebSearch.RequestError({ providerID: WebSearch.ID.make("exa"), cause })
+
+      const redacted = WebSearch.describeRequestError(
+        requestError(
+          TestWebSearch.transportError(
+            new Error(
+              'Authorization: Basic dXNlcjpwYXNz, Bearer sk-abc123 apiKey=secret1 token:secret2 "token":"secret3" https://user:pw@host/x wss://user:pw@host',
+            ),
+          ),
+        ),
+      )
+      expect(redacted).toContain("Authorization: REDACTED")
+      expect(redacted).toContain("Bearer REDACTED")
+      expect(redacted).toContain("apiKey=REDACTED")
+      expect(redacted).toContain("token:REDACTED")
+      expect(redacted).toContain('"token":"REDACTED"')
+      expect(redacted).toContain("https://REDACTED:REDACTED@host/x")
+      expect(redacted).toContain("wss://REDACTED:REDACTED@host")
+      for (const secret of ["dXNlcjpwYXNz", "sk-abc123", "secret1", "secret2", "secret3", "user:pw"])
+        expect(redacted).not.toContain(secret)
+
+      expect(WebSearch.describeRequestError(requestError(new Error("x".repeat(1000))))).toBe(
+        `Web search failed via exa: ${"x".repeat(300)}…`,
+      )
+
+      expect(WebSearch.describeRequestError(requestError(TestWebSearch.emptyBodyError(204)))).toBe(
+        "Web search empty response (HTTP 204) via exa",
+      )
+      expect(WebSearch.describeRequestError(requestError(TestWebSearch.invalidUrlError(new Error("bad url"))))).toBe(
+        "Web search invalid request URL via exa: bad url",
+      )
+
+      const schemaError = yield* Schema.decodeUnknownEffect(Schema.Number)("sensitive request body").pipe(Effect.flip)
+      const encodeMessage = WebSearch.describeRequestError(requestError(TestWebSearch.encodeError(schemaError)))
+      expect(encodeMessage).toBe("Web search request encoding error via exa")
+      expect(encodeMessage).not.toContain("sensitive request body")
+
+      const syntaxMessage = WebSearch.describeRequestError(
+        requestError(new SyntaxError('Unexpected token in JSON: "sensitive response body"')),
+      )
+      expect(syntaxMessage).toBe("Web search invalid response via exa")
+      expect(syntaxMessage).not.toContain("sensitive response body")
+
+      const nested = Object.assign(new Error("connection failed"), { code: "ECONNREFUSED" })
+      const fetchError = Object.assign(new Error("fetch failed"), { cause: nested })
+      expect(WebSearch.describeRequestError(requestError(TestWebSearch.transportError(fetchError)))).toBe(
+        "Web search network error via exa: fetch failed: connection failed: ECONNREFUSED",
+      )
+      expect(
+        WebSearch.describeRequestError(
+          requestError(TestWebSearch.transportError(new Error("fetch failed"), undefined, "   ")),
+        ),
+      ).toBe("Web search network error via exa: fetch failed")
+      expect(WebSearch.describeRequestError(requestError(Object.assign(new Error(""), { _tag: "Plugin.Error" })))).toBe(
+        "Web search failed via exa: Plugin.Error",
+      )
+    }),
+  )
 })

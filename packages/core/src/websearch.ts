@@ -80,27 +80,37 @@ export function describeRequestError(error: RequestError): string {
         return `Web search invalid response (HTTP ${reason.response.status}) ${via}`
       case "EmptyBodyError":
         return `Web search empty response (HTTP ${reason.response.status}) ${via}`
-      case "TransportError": {
-        const detail = diagnosticText(reason.description ?? errorDetail(reason.cause))
-        return `Web search network error ${via}${detail ? `: ${detail}` : ""}`
-      }
-      case "EncodeError": {
-        const detail = diagnosticText(reason.description ?? errorDetail(reason.cause))
-        return `Web search request encoding error ${via}${detail ? `: ${detail}` : ""}`
-      }
-      case "InvalidUrlError": {
-        const detail = diagnosticText(reason.description ?? errorDetail(reason.cause))
-        return `Web search invalid request URL ${via}${detail ? `: ${detail}` : ""}`
-      }
+      case "TransportError":
+        return withHttpDetail("Web search network error", via, reason)
+      case "EncodeError":
+        return withHttpDetail("Web search request encoding error", via, reason)
+      case "InvalidUrlError":
+        return withHttpDetail("Web search invalid request URL", via, reason)
+      default:
+        return `Web search request failed ${via}`
     }
   }
-  if (Schema.isSchemaError(cause)) return `Web search invalid response ${via}`
+  if (Schema.isSchemaError(cause) || cause instanceof SyntaxError) return `Web search invalid response ${via}`
   const message = errorMessage(cause)
   return message ? `Web search failed ${via}: ${message}` : `Web search failed ${via}`
 }
 
+function withHttpDetail(
+  label: string,
+  via: string,
+  reason: { readonly description?: string; readonly cause?: unknown },
+) {
+  const detail = diagnosticText(reason.description) || errorDetail(reason.cause)
+  return detail ? `${label} ${via}: ${detail}` : `${label} ${via}`
+}
+
 function errorMessage(cause: unknown): string {
-  if (cause instanceof Error) return diagnosticText(cause.message)
+  if (cause instanceof Error) {
+    const message = diagnosticText(cause.message)
+    if (message) return message
+    if ("_tag" in cause && typeof cause._tag === "string") return diagnosticText(cause._tag)
+    return cause.name && cause.name !== "Error" ? diagnosticText(cause.name) : ""
+  }
   if (typeof cause === "string") return diagnosticText(cause)
   if (typeof cause === "object" && cause !== null && "_tag" in cause && typeof cause._tag === "string")
     return diagnosticText(cause._tag)
@@ -109,27 +119,40 @@ function errorMessage(cause: unknown): string {
 
 function errorDetail(cause: unknown): string {
   if (typeof cause === "string") return diagnosticText(cause)
-  if (!(cause instanceof Error)) return ""
+  if (!(cause instanceof Error) || Schema.isSchemaError(cause) || cause instanceof SyntaxError) return ""
   const code = "code" in cause && typeof cause.code === "string" ? cause.code : undefined
   const message = diagnosticText(cause.message)
-  const nested = cause.cause instanceof Error ? diagnosticText(cause.cause.message) : ""
+  const nestedCause =
+    cause.cause instanceof Error && !Schema.isSchemaError(cause.cause) && !(cause.cause instanceof SyntaxError)
+      ? cause.cause
+      : undefined
+  const nested = nestedCause ? diagnosticText(nestedCause.message) : ""
+  const nestedCode =
+    nestedCause && "code" in nestedCause && typeof nestedCause.code === "string" ? nestedCause.code : undefined
+  const known = [message, nested].filter(Boolean).join(" ")
   return [
     message,
-    code && !message.includes(code) ? code : undefined,
+    code && !known.includes(code) ? code : undefined,
     nested && nested !== message ? nested : undefined,
+    nestedCode && nestedCode !== code && !known.includes(nestedCode) ? nestedCode : undefined,
   ]
     .filter((part): part is string => Boolean(part))
     .join(": ")
 }
 
-// Provider messages can come from remote servers, so keep them short and remove URL credentials or query values.
+// Provider messages can come from remote servers, so keep them short and remove credentials or URL secrets.
 function diagnosticText(value: string | undefined): string {
   if (!value) return ""
   const redacted = value
     .replace(/\s+/g, " ")
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer REDACTED")
-    .replace(/\b(https?:\/\/)[^\s/?#@]+@/gi, "$1REDACTED:REDACTED@")
+    .replace(/\b(authorization)("?\s*[:=]\s*"?)(?:[A-Za-z][A-Za-z0-9_-]*\s+)?\S+/gi, "$1$2REDACTED")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 REDACTED")
+    .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#@]+@/gi, "$1REDACTED:REDACTED@")
     .replace(/([?&][^=\s&#]+)=([^&#\s]*)/g, "$1=REDACTED")
+    .replace(
+      /\b((?:[a-z0-9_-]*)(?:api[_-]?key|token|secret|password)[a-z0-9_-]*)("?\s*[:=]\s*"?)([^\s"&,;}]+)/gi,
+      "$1$2REDACTED",
+    )
     .trim()
   return redacted.length > DIAGNOSTIC_LIMIT ? `${redacted.slice(0, DIAGNOSTIC_LIMIT)}…` : redacted
 }
