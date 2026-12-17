@@ -675,12 +675,14 @@ impl App {
         }
         crate::windows::peer::touch(self);
         // A fresh profile has used no projects yet: Home lists none, as Desktop's
-        // `usedProjectIDs` starts empty.
-        let saved_projects = match &*self.source {
-            Source::Live { server, .. } => Some(crate::tabs::load_projects_for_key(crate::servers::runtime::active(self), &server.base).unwrap_or_default()),
-            Source::Fixture => None,
+        // `usedProjectIDs` starts empty; upgraded V1 stores reconcile `server.projects` and stale IDs.
+        let seed = match &*self.source {
+            Source::Live { server, .. } => crate::projects::ProjectSeed::Live(
+                crate::tabs::load_projects_for_key(crate::servers::runtime::active(self), &server.base),
+            ),
+            Source::Fixture => crate::projects::ProjectSeed::Fixture,
         };
-        self.init_used_projects(saved_projects);
+        self.init_used_projects(seed);
         // Keep a restored Route::Session until `connect` verifies it via `Request::Lookup`
         // (it may be a subagent, archived Inbox session, or older than 500 roots).
         self.sort_projects();
