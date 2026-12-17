@@ -191,7 +191,8 @@ pub fn forget_session(host: &mut dyn FilesHost, sid: &str) {
     {
         let pane = host.files_mut();
         pane.forget_video_auth_session(sid);
-        if pane.find_fetches.remove(sid).is_some() {
+        if let Some(prev) = pane.find_fetches.remove(sid) {
+            prev.cancel();
             shrink_if_empty(&mut pane.find_fetches);
         }
         pane.prune_dead_shared_dirs();
