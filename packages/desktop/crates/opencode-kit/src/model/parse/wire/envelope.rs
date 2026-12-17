@@ -129,6 +129,9 @@ impl<'de> Visitor<'de> for EnvVisitor {
                     _ => (None, None),
                 };
                 let mut cold = AssistantCold {
+                    details: crate::model::HistoryDetails::from_preview(metadata_raw.filter(|m| m.get().contains("opencodeDeferred"))
+                        .and_then(|m| serde_json::from_str::<Value>(m.get()).ok())
+                        .is_some_and(|m| m["experimental"]["opencodeDeferred"] == true)),
                     text_phases,
                     error: err_msg,
                     failure,

@@ -684,8 +684,8 @@ impl super::State {
 #[cfg(feature = "perf-monitor")]
 fn read_of_bytes(read_of: &ReadOf) -> usize {
     match read_of {
-        ReadOf::Before(cursor) => cursor.capacity(),
-        ReadOf::Newest | ReadOf::One => 0,
+        ReadOf::Before(cursor) | ReadOf::One(cursor) => cursor.capacity(),
+        ReadOf::Newest => 0,
     }
 }
 

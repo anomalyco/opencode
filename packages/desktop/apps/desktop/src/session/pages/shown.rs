@@ -188,7 +188,7 @@ impl crate::App {
     pub(crate) fn hover_prefetch(&self, key: &str, inside: bool, tx: &mut rune::Tx) {
         let event = if inside {
             match self.resolve_prefetch_target(key).filter(|(_, id)| !self.is_prefetch_cached(id)) {
-                Some((server, id)) => HoverPrefetchEvent::Enter { key, server, id, now: tx.clock() },
+                Some((server, id)) => HoverPrefetchEvent::Enter { key, server, id, target: HoverTarget::Session, now: tx.clock() },
                 None => HoverPrefetchEvent::Clear,
             }
         } else {
@@ -198,6 +198,20 @@ impl crate::App {
             let mut st = self.kernel.slots.untracked(&HOVER_PREFETCH).0.borrow_mut();
             step_hover_prefetch(&mut st, event)
         };
+        apply_hover_prefetch(self, effect, tx);
+    }
+
+    pub(crate) fn hover_detail(&self, session: &str, key: &str, inside: bool, tx: &mut rune::Tx) {
+        let event = if inside {
+            if !self.lazy_history_enabled() { return; }
+            HoverPrefetchEvent::Enter {
+                key, id: session, target: HoverTarget::Detail,
+                server: crate::servers::runtime::active(self).clone(), now: tx.clock(),
+            }
+        } else {
+            HoverPrefetchEvent::Leave { key }
+        };
+        let effect = step_hover_prefetch(&mut self.kernel.slots.untracked(&HOVER_PREFETCH).0.borrow_mut(), event);
         apply_hover_prefetch(self, effect, tx);
     }
 
@@ -582,7 +596,10 @@ impl crate::App {
                 }
                 self.step_history(&id, super::machines::HistoryEvent::Discarded { sent: &cursor, now: rune::time::Instant::now() }, tx)
             }
-            super::bridge::ReadOf::One => false,
+            super::bridge::ReadOf::One(_) => {
+                self.hydrate_loaded(&id, usize::MAX);
+                false
+            }
         }
     }
 }
@@ -603,6 +620,9 @@ fn is_remote_tab_uid(key: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HoverTarget { Session, Detail }
+
 #[derive(Clone, Debug, Default, PartialEq)]
 enum HoverPrefetchState {
     #[default]
@@ -611,6 +631,7 @@ enum HoverPrefetchState {
         key: String,
         server: opencode_kit::servers::ServerKey,
         id: String,
+        target: HoverTarget,
         due: f64,
     },
 }
@@ -620,6 +641,7 @@ enum HoverPrefetchEvent<'a> {
         key: &'a str,
         server: opencode_kit::servers::ServerKey,
         id: &'a str,
+        target: HoverTarget,
         now: f64,
     },
     Leave {
@@ -636,6 +658,8 @@ enum HoverPrefetchEffect {
     WakeAt(f64),
     CancelWake,
     Prefetch {
+        target: HoverTarget,
+        key: String,
         server: opencode_kit::servers::ServerKey,
         id: String,
     },
@@ -643,12 +667,13 @@ enum HoverPrefetchEffect {
 
 fn step_hover_prefetch(state: &mut HoverPrefetchState, event: HoverPrefetchEvent<'_>) -> HoverPrefetchEffect {
     match event {
-        HoverPrefetchEvent::Enter { key, server, id, now } => {
+        HoverPrefetchEvent::Enter { key, server, id, target, now } => {
             let due = now + HOVER_PREFETCH_DELAY_SECS;
             *state = HoverPrefetchState::Pending {
                 key: key.to_owned(),
                 server,
                 id: id.to_owned(),
+                target,
                 due,
             };
             HoverPrefetchEffect::WakeAt(due)
@@ -673,8 +698,8 @@ fn step_hover_prefetch(state: &mut HoverPrefetchState, event: HoverPrefetchEvent
             HoverPrefetchState::Idle => HoverPrefetchEffect::None,
             HoverPrefetchState::Pending { due, .. } if now + 1e-6 < *due => HoverPrefetchEffect::WakeAt(*due),
             HoverPrefetchState::Pending { .. } => {
-                let HoverPrefetchState::Pending { server, id, .. } = std::mem::take(state) else { unreachable!() };
-                HoverPrefetchEffect::Prefetch { server, id }
+                let HoverPrefetchState::Pending { server, id, target, key, .. } = std::mem::take(state) else { unreachable!() };
+                HoverPrefetchEffect::Prefetch { server, id, target, key }
             }
         },
     }
@@ -698,9 +723,12 @@ fn apply_hover_prefetch(s: &crate::App, effect: HoverPrefetchEffect, tx: &mut ru
         HoverPrefetchEffect::None => {}
         HoverPrefetchEffect::WakeAt(due) => tx.wake_at_key(HOVER_PREFETCH_WAKE_KEY, due),
         HoverPrefetchEffect::CancelWake => tx.cancel_wake(HOVER_PREFETCH_WAKE_KEY),
-        HoverPrefetchEffect::Prefetch { server, id } => {
+        HoverPrefetchEffect::Prefetch { server, id, target, key } => {
             if *crate::servers::runtime::active(s) == server {
-                s.prefetch_session_id(&id);
+                match target {
+                    HoverTarget::Session => s.prefetch_session_id(&id),
+                    HoverTarget::Detail => s.prefetch_detail(&id, &key),
+                }
             }
         }
     }

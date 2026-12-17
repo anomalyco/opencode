@@ -495,6 +495,13 @@ fn cached_with<S: TimelineHost>(
         )
             .hash(&mut h);
         (c.summary().input.input_hash, c.summary().metadata_hash).hash(&mut h);
+        // Keep the same memo root (and keyboard focus) when the result arrives.
+        if crate::history::placeholder(c) {
+            true.hash(&mut h);
+            if console::console_open(s, c) {
+                crate::history::tool_owner(s, cx.session, c.id).map(|a| a.details()).hash(&mut h);
+            }
+        }
         if flat && c.name == "execute" {
             execute::shown_calls(s, c.id).hash(&mut h);
         } else if (flatten || c.is_script_error()) && let Some(sid) = c.summary().source_call_id() {

@@ -189,6 +189,7 @@ pub(super) fn assistant_of(
         }
     }
     let mut cold = AssistantCold {
+        details: crate::model::HistoryDetails::from_preview(m["metadata"]["experimental"]["opencodeDeferred"] == true),
         text_phases,
         error: m["error"]["message"].as_str().map(str::to_owned),
         failure: StepError::parse(&m["error"]),

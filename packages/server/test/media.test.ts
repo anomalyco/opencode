@@ -104,6 +104,8 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         // Without the capability, reads stay byte-for-byte what was imported.
         expect((await plain.message.list({ sessionID, order: "asc" })).data).toEqual([user, assistant])
 
+        const prefetch = client(handler, "experimental-lazy-history")
+        expect((await prefetch.message.list({ sessionID, order: "asc" })).data).toEqual([user, assistant])
         const refs: unknown = (await opted.message.list({ sessionID, order: "asc" })).data
         expect(refs).toEqual([
           {
@@ -157,6 +159,8 @@ it.live("serves stored media as refs only to clients that opt in while experimen
             ],
           },
         ])
+        const lazy = client(handler, "experimental-media-uri, experimental-lazy-history")
+        expect(refs).toEqual((await lazy.message.list({ sessionID, order: "asc" })).data)
         const single: unknown = await opted.session.message.get({ sessionID, messageID: "msg_media_user" })
         expect(single).toMatchObject({ files: [{ uri: media(png) }, { data: text }, {}, {}] })
         expect(await plain.session.message.get({ sessionID, messageID: "msg_media_user" })).toEqual(user)

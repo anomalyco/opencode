@@ -398,6 +398,7 @@ pub(crate) type PageOutcome = Result<Arc<Page>, (Key, bridge::ReadOf, bool, open
 pub(crate) type PageResult = (u64, PageOutcome);
 
 pub(crate) struct Pages {
+    lazy: Arc<std::sync::atomic::AtomicBool>,
     shared: Shared,
     pool: worker::PoolHandle,
     results: Receiver<DeliveredPage>,
@@ -442,12 +443,14 @@ impl Pages {
             let page = Arc::try_unwrap(arc).unwrap_or_else(|p| (*p).clone());
             q.ready.entries.push_back(ready::ReadyEntry::Cached { entry: Box::new(OwnedPage { page, prepared: None }), loaded_at: Instant::now() });
         }
-        (Self { shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
+        (Self { lazy: Arc::default(), shared: SharedQueue::new(QueueState::Running(Box::new(q))), pool: worker::PoolHandle::none(), results, fixture_results: Some(fixture_results), peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: None, server: String::new(), early: None, io: None }, send)
     }
 
     pub(crate) fn live(server: Server, wake: Waker, early: Option<Early>, images: Arc<rune::ImageCache>) -> Self {
         let base = server.base.clone();
-        let mut pages = Self::new(early::fetch(server), wake, images);
+        let lazy = Arc::default();
+        let mut pages = Self::new(early::fetch(server, Arc::clone(&lazy)), wake, images);
+        pages.lazy = lazy;
         pages.server = base;
         pages.early = early;
         pages
@@ -458,7 +461,7 @@ impl Pages {
         let (out, results) = channel();
         let io = (fetch, out, wake.clone(), images);
         let pool = worker::PoolHandle::register(&shared, &io);
-        Self { shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
+        Self { lazy: Arc::default(), shared, pool, results, fixture_results: None, peeked: std::cell::RefCell::new(None), last_active: std::cell::RefCell::new(None), tabs_ver: std::cell::Cell::new(u64::MAX), wake: Some(wake), server: String::new(), early: None, io: Some(io) }
     }
 
     pub(crate) fn has_loaded(&self, id: &str) -> bool { self.with_queue(false, |q| q.ready.entries.iter().any(|e| e.is_loaded() && e.page().key.id == id)) }
@@ -534,9 +537,9 @@ impl Pages {
         let speculative = !explicit;
         q.failed.retain(|_, until| *until > Instant::now());
         if speculative && (q.failed.contains_key(&job.key) || (job.key.updated != 0 && ready::has_key(&q.ready, &job.key, q.epoch))) { return; }
-        // A speculative in-flight read lacks explicit-open capabilities. It must not
-        // swallow the foreground read when the reader selects its session.
-        if q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
+        // Single reads share by message ID across session updates; lists need matching capabilities.
+        if job.one && q.active.iter().any(|(_, key, cursor, _)| key.id == job.key.id && *cursor == job.cursor)
+            || q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), true))
             || (!explicit && q.active.contains(&(q.epoch, job.key.clone(), job.cursor.clone(), false))) { return; }
         job.flight = Some(self.shared.begin_flight());
         if job.lane == Lane::Foreground
@@ -637,6 +640,7 @@ impl crate::App {
         crate::session_state::known(self, id, tx);
         self.composer_ext.attach.adopt(&page.images);
         let slice = owned.as_ref().map_or(page.messages.as_slice(), OwnedMessages::as_slice);
+        self.hydrate_open(&page.key, slice);
         self.note_start_page(id, slice.iter().any(|m| !matches!(m, Message::User { .. })), tx);
         let raw_len = slice.len();
         let added = slice.iter().filter(|m| !self.transcripts.get(id).is_some_and(|t| t.contains_id(m.id()))).count();

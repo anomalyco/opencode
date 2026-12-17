@@ -20,6 +20,7 @@ pub mod composer;
 pub mod copied;
 pub mod diagram;
 pub mod disclosure;
+mod history;
 pub mod experiments;
 pub mod dock;
 #[cfg(not(target_arch = "wasm32"))]
@@ -292,9 +293,11 @@ pub trait TimelineHost: Sized + 'static {
         Some(native)
     }
 
+    fn load_disclosure(&mut self, _key: &str) {}
+    fn hover_detail(&self, _session: &str, _key: &str, _inside: bool, _tx: &mut Tx) {}
+    fn retry_detail(&mut self, _session: &str, _message: &str) {}
     fn expanded(&self) -> &disclosure::Disclosures;
     fn expanded_mut(&mut self) -> &mut disclosure::Disclosures;
-
     fn copied_state(&self) -> &copied::Copied;
     fn copied_state_mut(&mut self) -> &mut copied::Copied;
 

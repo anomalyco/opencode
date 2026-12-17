@@ -406,6 +406,7 @@ fn apply_effects<S: TimelineHost>(s: &mut S, mut tx: Option<&mut Tx>, now: Optio
 /// Opens `key` if the reader hadn't, else lets it follow its default (shut); true when it is now open.
 pub fn toggle_expanded<S: TimelineHost>(s: &mut S, key: &str) -> bool {
     let opening = !s.expanded().contains(key);
+    if opening { s.load_disclosure(key); }
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(sid.as_deref(), key, if opening { Event::Open } else { Event::Forget });
     apply_effects(s, None, None, fx);
@@ -424,6 +425,7 @@ pub fn set_open<S: TimelineHost>(s: &mut S, key: &str, open: bool) { shut_or_ope
 
 /// Opens `key`, or shuts it for good when `default_open` says it would show open untouched.
 fn shut_or_open<S: TimelineHost>(s: &mut S, key: &str, open: bool, default_open: bool) {
+    if open { s.load_disclosure(key); }
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(sid.as_deref(), key, if open { Event::Open } else { Event::Shut { default_open } });
     apply_effects(s, None, None, fx);
@@ -668,6 +670,7 @@ pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mu
 /// shut: a disclosure shutting a fifth of a second later follows `default_open` if its own
 /// press opened it. Returns whether `key` is now open.
 fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: bool) -> bool {
+    if opening { s.load_disclosure(key); }
     let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
     // The fold's own wake comes from `poll`, which runs after every event.
     let sid = s.active_session_id().map(str::to_owned);
