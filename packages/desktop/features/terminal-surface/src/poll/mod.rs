@@ -48,18 +48,24 @@ fn ws_mount_flags(
     }
 }
 
+/// Checks live visibility without `grid::is_tab_narrow_shown`'s 10 s eviction hold so hidden
+/// narrow tabs detach immediately instead of retrying or remounting during that window.
 #[allow(clippy::too_many_arguments)]
 fn mount_event(
     host: &dyn TerminalSurfaceHost,
     on_active_srv: bool,
     is_active_ws: bool,
+    narrow_tab: bool,
     has_live: bool,
     window_visible: bool,
     connection: u32,
     now: Option<Duration>,
     tab: &TerminalTab,
 ) -> Option<mount::MountEvent> {
-    let shown = || is_active_ws && is_tab_shown(host, &tab.id);
+    let shown = || {
+        is_active_ws
+            && (idle_detach::with_panel_key(&tab.id, |k| host.side_tab_visible(k)) || narrow_tab)
+    };
     match tab.mount {
         mount::Mount::Live { connection: was }
         | mount::Mount::Retrying { connection: was, .. }
@@ -129,13 +135,16 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost, now_secs: f64) -> bo
     let has_live = host.live_server().is_some();
     let active_srv = has_live.then(|| ops::server_id_str(host));
     let window_visible = host.terminal_window_visible();
+    let narrow_active = host.narrow_terminal_active();
     let connection = host.terminal_untracked().connections;
     let active_root = host.active_session_id().map(|id| host.panel_root(id));
     let active_wk = active_workspace_key_untracked(host);
     let needs_sync = host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
         let (on_srv, is_active) = ws_mount_flags(wk, active_srv, active_root, active_wk);
+        let active_tab = (is_active && narrow_active).then(|| ws_active_id(ws)).flatten();
         ws.tabs.iter().any(|t| {
-            mount_event(host, on_srv, is_active, has_live, window_visible, connection, now, t).is_some()
+            let narrow_tab = active_tab == Some(t.id.as_str());
+            mount_event(host, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, t).is_some()
         })
     });
     if !needs_sync {
@@ -161,14 +170,11 @@ fn sync_terminal_mounts(host: &mut dyn TerminalSurfaceHost, now_secs: f64) -> bo
             active_root.as_deref(),
             routed.as_deref(),
         );
-        let event = host
-            .terminal_untracked()
-            .workspaces
-            .get(&wk)
-            .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
-            .and_then(|tab| {
-                mount_event(host, on_srv, is_active, has_live, window_visible, connection, now, tab)
-            });
+        let event = host.terminal_untracked().workspaces.get(&wk).and_then(|ws| {
+            let tab = ws.tabs.iter().find(|t| t.id == id)?;
+            let narrow_tab = is_active && narrow_active && ws_active_id(ws) == Some(tab.id.as_str());
+            mount_event(host, on_srv, is_active, narrow_tab, has_live, window_visible, connection, now, tab)
+        });
         let Some(event) = event else {
             continue;
         };
