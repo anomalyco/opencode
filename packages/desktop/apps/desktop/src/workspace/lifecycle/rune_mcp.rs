@@ -68,6 +68,8 @@ struct SyncInputs {
     tabs: u64,
     sessions: (u64, u64),
     running: (u64, u64),
+    starts: (u64, u64),
+    stops: (u64, u64),
     inboxes: (u64, u64),
     pending: (u64, u64),
     launch: (u64, u64),
@@ -174,6 +176,8 @@ fn sync_inputs(s: &App) -> SyncInputs {
         tabs: Tracked::version(&s.tabs),
         sessions: crate::session_cost::sessions_lineage_version(s),
         running: (Tracked::id(&s.running), Tracked::version(&s.running)),
+        starts: (Tracked::id(&s.queue.starts), Tracked::version(&s.queue.starts)),
+        stops: (Tracked::id(&s.stops), Tracked::version(&s.stops)),
         inboxes: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
         pending: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         launch: (Tracked::id(&s.launch), Tracked::version(&s.launch)),
@@ -265,8 +269,8 @@ impl RuneMcpHost for App {
                 for id in running {
                     roots.insert(App::root_of(self, id));
                 }
-                for (id, inbox) in inboxes {
-                    if !inbox.items.is_empty() || inbox.compaction.is_some() {
+                for id in inboxes.keys() {
+                    if crate::session::meta::status::inbox_active_for_untracked(self, id) {
                         roots.insert(App::root_of(self, id));
                     }
                 }

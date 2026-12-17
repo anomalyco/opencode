@@ -659,13 +659,8 @@ impl App {
     /// at or before the last idle boundary while neither running nor starting are stranded:
     /// visible in the inbox, not busy.
     pub(crate) fn inbox_active_for(&self, id: &str) -> bool {
-        opencode_kit::model::inbox_active_for(
-            self.inboxes.get(id),
-            self.running.contains(id),
-            self.queue.starts.has(id),
-            self.stops.confirmed(id),
-            self.session_untracked(id).and_then(|s| s.idle.get()),
-        )
+        let _ = (&*self.inboxes, &*self.running, &*self.queue.starts, &*self.stops);
+        crate::session::meta::status::inbox_active_for_untracked(self, id)
     }
 
     pub(crate) fn inbox_busy(&self, id: &str) -> bool { self.inbox_active_for(id) }

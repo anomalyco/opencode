@@ -149,6 +149,7 @@ mod native {
         running: u64,
         working_jobs: u64,
         starts: u64,
+        stops: u64,
         inboxes: u64,
         inbox_state: (u64, u64),
         permission_sent: u64,
@@ -200,7 +201,7 @@ mod native {
                     busy_roots.insert(self.root_of(&job.session_id));
                 }
                 for id in Tracked::untracked(&self.inboxes).keys() {
-                    if self.inbox_active_for(id) {
+                    if crate::session::meta::status::inbox_active_for_untracked(self, id) {
                         busy_roots.insert(self.root_of(id));
                     }
                 }
@@ -299,6 +300,7 @@ mod native {
                 running: Tracked::version(&self.running),
                 working_jobs: self.kernel.slots.version(&crate::subagents::WORKING_JOBS),
                 starts: Tracked::version(&self.queue.starts),
+                stops: Tracked::version(&self.stops),
                 inboxes: Tracked::version(&self.inboxes),
                 inbox_state: (
                     Tracked::id(self.sidebar_inbox.state_tracked()),

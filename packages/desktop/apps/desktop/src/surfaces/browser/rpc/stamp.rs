@@ -140,6 +140,7 @@ pub(super) struct ReconcileStamp {
     source: (u64, u64),
     checkout: (u64, u64),
     starts: (u64, u64),
+    stops: (u64, u64),
     tabs: (u64, u64),
     route: (u64, u64),
     sessions: (u64, u64),
@@ -198,6 +199,7 @@ impl ReconcileStamp {
             || self.tabs != cur.tabs
             || self.sessions != cur.sessions
             || self.starts != cur.starts
+            || self.stops != cur.stops
             || self.running != cur.running
             || self.inboxes != cur.inboxes
             || self.pending != cur.pending
@@ -317,6 +319,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         source: cell(&app.source),
         checkout: cell(app.checkout.tracked()),
         starts: cell(&app.queue.starts),
+        stops: cell(&app.stops),
         tabs: cell(&app.tabs),
         route: cell(&app.route),
         sessions: crate::session_cost::sessions_structural_version(app),

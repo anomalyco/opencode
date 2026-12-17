@@ -103,6 +103,17 @@ pub(crate) fn working_starts<'a>(
     starts
 }
 
+/// Untracked counterpart of `App::inbox_active_for` for paused stamp and poll paths.
+pub(crate) fn inbox_active_for_untracked(s: &App, id: &str) -> bool {
+    opencode_kit::model::inbox_active_for(
+        rune::Tracked::untracked(&s.inboxes).get(id),
+        rune::Tracked::untracked(&s.running).contains(id),
+        rune::Tracked::untracked(&s.queue.starts).has(id),
+        rune::Tracked::untracked(&s.stops).confirmed(id),
+        s.session_untracked(id).and_then(|i| i.idle.get()),
+    )
+}
+
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
     for effect in effects {
         match effect {

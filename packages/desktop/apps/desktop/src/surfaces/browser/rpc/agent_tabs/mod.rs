@@ -365,7 +365,7 @@ fn collect_subagent_chain_here(app: &App, start_sid: &str) -> Vec<String> {
 fn session_self_active_here(app: &App, sid: &str) -> bool {
     Tracked::untracked(&app.queue.starts).has(sid)
         || Tracked::untracked(&app.running).contains(sid)
-        || app.inbox_active_for(sid)
+        || crate::session::meta::status::inbox_active_for_untracked(app, sid)
         || Tracked::untracked(&app.pending).iter().any(|p| p.session() == sid)
         || Tracked::untracked(&app.requests).iter().any(|(x, _)| x == sid)
 }
@@ -378,7 +378,7 @@ fn subtree_active_here(app: &App, sid: &str) -> bool {
     Tracked::untracked(&app.running).iter().any(|x| in_subtree(x))
         || Tracked::untracked(&app.inboxes)
             .keys()
-            .any(|x| app.inbox_active_for(x) && in_subtree(x))
+            .any(|x| crate::session::meta::status::inbox_active_for_untracked(app, x) && in_subtree(x))
         || Tracked::untracked(&app.pending).iter().any(|p| in_subtree(p.session()))
         || Tracked::untracked(&app.requests).iter().any(|(x, _)| in_subtree(x))
 }

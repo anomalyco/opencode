@@ -393,7 +393,7 @@ impl ReconcileStamp {
                 || !Tracked::untracked(&app.requests).is_empty()
                 || Tracked::untracked(&app.inboxes)
                     .keys()
-                    .any(|sid| app.inbox_active_for(sid))
+                    .any(|sid| crate::session::meta::status::inbox_active_for_untracked(app, sid))
                 || app.checkout.has_parked_active_work(app)
                 || st.sessions.values().any(|att| {
                     matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })

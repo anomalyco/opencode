@@ -353,7 +353,7 @@ pub(super) fn reconcile_sessions(app: &mut App, now: Instant) -> bool {
                 && Tracked::untracked(&app.running).is_empty()
                 && Tracked::untracked(&app.pending).is_empty()
                 && Tracked::untracked(&app.requests).is_empty()
-                && !Tracked::untracked(&app.inboxes).keys().any(|sid| app.inbox_active_for(sid))
+                && !Tracked::untracked(&app.inboxes).keys().any(|sid| crate::session::meta::status::inbox_active_for_untracked(app, sid))
                 && !app.checkout.has_parked_active_work(app)
                 && !st.sessions.values().any(|att| matches!(att.attach.state, AttachState::Blocked { reason: BlockReason::Replaced })))
     });

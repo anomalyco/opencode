@@ -69,6 +69,7 @@ mod imp {
         live: bool,
         running: (u64, u64),
         starts: (u64, u64),
+        stops: (u64, u64),
         sessions: (u64, u64),
         inboxes: (u64, u64),
         requests: (u64, u64),
@@ -93,6 +94,7 @@ mod imp {
                 live: false,
                 running: (0, 0),
                 starts: (0, 0),
+                stops: (0, 0),
                 sessions: (0, 0),
                 inboxes: (0, 0),
                 requests: (0, 0),
@@ -105,6 +107,7 @@ mod imp {
             live: true,
             running: cell(&s.running),
             starts: cell(&s.queue.starts),
+            stops: cell(&s.stops),
             sessions: crate::session_cost::sessions_structural_version(s),
             inboxes: cell(&s.inboxes),
             requests: cell(&s.requests),
@@ -121,7 +124,7 @@ mod imp {
         if !Tracked::untracked(&s.running).is_empty()
             || !Tracked::untracked(&s.queue.starts).is_empty()
             || !Tracked::untracked(&s.requests).is_empty()
-            || Tracked::untracked(&s.inboxes).keys().any(|id| s.inbox_active_for(id))
+            || Tracked::untracked(&s.inboxes).keys().any(|id| crate::session::meta::status::inbox_active_for_untracked(s, id))
         {
             return true;
         }
