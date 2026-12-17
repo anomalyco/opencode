@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Font za kod i terminal. Zasnovan je na fontu Iosevka.",
   "settings.appearance.theme.clear": "Očisti filter",
   "settings.appearance.theme.search": "Pretraži teme",
-  "settings.experimental.row.modelPresets.description": "Mijenjajte model, trud i brzinu iz jednog menija favorita, grupisanih prema tome kome plaćate",
-  "settings.experimental.row.modelPresets.title": "Omiljeni modeli",
   "settings.experimental.row.modelRoles.description": "Dodijelite određene modele podagentima i pozadinskim zadacima na posebnoj stranici Uloge",
   "settings.experimental.row.modelRoles.title": "Uloge modela",
   "settings.experimental.row.newCodeModeTimeline.description": "Izravnajte Code Mode skripte u izvorne redove vremenske linije kada je uključena Nova vremenska linija",

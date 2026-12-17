@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Фонтот за код и терминал. Изграден е врз основа на Iosevka.",
   "settings.appearance.theme.clear": "Исчисти филтер",
   "settings.appearance.theme.search": "Пребарај теми",
-  "settings.experimental.row.modelPresets.description": "Менувајте модел, напор и брзина од едно мени со омилени, групирани според тоа кому плаќате",
-  "settings.experimental.row.modelPresets.title": "Омилени модели",
   "settings.experimental.row.modelRoles.description": "Доделете одредени модели на подагенти и заднински задачи на посебна страница „Улоги“",
   "settings.experimental.row.modelRoles.title": "Улоги на модели",
   "settings.experimental.row.newCodeModeTimeline.description": "Израмнете ги скриптите од Code Mode во изворни редови на временската линија кога е овозможена „Нова временска линија“",

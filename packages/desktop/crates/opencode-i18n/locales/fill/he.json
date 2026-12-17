@@ -1530,8 +1530,6 @@
   "settings.appearance.theme.search": "חיפוש ערכות נושא",
   "settings.experimental.row.foldUserMessages.description": "קיפול ההודעות שלך מעבר ל-12 שורות מאחורי לחצן \"קרא עוד\"",
   "settings.experimental.row.foldUserMessages.title": "קיפול הודעות ארוכות",
-  "settings.experimental.row.modelPresets.description": "החלפת מודל, מאמץ ומהירות מתפריט מועדפים אחד, מקובצים לפי מי שמשלמים לו",
-  "settings.experimental.row.modelPresets.title": "מודלים מועדפים",
   "settings.experimental.row.modelRoles.description": "הקצאת מודלים מסוימים לסוכני משנה ולמשימות רקע בעמוד תפקידים ייעודי",
   "settings.experimental.row.modelRoles.title": "תפקידי מודלים",
   "settings.experimental.row.newCodeModeTimeline.description": "שיטוח סקריפטים של Code Mode לשורות מובנות בציר הזמן כאשר 'ציר זמן חדש' מופעל",

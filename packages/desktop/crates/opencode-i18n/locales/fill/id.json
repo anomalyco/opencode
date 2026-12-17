@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Font kode dan terminal. Dibangun di atas Iosevka.",
   "settings.appearance.theme.clear": "Hapus filter",
   "settings.appearance.theme.search": "Cari tema",
-  "settings.experimental.row.modelPresets.description": "Ganti model, upaya, dan kecepatan dari satu menu favorit, dikelompokkan berdasarkan penyedia pembayaran",
-  "settings.experimental.row.modelPresets.title": "Favorit model",
   "settings.experimental.row.modelRoles.description": "Tetapkan model tertentu untuk subagen dan tugas latar belakang di halaman Peran khusus",
   "settings.experimental.row.modelRoles.title": "Peran model",
   "settings.experimental.row.newCodeModeTimeline.description": "Ratakan skrip Code Mode ke baris linimasa bawaan saat Linimasa baru diaktifkan",

@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Фонт за код и терминал. Заснован је на фонту Јосевка.",
   "settings.appearance.theme.clear": "Обриши филтер",
   "settings.appearance.theme.search": "Претражи теме",
-  "settings.experimental.row.modelPresets.description": "Мењајте модел, напор и брзину из једног менија омиљених, груписаних према томе коме плаћате",
-  "settings.experimental.row.modelPresets.title": "Омиљени модели",
   "settings.experimental.row.modelRoles.description": "Доделите одређене моделе подагентима и позадинским задацима на посебној страници Улоге",
   "settings.experimental.row.modelRoles.title": "Улоге модела",
   "settings.experimental.row.newCodeModeTimeline.description": "Разложите скрипте режима кода у изворне редове временске линије када је омогућена Нова временска линија",

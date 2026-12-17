@@ -41,7 +41,6 @@ struct RowRenderArgs<'a> {
     is_active: bool,
     is_cur: bool,
     highlight_q: &'a str,
-    show_effort: bool,
     drag: Option<(usize, Placement)>,
     offered: &'a [Speed],
     offer: Option<&'a Offer>,
@@ -143,7 +142,6 @@ fn list_section_inner(
                             Vec::new()
                         };
                         let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
-                        let show_effort = matches!(r.kind, RowKind::Preset(_)) || r.preset.variant.is_some() || is_cur;
                         body = body.child(render_row(RowRenderArgs {
                             row: r,
                             number: *number,
@@ -151,7 +149,6 @@ fn list_section_inner(
                             is_active,
                             is_cur,
                             highlight_q,
-                            show_effort,
                             drag,
                             offered: &offered,
                             offer: offer.as_ref(),
@@ -337,7 +334,6 @@ pub(super) fn list_section<S: PickerHost>(
                 a.is_active,
                 a.is_cur,
                 a.highlight_q,
-                a.show_effort,
                 a.drag,
                 a.offered,
                 a.offer,

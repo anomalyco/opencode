@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "කේත සහ පර්යන්ත අකුරු මෝස්තරය. එය Iosevka මත ගොඩනගා ඇත.",
   "settings.appearance.theme.clear": "පෙරහන හිස් කරන්න",
   "settings.appearance.theme.search": "තේමා සොයන්න",
-  "settings.experimental.row.modelPresets.description": "ඔබ ගෙවන සපයන්නා අනුව කාණ්ඩගත කළ ප්‍රියතම මෙනුවකින් ආකෘතිය, උත්සාහය සහ වේගය මාරු කරන්න",
-  "settings.experimental.row.modelPresets.title": "ප්‍රියතම ආකෘති",
   "settings.experimental.row.modelRoles.description": "වෙන් කළ භූමිකා පිටුවක උප-නියෝජිතයන් සහ පසුබිම් කාර්යයන් සඳහා නිශ්චිත ආකෘති පවරන්න",
   "settings.experimental.row.modelRoles.title": "ආකෘති භූමිකා",
   "settings.experimental.row.newCodeModeTimeline.description": "නව කාලරේඛාව සක්‍රීය කළ විට Code Mode ස්ක්‍රිප්ට් සෘජු කාලරේඛා පේළි බවට පත් කරන්න",

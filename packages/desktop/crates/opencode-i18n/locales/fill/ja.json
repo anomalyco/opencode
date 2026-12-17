@@ -1512,8 +1512,6 @@
   "settings.appearance.theme.search": "テーマを検索",
   "settings.experimental.row.foldUserMessages.description": "12 行を超える自分のメッセージを「続きを読む」ボタンの後ろに折りたたみます",
   "settings.experimental.row.foldUserMessages.title": "長いメッセージを折りたたむ",
-  "settings.experimental.row.modelPresets.description": "支払い先ごとにグループ化されたお気に入りメニューから、モデル、思考レベル、速度をまとめて切り替えられます",
-  "settings.experimental.row.modelPresets.title": "モデルのお気に入り",
   "settings.experimental.row.modelRoles.description": "専用のロールページで、サブエージェントやバックグラウンドタスクに特定のモデルを割り当てられます",
   "settings.experimental.row.modelRoles.title": "モデルのロール",
   "settings.experimental.row.newCodeModeTimeline.description": "新しいタイムラインが有効な場合、Code Modeスクリプトをネイティブのタイムライン行としてフラットに表示します",

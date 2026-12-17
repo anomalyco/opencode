@@ -1062,8 +1062,6 @@
   "settings.about.notices.openMono": "Letur fyrir kóða og skipanalínu, byggt á Iosevka.",
   "settings.appearance.theme.clear": "Hreinsa síu",
   "settings.appearance.theme.search": "Leita að þemum",
-  "settings.experimental.row.modelPresets.description": "Skiptu um líkan, vinnslustig og hraða úr einum valmyndalista yfir eftirlæti, flokkuð eftir því hverjum þú greiðir",
-  "settings.experimental.row.modelPresets.title": "Uppáhaldslíkön",
   "settings.experimental.row.modelRoles.description": "Úthlutaðu tilteknum líkönum til undirfulltrúa og bakgrunnsverkefna á síðunni „Hlutverk“",
   "settings.experimental.row.modelRoles.title": "Hlutverk líkana",
   "settings.experimental.row.newCodeModeTimeline.description": "Sýndu skriftur úr kóðaham sem venjulegar línur á tímalínunni þegar „Ný tímalína“ er virk",

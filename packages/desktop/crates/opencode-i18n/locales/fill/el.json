@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Η γραμματοσειρά κώδικα και τερματικού. Βασίζεται στην Iosevka.",
   "settings.appearance.theme.clear": "Εκκαθάριση φίλτρου",
   "settings.appearance.theme.search": "Αναζήτηση θεμάτων",
-  "settings.experimental.row.modelPresets.description": "Εναλλαγή μοντέλου, προσπάθειας και ταχύτητας από ένα μενού αγαπημένων, ομαδοποιημένων ανάλογα με το ποιον πληρώνετε",
-  "settings.experimental.row.modelPresets.title": "Αγαπημένα μοντέλα",
   "settings.experimental.row.modelRoles.description": "Ανάθεση συγκεκριμένων μοντέλων σε υποπράκτορες και εργασίες παρασκηνίου σε ειδική σελίδα Ρόλων",
   "settings.experimental.row.modelRoles.title": "Ρόλοι μοντέλων",
   "settings.experimental.row.newCodeModeTimeline.description": "Επίπεδη εμφάνιση σεναρίων Λειτουργίας κώδικα σε εγγενείς γραμμές χρονολογίου όταν είναι ενεργοποιημένο το Νέο χρονολόγιο",

@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "ฟอนต์สำหรับโค้ดและเทอร์มินัล พัฒนาต่อยอดจาก Iosevka",
   "settings.appearance.theme.clear": "ล้างตัวกรอง",
   "settings.appearance.theme.search": "ค้นหาธีม",
-  "settings.experimental.row.modelPresets.description": "สลับโมเดล ระดับการคิด และความเร็วจากเมนูรายการโปรดเดียว โดยจัดกลุ่มตามผู้ให้บริการที่คุณชำระเงิน",
-  "settings.experimental.row.modelPresets.title": "โมเดลรายการโปรด",
   "settings.experimental.row.modelRoles.description": "กำหนดโมเดลเฉพาะสำหรับเอเจนต์ย่อยและงานพื้นหลังในหน้าบทบาทโดยเฉพาะ",
   "settings.experimental.row.modelRoles.title": "บทบาทของโมเดล",
   "settings.experimental.row.newCodeModeTimeline.description": "แสดงสคริปต์ Code Mode เป็นแถวไทม์ไลน์แบบเนทีฟเมื่อเปิดใช้งานไทม์ไลน์ใหม่",

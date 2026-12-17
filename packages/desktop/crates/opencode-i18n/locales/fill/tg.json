@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Ҳуруфи код ва терминал. Дар асоси Iosevka сохта шудааст.",
   "settings.appearance.theme.clear": "Тоза кардани филтр",
   "settings.appearance.theme.search": "Ҷустуҷӯи мавзӯъҳо",
-  "settings.experimental.row.modelPresets.description": "Модел, саъю кӯшиш ва суръатро аз як менюи мунтахабҳо, ки аз рӯи таъминкунандаи пардохт гурӯҳбандӣ шудаанд, иваз кунед",
-  "settings.experimental.row.modelPresets.title": "Моделҳои мунтахаб",
   "settings.experimental.row.modelRoles.description": "Ба зер-агентҳо ва вазифаҳои пасзамина дар саҳифаи махсуси «Нақшҳо» моделҳои мушаххас таъин кунед",
   "settings.experimental.row.modelRoles.title": "Нақшҳои модел",
   "settings.experimental.row.newCodeModeTimeline.description": "Ҳангоми фаъол будани «Ҷадвали вақти нав», скриптҳои Code Mode-ро ба сатрҳои аслии ҷадвали вақт табдил диҳед",

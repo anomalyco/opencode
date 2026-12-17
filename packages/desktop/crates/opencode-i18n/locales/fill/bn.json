@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "কোড ও টার্মিনাল ফন্ট। এটি Iosevka-এর ওপর ভিত্তি করে তৈরি।",
   "settings.appearance.theme.clear": "ফিল্টার মুছুন",
   "settings.appearance.theme.search": "থিম অনুসন্ধান করুন",
-  "settings.experimental.row.modelPresets.description": "পছন্দের তালিকার একটি মেনু থেকে মডেল, প্রচেষ্টা ও গতি পরিবর্তন করুন, আপনি যাঁকে পেমেন্ট করেন সেই অনুযায়ী দলবদ্ধ",
-  "settings.experimental.row.modelPresets.title": "পছন্দের মডেলসমূহ",
   "settings.experimental.row.modelRoles.description": "একটি নির্ধারিত ভূমিকা পৃষ্ঠায় সাবএজেন্ট ও ব্যাকগ্রাউন্ড কাজের জন্য নির্দিষ্ট মডেল নির্ধারণ করুন",
   "settings.experimental.row.modelRoles.title": "মডেল ভূমিকা",
   "settings.experimental.row.newCodeModeTimeline.description": "নতুন টাইমলাইন চালু থাকলে কোড মোড স্ক্রিপ্টগুলোকে নেটিভ টাইমলাইন সারিতে সমতল করুন",

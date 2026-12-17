@@ -180,7 +180,7 @@ fn step_speed_menu(pk: &mut Pickers, down: bool, offered: &[super::Speed], tx: &
     }
 }
 
-/// Handles a key press while the experimental model preset menu is open.
+/// Handles a key press while the model preset menu is open.
 pub fn handle<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // The grip leaves focus in search. Don't let a shortcut change the list or the preset
     // under a held pointer. Rune normally handles Escape itself via a cancelled drag.

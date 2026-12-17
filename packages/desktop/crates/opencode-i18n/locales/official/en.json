@@ -1893,8 +1893,6 @@
   "settings.backToProjects": "Back to projects",
   "settings.backToSettings": "Back to settings",
   "settings.experimental.description": "Try experimental features",
-  "settings.experimental.row.modelPresets.description": "Switch model, effort and speed from one menu of favorites, grouped by who you pay",
-  "settings.experimental.row.modelPresets.title": "Model favorites",
   "settings.experimental.row.modelRoles.description": "Assign specific models to subagents and background tasks on a dedicated Roles page",
   "settings.experimental.row.modelRoles.title": "Model roles",
   "settings.experimental.row.newCodeModeTimeline.description": "Flatten Code Mode scripts into native timeline rows when New timeline is enabled",

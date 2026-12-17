@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Kod va terminal shrifti. Iosevka asosida yaratilgan.",
   "settings.appearance.theme.clear": "Filtrni tozalash",
   "settings.appearance.theme.search": "Mavzularni qidirish",
-  "settings.experimental.row.modelPresets.description": "Toʻlov qabul qiluvchi boʻyicha guruhlangan bitta sevimlilar menyusidan model, kuch va tezlikni almashtiring",
-  "settings.experimental.row.modelPresets.title": "Sevimli modellar",
   "settings.experimental.row.modelRoles.description": "Alohida Rollar sahifasida subagentlar va fon vazifalariga aniq modellarni tayinlang",
   "settings.experimental.row.modelRoles.title": "Model rollari",
   "settings.experimental.row.newCodeModeTimeline.description": "Yangi vaqt jadvali yoqilganda Code Mode skriptlarini asosiy vaqt jadvali qatorlariga tekislang",

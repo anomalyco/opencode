@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "कोड र टर्मिनल फन्ट। यो Iosevka मा आधारित छ।",
   "settings.appearance.theme.clear": "फिल्टर हटाउनुहोस्",
   "settings.appearance.theme.search": "थिमहरू खोज्नुहोस्",
-  "settings.experimental.row.modelPresets.description": "तपाईँले भुक्तानी गर्ने प्रदायकअनुसार समूहीकृत मनपर्नेहरूको एउटै मेनुबाट मोडेल, प्रयास र गति बदल्नुहोस्",
-  "settings.experimental.row.modelPresets.title": "मनपर्ने मोडेलहरू",
   "settings.experimental.row.modelRoles.description": "छुट्टै भूमिका पृष्ठमा सब-एजेन्टहरू र पृष्ठभूमि कार्यहरूका लागि निश्चित मोडेलहरू तोक्नुहोस्",
   "settings.experimental.row.modelRoles.title": "मोडेल भूमिकाहरू",
   "settings.experimental.row.newCodeModeTimeline.description": "नयाँ टाइमलाइन सक्षम हुँदा कोड मोड स्क्रिप्टहरूलाई नेटिभ टाइमलाइन पङ्क्तिहरूमा समतल बनाउनुहोस्",

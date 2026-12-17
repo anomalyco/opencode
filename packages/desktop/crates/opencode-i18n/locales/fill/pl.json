@@ -1063,8 +1063,6 @@
   "settings.about.notices.openMono": "Krój pisma do kodu i terminala, oparty na Iosevce.",
   "settings.appearance.theme.clear": "Wyczyść filtr",
   "settings.appearance.theme.search": "Szukaj motywów",
-  "settings.experimental.row.modelPresets.description": "Zmieniaj model, poziom wysiłku i szybkość w jednym menu ulubionych ustawień, pogrupowanych według dostawców, którym płacisz",
-  "settings.experimental.row.modelPresets.title": "Ulubione ustawienia modeli",
   "settings.experimental.row.modelRoles.description": "Przypisuj modele do podagentów i zadań w tle na osobnej stronie „Role”",
   "settings.experimental.row.modelRoles.title": "Role modeli",
   "settings.experimental.row.newCodeModeTimeline.description": "Wyświetlaj skrypty trybu kodu jako zwykłe wiersze osi czasu, gdy włączona jest opcja „Nowa oś czasu”",
