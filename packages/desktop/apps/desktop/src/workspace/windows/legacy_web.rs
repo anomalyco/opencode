@@ -46,21 +46,37 @@ fn is_empty_side(raw: &str) -> bool {
     let has_sessions = map.get("sessions").and_then(Value::as_object).is_some_and(|s| !s.is_empty());
     only_known && !has_shared && !has_sessions
 }
-fn recent_has_key(raw: &str) -> bool {
-    serde_json::from_str::<Value>(raw).ok().and_then(|v| v.get("key")?.as_str().map(|s| !s.is_empty())).unwrap_or(false)
+fn recent_has_data(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" { return false; }
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) else { return true };
+    if map.is_empty() { return false; }
+    !map.iter().all(|(k, v)| match k.as_str() {
+        "key" => v.is_null() || v.as_str().is_some_and(str::is_empty),
+        "target" => v.is_null() || v.as_object().is_some_and(Map::is_empty),
+        _ => false,
+    })
+}
+fn has_non_home_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "null" { return false; }
+    serde_json::from_str::<String>(trimmed).map_or(true, |s| !matches!(s.trim(), "" | "/"))
 }
 fn valid_session_id(id: &str) -> bool { !id.is_empty() && !id.contains(['/', '?']) }
 
-/// Whether `rows` holds non-empty `tabs.closed`, `tabs.info`, or `side` state that should not be
-/// discarded or overwritten by a sibling-window fallback.
+/// Whether `rows` holds non-empty `tabs.closed`, `tabs.info`, `side`, `tabs.recent`, or a
+/// non-Home `lastActiveUrl` that should not be discarded or overwritten by a sibling fallback.
 pub(super) fn rows_have_protected_data(rows: &BTreeMap<String, Arc<str>>) -> bool {
     rows_have_closed(rows)
         || rows.get("tabs.info").is_some_and(|r| !is_empty_json_object(r))
         || rows.get("side").is_some_and(|r| !is_empty_side(r))
+        || rows.get("tabs.recent").is_some_and(|r| recent_has_data(r))
+        || rows.get("lastActiveUrl").is_some_and(|r| has_non_home_url(r))
 }
 
 /// Copies rows from `src` into `dst_id`, skipping keys that already carry non-empty data in
-/// `existing` so existing `tabs.closed`, `tabs.info`, `side`, and other rows are preserved.
+/// `existing` so existing `tabs.closed`, `tabs.info`, `side`, `tabs.recent`, and other rows
+/// are preserved.
 pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String, Arc<str>>, src: BTreeMap<String, Arc<str>>) {
     if src.is_empty() { return; }
     let dst_ns = opencode_storage::window_namespace(dst_id);
@@ -70,8 +86,8 @@ pub(super) fn copy_missing_window_rows(dst_id: &str, existing: &BTreeMap<String,
             "tabs.closed" => rows_have_closed(existing),
             "tabs.info" => existing.get("tabs.info").is_some_and(|r| !is_empty_json_object(r)),
             "side" => existing.get("side").is_some_and(|r| !is_empty_side(r)),
-            "tabs.recent" => existing.get("tabs.recent").is_some_and(|r| recent_has_key(r)),
-            "lastActiveUrl" => existing.get("lastActiveUrl").is_some_and(|r| r.trim() != "\"/\""),
+            "tabs.recent" => existing.get("tabs.recent").is_some_and(|r| recent_has_data(r)),
+            "lastActiveUrl" => existing.get("lastActiveUrl").is_some_and(|r| has_non_home_url(r)),
             _ => existing.contains_key(&k),
         };
         if !keep_existing {
@@ -206,12 +222,12 @@ pub(super) fn maybe_migrate_legacy_browser_window(base_id: &str, canonical_serve
     }
 
     if let Some(recent) = remapped_recent
-        && !base_rows.get("tabs.recent").is_some_and(|r| recent_has_key(r))
+        && !base_rows.get("tabs.recent").is_some_and(|r| recent_has_data(r))
     {
         crate::storage::set(&dst_ns, "tabs.recent", recent);
     }
     if let Some(url_json) = resolved_url
-        && base_rows.get("lastActiveUrl").is_none_or(|r| r.trim() == "\"/\"")
+        && !base_rows.get("lastActiveUrl").is_some_and(|r| has_non_home_url(r))
     {
         crate::storage::set(&dst_ns, "lastActiveUrl", url_json);
     }
@@ -358,8 +374,7 @@ fn remap_tab_key(raw: &str, renames: &HashMap<String, String>, dropped: &HashSet
             RemappedKey::Unchanged
         };
     }
-    let server_part = raw.split_once('\n').map_or(raw, |(s, _)| s);
-    if server_part.contains("://") && scrub_server_key(server_part).is_none() { return RemappedKey::Reject; }
+    if raw.contains("://") { return RemappedKey::Reject; }
     RemappedKey::Unchanged
 }
 
