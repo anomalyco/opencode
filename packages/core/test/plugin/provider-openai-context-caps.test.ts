@@ -182,4 +182,26 @@ describe("ClaudeContextCapsPlugin", () => {
       expect(SessionCompaction.calculateCeiling(capped, undefined)).toBe(367_200)
     }),
   )
+
+  it.effect("does not re-create Claude models an earlier transform removed", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      const removed = Model.ID.make("anthropic/claude-opus-5")
+      const kept = Model.ID.make("anthropic/claude-sonnet-5")
+      yield* catalog.transform((catalog) => {
+        for (const id of [removed, kept])
+          catalog.models.update(Provider.ID.openrouter, id, (model) => {
+            model.family = Model.Family.make("claude-opus")
+            model.limit = { context: 1_000_000, output: 64_000 }
+          })
+      })
+      const registry = yield* Model.Service
+      yield* registry.transform((models) => models.remove(Provider.ID.openrouter, removed))
+      const plugin = yield* Plugin.Service
+      yield* ClaudeContextCapsPlugin.effect(yield* PluginHost.make(plugin, "test"))
+
+      expect(yield* registry.get(Provider.ID.openrouter, removed)).toBeUndefined()
+      expect((yield* registry.get(Provider.ID.openrouter, kept))?.limit).toEqual({ context: 432_000, output: 64_000 })
+    }),
+  )
 })
