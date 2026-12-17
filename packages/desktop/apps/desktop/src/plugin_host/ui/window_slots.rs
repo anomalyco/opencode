@@ -134,8 +134,17 @@ fn window_slot_context<'a>(
 ) -> (Option<&'a str>, Option<Cow<'a, str>>, Option<&'a str>) {
     let (server, active_dir) = active_context(app);
     let sid = norm_opt_str(session_id);
+    let on_active = !app.live()
+        || matches!(
+            &*app.route,
+            Route::Session { server, .. }
+                if crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(app))
+        );
     let dir = sid
-        .and_then(|id| app.session_untracked(id).map(|s| Cow::Borrowed(s.directory.as_str())))
+        .filter(|_| on_active)
+        .and_then(|id| app.session_untracked(id))
+        .map(|s| Cow::Borrowed(s.directory.as_str()))
+        .filter(|d| !d.is_empty())
         .or(active_dir)
         .filter(|d| !d.is_empty());
     (norm_opt_str(Some(server)), dir, sid)

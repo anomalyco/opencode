@@ -163,9 +163,11 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
     half.watchers.reap(keep_vm);
 }
 
-fn raw_workspace_dir(app: &App) -> String {
-    let dir = app.composer_directory();
-    if !dir.is_empty() { dir } else { app.draft_dir().to_owned() }
+/// Active workspace directory for the current route: delegates to [`App::composer_directory`] so
+/// sessions never fall back to `draft_dir()`, while `Home`/`Automations` keep `draft_dir()`
+/// locally (non-live or local sidecar) and return empty on remote live servers.
+pub(super) fn raw_workspace_dir(app: &App) -> String {
+    app.composer_directory()
 }
 
 /// Resolves the active workspace's verified local physical root, refusing remote servers
