@@ -257,10 +257,26 @@ async function restore(db, file, directory) {
   return { id: archive.id, sha256: archive.sha256 }
 }
 
+// Only the private backup can reach this function. Publish the verified archive
+// first so an interrupted run never leaves a reduced DB as its only output.
+async function offload(db, id, directory) {
+  const saved = await save(db, id, directory, "main")
+  db.exec("BEGIN IMMEDIATE")
+  db.prepare("DELETE FROM event_sequence WHERE aggregate_id = ?").run(id)
+  if (db.prepare("DELETE FROM session_v2 WHERE id = ?").run(id).changes !== 1)
+    throw new Error("Expected one archived session")
+  for (const [name, key] of Object.entries(tables)) {
+    if (db.prepare(`SELECT 1 FROM ${name} WHERE ${key} = ?`).get(id)) throw new Error(`Incomplete offload: ${name}`)
+  }
+  db.exec("COMMIT; VACUUM")
+  return saved
+}
+
 export async function run(command, source, item, directory) {
-  if (!directory || !item || !source || !["save", "restore"].includes(command))
-    throw new Error("Usage: history-archive save DB SESSION_ID NEW_DIR | restore DB ARCHIVE NEW_DIR")
+  if (!directory || !item || !source || !["save", "offload", "restore"].includes(command))
+    throw new Error("Usage: history-archive save|offload DB SESSION_ID NEW_DIR | restore DB ARCHIVE NEW_DIR")
   mkdirSync(directory, { mode: 0o700 })
+  if (command === "offload") return snapshot(source, directory, (db) => offload(db, item, directory))
   if (command === "restore") return snapshot(source, directory, (db) => restore(db, item, directory))
   const db = new DatabaseSync(":memory:")
   try {
