@@ -404,13 +404,16 @@ struct Fill {
 impl Fill {
     fn new(from: Status, content: &str, wrap: f32, now: f64, secs: f32, bounce: f32) -> Self {
         let (w, _) = rune::text::measure(content, &[], ROW, Some(wrap));
-        let w = w.max(1.0);
+        let w = if w.is_finite() { w.max(1.0) } else { 1.0 };
+        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        let bounce = if bounce.is_finite() { bounce.clamp(-0.999, 0.999) } else { 0.0 };
         // The clip runs on past the words to the widest a row can be, so a list that widens
         // later never cuts a finished strike; it opens at zero halfway through the fill.
         let (from_w, to_w) = (-w / 2.0, WIDEST);
-        let strike = Duration::from_secs_f32(secs * (to_w - from_w) / w);
+        let strike = Duration::try_from_secs_f32((secs * (to_w - from_w) / w).max(0.0)).unwrap_or(Duration::ZERO);
         let close = secs * SWEEP_SHARE;
-        let settle = rune::Spring::new(secs, bounce).settling_duration_from(1.0, KICK, 1.0, 0.002);
+        let pop = rune::Spring::try_new(secs, bounce).unwrap_or(rune::Spring::NONE);
+        let settle = pop.settling_duration_from(1.0, KICK, 1.0, 0.002);
         Fill {
             from,
             start: now,
@@ -429,7 +432,7 @@ impl Fill {
             let u = 1.0 - t / close;
             return Some((1.0 - u * u, DISC_R));
         }
-        let pop = rune::Spring::new(self.secs, self.bounce);
+        let pop = rune::Spring::try_new(self.secs, self.bounce).unwrap_or(rune::Spring::NONE);
         let t = t - close;
         if t > pop.settling_duration_from(1.0, KICK, 1.0, 0.002) {
             return None;

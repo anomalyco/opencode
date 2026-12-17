@@ -81,6 +81,15 @@ impl Generating {
         self.active.iter().any(|e| &e.server == server && e.session == session)
     }
 
+    /// Earliest timeout or post-refresh settle deadline across in-flight items, if any.
+    pub fn next_due(&self) -> Option<f64> {
+        self.active
+            .iter()
+            .map(|e| e.deadline)
+            .chain(self.pending_refresh.iter().map(|p| p.settle_at))
+            .reduce(f64::min)
+    }
+
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut std::collections::HashSet<usize>) -> usize {
         let mut total = self
             .active
@@ -272,7 +281,13 @@ pub fn replied(host: &mut dyn SessionMenuHost, session: &str, error: Option<Wire
 
 /// Polls 90 s regeneration timeouts and post-refresh unchanged-title checks.
 pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
-    if host.menus().generating.active.is_empty() && host.menus().generating.pending_refresh.is_empty() {
+    let Some(due) = host.menus().generating.next_due() else {
+        return false;
+    };
+    if due.is_finite() && now + 1e-9 < due {
+        if let Ok(delay) = std::time::Duration::try_from_secs_f64((due - now).max(0.05)) {
+            tx.wake_after(delay);
+        }
         return false;
     }
     let effects = host.menus_mut().generating.step(Event::Tick { now });
@@ -311,7 +326,9 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
             }
             Effect::WakeAt(due_ms) => {
                 let wait = ((due_ms as f64) / 1000.0 - now).max(0.05);
-                tx.wake_after(std::time::Duration::from_secs_f64(wait));
+                if let Ok(delay) = std::time::Duration::try_from_secs_f64(wait) {
+                    tx.wake_after(delay);
+                }
             }
         }
     }

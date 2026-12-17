@@ -211,7 +211,9 @@ pub fn close<S: TimelineHost>(s: &mut S, tx: &mut Tx) {
     }
     if let Some(left) = close_later(s) {
         tx.animated();
-        tx.wake_after(std::time::Duration::from_secs_f64(left));
+        if let Ok(delay) = std::time::Duration::try_from_secs_f64(left.max(0.0)) {
+            tx.wake_after(delay);
+        }
     }
 }
 
@@ -229,8 +231,11 @@ fn close_later<S: TimelineHost>(s: &mut S) -> Option<f64> {
 /// Drops the diagram that has flown back, once it has landed.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     let Some(Open { phase: Phase::Closing { until }, .. }) = &s.diagrams().open else { return false };
-    if now < *until {
-        tx.wake_after(std::time::Duration::from_secs_f64(until - now));
+    let until = *until;
+    if now < until {
+        if let Ok(delay) = std::time::Duration::try_from_secs_f64((until - now).max(0.0)) {
+            tx.wake_after(delay);
+        }
         return false;
     }
     s.diagrams_mut().open = None;
@@ -271,13 +276,21 @@ pub fn frame<S: TimelineHost>(p: &Pal, card: El, d: &DiagramFrame<'_>, style: &R
     let card = wrap.radius(6.0)
         .label_static(opencode_i18n::t!("rune.diagram.openFullSize"))
         .on_layout_tx(move |s: &mut S, rect, tx| {
-            s.diagrams_mut().seen.insert(id, Seen { rect, drawing: drawing.clone() });
+            let unchanged = s.diagrams().seen.get(&id).is_some_and(|prev| {
+                prev.rect == rect
+                    && Rc::ptr_eq(&prev.drawing.source, &drawing.source)
+                    && Rc::ptr_eq(&prev.drawing.style, &drawing.style)
+            });
+            if !unchanged {
+                s.diagrams_mut().seen.insert(id, Seen { rect, drawing: drawing.clone() });
+            }
             tx.live_only();
         })
         .on_hover_change(move |s: &mut S, on, tx| {
-            if on {
+            let hovered = s.diagrams().hovered;
+            if on && hovered != Some(id) {
                 s.diagrams_mut().hovered = Some(id);
-            } else if s.diagrams().hovered == Some(id) {
+            } else if !on && hovered == Some(id) {
                 s.diagrams_mut().hovered = None;
             }
             tx.live_only();
