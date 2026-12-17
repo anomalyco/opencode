@@ -581,6 +581,9 @@ fn actions(s: &App, p: &Pal, enabled: bool) -> El {
 
     let auto_active = *s.route == Route::Automations && !s.settings_open();
     let new_btn = action_btn(p, "nav-new", &ic::EDIT, t!("command.session.new"), false, enabled.then_some(Bind::TabNew));
+    let home = action_btn(
+        p, "nav-home", &crate::view::sidebar::pinned_area::SESSIONS_STACK, t!("home.title"), s.home_shown(), enabled.then_some(Bind::Home),
+    );
     let search = action_btn(
         p, "nav-search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), false, enabled.then_some(Bind::SessionSearch),
     );
@@ -595,6 +598,9 @@ fn actions(s: &App, p: &Pal, enabled: bool) -> El {
     };
     col().key("nav-sessions-actions").w_full().gap(3.0)
         .child(new_btn.on_press(|s: &mut App, tx: &mut Tx| s.new_session(tx)))
+        .child(home.on_press(|s: &mut App, tx: &mut Tx| {
+            s.toggle_home(tx);
+        }))
         .child(search.on_press(App::open_session_search))
         .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
         .child(settings)
