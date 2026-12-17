@@ -168,14 +168,19 @@ impl WasmVtCore {
             let Some(len) = self.inst.call1_i32(&self.inst.term_take_events, wire::MAX_EVENT_BATCH as u32) else {
                 return Vec::new();
             };
+            let allow_empty = iter == 0;
             if len == 0 {
-                break;
+                if allow_empty {
+                    break;
+                }
+                self.inst.poison();
+                return Vec::new();
             }
             if len < 0 || !self.inst.read_out_into(len, &mut self.out_buf) {
                 self.inst.poison();
                 return Vec::new();
             }
-            let Some(has_more) = wire::decode_events_into(&self.out_buf, &mut out) else {
+            let Some(has_more) = wire::decode_events_into(&self.out_buf, allow_empty, &mut out) else {
                 self.inst.poison();
                 return Vec::new();
             };

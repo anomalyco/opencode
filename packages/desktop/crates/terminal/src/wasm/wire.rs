@@ -426,13 +426,13 @@ pub(crate) fn encode_events_batch(
 }
 
 /// Decodes one bounded event batch into `out` and returns `Some(has_more)`.
-/// Rejects `has_more == true` with `count == 0` so callers always make forward progress.
-pub(crate) fn decode_events_into(bytes: &[u8], out: &mut Vec<VtEvent>) -> Option<bool> {
-    if bytes.is_empty() { return Some(false); }
+/// Rejects `count == 0` when `has_more` is set or on continuation batches (`!allow_empty`).
+pub(crate) fn decode_events_into(bytes: &[u8], allow_empty: bool, out: &mut Vec<VtEvent>) -> Option<bool> {
+    if bytes.is_empty() { return allow_empty.then_some(false); }
     let mut r = Reader::new(bytes);
     let has_more = r.bool()?;
     let count = r.u32()? as usize;
-    if count > MAX_EVENT_BATCH || (has_more && count == 0) {
+    if count > MAX_EVENT_BATCH || (count == 0 && (has_more || !allow_empty)) {
         return None;
     }
     out.reserve(count);

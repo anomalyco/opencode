@@ -11,7 +11,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Weak};
 
-use js_sys::{ArrayBuffer, Function, Object, Reflect, Uint8Array, WebAssembly};
+use js_sys::{ArrayBuffer, Function, Object, Promise, Reflect, Uint8Array, WebAssembly};
 use rune_core::web_promise::{JsFuture, spawn_local};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
@@ -197,10 +197,21 @@ fn validate_compiled_module(module: &WebAssembly::Module) -> bool {
     mask == ALL_EXPORTS_MASK
 }
 
+fn ignore_rejection(promise: Promise<JsValue>) {
+    spawn_local(async move {
+        drop(JsFuture::from(promise).await);
+    });
+}
+
 fn cancel_body(response: &Response) {
     if let Some(body) = response.body() {
-        drop(body.cancel());
+        ignore_rejection(body.cancel().unchecked_into());
     }
+}
+
+fn cancel_reader(reader: &ReadableStreamDefaultReader) {
+    ignore_rejection(reader.cancel().unchecked_into());
+    reader.release_lock();
 }
 
 fn is_html_mime(headers: &Headers) -> bool {
@@ -241,13 +252,11 @@ async fn read_response_bounded(
     let mut out = Vec::new();
     loop {
         if signal.as_ref().is_some_and(AbortSignal::aborted) {
-            drop(reader.cancel());
-            reader.release_lock();
+            cancel_reader(&reader);
             return None;
         }
         let Ok(chunk_val) = JsFuture::from(reader.read()).await else {
-            drop(reader.cancel());
-            reader.release_lock();
+            cancel_reader(&reader);
             return None;
         };
         if Reflect::get(&chunk_val, &JsValue::from_str("done")).ok().and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -255,23 +264,20 @@ async fn read_response_bounded(
             return Some(out);
         }
         let Ok(val) = Reflect::get(&chunk_val, &JsValue::from_str("value")) else {
-            drop(reader.cancel());
-            reader.release_lock();
+            cancel_reader(&reader);
             return None;
         };
         if val.is_undefined() || val.is_null() {
             continue;
         }
         let Ok(chunk) = val.dyn_into::<Uint8Array>() else {
-            drop(reader.cancel());
-            reader.release_lock();
+            cancel_reader(&reader);
             return None;
         };
         let n = chunk.length() as usize;
         if out.len().saturating_add(n) > MAX_WASM_BYTES {
             if let Some(guard) = timeout { guard.abort(); }
-            drop(reader.cancel());
-            reader.release_lock();
+            cancel_reader(&reader);
             return None;
         }
         if n > 0 {

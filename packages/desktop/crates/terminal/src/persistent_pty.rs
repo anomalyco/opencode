@@ -640,6 +640,8 @@ impl<'a> Worker<'a> {
                 self.deferred = None;
                 let code = *code;
                 self.screen.last(self.shared, self.waker);
+                #[cfg(target_arch = "wasm32")]
+                if let Some(err) = self.screen.core.failed_error() { return Flow::End(Some(SessionStatus::Failed(err.into()))); }
                 return Flow::End(Some(SessionStatus::Exited { code }));
             }
         }
