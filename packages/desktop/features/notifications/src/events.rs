@@ -127,10 +127,11 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     let Some((kind, title, session, body)) = decided else {
         return false;
     };
+    // The click opens the session on its own server (`openNotificationSession`).
+    let server = host.active_server_key().as_str().to_owned();
     if matches!(ty, "permission.asked" | "form.created") {
         let id = if data["form"].is_object() { &data["form"]["id"] } else { &data["id"] };
         let id = id.as_str().unwrap_or("");
-        let server = host.active_server_key().as_str().to_owned();
         if id.is_empty() || !COORDINATOR.with_borrow_mut(|c| c.claim(&server, id)) {
             return false;
         }
@@ -139,14 +140,12 @@ pub fn notify_event(host: &mut dyn NotificationsHost, ty: &str, data: &Value, si
     let previews = host.notification_prefs().previews;
     let (id, body, ask) = match actions::ask(ty, data) {
         Some(ask) => {
-            let id = format!("req-{}", ask.request());
+            let id = crate::note_os_id("req", &server, ask.request());
             let (body, ask) = apply_request_privacy(body, ask, previews);
             (id, body, Some(ask))
         }
-        None => (format!("run-{session}"), body, None),
+        None => (crate::note_os_id("run", &server, &session), body, None),
     };
-    // The click opens the session on its own server (`openNotificationSession`).
-    let server = host.active_server_key().as_str().to_owned();
     let window = host.window_id().to_owned();
     let focused = host.is_window_focused();
     let note = Note { id, kind, title, body, session, ask, window };
@@ -189,7 +188,7 @@ pub fn notify_resync_session(host: &mut dyn NotificationsHost, sid: &str, failed
     let server = host.active_server_key().as_str().to_owned();
     let window = host.window_id().to_owned();
     let note = Note {
-        id: format!("run-{sid}"),
+        id: crate::note_os_id("run", &server, sid),
         kind,
         title,
         body,
@@ -249,7 +248,7 @@ pub fn notify_resync_request(host: &mut dyn NotificationsHost, pending: &opencod
     let (body, ask) = apply_request_privacy(session_body, actions::ask_from_pending(pending), prefs.previews);
     let window = host.window_id().to_owned();
     let note = Note {
-        id: format!("req-{req_id}"),
+        id: crate::note_os_id("req", &server, req_id),
         kind,
         title,
         body,

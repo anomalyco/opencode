@@ -209,7 +209,12 @@ pub(super) fn session_status_for(
             };
             if is_form {
                 has_form = true;
-            } else if !app.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(req_id)
+            } else if !app
+                .kernel
+                .slots
+                .get(&crate::permission::PERMISSION_SENT)
+                .for_server(app.checkout.active_untracked())
+                .busy(req_id)
                 && (!app.auto_accepts(sid) || required)
             {
                 has_perm = true;

@@ -3,25 +3,107 @@
 
 pub use opencode_feature_timeline_extras::permission::*;
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::Pending;
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use rune::machine::Attempt;
 
 use crate::question::reply::Action;
 use crate::{App, Route, Source};
 
-pub(crate) static PERMISSION_SENT: opencode_kernel::Slot<Sent> = opencode_kernel::Slot::new();
+/// Per-server permission/form reply state so `Half::swap` / `with_server` checkouts never mix
+/// requests sharing an id across active and parked servers.
+#[derive(Default)]
+pub(crate) struct ServerSent {
+    by_server: HashMap<ServerKey, Sent>,
+    empty: Sent,
+}
+
+impl ServerSent {
+    pub(crate) fn for_server(&self, server: &ServerKey) -> &Sent {
+        if let Some(sent) = self.by_server.get(server) {
+            return sent;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some((_, sent)) = self.by_server.iter().find(|(k, _)| crate::servers::runtime::same_peer_key(k, server)) {
+            return sent;
+        }
+        &self.empty
+    }
+
+    fn for_server_mut(&mut self, server: ServerKey) -> &mut Sent {
+        #[cfg(target_arch = "wasm32")]
+        let server = if self.by_server.contains_key(&server) {
+            server
+        } else {
+            self.by_server
+                .keys()
+                .find(|k| crate::servers::runtime::same_peer_key(k, &server))
+                .cloned()
+                .unwrap_or(server)
+        };
+        self.by_server.entry(server).or_default()
+    }
+
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        if self.by_server.contains_key(server) {
+            return true;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.by_server.keys().any(|k| crate::servers::runtime::same_peer_key(k, server))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn remove(&mut self, server: &ServerKey, id: &str) {
+        #[cfg(target_arch = "wasm32")]
+        self.by_server.retain(|k, sent| {
+            if k == server || crate::servers::runtime::same_peer_key(k, server) {
+                sent.remove(id);
+                !sent.is_empty()
+            } else {
+                true
+            }
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(sent) = self.by_server.get_mut(server) {
+            sent.remove(id);
+            if sent.is_empty() {
+                self.by_server.remove(server);
+            }
+        }
+    }
+
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        self.by_server.remove(server);
+        #[cfg(target_arch = "wasm32")]
+        self.by_server.retain(|k, _| !crate::servers::runtime::same_peer_key(k, server));
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
+    pub(super) fn clear(&mut self) {
+        self.by_server.clear();
+    }
+}
+
+pub(crate) static PERMISSION_SENT: opencode_kernel::Slot<ServerSent> = opencode_kernel::Slot::new();
 
 impl PermissionHost for App {
     fn permission_sent(&self) -> &Sent {
-        self.kernel.slots.get(&PERMISSION_SENT)
+        self.kernel.slots.get(&PERMISSION_SENT).for_server(self.checkout.active_untracked())
     }
 
     fn permission_sent_mut(&mut self) -> &mut Sent {
-        self.kernel.slots.get_mut(&PERMISSION_SENT)
+        let key = self.checkout.active_untracked().clone();
+        self.kernel.slots.get_mut(&PERMISSION_SENT).for_server_mut(key)
     }
 
     fn pending_session(&self, id: &str) -> Option<String> {
@@ -112,6 +194,17 @@ impl App {
 
     pub(crate) fn reply_answered(&mut self, id: &str, result: Result<(), &str>) {
         opencode_feature_timeline_extras::permission::reply_answered(self, id, result);
+    }
+
+    pub(crate) fn remove_permission_sent(&mut self, id: &str) {
+        let key = self.checkout.active_untracked().clone();
+        self.kernel.slots.get_mut(&PERMISSION_SENT).remove(&key, id);
+    }
+
+    pub(crate) fn forget_server_permission_sent(&mut self, server: &ServerKey) {
+        if self.kernel.slots.try_untracked(&PERMISSION_SENT).is_some_and(|sent| sent.has_server(server)) {
+            self.kernel.slots.get_mut(&PERMISSION_SENT).forget_server(server);
+        }
     }
 }
 

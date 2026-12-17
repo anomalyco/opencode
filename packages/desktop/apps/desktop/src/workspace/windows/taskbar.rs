@@ -173,7 +173,11 @@ mod native {
                 let requests = Tracked::untracked(&self.requests);
                 let pending = Tracked::untracked(&self.pending);
                 if !requests.is_empty() {
-                    let permission_sent = self.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+                    let permission_sent = self
+                        .kernel
+                        .slots
+                        .untracked(&crate::permission::PERMISSION_SENT)
+                        .for_server(server);
                     for (session, id) in requests {
                         let (form, required) = match pending.iter().find(|p| p.id() == id) {
                             Some(Pending::Form { .. }) => (true, false),

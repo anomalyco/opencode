@@ -6,7 +6,11 @@
 //! answer whole (several questions, a request the window no longer holds) opens the session
 //! instead, as a click on the toast does.
 
+use std::time::Duration;
+
 use opencode_kit::model::{FieldKind, Pending};
+use opencode_kit::servers::ServerKey;
+use rune::time::Instant;
 use serde_json::{Value, json};
 
 use crate::host::{NotificationReply, NotificationsHost};
@@ -124,11 +128,30 @@ pub fn buttons(n: rune_notify::Notification, ask: &Ask) -> rune_notify::Notifica
     }
 }
 
-/// The clicks for this window: those it posted, and those whose window is gone.
-pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
+/// Click held in the process-wide click queue alongside its [`WaitState`], so any window
+/// claiming or re-queueing an orphaned click inherits its remaining deadline and retry pacing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedClick {
+    pub(crate) click: rune_notify::Click,
+    pub(crate) wait: WaitState,
+}
+
+impl QueuedClick {
+    pub(crate) fn new(click: rune_notify::Click) -> Self {
+        Self { click, wait: WaitState::Idle }
+    }
+}
+
+/// The queued clicks for this window: those it posted, and those whose window is gone,
+/// carrying any in-flight [`WaitState`].
+pub(crate) fn take_queued(host: &dyn NotificationsHost) -> Vec<QueuedClick> {
     let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    if all.is_empty() {
+        return Vec::new();
+    }
     let window_id = host.window_id();
-    let mine = |c: &rune_notify::Click| {
+    let mine = |q: &QueuedClick| {
+        let c = &q.click;
         let orphan = |w: &str| w.is_empty() || !host.window_exists(w);
         // An extension toast's click goes to the window that posted it, or else to one whose
         // engine runs extensions: a window without one would drop it.
@@ -145,6 +168,11 @@ pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
     taken
 }
 
+/// The clicks for this window: those it posted, and those whose window is gone.
+pub fn take(host: &dyn NotificationsHost) -> Vec<rune_notify::Click> {
+    take_queued(host).into_iter().map(|q| q.click).collect()
+}
+
 /// What a click on a toast comes to in this window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -157,38 +185,151 @@ pub enum Outcome {
     Open,
 }
 
-/// Polls a waiting click waits for its request, at most: the launch's connection and the read.
-const TRIES: u32 = 200;
-const TRIED: &str = "rune.tries";
+/// Maximum time an actionable toast click waits for its pending request to appear.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Minimum spacing between `read_requests_on` calls while waiting (limits parked-server swaps).
+const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+/// Wake interval used while an actionable toast click is waiting for its request.
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// Answers `click`'s button, when it's one this window can answer.
-pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> Outcome {
-    let (Some(action), Some(request)) = (click.action().map(str::to_owned), click.get("request").map(str::to_owned)) else {
+/// Snapshot of the target request's availability used to advance [`WaitState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TargetStatus {
+    /// The request is loaded and ready to answer immediately.
+    Pending,
+    /// The server is known and live and this window tracks the session, but the request is absent.
+    Missing,
+    /// The server is unknown/signed out or this window no longer tracks the session.
+    Unavailable,
+}
+
+/// Explicit lifecycle of an actionable toast click waiting for its pending request to load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaitState {
+    /// No wait has started yet.
+    #[default]
+    Idle,
+    /// Waiting until `deadline`, pacing `read_requests_on` calls to `next_retry_at`.
+    Waiting { deadline: Instant, next_retry_at: Instant },
+    /// Wait finished (ready to answer, unavailable, or deadline reached).
+    Done,
+}
+
+/// Input driving a [`WaitState`] transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitEvent {
+    Check { now: Instant, status: TargetStatus },
+}
+
+/// Effect returned by [`step_wait`] for the caller to execute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitEffect {
+    Answer,
+    ReadAndWait,
+    Wait,
+    Open,
+}
+
+fn step_wait(state: &mut WaitState, WaitEvent::Check { now, status }: WaitEvent) -> WaitEffect {
+    match (*state, status) {
+        (WaitState::Done, _) | (_, TargetStatus::Unavailable) => {
+            *state = WaitState::Done;
+            WaitEffect::Open
+        }
+        (_, TargetStatus::Pending) => {
+            *state = WaitState::Done;
+            WaitEffect::Answer
+        }
+        (WaitState::Idle, TargetStatus::Missing) => {
+            let deadline = now.checked_add(WAIT_TIMEOUT).unwrap_or(now);
+            let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
+            *state = WaitState::Waiting { deadline, next_retry_at };
+            WaitEffect::ReadAndWait
+        }
+        (WaitState::Waiting { deadline, next_retry_at }, TargetStatus::Missing) => {
+            if now >= deadline {
+                *state = WaitState::Done;
+                WaitEffect::Open
+            } else if now >= next_retry_at {
+                let next_retry_at = now.checked_add(RETRY_INTERVAL).unwrap_or(deadline).min(deadline);
+                *state = WaitState::Waiting { deadline, next_retry_at };
+                WaitEffect::ReadAndWait
+            } else {
+                WaitEffect::Wait
+            }
+        }
+    }
+}
+
+fn has_queued_clicks() -> bool {
+    let all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    !all.is_empty()
+}
+
+fn is_actionable_for_server(click: &rune_notify::Click, own_base: Option<&str>, server: &ServerKey) -> bool {
+    !matches!(click.get("kind"), Some("plugin" | "extension"))
+        && click.action().is_some()
+        && click.get("request").is_some()
+        && crate::click_server(own_base, click.get("server").unwrap_or("")) == *server
+}
+
+/// Drops queued actionable clicks (and their wait state) targeting `server`.
+pub(crate) fn forget_server(host: &dyn NotificationsHost, server: &ServerKey) {
+    if !has_queued_clicks() {
+        return;
+    }
+    let own_base = host.own_server_base();
+    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|q| !is_actionable_for_server(&q.click, own_base.as_deref(), server));
+}
+
+/// Drops queued actionable clicks (and their wait state) once `request` on `server`
+/// has been answered or settled.
+pub(crate) fn forget_request(host: &dyn NotificationsHost, server: &ServerKey, request: &str) {
+    if request.is_empty() || !has_queued_clicks() {
+        return;
+    }
+    let own_base = host.own_server_base();
+    let mut all = crate::CLICKS.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|q| {
+        !(q.click.get("request") == Some(request) && is_actionable_for_server(&q.click, own_base.as_deref(), server))
+    });
+}
+
+/// Answers `click`'s button, when it's one this window can answer, advancing `wait` across polls.
+pub fn act(host: &mut dyn NotificationsHost, click: &rune_notify::Click, wait: &mut WaitState) -> Outcome {
+    let (Some(action), Some(request)) = (click.action(), click.get("request")) else {
+        *wait = WaitState::Done;
         return Outcome::Open;
     };
-    if !host.has_pending_request(&request) {
-        let tries = click.get(TRIED).and_then(|t| t.parse::<u32>().ok()).unwrap_or(0);
-        let session = click.get("session").unwrap_or_default().to_owned();
-        let has_tab = !session.is_empty() && {
-            let root = host.root_session_id(&session).to_owned();
-            host.has_tab_for_root(&root)
-        };
-        if tries >= TRIES || !has_tab {
-            return Outcome::Open;
+    let own_base = host.own_server_base();
+    let server = crate::click_server(own_base.as_deref(), click.get("server").unwrap_or(""));
+    let session = click.get("session").unwrap_or_default();
+    let status = if !host.is_known_live_server(&server) {
+        TargetStatus::Unavailable
+    } else if host.has_pending_request_on(&server, request) {
+        TargetStatus::Pending
+    } else if !session.is_empty() && host.has_tab_for_session_on(&server, session) {
+        TargetStatus::Missing
+    } else {
+        TargetStatus::Unavailable
+    };
+    match step_wait(wait, WaitEvent::Check { now: Instant::now(), status }) {
+        WaitEffect::Answer => {}
+        WaitEffect::ReadAndWait => {
+            host.read_requests_on(&server, session);
+            return Outcome::Wait;
         }
-        host.read_requests(&session);
-        click.info.retain(|(k, _)| k != TRIED);
-        click.info.push((TRIED.to_owned(), (tries + 1).to_string()));
-        return Outcome::Wait;
+        WaitEffect::Wait => return Outcome::Wait,
+        WaitEffect::Open => return Outcome::Open,
     }
-    let request = request.as_str();
     match click.get("kind") {
-        Some("permission") if matches!(action.as_str(), "once" | "always" | "reject") => {
-            host.reply_permission_or_question(request, NotificationReply::Permission(&action));
+        Some("permission") if matches!(action, "once" | "always" | "reject") => {
+            host.reply_permission_or_question_on(&server, request, NotificationReply::Permission(action));
         }
         Some("question") => {
             let field = click.get("field").unwrap_or_default().to_owned();
-            let value = match action.as_str() {
+            let value = match action {
                 "answer" => match click.input("answer").map(str::trim).filter(|t| !t.is_empty()) {
                     Some(text) => Value::from(text),
                     None => return Outcome::Open,
@@ -199,11 +340,11 @@ pub fn act(host: &mut dyn NotificationsHost, click: &mut rune_notify::Click) -> 
                     None => return Outcome::Open,
                 },
             };
-            host.reply_permission_or_question(request, NotificationReply::Question(json!({ field: value })));
+            host.reply_permission_or_question_on(&server, request, NotificationReply::Question(json!({ field: value })));
         }
         _ => return Outcome::Open,
     }
-    crate::answered_click(host, request);
+    crate::answered_click_on(host, &server, request);
     Outcome::Answered
 }
 

@@ -172,7 +172,11 @@ impl session_view::dock::DockHost for App {
         self.pending.iter().any(|p| p.id() == id)
     }
     fn dock_busy(&self, id: &str) -> bool {
-        self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id)
+        self.kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .busy(id)
     }
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()

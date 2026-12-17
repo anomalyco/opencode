@@ -8,7 +8,7 @@
 #[allow(unused_imports)]
 pub use opencode_feature_notifications::{
     Ask, CAP, Choice, Coordinator, Kind, Kinds, Note, NotificationReply, NotificationsHost,
-    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, actions, answered, claim_plugin_notice,
+    Notifier, Outcome, PLUGIN_CAP, PluginNotice, Sink, WaitState, actions, answered, claim_plugin_notice,
     clear_all_extensions, clear_extension, clear_plugin_notifications, extension_notifications_allowed,
     has_extension_notifications, host, notify_event, notify_resync_request, notify_resync_session, on_action, poll, post_extension, post_plugin_os, quitting,
     seen, seen_if_shown, take_extension_evicted,
@@ -23,7 +23,24 @@ use opencode_kit::servers::ServerKey;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Tx;
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::servers::runtime::{with_parked_browser_rpc_data, with_parked_session_data, with_server, with_server_no_snap};
+use crate::servers::runtime::same_peer_key;
 use crate::App;
+
+fn same_peer_key_str(server: &opencode_kit::servers::ServerKey, raw: &str) -> bool {
+    if raw == server.as_str() {
+        return true;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        same_peer_key(server, &opencode_kit::servers::ServerKey::new(raw))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        false
+    }
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) static NOTIFIER: Slot<Notifier> = Slot::new();
@@ -33,6 +50,15 @@ pub(crate) static NOTIFIER: Slot<Notifier> = Slot::new();
 pub(crate) fn shows(s: &App) -> bool {
     s.kernel.slots.get(&NOTIFIER).shows()
 }
+
+/// Drops queued actionable clicks (and their wait state) targeting `server`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn forget_server(s: &App, server: &ServerKey) {
+    opencode_feature_notifications::forget_server(s, server);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn forget_server(_: &App, _: &opencode_kit::servers::ServerKey) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn answered(_: &mut App, _: &str) {}
@@ -63,11 +89,11 @@ pub(crate) fn seen_routed(s: &mut App) {
     let crate::Route::Session { server, id } = rune::Tracked::untracked(&s.route).clone() else {
         return;
     };
-    let found = crate::servers::runtime::with_server_no_snap(s, &server, |s| {
+    let found = with_server_no_snap(s, &server, |s| {
         crate::launch::saved::page_tab::root_of(s, &id).to_owned()
     });
     let root = found.unwrap_or(id);
-    seen(s, &root);
+    opencode_feature_notifications::seen_on(s, &server, &root);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -191,19 +217,60 @@ impl NotificationsHost for App {
         self.session_alert_title(session_id)
     }
 
-    fn has_tab_for_root(&self, root_session_id: &str) -> bool {
-        if self.uses_drafts_section() {
-            return self.session_list_has_root(root_session_id);
+    fn is_known_live_server(&self, server: &ServerKey) -> bool {
+        let is_sidecar = same_peer_key(server, &ServerKey::sidecar());
+        if is_sidecar && crate::servers::local_server_disabled() {
+            return false;
         }
-        self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id)
+        let listed = crate::servers::runtime::listed();
+        let known = is_sidecar || listed.iter().any(|s| same_peer_key(&s.key, server) && !s.signed_out);
+        known
+            && !crate::servers::runtime::signed_out(server)
+            && !listed.iter().any(|s| same_peer_key(&s.key, server) && s.signed_out)
+    }
+
+    fn has_tab_for_root(&self, root_session_id: &str) -> bool {
+        let active = crate::servers::runtime::active(self);
+        self.has_tab_for_root_on(active, root_session_id)
     }
 
     fn has_pending_request(&self, request_id: &str) -> bool {
         self.pending.iter().any(|p| p.id() == request_id)
     }
 
+    fn has_pending_request_on(&self, server: &ServerKey, request_id: &str) -> bool {
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            return self.has_pending_request(request_id);
+        }
+        with_parked_browser_rpc_data(self, server, |_, _, _, pending, _| {
+            pending.iter().any(|p| p.id() == request_id)
+        })
+        .unwrap_or(false)
+    }
+
+    fn has_tab_for_session_on(&self, server: &ServerKey, session_id: &str) -> bool {
+        if session_id.is_empty() {
+            return false;
+        }
+        if !self.uses_drafts_section()
+            && self.tabs.iter().any(|t| !t.is_draft() && t.id == session_id && same_peer_key(&t.server, server))
+        {
+            return true;
+        }
+        let root = self.root_session_on(server, session_id);
+        self.has_tab_for_root_on(server, &root)
+    }
+
     fn read_requests(&mut self, session_id: &str) {
         App::read_requests(self, session_id);
+    }
+
+    fn read_requests_on(&mut self, server: &ServerKey, session_id: &str) {
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            App::read_requests(self, session_id);
+            return;
+        }
+        let _ = with_server_no_snap(self, server, |s| App::read_requests(s, session_id));
     }
 
     fn activate_window(&mut self, token: Option<&str>) {
@@ -224,9 +291,7 @@ impl NotificationsHost for App {
     }
 
     fn open_session_from_notification(&mut self, server: &ServerKey, session_id: &str, tx: &mut Tx) {
-        let known = *server == ServerKey::sidecar()
-            || crate::servers::runtime::listed().iter().any(|s| s.key == *server);
-        if !known || crate::servers::runtime::signed_out(server) {
+        if !self.is_known_live_server(server) {
             return;
         }
         self.close_settings();
@@ -257,6 +322,14 @@ impl NotificationsHost for App {
                 self.send_form(request_id, crate::question::reply::Action::Reply(answers));
             }
         }
+    }
+
+    fn reply_permission_or_question_on(&mut self, server: &ServerKey, request_id: &str, reply: NotificationReply<'_>) {
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            self.reply_permission_or_question(request_id, reply);
+            return;
+        }
+        let _ = with_server(self, server, |s| s.reply_permission_or_question(request_id, reply));
     }
 
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {
@@ -326,7 +399,7 @@ impl App {
     pub(crate) fn session_alert_title(&self, session_id: &str) -> Option<String> {
         let server = crate::servers::runtime::active(self);
         if !self.uses_drafts_section() {
-            let tab = self.tabs.iter().find(|t| !t.is_draft() && t.id == session_id && t.server == *server)?;
+            let tab = self.tabs.iter().find(|t| !t.is_draft() && t.id == session_id && same_peer_key(&t.server, server))?;
             let title = self.session(session_id).map_or(tab.title.as_str(), |s| &*s.title);
             return Some(title.to_owned());
         }
@@ -335,7 +408,7 @@ impl App {
             .or_else(|| self.inbox_archived().iter().find(|a| a.id == session_id));
         let is_routed = matches!(
             &*self.route,
-            crate::Route::Session { id, server: on } if on == server && (id == session_id || self.root_of(id) == session_id)
+            crate::Route::Session { id, server: on } if same_peer_key(on, server) && (id == session_id || self.root_of(id) == session_id)
         );
         if is_routed {
             return Some(info.map_or_else(String::new, |s| s.title.to_string()));
@@ -357,7 +430,8 @@ impl App {
             }
             let child_pinned = crate::tabs::pins::state(self)
                 .doc
-                .is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), info.id.clone()));
+                .refs()
+                .any(|r| r.session_id.as_str() == info.id.as_str() && same_peer_key(&r.server, server));
             if !child_pinned && crate::session_menu::preferences::hidden(server, &info.id) {
                 return None;
             }
@@ -391,11 +465,12 @@ impl App {
                     .recent
                     .pins
                     .iter()
-                    .any(|k| k.split_once('\0') == Some((server.as_str(), info.id.as_str())))
+                    .any(|k| k.split_once('\0').is_some_and(|(srv, id)| id == info.id.as_str() && same_peer_key_str(server, srv)))
         } else {
             crate::tabs::pins::state(self)
                 .doc
-                .is_pinned(&crate::tabs::pins::PinRef::new(server.clone(), info.id.clone()))
+                .refs()
+                .any(|r| r.session_id.as_str() == info.id.as_str() && same_peer_key(&r.server, server))
         };
         if is_pinned {
             return Some(info.title.to_string());
@@ -423,7 +498,11 @@ impl App {
         if self.requests.is_empty() {
             return false;
         }
-        let sent = self.kernel.slots.get(&crate::permission::PERMISSION_SENT);
+        let sent = self
+            .kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked());
         self.requests.iter().any(|(session, req_id)| {
             if session.as_str() != session_id {
                 return false;
@@ -437,34 +516,78 @@ impl App {
         })
     }
 
-    /// Whether this window tracks `root_session_id` in a list-based navigation layout (`Inbox`,
-    /// `Organize::Recent`, `Consolidated` + `List`, or New navigation `Sessions`) across listed
-    /// servers (used when waiting on pending requests for an actionable toast button click).
     #[cfg(not(target_arch = "wasm32"))]
-    fn session_list_has_root(&self, root_session_id: &str) -> bool {
+    fn has_tab_for_root_on(&self, server: &ServerKey, root_session_id: &str) -> bool {
+        if self.uses_drafts_section() {
+            return self.session_list_has_root(server, root_session_id);
+        }
+        self.tabs.iter().any(|t| !t.is_draft() && t.id == root_session_id && same_peer_key(&t.server, server))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn root_session_on(&self, server: &ServerKey, session_id: &str) -> String {
+        if same_peer_key(server, crate::servers::runtime::active(self)) {
+            return self.root_of(session_id).to_owned();
+        }
+        with_parked_session_data(self, server, |sessions, _| {
+            let mut cur = session_id;
+            for _ in 0..64 {
+                let Some(parent) = sessions
+                    .iter()
+                    .find(|s| s.id.as_str() == cur)
+                    .and_then(|s| s.parent.as_deref())
+                    .filter(|p| !p.is_empty() && *p != cur)
+                else {
+                    break;
+                };
+                cur = parent;
+            }
+            cur.to_owned()
+        })
+        .unwrap_or_else(|| session_id.to_owned())
+    }
+
+    /// Whether this window tracks `root_session_id` on `server` in a list-based navigation layout
+    /// (`Inbox`, `Organize::Recent`, `Consolidated` + `List`, or New navigation `Sessions`; used
+    /// when waiting on pending requests for an actionable toast button click).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn session_list_has_root(&self, server: &ServerKey, root_session_id: &str) -> bool {
         if self.live() && crate::launch::waiting(self) {
             return true;
         }
-        if matches!(&*self.route, crate::Route::Session { id, .. } if self.root_of(id) == root_session_id) {
+        if let crate::Route::Session { id, server: on } = &*self.route
+            && same_peer_key(on, server)
+            && self.root_session_on(server, id) == root_session_id
+        {
             return true;
         }
         if self.tabs.iter().any(|t| {
             !t.is_draft()
                 && t.id == root_session_id
+                && same_peer_key(&t.server, server)
                 && !crate::servers::registry::is_hidden(self, &t.server)
         }) {
             return true;
         }
         let here = crate::servers::runtime::active(self);
-        if !crate::servers::registry::is_hidden(self, here)
-            && self.session(root_session_id).is_some_and(|s| s.parent.is_none())
-        {
-            return true;
+        if !crate::servers::registry::is_hidden(self, server) {
+            if same_peer_key(server, here) {
+                if self.session(root_session_id).is_some_and(|s| s.parent.is_none()) {
+                    return true;
+                }
+            } else if with_parked_session_data(self, server, |sessions, _| {
+                sessions.iter().any(|s| s.id.as_str() == root_session_id && s.parent.is_none())
+            })
+            .unwrap_or(false)
+            {
+                return true;
+            }
         }
         (self.sidebar_inbox.has_other_servers()
-            && self.inbox_entries().iter().any(|e| e.session.id == root_session_id))
-            || self.sidebar_inbox.archives.iter().any(|(server, archive)| {
-                !crate::servers::registry::is_hidden(self, server)
+            && self.inbox_entries().iter().any(|e| same_peer_key(e.server, server) && e.session.id == root_session_id))
+            || self.sidebar_inbox.archives.iter().any(|(srv, archive)| {
+                same_peer_key(srv, server)
+                    && !crate::servers::registry::is_hidden(self, srv)
                     && archive.list.iter().any(|a| a.id == root_session_id)
             })
     }

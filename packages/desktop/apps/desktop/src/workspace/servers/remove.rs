@@ -181,6 +181,8 @@ impl App {
         }
         self.forget_server_queues(key);
         self.forget_server_jobs(key);
+        self.forget_server_permission_sent(key);
+        crate::notifications::forget_server(self, key);
         if rune::Tracked::untracked(&self.location).has_server(key)
             && self.location.forget_server(key)
         {

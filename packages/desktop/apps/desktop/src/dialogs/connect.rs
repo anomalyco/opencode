@@ -421,6 +421,8 @@ impl App {
         }
         self.forget_server_queues(key);
         self.forget_server_jobs(key);
+        self.forget_server_permission_sent(key);
+        crate::notifications::forget_server(self, key);
         if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
         crate::session::meta::flags::connection_replaced(self, key);
         #[cfg(not(target_arch = "wasm32"))]
