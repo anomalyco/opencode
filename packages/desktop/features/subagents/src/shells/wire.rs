@@ -98,28 +98,28 @@ fn is_session_missing(err: &WireError) -> bool {
 }
 
 /// Executes a [`SubagentRequest`] off the UI thread against the live [`Server`].
-pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
+pub async fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply {
     match request {
         SubagentRequest::ListShells { scope, directory } => {
             let path = format!("/api/shell?{}", location(&directory));
-            match srv.get(&path) {
+            match srv.get(&path).await {
                 Ok(v) => SubagentReply::Listed { scope, shells: parse_list(&v, &directory), directory },
                 Err(_) => SubagentReply::None,
             }
         }
         SubagentRequest::ReadPanelOutput { scope, panel_attempt, id, directory, attempt, cursor } => {
             let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
-            let page = srv.get(&path).map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
+            let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
             SubagentReply::PanelOutput { scope, panel_attempt, id, attempt, page }
         }
         SubagentRequest::ReadFollowOutput { scope, id, directory, generation, attempt, cursor } => {
             let path = format!("/api/shell/{}/output?{}&cursor={cursor}", encode_component(&id), location(&directory));
-            let page = srv.get(&path).map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
+            let page = srv.get(&path).await.map(|v| page_of(&v)).map_err(|e| is_shell_missing(&e));
             SubagentReply::FollowOutput { scope, id, generation, attempt, page }
         }
         SubagentRequest::LoadEnded { scope, id, directory, attempt } => {
             let path = format!("/api/shell/{}?{}", encode_component(&id), location(&directory));
-            let info = srv.get(&path).ok().map(|v| {
+            let info = srv.get(&path).await.ok().map(|v| {
                 let d = v.get("data").unwrap_or(&v);
                 // A shell still running when asked was removed by a Stop.
                 let status = match d["status"].as_str() {
@@ -132,32 +132,31 @@ pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply 
             SubagentReply::Ended { scope, attempt, info }
         }
         SubagentRequest::Stop { scope, attempt, target } => {
-            let cancel = |job: &str| matches!(srv.cancel_job(job), Ok(JobEndpoint::Supported(())));
             let reconcile = matches!(target, StopTarget::Subagent { .. });
             let ok = match target {
-                StopTarget::Shell { id, directory } => srv.write("DELETE", &format!("/api/shell/{}?{}", encode_component(&id), location(&directory)), None).is_ok(),
+                StopTarget::Shell { id, directory } => srv.write("DELETE", &format!("/api/shell/{}?{}", encode_component(&id), location(&directory)), None).await.is_ok(),
                 StopTarget::Subagent { sessions, jobs, fallback_jobs, shells } => {
                     // Cancel background jobs before interrupting sessions so a finishing job
                     // cannot wake the subagent back up mid-stop (`session/stop-tree.ts`).
                     let mut ok = true;
                     for job in &jobs {
-                        ok &= cancel(job);
+                        ok &= matches!(srv.cancel_job(job).await, Ok(JobEndpoint::Supported(())));
                     }
                     for job in &fallback_jobs {
                         // A subagent's durable job ID is its child session ID (`subagent-job.ts`);
                         // older servers without `/api/experimental/job` return `Unsupported`.
-                        ok &= srv.cancel_job(job).is_ok();
+                        ok &= srv.cancel_job(job).await.is_ok();
                     }
                     for (id, directory) in &shells {
                         let path = format!("/api/shell/{}?{}", encode_component(id), location(directory));
-                        ok &= match srv.write("DELETE", &path, None) {
+                        ok &= match srv.write("DELETE", &path, None).await {
                             Ok(_) => true,
                             Err(e) if is_shell_missing(&e) => true,
                             Err(_) => false,
                         };
                     }
                     for session in &sessions {
-                        ok &= match srv.interrupt(session) {
+                        ok &= match srv.interrupt(session).await {
                             Ok(_) => true,
                             Err(e) if is_session_missing(&e) => true,
                             Err(_) => false,
@@ -165,12 +164,12 @@ pub fn execute_request(srv: &Server, request: SubagentRequest) -> SubagentReply 
                     }
                     ok
                 }
-                StopTarget::Job { job } => cancel(&job),
+                StopTarget::Job { job } => matches!(srv.cancel_job(&job).await, Ok(JobEndpoint::Supported(()))),
             };
             SubagentReply::Stopped { scope, attempt, ok, reconcile }
         }
         SubagentRequest::ListJobs { attempt, scope } => {
-            let result = match srv.list_jobs(&scope.query()) {
+            let result = match srv.list_jobs(&scope.query()).await {
                 Ok(JobEndpoint::Supported(jobs)) => JobListReply::Supported(jobs),
                 Ok(JobEndpoint::Unsupported) => JobListReply::Unsupported,
                 Err(_) => JobListReply::Failed,

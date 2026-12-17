@@ -76,7 +76,7 @@ pub fn launch_inputs(host: &dyn TerminalSurfaceHost, srv: &Server) -> Launch {
 /// server on this computer, which can read the script's file); and on this Windows computer
 /// `WSLENV` carrying `COLORTERM` into WSL. Also the server's shell when this had to ask for it
 /// (`GET /api/config/shell`), for the host to keep: so not on the UI thread.
-pub fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<String>, args: Vec<String>) -> (TerminalCreate, Option<Option<String>>) {
+pub async fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<String>, args: Vec<String>) -> (TerminalCreate, Option<Option<String>>) {
     #[cfg(not(target_arch = "wasm32"))]
     let create = match &l.wslenv {
         Some(v) => create.env("WSLENV", v.clone()),
@@ -95,7 +95,7 @@ pub fn launch(srv: &Server, l: &Launch, create: TerminalCreate, command: Option<
         _ => match &l.shell {
             Some(known) => known.clone(),
             None => {
-                let shell = server_shell(srv, env_shell);
+                let shell = server_shell(srv, env_shell).await;
                 asked = Some(shell.clone());
                 shell
             }
@@ -385,8 +385,9 @@ fn parse_listed_shells_bytes(bytes: &[u8]) -> Result<Vec<(String, String)>, Stri
 /// Reads the server's configured global `shell` from `GET /api/config` (the last global document
 /// before the first directory entry, matching `packages/core/src/shell/select.ts:190-200`),
 /// streaming raw JSON bytes without constructing a `serde_json::Value` DOM.
-fn configured_shell(srv: &Server) -> Option<String> {
+async fn configured_shell(srv: &Server) -> Option<String> {
     srv.get_json_with("/api/config", parse_configured_shell_bytes)
+        .await
         .ok()
         .flatten()
 }
@@ -395,11 +396,12 @@ fn configured_shell(srv: &Server) -> Option<String> {
 /// the server's configured global `shell` (`GET /api/config`) first, else `SHELL` when it names one
 /// (known only for a local Windows server sharing this process's environment), else the first of
 /// its shells (`GET /api/config/shell`: PowerShell 7, Windows PowerShell, Git Bash, cmd).
-fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
+async fn server_shell(srv: &Server, env_shell: Option<&str>) -> Option<String> {
     let listed = srv
         .get_json_with("/api/config/shell", parse_listed_shells_bytes)
+        .await
         .unwrap_or_default();
-    if let Some(configured) = configured_shell(srv) {
+    if let Some(configured) = configured_shell(srv).await {
         if configured.contains(['\\', '/']) || configured.as_bytes().get(1) == Some(&b':') {
             if let Some((_, path)) = listed.iter().find(|(_, p)| p.eq_ignore_ascii_case(&configured)) {
                 return Some(path.clone());
@@ -479,16 +481,16 @@ pub fn retry(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tx: &mut Tx) {
 }
 
 /// The server's part of [`list`], off the UI thread.
-pub fn list_now(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
-    let result = srv.terminal_list(session).map_err(|e| e.to_string());
+pub async fn list_now(srv: &Server, ws: String, session: &str, order: Vec<String>, active: Option<String>) -> TerminalReply {
+    let result = srv.terminal_list(session).await.map_err(|e| e.to_string());
     TerminalReply::Listed { ws, order, active, result }
 }
 
 /// The server's part of [`create`], off the UI thread.
-pub fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
-    let (create, shell) = launch(srv, l, create, None, Vec::new());
+pub async fn create_now(srv: &Server, ws: String, session: &str, create: TerminalCreate, l: &Launch, after: After) -> TerminalReply {
+    let (create, shell) = launch(srv, l, create, None, Vec::new()).await;
     let plain = create.program().is_none();
-    let result = srv.terminal_create(session, &create).map_err(|e| e.to_string());
+    let result = srv.terminal_create(session, &create).await.map_err(|e| e.to_string());
     TerminalReply::Created { ws, plain, shell, after, result }
 }
 
