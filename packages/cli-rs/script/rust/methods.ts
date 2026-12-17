@@ -59,12 +59,15 @@ export function emitMethod(types: Types, method: Method) {
         field.source === "query" && field.name === "location"
           ? "LocationQueryInput"
           : `${method.prefix}Input${pascal(field.name)}`
-      const type =
+      // The request builder handles omission before serializing a field. Keep that outer
+      // Option separate from a nullable value (including a nullable number).
+      const inner =
         method.binaryBody && field.source === "payload"
           ? "bytes::Bytes"
           : field.representation === undefined
             ? "String"
-            : (types.field(field.representation, field.optional, hint)?.type ?? "()")
+            : (types.field(field.representation, false, hint)?.type ?? "()")
+      const type = field.optional ? `Option<${inner}>` : inner
       return { line: `    pub ${idents.get(field)}: ${type},`, type }
     })
     const defaults = lines.every((line) => types.isDefault(line.type) || line.type === "bytes::Bytes")

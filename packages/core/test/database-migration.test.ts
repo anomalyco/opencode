@@ -31,6 +31,7 @@ import artifactMigration from "@opencode/core/database/migration/20261125001949_
 import artifactProviderMigration from "@opencode/core/database/migration/20261125002931_artifact-provider"
 import automationTimeout from "@opencode/core/database/migration/20261210063519_automation_timeout"
 import sessionAssetMigration from "@opencode/core/database/migration/20261211112203_session_asset"
+import sessionSnoozeMigration from "@opencode/core/database/migration/20261217000931_session_time_snoozed_until"
 import { Global } from "@opencode/util/global"
 
 const run = <A, E>(
@@ -232,6 +233,25 @@ describe("DatabaseMigration", () => {
           idle_outcome: null,
         })
         expect(yield* db.get(sql`SELECT count(*) AS count FROM migration`)).toEqual({ count: 1 })
+      }),
+    )
+  })
+
+  test("adds a nullable snooze deadline without changing existing sessions", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id text PRIMARY KEY, time_archived integer)`)
+        yield* db.run(sql`INSERT INTO session_v2 VALUES ('ses_existing', 123)`)
+
+        yield* DatabaseMigration.applyOnly(db, [sessionSnoozeMigration])
+        yield* DatabaseMigration.applyOnly(db, [sessionSnoozeMigration])
+
+        expect(yield* db.get(sql`SELECT id, time_archived, time_snoozed_until FROM session_v2`)).toEqual({
+          id: "ses_existing",
+          time_archived: 123,
+          time_snoozed_until: null,
+        })
       }),
     )
   })

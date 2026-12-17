@@ -212,6 +212,8 @@ export interface Interface {
   readonly rename: (input: { sessionID: SessionSchema.ID; title: string }) => Effect.Effect<void, NotFoundError>
   readonly archive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly unarchive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
+  readonly snooze: (sessionID: SessionSchema.ID, input: { until: number }) => Effect.Effect<void, NotFoundError>
+  readonly unsnooze: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
   readonly setMetadata: (input: {
     sessionID: SessionSchema.ID
     metadata: SessionSchema.Metadata
@@ -555,6 +557,8 @@ const layer = Layer.effect(
       rename: (input) => sessions.operations.rename(input.sessionID, input),
       archive: sessions.operations.archive,
       unarchive: sessions.operations.unarchive,
+      snooze: sessions.operations.snooze,
+      unsnooze: sessions.operations.unsnooze,
       setMetadata: (input) => sessions.operations.setMetadata(input.sessionID, input),
       setPermissions: (input) => sessions.operations.setPermissions(input.sessionID, input),
       cwd: Effect.fn("Session.cwd")(function* (sessionID) {

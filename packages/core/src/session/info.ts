@@ -57,6 +57,7 @@ export function fromRow(row: typeof SessionTable.$inferSelect): SessionSchema.In
       idle: row.time_idle === null ? undefined : DateTime.makeUnsafe(row.time_idle),
       viewed: row.time_viewed === null ? undefined : DateTime.makeUnsafe(row.time_viewed),
       archived: row.time_archived === null ? undefined : DateTime.makeUnsafe(row.time_archived),
+      snoozedUntil: row.time_snoozed_until === null ? undefined : DateTime.makeUnsafe(row.time_snoozed_until),
     },
   })
 }

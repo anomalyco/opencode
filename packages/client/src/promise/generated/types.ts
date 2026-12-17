@@ -1674,6 +1674,26 @@ export type SessionUnarchived = {
   data: { sessionID: SessionID }
 }
 
+export type SessionSnoozed = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.snoozed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID; until: number }
+}
+
+export type SessionUnsnoozed = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "session.unsnoozed"
+  durable: { aggregateID: string; seq: EventSeq; version: 1 }
+  location?: LocationRef
+  data: { sessionID: SessionID }
+}
+
 export type SessionDeleted = {
   id: EventID
   created: number
@@ -2916,7 +2936,15 @@ export type SessionInfo = {
   cost: MoneyUSD
   tokens: TokenUsageInfo
   outcome?: "succeeded" | "failed" | "interrupted"
-  time: { created: number; updated: number; busy?: number; idle?: number; viewed?: number; archived?: number }
+  time: {
+    created: number
+    updated: number
+    busy?: number
+    idle?: number
+    viewed?: number
+    archived?: number
+    snoozedUntil?: number
+  }
   title?: string
   subpath?: RelativePath
   metadata?: SessionMetadata
@@ -3198,6 +3226,7 @@ export type ConfigEntry =
           mcp_apps?: boolean
           no_project?: boolean
           sidebar_multi_select?: boolean
+          session_snooze?: boolean
           env_secrets?: boolean
           video_generate?:
             | boolean
@@ -3523,6 +3552,8 @@ export type SessionEventDurable =
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
+  | SessionSnoozed
+  | SessionUnsnoozed
   | SessionDeleted
   | SessionForked
   | SessionInboxDelivered
@@ -3582,6 +3613,8 @@ export type V2Event =
   | SessionViewed
   | SessionArchived
   | SessionUnarchived
+  | SessionSnoozed
+  | SessionUnsnoozed
   | SessionUsageUpdated
   | SessionDeleted
   | SessionForked
@@ -4085,6 +4118,7 @@ export type SessionListInput = {
   readonly search?: string | undefined
   readonly parentID?: string | null | undefined
   readonly archived?: boolean | undefined
+  readonly snoozed?: boolean | undefined
   readonly directory?: string | undefined
   readonly project?: string | undefined
   readonly subpath?: string | undefined
@@ -4142,6 +4176,7 @@ export type SessionUpdateInput = {
     | ReadonlyArray<{ readonly action: string; readonly resource: string; readonly effect: "allow" | "deny" | "ask" }>
     | undefined
   readonly archived?: boolean | undefined
+  readonly snoozedUntil?: number | null | undefined
 }
 
 export type SessionUpdateOutput = void
@@ -4611,6 +4646,7 @@ export type ExperimentalSessionImportInput = {
       readonly idle?: number
       readonly viewed?: number
       readonly archived?: number
+      readonly snoozedUntil?: number
     }
     readonly title?: string
     readonly subpath?: string
@@ -5248,6 +5284,8 @@ export type EventSubscribeInput = {
         | "session.viewed"
         | "session.archived"
         | "session.unarchived"
+        | "session.snoozed"
+        | "session.unsnoozed"
         | "session.usage.updated"
         | "session.deleted"
         | "session.forked"

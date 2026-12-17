@@ -1092,6 +1092,10 @@ function projectSession(
       return setSession(db, event.data.sessionID, { time_archived: event.created, time_updated: event.created })
     case SessionEvent.Unarchived.type:
       return setSession(db, event.data.sessionID, { time_archived: null, time_updated: event.created })
+    case SessionEvent.Snoozed.type:
+      return setSession(db, event.data.sessionID, { time_snoozed_until: event.data.until, time_updated: event.created })
+    case SessionEvent.Unsnoozed.type:
+      return setSession(db, event.data.sessionID, { time_snoozed_until: null, time_updated: event.created })
     case SessionEvent.UsageRecorded.type:
       return applyUsage(db, event.data.sessionID, event.data)
     case SessionEvent.Forked.type:

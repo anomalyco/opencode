@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "6814a1c8-6a05-4747-aee2-8518bfc79597",
-  "prevIds": ["3fcebf04-5dcd-46fb-806e-30a1ea45c6a4"],
+  "id": "b86a7535-bdc3-4143-913c-a52aa7efe01e",
+  "prevIds": ["6814a1c8-6a05-4747-aee2-8518bfc79597"],
   "ddl": [
     {
       "name": "account_state",
@@ -2693,6 +2693,16 @@
       "default": null,
       "generated": null,
       "name": "time_archived",
+      "entityType": "columns",
+      "table": "session_v2"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "time_snoozed_until",
       "entityType": "columns",
       "table": "session_v2"
     },

@@ -92,6 +92,17 @@ export const make = Effect.fn("Session.make")(function* () {
     if (!session.time.archived) return
     yield* bus.publish(SessionEvent.Unarchived, { sessionID })
   })
+  const snooze = Effect.fn("Session.snooze")(function* (sessionID: SessionSchema.ID, input: { until: number }) {
+    const session = yield* get(sessionID)
+    if (session.time.snoozedUntil !== undefined && DateTime.toEpochMillis(session.time.snoozedUntil) === input.until)
+      return
+    yield* bus.publish(SessionEvent.Snoozed, { sessionID, until: input.until })
+  })
+  const unsnooze = Effect.fn("Session.unsnooze")(function* (sessionID: SessionSchema.ID) {
+    const session = yield* get(sessionID)
+    if (!session.time.snoozedUntil) return
+    yield* bus.publish(SessionEvent.Unsnoozed, { sessionID })
+  })
   const setMetadata = Effect.fn("Session.setMetadata")(function* (
     sessionID: SessionSchema.ID,
     input: { metadata: SessionSchema.Metadata },
@@ -357,6 +368,8 @@ export const make = Effect.fn("Session.make")(function* () {
     rename,
     archive,
     unarchive,
+    snooze,
+    unsnooze,
     setMetadata,
     setPermissions,
     switchAgent,
@@ -383,6 +396,8 @@ export const make = Effect.fn("Session.make")(function* () {
     const rename = operations.rename.bind(undefined, sessionID)
     const archive = operations.archive.bind(undefined, sessionID)
     const unarchive = operations.unarchive.bind(undefined, sessionID)
+    const snooze = operations.snooze.bind(undefined, sessionID)
+    const unsnooze = operations.unsnooze.bind(undefined, sessionID)
     const setMetadata = operations.setMetadata.bind(undefined, sessionID)
     const setPermissions = operations.setPermissions.bind(undefined, sessionID)
     const switchAgent = operations.switchAgent.bind(undefined, sessionID)
@@ -412,6 +427,8 @@ export const make = Effect.fn("Session.make")(function* () {
       rename,
       archive,
       unarchive,
+      snooze,
+      unsnooze,
       setMetadata,
       setPermissions,
       switchAgent,

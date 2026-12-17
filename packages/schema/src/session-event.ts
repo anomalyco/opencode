@@ -144,6 +144,20 @@ export const Unarchived = Event.durable({
 })
 export type Unarchived = typeof Unarchived.Type
 
+export const Snoozed = Event.durable({
+  type: "session.snoozed",
+  ...options,
+  schema: { ...Base, until: Schema.Finite },
+})
+export type Snoozed = typeof Snoozed.Type
+
+export const Unsnoozed = Event.durable({
+  type: "session.unsnoozed",
+  ...options,
+  schema: Base,
+})
+export type Unsnoozed = typeof Unsnoozed.Type
+
 // Replay-only: older releases allowed replacing completed assistant content.
 export const MessageContentUpdated = Event.durable({
   type: "session.message.content.updated",
@@ -689,6 +703,8 @@ export const Definitions = Event.inventory(
   Viewed,
   Archived,
   Unarchived,
+  Snoozed,
+  Unsnoozed,
   UsageUpdated,
   Deleted,
   Forked,

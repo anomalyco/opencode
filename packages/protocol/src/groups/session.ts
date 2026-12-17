@@ -126,6 +126,10 @@ export const SessionsQuery = Schema.Struct({
     description:
       "Filter by archive state. Use true to return only archived sessions or false to exclude them. Omit to include both.",
   }),
+  snoozed: Session.ListFilter.fields.snoozed.annotateKey({
+    description:
+      "Filter by snooze state. Use true for sessions snoozed until a future time or false for unsnoozed and expired sessions. Omit to include both.",
+  }),
   directory: Session.ListFilter.fields.directory.annotateKey({
     description: "Only sessions whose directory is exactly this absolute path.",
   }),
@@ -355,9 +359,13 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             description:
               "Archive the session with true or restore it with false. Repeating the current state is a no-op.",
           }),
+          snoozedUntil: Schema.NullOr(Schema.Finite).pipe(Schema.optional).annotate({
+            description:
+              "Snooze the session until this future epoch-millisecond timestamp, or pass null to unsnooze. Repeating the current value is a no-op.",
+          }),
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, LocationNotFoundError],
+        error: [SessionNotFoundError, LocationNotFoundError, InvalidRequestError, ServiceUnavailableError],
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "session.update",

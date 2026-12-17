@@ -6,6 +6,7 @@ describe("Session.ListCursor", () => {
   test("round trips without Node globals", async () => {
     const input = {
       search: "protocol",
+      snoozed: false,
       order: "desc" as const,
       anchor: { id: Session.ID.make("ses_test"), time: 1, direction: "next" as const },
     }

@@ -116,6 +116,9 @@ pub fn session_list(input: &SessionListInput) -> Call<SessionListOutput> {
     if let Some(value) = &input.archived {
         call.query("archived", value);
     }
+    if let Some(value) = &input.snoozed {
+        call.query("snoozed", value);
+    }
     if let Some(value) = &input.directory {
         call.query("directory", value);
     }
@@ -212,7 +215,7 @@ pub fn session_switch_model(input: &SessionSwitchModelInput) -> Call<()> {
 
 /// `PATCH /api/session/:sessionID` (`update`)
 pub fn session_update(input: &SessionUpdateInput) -> Call<()> {
-    let mut call = Call::new("PATCH", String::new(), Reply::Empty, 204, &[400, 401, 404]);
+    let mut call = Call::new("PATCH", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
     call.path = format!("/api/session/{}", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.title {
@@ -226,6 +229,9 @@ pub fn session_update(input: &SessionUpdateInput) -> Call<()> {
     }
     if let Some(value) = &input.archived {
         call.field("archived", value);
+    }
+    if let Some(value) = &input.snoozed_until {
+        call.field("snoozedUntil", value);
     }
     call
 }
@@ -2630,6 +2636,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 search: field(input, "search")?,
                 parent_id: field(input, "parentID")?,
                 archived: field(input, "archived")?,
+                snoozed: field(input, "snoozed")?,
                 directory: field(input, "directory")?,
                 project: field(input, "project")?,
                 subpath: field(input, "subpath")?,
@@ -2685,6 +2692,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 metadata: field(input, "metadata")?,
                 permissions: field(input, "permissions")?,
                 archived: field(input, "archived")?,
+                snoozed_until: field(input, "snoozedUntil")?,
             })
             .cast())
         })()),

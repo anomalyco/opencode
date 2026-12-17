@@ -10,6 +10,7 @@ Parameters:
 - `search?: string` Only sessions whose title contains this text, ignoring case. % and _ act as wildcards.
 - `parentID?: string | "null"` Filter by parent session. Use null to return only root sessions.
 - `archived?: "true" | "false"` Filter by archive state. Use true to return only archived sessions or false to exclude them. Omit to include both.
+- `snoozed?: "true" | "false"` Filter by snooze state. Use true for sessions snoozed until a future time or false for unsnoozed and expired sessions. Omit to include both.
 - `directory?: string` Only sessions whose directory is exactly this absolute path.
 - `project?: string`
 - `subpath?: string` With project, only sessions at this path relative to the project directory.
@@ -48,6 +49,7 @@ Body:
 - `metadata?: Record<string, unknown>`
 - `permissions?: Permission.Ruleset`
 - `archived?: boolean` Archive the session with true or restore it with false. Repeating the current state is a no-op.
+- `snoozedUntil?: number` Snooze the session until this future epoch-millisecond timestamp, or pass null to unsnooze. Repeating the current value is a no-op.
 
 Returns: nothing
 

@@ -430,6 +430,8 @@ impl State {
             V2Event::SessionMetadataUpdated(event) => self.on_metadata(&event.data),
             V2Event::SessionArchived(event) => self.on_archived(&event.data.session_id, Some(event.created)),
             V2Event::SessionUnarchived(event) => self.on_archived(&event.data.session_id, None),
+            V2Event::SessionSnoozed(event) => self.on_snoozed(&event.data.session_id, Some(event.data.until)),
+            V2Event::SessionUnsnoozed(event) => self.on_snoozed(&event.data.session_id, None),
             V2Event::SessionMoved(event) => self.on_moved(event),
             V2Event::SessionInboxDelivered(event) => self.on_inbox_delivered(event, effects),
             V2Event::SessionInboxDeliveryChanged(event) => self.on_inbox_delivery_changed(&event.data),

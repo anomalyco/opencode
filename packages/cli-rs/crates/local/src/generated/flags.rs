@@ -30,6 +30,7 @@ pub const FLAGS: &[&str] = &[
     "mcp_apps",
     "no_project",
     "sidebar_multi_select",
+    "session_snooze",
     "env_secrets",
 ];
 

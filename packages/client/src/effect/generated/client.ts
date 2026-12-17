@@ -521,6 +521,7 @@ const EndpointSessionList = (raw: RawClient["server.session"]) => (input?: Sessi
         search: input?.["search"],
         parentID: input?.["parentID"],
         archived: input?.["archived"],
+        snoozed: input?.["snoozed"],
         directory: input?.["directory"],
         project: input?.["project"],
         subpath: input?.["subpath"],
@@ -600,6 +601,7 @@ const EndpointSessionUpdate = (raw: RawClient["server.session"]) => (input: Sess
         metadata: input["metadata"],
         permissions: input["permissions"],
         archived: input["archived"],
+        snoozedUntil: input["snoozedUntil"],
       },
     }).pipe(Effect.mapError(mapClientError)),
   )

@@ -12,7 +12,7 @@ import { SessionTitle } from "@opencode/core/session/title"
 import { SessionTransfer } from "@opencode/core/session/transfer"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { Form } from "@opencode/core/form"
-import { DateTime, Effect, Stream } from "effect"
+import { Clock, DateTime, Effect, Stream } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { SessionMediaMessageResponse } from "@opencode/protocol/groups/message"
@@ -58,11 +58,20 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
     const assets = yield* SessionAsset.Service
     const global = yield* Global.Service
     const locations = yield* LocationServiceMap.Service
-    // The route has no Location of its own, so the flag is read from the server's base configuration, as machines' is.
+    // These routes have no Location of their own, so read flags from the server's base configuration.
+    const base = locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))
     const assetsEnabled = Flag.enabled("session_asset").pipe(
-      Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(global.config) }))),
+      Effect.provide(base),
       Effect.orElseSucceed(() => false),
     )
+    const snoozeEnabled = Flag.enabled("session_snooze").pipe(
+      Effect.provide(base),
+      Effect.orElseSucceed(() => false),
+    )
+    // HTTP calls to prompt, command, skill and shell clear snooze. Synthetic input and in-process
+    // calls from automations, subagents and cross-session tools leave it in place.
+    const unsnoozeOnUserInput = (sessionID: Session.ID) =>
+      session.unsnooze(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const requireSession = (sessionID: Session.ID) =>
       session.get(sessionID).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
     const withLiveLocation = <A, R>(
@@ -296,6 +305,22 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         "session.update",
         Effect.fnUntraced(function* (ctx) {
           const info = yield* requireSession(ctx.params.sessionID)
+          const until = ctx.payload.snoozedUntil
+          if (until !== undefined) {
+            if (!(yield* snoozeEnabled))
+              return yield* new ServiceUnavailableError({
+                message: "Session snoozing is off. Turn on the session_snooze flag.",
+                service: "session_snooze",
+              })
+            if (until !== null) {
+              const now = yield* Clock.currentTimeMillis
+              if (!Number.isInteger(until) || until <= now || Number.isNaN(new Date(until).getTime()))
+                return yield* new InvalidRequestError({
+                  message: "snoozedUntil must be a future integer epoch-millisecond timestamp.",
+                  field: "snoozedUntil",
+                })
+            }
+          }
           if (ctx.payload.title !== undefined) {
             if (ctx.payload.title) {
               yield* session
@@ -320,6 +345,10 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             yield* (ctx.payload.archived ? session.archive : session.unarchive)(ctx.params.sessionID).pipe(
               Effect.catchTag("Session.NotFoundError", missingSession),
             )
+          if (until !== undefined)
+            yield* (
+              until === null ? session.unsnooze(ctx.params.sessionID) : session.snooze(ctx.params.sessionID, { until })
+            ).pipe(Effect.catchTag("Session.NotFoundError", missingSession))
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -350,34 +379,34 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.prompt",
         Effect.fnUntraced(function* (ctx) {
-          return {
-            data: yield* session
-              .prompt({
-                sessionID: ctx.params.sessionID,
-                id: ctx.payload.id,
-                text: ctx.payload.text,
-                files: ctx.payload.files,
-                agents: ctx.payload.agents,
-                skills: ctx.payload.skills,
-                metadata: ctx.payload.metadata,
-                delivery: ctx.payload.delivery,
-                resume: ctx.payload.resume,
-              })
-              .pipe(
-                Effect.catchTag("Session.NotFoundError", missingSession),
-                Effect.catchTag("Session.ClosedError", closedSession),
-                Effect.catchTag("Session.PromptConflictError", (error) =>
-                  Effect.fail(
-                    new ConflictError({
-                      message: `Prompt message ID conflicts with an existing durable record: ${error.messageID}`,
-                      resource: error.messageID,
-                    }),
-                  ),
+          const data = yield* session
+            .prompt({
+              sessionID: ctx.params.sessionID,
+              id: ctx.payload.id,
+              text: ctx.payload.text,
+              files: ctx.payload.files,
+              agents: ctx.payload.agents,
+              skills: ctx.payload.skills,
+              metadata: ctx.payload.metadata,
+              delivery: ctx.payload.delivery,
+              resume: ctx.payload.resume,
+            })
+            .pipe(
+              Effect.catchTag("Session.NotFoundError", missingSession),
+              Effect.catchTag("Session.ClosedError", closedSession),
+              Effect.catchTag("Session.PromptConflictError", (error) =>
+                Effect.fail(
+                  new ConflictError({
+                    message: `Prompt message ID conflicts with an existing durable record: ${error.messageID}`,
+                    resource: error.messageID,
+                  }),
                 ),
-                Effect.catchTags(promptErrors),
-                locationErrors,
               ),
-          }
+              Effect.catchTags(promptErrors),
+              locationErrors,
+            )
+          yield* unsnoozeOnUserInput(ctx.params.sessionID)
+          return { data }
         }),
       )
       .handle(
@@ -413,6 +442,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               ),
               locationErrors,
             )
+          yield* unsnoozeOnUserInput(ctx.params.sessionID)
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -434,6 +464,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               Effect.catchTag("Skill.LoadError", skillLoadFailed),
               locationErrors,
             )
+          yield* unsnoozeOnUserInput(ctx.params.sessionID)
           return HttpApiSchema.NoContent.make()
         }),
       )
@@ -467,6 +498,8 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.shell",
         Effect.fnUntraced(function* (ctx) {
+          // Shell blocks until the command exits, so clear snooze first (matching f8fc24ea5c).
+          yield* unsnoozeOnUserInput(ctx.params.sessionID)
           yield* session
             .shell({ sessionID: ctx.params.sessionID, id: ctx.payload.id, command: ctx.payload.command })
             .pipe(

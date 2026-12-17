@@ -956,6 +956,16 @@
             "description": "Filter by archive state. Use true to return only archived sessions or false to exclude them. Omit to include both."
           },
           {
+            "name": "snoozed",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "Filter by snooze state. Use true for sessions snoozed until a future time or false for unsnoozed and expired sessions. Omit to include both."
+          },
+          {
             "name": "directory",
             "in": "query",
             "schema": {
@@ -1700,6 +1710,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
           }
         },
         "description": "Update mutable session properties.",
@@ -1750,6 +1770,20 @@
                       }
                     ],
                     "description": "Archive the session with true or restore it with false. Repeating the current state is a no-op."
+                  },
+                  "snoozedUntil": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Snooze the session until this future epoch-millisecond timestamp, or pass null to unsnooze. Repeating the current value is a no-op."
                   }
                 },
                 "additionalProperties": false
@@ -11487,6 +11521,8 @@
                     "session.viewed",
                     "session.archived",
                     "session.unarchived",
+                    "session.snoozed",
+                    "session.unsnoozed",
                     "session.usage.updated",
                     "session.deleted",
                     "session.forked",
@@ -11605,6 +11641,8 @@
                           "session.viewed",
                           "session.archived",
                           "session.unarchived",
+                          "session.snoozed",
+                          "session.unsnoozed",
                           "session.usage.updated",
                           "session.deleted",
                           "session.forked",
@@ -21960,6 +21998,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "session_snooze": {
+                "type": "boolean"
+              },
               "env_secrets": {
                 "type": "boolean"
               },
@@ -29108,6 +29149,12 @@
             "$ref": "#/components/schemas/session.unarchived"
           },
           {
+            "$ref": "#/components/schemas/session.snoozed"
+          },
+          {
+            "$ref": "#/components/schemas/session.unsnoozed"
+          },
+          {
             "$ref": "#/components/schemas/session.deleted"
           },
           {
@@ -29631,6 +29678,9 @@
                 "type": "number"
               },
               "archived": {
+                "type": "number"
+              },
+              "snoozedUntil": {
                 "type": "number"
               }
             },
@@ -32481,6 +32531,12 @@
           },
           {
             "$ref": "#/components/schemas/session.unarchived"
+          },
+          {
+            "$ref": "#/components/schemas/session.snoozed"
+          },
+          {
+            "$ref": "#/components/schemas/session.unsnoozed"
           },
           {
             "$ref": "#/components/schemas/session.usage.updated"
@@ -36704,6 +36760,58 @@
         "required": ["id", "created", "type", "durable", "data"],
         "additionalProperties": false
       },
+      "session.snoozed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.snoozed"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              "until": {
+                "type": "number"
+              }
+            },
+            "required": ["sessionID", "until"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
       "session.step.ended": {
         "type": "object",
         "properties": {
@@ -37750,6 +37858,55 @@
           "type": {
             "type": "string",
             "enum": ["session.unarchived"]
+          },
+          "durable": {
+            "type": "object",
+            "properties": {
+              "aggregateID": {
+                "type": "string"
+              },
+              "seq": {
+                "$ref": "#/components/schemas/Event.Seq"
+              },
+              "version": {
+                "$ref": "#/components/schemas/Event.VersionEncoded_c77c5abcb68d"
+              }
+            },
+            "required": ["aggregateID", "seq", "version"],
+            "additionalProperties": false
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.Ref"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "$ref": "#/components/schemas/Session.ID"
+              }
+            },
+            "required": ["sessionID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "created", "type", "durable", "data"],
+        "additionalProperties": false
+      },
+      "session.unsnoozed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Event.ID"
+          },
+          "created": {
+            "type": "number"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["session.unsnoozed"]
           },
           "durable": {
             "type": "object",

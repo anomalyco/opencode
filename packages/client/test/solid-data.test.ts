@@ -627,6 +627,34 @@ test("refreshes a loaded session's execution start when it starts running", asyn
   }
 })
 
+test("applies snooze events to a cached session without changing its archive state", () => {
+  const setup = activityFixture(() => Response.json({ data: {} }))
+  const info = session(1)
+  const sessionID = info.id
+  try {
+    setup.data.session.remember({ ...info, time: { ...info.time, archived: 1 } })
+    setup.emit({
+      id: "evt_snoozed",
+      created: 2,
+      type: "session.snoozed",
+      durable: { aggregateID: sessionID, seq: 1, version: 1 },
+      data: { sessionID, until: 100 },
+    })
+    expect(setup.data.session.get(sessionID)?.time.snoozedUntil).toBe(100)
+    setup.emit({
+      id: "evt_unsnoozed",
+      created: 3,
+      type: "session.unsnoozed",
+      durable: { aggregateID: sessionID, seq: 2, version: 1 },
+      data: { sessionID },
+    })
+    expect(setup.data.session.get(sessionID)?.time.snoozedUntil).toBeUndefined()
+    expect(setup.data.session.get(sessionID)?.time.archived).toBe(1)
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("revalidates after an event overtakes an active session read", async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => (release = resolve))
