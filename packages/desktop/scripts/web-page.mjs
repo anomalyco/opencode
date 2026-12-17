@@ -97,6 +97,7 @@ for (const asset of [
   "highlights.wasm",
   "mermaid.wasm",
   "spell.wasm",
+  "terminal.wasm",
   "math/ratex-math.wasm.deflate",
   "math/katex-fonts.pack.deflate",
   "icons/provider-icons.json",
@@ -158,6 +159,10 @@ const digests = {
   "warm.js": sha256Hex(Buffer.from(warmJs, "utf8")),
   "app.js": sha256Hex(Buffer.from(stampedAppJs, "utf8")),
   "app_bg.wasm": sha256Hex(wasm),
+}
+const terminalWasm = join(out, "terminal.wasm")
+if (existsSync(terminalWasm)) {
+  digests["terminal.wasm"] = sha256Hex(readFileSync(terminalWasm))
 }
 for (const snippet of snippets) {
   digests[snippet] = sha256Hex(readFileSync(join(out, snippet)))

@@ -13,7 +13,7 @@ const SHELL = __SHELL__;
 const DIGESTS = __DIGESTS__;
 // Kept the first time the page asks for one: fonts, icons, catalogs, dictionaries, sounds,
 // lazy math/syntax/mermaid/themes/about assets, and Wasm.
-const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|app_bg\.wasm$)/;
+const LATER = /^(?:(?:fonts|i18n|spell|sounds|icons|snippets)\/|math\/.*\.deflate$|assets\/anomaly-brush\.svg\.body$|themes\.json$|THIRD_PARTY_NOTICES\.md$|highlights\.wasm$|mermaid\.wasm$|spell\.wasm$|terminal\.wasm$|app_bg\.wasm$)/;
 const scope = new URL(self.registration.scope);
 const INDEX_KEY = new URL('./', scope);
 const WASM_KEY = new URL('app_bg.wasm', scope);
@@ -43,7 +43,7 @@ const deferredPriorStageCaches = new Set();
 let servingCachePromise = null;
 
 const isVersionedAsset = path =>
-  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path.startsWith('snippets/');
+  path === 'boot.js' || path === 'warm.js' || path === 'app.js' || path === 'app_bg.wasm' || path === 'terminal.wasm' || path.startsWith('snippets/');
 
 const assetFetchUrl = (path, bust) => {
   if (path === '') return new URL(bust ? `./?v=${BUILD}` : './', scope);

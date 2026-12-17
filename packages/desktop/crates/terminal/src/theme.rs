@@ -2,8 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(terminal_wasm_guest))]
 use rune_core::color::{srgb_decode, srgb_encode};
 
+#[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
 use crate::ffi::GhosttyColorRgb;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -18,6 +20,7 @@ impl Rgb {
         Self { r, g, b }
     }
 
+    #[cfg(not(terminal_wasm_guest))]
     pub fn to_rune(self) -> rune_core::Color {
         rune_core::Color {
             r: srgb_decode(f32::from(self.r) / 255.0),
@@ -27,6 +30,7 @@ impl Rgb {
         }
     }
 
+    #[cfg(not(terminal_wasm_guest))]
     pub fn from_rune(c: rune_core::Color) -> Self {
         let enc = |v: f32| (srgb_encode(v.clamp(0.0, 1.0)) * 255.0).round() as u8;
         Self {
@@ -36,10 +40,12 @@ impl Rgb {
         }
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
     pub(crate) fn to_ffi(self) -> GhosttyColorRgb {
         GhosttyColorRgb { r: self.r, g: self.g, b: self.b }
     }
 
+    #[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
     pub(crate) fn from_ffi(c: GhosttyColorRgb) -> Self {
         Self { r: c.r, g: c.g, b: c.b }
     }
@@ -125,6 +131,7 @@ impl TerminalTheme {
     /// The 256-colour table: the theme's 16 colours, then xterm's 6x6x6 cube and grey ramp, as
     /// Desktop's terminal (ghostty-web) and every xterm-compatible terminal have them, so a
     /// program's `38;5;196` is the red it asked for.
+    #[cfg(any(not(target_arch = "wasm32"), terminal_wasm_guest))]
     pub(crate) fn full_palette_ffi(&self) -> [GhosttyColorRgb; 256] {
         let mut out = crate::ghostty::default_palette();
         for (i, c) in self.ansi_base.iter().enumerate() {

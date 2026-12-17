@@ -38,7 +38,7 @@ use tungstenite::WebSocket;
 use tungstenite::stream::MaybeTlsStream;
 
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
-use crate::core::VtCore;
+use crate::VtCore;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::inbox::{SocketWait, WatchedSocket};
 use crate::pty::{
@@ -409,6 +409,7 @@ impl<'a> Worker<'a> {
     }
 
     /// The socket couldn't be set up (`socket.errored`): the connection says how that ends.
+    #[cfg(not(target_arch = "wasm32"))]
     fn errored(&mut self) {
         self.deferred = None;
         for effect in self.conn.step(Event::SocketErrored) {
@@ -687,7 +688,7 @@ impl<'a> Worker<'a> {
                     if reset {
                         core.feed(b"\x1bc");
                         core.feed(DEFAULT_CURSOR);
-                        core.mouse.reset();
+                        core.reset_mouse();
                     }
                     if let Some(checkpoint) = checkpoint {
                         core.feed(&checkpoint);
