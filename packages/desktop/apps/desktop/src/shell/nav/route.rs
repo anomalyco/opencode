@@ -10,6 +10,7 @@ impl crate::App {
     pub(crate) fn resolve_landing(&mut self, tx: &mut rune::Tx) -> bool {
         if *self.route != Route::Home || self.settings_open() || self.window.is_settings()
             || self.opening.is_some() || crate::launch::waiting(self)
+            || crate::storage::seed_deferred() || !crate::storage::is_ready()
             || (crate::launch::onboarding::eligible_for_onboarding(self) && crate::launch::onboarding::is_pending())
         {
             return false;

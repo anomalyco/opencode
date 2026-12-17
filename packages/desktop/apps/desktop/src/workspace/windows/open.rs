@@ -469,7 +469,7 @@ pub fn launch() {
             };
             OPENED.store(ids.len(), std::sync::atomic::Ordering::Relaxed);
             // Nothing saved (a new profile): where Desktop's first window opens.
-            let frame = |id: &str| store::load_frame(id).and_then(|f| super::placement::fit(f, displays)).or_else(|| super::placement::first(displays));
+            let frame = |id: &str| store::load_frame_for(id, displays).or_else(|| super::placement::first(displays));
             *REST.lock().unwrap_or_else(|e| e.into_inner()) = ids.iter().skip(1).map(|id| (id.clone(), frame(id))).collect();
             super::note_opening(&ids[0]);
             vec![window_with_boot(Window::new(ids[0].clone(), fresh), frame(&ids[0]), BootHandoff::Loaded(boot)).boxed()]
@@ -520,8 +520,7 @@ pub fn open_settings_window(s: &App, page: crate::settings::pages::Page, server:
     }
     let frame = {
         let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-        store::load_frame(super::SETTINGS_WINDOW_ID)
-            .and_then(|f| if displays.is_empty() { Some(f) } else { super::placement::fit(f, &displays) })
+        store::load_frame_for(super::SETTINGS_WINDOW_ID, &displays)
             .or_else(|| super::placement::settings_default(&displays))
     };
     open(s, Window::settings(page, server), frame, false).is_some()
