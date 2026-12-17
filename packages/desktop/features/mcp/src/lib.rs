@@ -109,6 +109,16 @@ pub enum McpReply {
 pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     fn mcp(&self) -> &Mcp;
     fn mcp_mut(&mut self) -> &mut Mcp;
+    /// Untracked shared reference to the MCP state when registered (avoids recording a `Tracked`
+    /// read or panicking when the slot is absent during server teardown).
+    fn mcp_untracked(&self) -> Option<&Mcp> {
+        Some(self.mcp())
+    }
+    /// Whether `a` and `b` identify the same live server peer (hosts with aliased peer keys may
+    /// override this to compare canonical peers).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        a == b
+    }
     /// The server the window currently works against (defaults to the local sidecar).
     fn active_server(&self) -> ServerKey {
         ServerKey::sidecar()
@@ -302,6 +312,25 @@ pub fn close_dialog(host: &mut dyn McpHost, tx: &mut Tx) {
     host.mcp_mut().open = None;
     host.on_overlay_closed(OVERLAY_ID);
     host.auto_focus_composer(tx);
+}
+
+/// Closes an open MCP dialog (on permanent removal) and browser OAuth sign-in dialog targeting
+/// `server`, without bumping `mcp_mut` when neither matches.
+pub fn close_for_server(host: &mut dyn McpHost, server: &ServerKey, permanent: bool, tx: &mut Tx) {
+    let Some(mcp) = host.mcp_untracked() else {
+        return;
+    };
+    let close_open = permanent && mcp.open.as_ref().is_some_and(|o| host.same_peer_key(&o.server, server));
+    let close_sign_in = mcp.sign_in.as_ref().is_some_and(|x| host.same_peer_key(&x.server, server));
+    if !close_open && !close_sign_in {
+        return;
+    }
+    if close_sign_in {
+        sign_in::close_for_server(host, permanent, tx);
+    }
+    if close_open {
+        close_dialog(host, tx);
+    }
 }
 
 /// The error view of `name`, opened from the list, while it has failed.

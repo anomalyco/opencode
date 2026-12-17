@@ -456,7 +456,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     // Read `s.pending` through `Tracked` so reactivity is preserved while skipping `pending_for`
     // (zero `Vec` allocation and zero lineage walk) whenever no pending requests exist.
     let pending_empty = s.pending.is_empty();
-    let (live, executing, waiting, awaited, pending_stamp, has_secret_form) = {
+    let (live, executing, waiting, pending_stamp, has_secret_form) = {
         let _paused = rune::tracked::Paused::new();
         let (pending_stamp, secret) = if pending_empty {
             (0, false)
@@ -475,7 +475,6 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
             session_view::TimelineHost::is_session_live(s, shown),
             session_view::TimelineHost::is_session_executing(s, shown),
             session_view::TimelineHost::session_waiting(s, shown),
-            session_view::TimelineHost::subagents_awaited(s, shown),
             pending_stamp,
             secret,
         )
@@ -547,7 +546,7 @@ pub(super) fn timeline_fx_stamp(s: &App, shown: &str) -> u64 {
     (
         (expanded, copied, working, line_hold, diagram_open),
         (media_id, media_content, at_end, due),
-        (stopped, stop_pending, start_label, live, executing, waiting, awaited, pending_stamp),
+        (stopped, stop_pending, start_label, live, executing, waiting, pending_stamp),
         (inbox_stamp, turn_diffs, partial_len, code_wrap, find_ver),
         (tool_open_stamp, rewind_menu, quote_more, agent_hover, bg_hint, unsent, secret_ver, agent_rows_live),
     )

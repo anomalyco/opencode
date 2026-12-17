@@ -176,13 +176,6 @@ rune_register::register!(SCENE_LIST: Scene = [
         let (parent, now) = (crate::stories::sid(s), *s.now_ms);
         seed_subagents(s, &parent, "", &[("ses_busy_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_busy_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
     }),
-    // The open session's own turn over and two subagents still running under it: its status
-    // line says it waits for them, over their capsule.
-    ("waiting-subagents", |s| {
-        open_settled(s);
-        let (parent, now) = (crate::stories::sid(s), *s.now_ms);
-        seed_subagents(s, &parent, "", &[("ses_waiting_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_waiting_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
-    }),
     // Busy, then the server takes the steer at 5.6 s and the queued prompts at 6.6 and
     // 7.6 s: with `apps/desktop/scripts/steer-dock.json`, a steer and two queued prompts delivered.
     ("busy-deliver", |s| {

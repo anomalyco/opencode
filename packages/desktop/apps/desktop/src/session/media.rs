@@ -131,6 +131,18 @@ pub(crate) fn invalidate(app: &mut App, session: Option<&str>) {
     }
 }
 
+/// Clears the cached reply-media index for `server` on permanent removal, or unwinds an in-flight
+/// read after connection replacement so [`poll`] fetches it again cleanly.
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey, permanent: bool) {
+    let clear = app.kernel.slots.try_untracked(&INDEX).is_some_and(|state| {
+        let matches_server = state.key().is_some_and(|key| runtime::same_peer_key(&key.server, server));
+        matches_server && (permanent || matches!(state.phase, Phase::Reading(_) | Phase::RefreshAfterRead(_)))
+    });
+    if clear {
+        app.kernel.slots.get_mut(&INDEX).step(Event::Leave);
+    }
+}
+
 pub(crate) fn poll(app: &mut App) -> bool {
     let shown = app
         .settings
