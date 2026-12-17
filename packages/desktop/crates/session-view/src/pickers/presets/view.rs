@@ -24,8 +24,6 @@ const BUTTON: TextStyle = UI.lh(20.0);
 pub(super) const HEADING: TextStyle = TextStyle::new(11.5, 510.0).lh(14.0).tracking(0.01).features("\"tnum\"");
 pub(super) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 pub(super) const SMALL_MED: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
-const PROMO: TextStyle = TextStyle::new(11.0, 560.0).lh(14.0);
-const PROMO_FREE: TextStyle = TextStyle::new(11.0, 600.0).lh(14.0);
 pub(super) const ROW_TEXT: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0);
 
 fn effort_ink(p: &Pal) -> Color {
@@ -330,7 +328,7 @@ fn search_header<S: PickerHost>(
         .h(32.0)
         .pr(4.0)
         .radius(6.0)
-        .fill(p.bg_base)
+        .fill(p.layer2)
         .box_shadow(Pal::ring_in(p.border_muted))
         .center_y()
         .preserve_focus_on_press(true)
@@ -347,19 +345,25 @@ pub(super) fn heading_key(label: &str) -> String {
     format!("preset-heading-{label}")
 }
 
-pub(super) fn promo_pill(p: &Pal, offer: &Offer) -> El {
-    let label = offer_label(offer);
-    let (bg, fg, font) = if offer.free {
-        (p.diff_add, p.v2.text_inverse, PROMO_FREE)
-    } else {
-        (p.diff_add.alpha(0.12), p.diff_add, PROMO)
-    };
-    row()
-        .key("preset-promo")
-        .h(18.0)
-        .px(6.0)
-        .radius(9.0)
-        .center()
-        .fill(bg)
-        .child(text(label).font(font).color(fg))
+/// An offer as plain text in the theme's accent, beside the effort it shares a line with: a filled
+/// pill read as a button, and its fixed green ignored the theme.
+pub(super) fn offer_tag(p: &Pal, offer: &Offer) -> El {
+    text(offer_label(offer)).key("preset-offer").font(ROW_TEXT).color(p.accent)
+}
+
+/// A free model's name without the "Free" its offer tag already says ("Flint 1.1 Free" beside
+/// "Free" read "free free"). A name that is only the word keeps it.
+pub(super) fn offer_name<'a>(name: &'a str, offer: Option<&Offer>) -> &'a str {
+    if !offer.is_some_and(|o| o.free) {
+        return name;
+    }
+    let trimmed = name.trim_end();
+    let cut = trimmed.len().saturating_sub(4);
+    match (trimmed.get(..cut), trimmed.get(cut..)) {
+        (Some(head), Some(tail)) if tail.eq_ignore_ascii_case("free") => {
+            let head = head.trim_end_matches([' ', '-', '(']);
+            if head.is_empty() || head.len() == cut { name } else { head }
+        }
+        _ => name,
+    }
 }

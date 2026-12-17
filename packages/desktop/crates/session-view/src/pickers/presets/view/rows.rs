@@ -8,7 +8,7 @@ use opencode_kit::model::effort_label;
 use rune::{Color, El, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
 
-use super::{ROW_TEXT, SMALL, keys_label, maker_icon, mod_label, promo_pill, speed_mark};
+use super::{ROW_TEXT, keys_label, maker_icon, mod_label, offer_name, offer_tag, speed_mark};
 use crate::palette::Pal;
 use crate::pickers::presets::actions::{choose_row, toggle_favorite_row};
 use crate::pickers::presets::reorder::{self, Placement, ROW_H};
@@ -38,7 +38,7 @@ fn preset_row_hash(
     d: &PresetRowData<'_>,
     query: &str,
 ) -> (Option<Range<usize>>, u64) {
-    let mark = name_match_range(&d.r.model.name, query);
+    let mark = name_match_range(offer_name(&d.r.model.name, d.offer), query);
     let kind_tag = match d.r.kind {
         RowKind::Preset(i) => (1u8, i),
         RowKind::Model => (0u8, 0),
@@ -110,20 +110,18 @@ fn preset_row_inner(
     hooks: &PresetRowHooks<'_>,
 ) -> El {
     let is_preset = matches!(d.r.kind, RowKind::Preset(_));
-    let name_el = matched_name(p, &d.r.model.name, mark);
-    // Beside who serves it, the name keeps its own width and the host takes the room left, so the
-    // host shortens first (`preset-menu.css`: the name's `flex-grow: 0`, the host's `flex: 1 1 0`).
-    // Not `.grow(0.0)`: Rune's grow is `flex: g 1 0`, whose zero basis left the name no width.
+    let name_el = matched_name(p, offer_name(&d.r.model.name, d.offer), mark);
+    // One left-aligned line: the name, its effort, speed and offer, then who serves it. The line
+    // takes the room the fixed actions slot leaves, so the host fades out before it reaches the
+    // star, the grip or the shortcut hints, and the name shortens only once the host is gone.
     let mut name_group = row()
         .key("preset-name")
         .gap(6.0)
         .center_y()
+        .grow(1.0)
         .min_w(0.0)
         .shrink()
         .child(name_el);
-    if d.host.is_none() {
-        name_group = name_group.grow(1.0);
-    }
     if d.show_effort && let Some(variant) = d.r.preset.variant.as_deref() {
         let eff = effort_label(variant);
         name_group = name_group.child(text(eff).font(ROW_TEXT).color(super::effort_ink(p)));
@@ -132,26 +130,22 @@ fn preset_row_inner(
         name_group = name_group.child(speed_mark(p, sp, d.offered));
     }
     if let Some(offer) = d.offer {
-        name_group = name_group.child(promo_pill(p, offer));
+        name_group = name_group.child(offer_tag(p, offer));
     }
-
-    let host_el = d.host.map(|h| {
-        row()
-            .key("preset-host")
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .justify_end()
-            .center_y()
-            .child(
-                text(h.to_owned())
-                    .font(SMALL)
-                    .color(p.faint)
-                    .truncate_fade()
-                    .shrink()
-                    .min_w(0.0),
-            )
-    });
+    if let Some(h) = d.host {
+        name_group = name_group.child(
+            row()
+                .key("preset-host")
+                .gap(6.0)
+                .center_y()
+                // Overflow is shared by weight times width, so this all but empties the host
+                // before the name gives up a letter.
+                .shrink_by(1000.0)
+                .min_w(0.0)
+                .child(text("·").font(ROW_TEXT).color(p.faint))
+                .child(text(h.to_owned()).font(ROW_TEXT).color(p.faint).truncate_fade().shrink().min_w(0.0)),
+        );
+    }
 
     let fav_label = if is_preset {
         opencode_i18n::t!("model.presets.unfavorite")
@@ -216,7 +210,6 @@ fn preset_row_inner(
         })
         .child(maker_icon(p, pk, d.r.model))
         .child(name_group)
-        .children(host_el)
         .child(actions);
     if !d.is_active && !matches!(d.drag, Some((_, Placement::Lifted(_)))) {
         line = if d.drag.is_some() {
