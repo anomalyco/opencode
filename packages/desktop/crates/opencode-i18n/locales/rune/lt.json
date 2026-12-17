@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverio procesas netikėtai nutrūko",
   "rune.sidecar.startTimedOut": "Baigėsi foninės tarnybos paleidimo laukimo laikas",
   "rune.sidecar.competing": "Dėl vietinės foninės tarnybos gali konkuruoti kitas OpenCode egzempliorius.",
-  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius."
+  "rune.sidecar.retrying": "Iš naujo bandoma paleisti vietinę foninę tarnybą (bandymas Nr. {{attempt}}). Ją gali pakeisti kitas OpenCode egzempliorius.",
+  "rune.settings.shortcuts.recordKeys": "Įrašyti klavišus",
+  "rune.settings.shortcuts.stopRecording": "Sustabdyti įrašymą"
 }

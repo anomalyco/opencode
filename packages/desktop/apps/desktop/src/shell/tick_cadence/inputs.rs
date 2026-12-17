@@ -47,6 +47,7 @@ pub(crate) fn capture_idle_activity(s: &App) -> IdleActivity {
 /// or decodes that should not defer on `PollMode::Quiet` ticks (never scanned on `Full` ticks).
 pub(crate) fn files_has_pending_work(s: &App) -> bool {
     crate::files::split::split_needs_poll(s)
+        || crate::surfaces::mcp_apps::has_pending_work(s)
         || crate::files::split::ready_module(s).is_some_and(|m| (m.has_pending_work)(s))
 }
 
@@ -112,7 +113,8 @@ pub(crate) fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
             slot_ver(sl, &crate::tab_hints::TAB_HINTS),
             slot_ver(sl, &crate::line_comments::LINE_COMMENTS),
             slot_ver(sl, &crate::quote::QUOTE),
-            slot_ver(sl, &crate::project_switcher::PROJECT_SWITCHER),
+            slot_ver(sl, &crate::project_switcher::PROJECT_SWITCHER)
+                ^ slot_ver(sl, &crate::surfaces::mcp_apps::MCP_APPS).rotate_left(13),
         ],
         epochs: [
             s.checkout.version(),

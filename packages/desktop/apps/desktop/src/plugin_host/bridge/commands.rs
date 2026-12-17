@@ -635,7 +635,15 @@ pub(in crate::plugin_host) fn run_mcp_call_impl(app: &mut App, i: usize, f: &JsF
     let Some(script) = app.plugins.list[i].adopted_script().and_then(engine::as_script) else {
         call.respond(McpResult::error("The plugin isn't running")); return;
     };
-    let Some(Ok(wrap)) = script.with_ctx(tool_wrapper) else { call.respond(McpResult::error("The plugin isn't running")); return; };
+    let Some(Ok(wrap)) = script.with_ctx(tool_wrapper) else {
+        let fatal = script.with_session(|session| session.is_fatal()).unwrap_or(false);
+        call.respond(McpResult::error(if fatal {
+            "The plugin stopped after a fatal error; reload it to use its tools again"
+        } else {
+            "The plugin isn't running"
+        }));
+        return;
+    };
     let input = json_to_data(&call.arguments);
     let caller = call.session_id.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| session.to_owned());
     let context = map([("sessionId", Data::String(caller.clone())), ("directory", Data::String(directory.to_owned())), ("targetSessionId", Data::String(session.to_owned()))]);

@@ -346,8 +346,8 @@ impl ProjectsHost for App {
 }
 
 impl App {
-    pub(crate) fn init_used_projects(&mut self, saved: Option<Vec<String>>) {
-        init_used_projects(self, saved);
+    pub(crate) fn init_used_projects(&mut self, seed: ProjectSeed) {
+        init_used_projects(self, seed);
     }
 
     pub(crate) fn touch_project(&mut self, id: &str) {

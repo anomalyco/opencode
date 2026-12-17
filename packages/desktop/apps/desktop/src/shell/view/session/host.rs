@@ -148,6 +148,23 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         crate::session::meta::flags::full_codemode(self, session)
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_enabled(&self, session: &str) -> bool {
+        let _paused = rune::tracked::Paused::new();
+        crate::session::meta::flags::mcp_apps(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_stamp(&self, session: &str) -> u64 {
+        crate::surfaces::mcp_apps::stamp(self, session)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn render_mcp_apps(&self, p: &palette::Pal, session: &str, call: &session_view::tools::Call<'_>) -> Option<rune::El> {
+        crate::surfaces::mcp_apps::render(self, p, session, call)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mcp_apps_height(&self, session: &str, call: &session_view::tools::Call<'_>) -> f32 {
+        crate::surfaces::mcp_apps::height(self, session, call)
+    }
     fn flatten_code_mode(&self) -> bool {
         self.settings.new_code_mode_timeline()
     }

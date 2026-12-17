@@ -483,26 +483,45 @@ pub fn save_zoom(zoom: f32) {
     crate::storage::set_json(GLOBAL, "zoom", &serde_json::json!(f64::from((zoom * 100.0).round()) / 100.0));
 }
 
-/// Project IDs this client has used on `server` (an address), most recent first: Desktop's
-/// `server.usedProjectIDs`, by the server's scope.
-pub fn load_projects(server: &str) -> Option<Vec<String>> {
-    let raw = crate::storage::text(GLOBAL, "server")?;
+/// Saved project membership for `server` (an address) from Desktop's `opencode.global.dat / server`:
+/// `server.usedProjectIDs` and migrated V1 `server.projects[scope][].worktree`.
+pub fn load_projects(server: &str) -> crate::projects::SavedProjects {
+    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
+        return crate::projects::SavedProjects::default();
+    };
     let primary = scope(server);
-    parse_used_projects(&raw, &primary, None)
+    let legacy_fallback = (primary == opencode_kit::servers::ServerScope::LOCAL)
+        .then(|| opencode_kit::servers::key::normalize_server_url(server))
+        .flatten()
+        .filter(|fb| fb.as_str() != primary.as_str());
+    parse_saved_projects(&raw, &primary, None, legacy_fallback.as_deref())
 }
 
-/// Project IDs used on `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
-/// falling back to `server_base` for legacy address-keyed entries.
-pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> Option<Vec<String>> {
-    let raw = crate::storage::text(GLOBAL, "server")?;
+/// Saved project membership for `key` (`ServerScope.fromServerKey`, `runtime/server/scope.ts:25-30`),
+/// falling back to `server_base` for legacy address-keyed entries (`usedProjectIDs` for non-sidecar
+/// keys, and `server.projects` for both sidecar and non-sidecar keys).
+pub fn load_projects_for_key(key: &ServerKey, server_base: &str) -> crate::projects::SavedProjects {
+    let Some(raw) = crate::storage::text(GLOBAL, "server") else {
+        return crate::projects::SavedProjects::default();
+    };
     let primary = key.scope();
-    let fallback = (!key.is_sidecar())
+    let used_fallback = (!key.is_sidecar())
         .then(|| ServerKey::new(server_base).scope())
         .filter(|fb| fb.as_str() != opencode_kit::servers::ServerScope::LOCAL && *fb != primary);
-    parse_used_projects(
+    let legacy_fallback = used_fallback
+        .as_ref()
+        .map(|fb| fb.as_str().to_owned())
+        .or_else(|| {
+            key.is_sidecar()
+                .then(|| opencode_kit::servers::key::normalize_server_url(server_base))
+                .flatten()
+                .filter(|fb| fb.as_str() != primary.as_str())
+        });
+    parse_saved_projects(
         &raw,
         primary.as_str(),
-        fallback.as_ref().map(opencode_kit::servers::ServerScope::as_str),
+        used_fallback.as_ref().map(opencode_kit::servers::ServerScope::as_str),
+        legacy_fallback.as_deref(),
     )
 }
 
@@ -513,11 +532,22 @@ fn parse_zoom_str(raw: &str) -> Option<f32> {
         .map(|v| v as f32)
 }
 
-fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Option<Vec<String>> {
+fn parse_saved_projects(
+    raw: &str,
+    primary: &str,
+    used_fallback: Option<&str>,
+    legacy_fallback: Option<&str>,
+) -> crate::projects::SavedProjects {
     use opencode_kit::json::lenient::{
         KeyStr, StrictIgnored, StrictLenientString, strict_drain_map, strict_drain_seq,
     };
-    use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+    use serde::de::{
+        Deserialize, DeserializeOwned, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor,
+    };
+
+    trait OptStringList: DeserializeOwned {
+        fn into_opt_vec(self) -> Option<Vec<String>>;
+    }
 
     struct StrictStringArray(Option<Vec<String>>);
     impl<'de> Deserialize<'de> for StrictStringArray {
@@ -542,20 +572,84 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
             d.deserialize_any(V)
         }
     }
-
-    struct UsedSeed<'a> {
-        primary: &'a str,
-        fallback: Option<&'a str>,
+    impl OptStringList for StrictStringArray {
+        fn into_opt_vec(self) -> Option<Vec<String>> {
+            self.0
+        }
     }
 
-    impl<'de> DeserializeSeed<'de> for UsedSeed<'_> {
+    struct StrictWorktreeEntry(Option<String>);
+    impl<'de> Deserialize<'de> for StrictWorktreeEntry {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                opencode_kit::json::lenient::lenient_arms!(StrictWorktreeEntry, StrictWorktreeEntry(None));
+                fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_seq(seq)?;
+                    Ok(StrictWorktreeEntry(None))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                    let mut worktree = None;
+                    while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+                        if &*key == "worktree" {
+                            worktree = map.next_value::<StrictLenientString>()?.0.filter(|s| !s.is_empty());
+                        } else {
+                            map.next_value::<StrictIgnored>()?;
+                        }
+                    }
+                    Ok(StrictWorktreeEntry(worktree))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+
+    struct StrictWorktreeArray(Option<Vec<String>>);
+    impl<'de> Deserialize<'de> for StrictWorktreeArray {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                opencode_kit::json::lenient::lenient_arms!(StrictWorktreeArray, StrictWorktreeArray(None));
+                fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                    strict_drain_map(map)?;
+                    Ok(StrictWorktreeArray(None))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                    let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(StrictWorktreeEntry(w)) = seq.next_element::<StrictWorktreeEntry>()? {
+                        if let Some(w) = w {
+                            out.push(w);
+                        }
+                    }
+                    Ok(StrictWorktreeArray(Some(out)))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    impl OptStringList for StrictWorktreeArray {
+        fn into_opt_vec(self) -> Option<Vec<String>> {
+            self.0
+        }
+    }
+
+    struct ScopedListSeed<'a, T> {
+        primary: &'a str,
+        fallback: Option<&'a str>,
+        fallback_on_empty: bool,
+        _marker: std::marker::PhantomData<fn() -> T>,
+    }
+
+    impl<'de, T: OptStringList> DeserializeSeed<'de> for ScopedListSeed<'_, T> {
         type Value = Option<Vec<String>>;
         fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            struct V<'a> {
+            struct V<'a, T> {
                 primary: &'a str,
                 fallback: Option<&'a str>,
+                fallback_on_empty: bool,
+                _marker: std::marker::PhantomData<fn() -> T>,
             }
-            impl<'de> Visitor<'de> for V<'_> {
+            impl<'de, T: OptStringList> Visitor<'de> for V<'_, T> {
                 opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
                 fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                     strict_drain_seq(seq)?;
@@ -566,51 +660,79 @@ fn parse_used_projects(raw: &str, primary: &str, fallback: Option<&str>) -> Opti
                     let mut fallback_val: Option<Option<Vec<String>>> = None;
                     while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                         if &*key == self.primary {
-                            primary_val = Some(map.next_value::<StrictStringArray>()?.0);
+                            primary_val = Some(map.next_value::<T>()?.into_opt_vec());
                         } else if self.fallback == Some(&*key) {
-                            fallback_val = Some(map.next_value::<StrictStringArray>()?.0);
+                            fallback_val = Some(map.next_value::<T>()?.into_opt_vec());
                         } else {
                             map.next_value::<StrictIgnored>()?;
                         }
                     }
-                    Ok(primary_val.or(fallback_val).flatten())
+                    if self.fallback_on_empty {
+                        Ok(primary_val
+                            .flatten()
+                            .filter(|v| !v.is_empty())
+                            .or_else(|| fallback_val.flatten()))
+                    } else {
+                        Ok(primary_val.or(fallback_val).flatten())
+                    }
                 }
             }
-            d.deserialize_any(V { primary: self.primary, fallback: self.fallback })
+            d.deserialize_any(V::<T> {
+                primary: self.primary,
+                fallback: self.fallback,
+                fallback_on_empty: self.fallback_on_empty,
+                _marker: std::marker::PhantomData,
+            })
         }
     }
 
     struct RootV<'a> {
         primary: &'a str,
-        fallback: Option<&'a str>,
+        used_fallback: Option<&'a str>,
+        legacy_fallback: Option<&'a str>,
     }
 
     impl<'de> Visitor<'de> for RootV<'_> {
-        opencode_kit::json::lenient::lenient_arms!(Option<Vec<String>>, None);
+        opencode_kit::json::lenient::lenient_arms!(
+            crate::projects::SavedProjects,
+            crate::projects::SavedProjects::default()
+        );
         fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
             strict_drain_seq(seq)?;
-            Ok(None)
+            Ok(crate::projects::SavedProjects::default())
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut found = None;
+            let mut used_ids = None;
+            let mut legacy_worktrees = Vec::new();
             while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                 if &*key == "usedProjectIDs" {
-                    found = map.next_value_seed(UsedSeed {
+                    used_ids = map.next_value_seed(ScopedListSeed::<StrictStringArray> {
                         primary: self.primary,
-                        fallback: self.fallback,
+                        fallback: self.used_fallback,
+                        fallback_on_empty: false,
+                        _marker: std::marker::PhantomData,
                     })?;
+                } else if &*key == "projects" {
+                    legacy_worktrees = map
+                        .next_value_seed(ScopedListSeed::<StrictWorktreeArray> {
+                            primary: self.primary,
+                            fallback: self.legacy_fallback,
+                            fallback_on_empty: true,
+                            _marker: std::marker::PhantomData,
+                        })?
+                        .unwrap_or_default();
                 } else {
                     map.next_value::<StrictIgnored>()?;
                 }
             }
-            Ok(found)
+            Ok(crate::projects::SavedProjects { used_ids, legacy_worktrees })
         }
     }
 
     let mut de = serde_json::Deserializer::from_str(raw);
-    match de.deserialize_any(RootV { primary, fallback }) {
-        Ok(list) if de.end().is_ok() => list,
-        _ => None,
+    match de.deserialize_any(RootV { primary, used_fallback, legacy_fallback }) {
+        Ok(saved) if de.end().is_ok() => saved,
+        _ => crate::projects::SavedProjects::default(),
     }
 }
 /// The scope Desktop keys a server's projects by (`ServerKey::scope`): the app's own server's

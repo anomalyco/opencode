@@ -18,6 +18,10 @@ const PRESET_BANNER_EST_H: f32 = 34.0;
 /// A space between two words of [`SMALL`] text laid out as separate elements.
 const NOTE_WORD_GAP: f32 = 3.0;
 
+fn heading_height(index: usize) -> f32 {
+    if index == 0 { 31.0 } else { 34.0 }
+}
+
 /// Only adjacent saved favorites can trade places. A heading ends the run, as do Recent
 /// and the current, unstarred model. Catalog copies also carry `RowKind::Preset`.
 fn favorite(entry: &Entry<'_>) -> Option<usize> {
@@ -68,7 +72,8 @@ fn list_section_inner(
         .role("listbox")
         .label_static(opencode_i18n::t!("model.presets.label"))
         .w_full()
-        .padding(4.0);
+        .py(4.0)
+        .px(7.0);
 
     if entry_list.is_empty() {
         body = body.child(
@@ -87,13 +92,7 @@ fn list_section_inner(
         let mut total_h = 8.0_f32;
         for (idx, entry) in entry_list.iter().enumerate() {
             total_h += match entry {
-                Entry::Heading { .. } => {
-                    if idx == 0 {
-                        24.0
-                    } else {
-                        30.0
-                    }
-                }
+                Entry::Heading { .. } => heading_height(idx),
                 Entry::Row { .. } => PRESET_ROW_H,
                 Entry::Moved | Entry::Found { .. } | Entry::Offered { .. } => PRESET_BANNER_EST_H,
             };
@@ -169,30 +168,24 @@ fn list_section_inner(
                     }
                     y += PRESET_ROW_H;
                 }
-                Entry::Heading { label, count } => {
+                Entry::Heading { label } => {
                     body = flush_gap(body, &mut skipped);
-                    let h = if idx == 0 { 24.0 } else { 30.0 };
+                    let h = heading_height(idx);
                     body = body.child(
                         row()
                             .key(heading_key(label))
                             .w_full()
                             .h(h)
-                            .px(10.0)
-                            .pb(4.0)
-                            .gap(8.0)
+                            .px(8.0)
+                            .pb(7.0)
                             .items_end()
-                            .justify_between()
                             .child(
                                 text(label.clone())
                                     .font(HEADING)
-                                    .color(p.faint)
+                                    .color(p.muted)
                                     .truncate_fade()
                                     .shrink()
                                     .min_w(0.0),
-                            )
-                            .children(
-                                count
-                                    .map(|n| text(n.to_string()).font(HEADING).color(p.icon_faint)),
                             ),
                     );
                     y += h;
@@ -324,7 +317,6 @@ pub(super) fn list_section<S: PickerHost>(
     s: &S,
     p: &Pal,
     view: PresetView,
-    single: bool,
     query: &str,
     entry_list: &[Entry<'_>],
     active: Option<&Row<'_>>,
@@ -332,6 +324,7 @@ pub(super) fn list_section<S: PickerHost>(
     max_h: f32,
 ) -> El {
     let pk = s.pickers();
+    let numbers = s.picker_number_hints() && !pk.preset_menu.drag.engaged();
     list_section_inner(
         p,
         pk,
@@ -346,10 +339,8 @@ pub(super) fn list_section<S: PickerHost>(
                 p,
                 pk,
                 a.row,
-                a.number,
+                a.number.filter(|_| numbers),
                 a.host,
-                view,
-                single,
                 a.is_active,
                 a.is_cur,
                 a.highlight_q,

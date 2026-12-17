@@ -164,6 +164,7 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
                 .hash(&mut h);
         }
     }
+    crate::surfaces::mcp_apps::panel_version(app).hash(&mut h);
     if !has_transient {
         let stamp = h.finish();
         if let (Some(slot), Some(fk)) = (cache_slot, fast_key) {

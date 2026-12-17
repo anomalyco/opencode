@@ -21,10 +21,29 @@ const THEMES: &str = include_str!("../../../apps/desktop/assets/themes.json");
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ThemeSource {
+    Bundled,
+    Host,
+    Custom,
+    Plugin,
+}
+
+impl ThemeSource {
+    const fn rank(self) -> u8 {
+        match self {
+            Self::Bundled => 0,
+            Self::Host => 1,
+            Self::Custom => 2,
+            Self::Plugin => 3,
+        }
+    }
+}
+
 pub struct Info {
     pub id: String,
     pub name: String,
-    plugin_owned: bool,
+    source: ThemeSource,
     tokens: Tokens,
 }
 
@@ -188,8 +207,8 @@ fn desktop() -> &'static [Arc<Info>] {
         }
         let asset = |json| Tokens::Asset { json, read: RwLock::new(None) };
         let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| Tokens::Given(Default::default()), |(_, json)| asset(*json));
-        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), plugin_owned: false, tokens: default }))
-            .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, plugin_owned: false, tokens: asset(json) })))
+        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default }))
+            .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, source: ThemeSource::Bundled, tokens: asset(json) })))
             .collect()
     })
 }
@@ -239,7 +258,7 @@ pub fn register(id: &str, name: &str, tokens: [Map<String, Value>; 2]) {
     if at.is_some_and(|i| list[i].name == name && list[i].with_tokens_opt(|t| *t == tokens) == Some(true)) {
         return;
     }
-    let info = Arc::new(Info { id: id.to_owned(), name: name.to_owned(), plugin_owned: false, tokens: Tokens::Given(tokens) });
+    let info = Arc::new(Info { id: id.to_owned(), name: name.to_owned(), source: ThemeSource::Host, tokens: Tokens::Given(tokens) });
     match at {
         Some(i) => list[i] = info,
         None => list.push(info),
@@ -250,17 +269,27 @@ pub fn register(id: &str, name: &str, tokens: [Map<String, Value>; 2]) {
     crate::palette::prune_stale();
 }
 
+/// One dynamically registered theme entry: `(id, display_name, [light_tokens, dark_tokens])`.
+pub type ThemeEntry = (String, String, [Map<String, Value>; 2]);
 /// One plugin-contributed theme registration: `(id, display_name, [light_tokens, dark_tokens])`.
-pub type PluginThemeEntry = (String, String, [Map<String, Value>; 2]);
+pub type PluginThemeEntry = ThemeEntry;
 
-/// Reconciles all plugin-owned themes against `entries`, adding/updating present themes and
-/// removing any whose plugin was disabled, unloaded, or withdrew its contribution. Moves
-/// [`generation`] only when the resolved set changes.
-pub fn sync_plugin_themes(mut entries: Vec<PluginThemeEntry>) {
+fn sync_sourced_themes(source: ThemeSource, raw_entries: Vec<ThemeEntry>) -> bool {
+    let mut entries: Vec<ThemeEntry> = Vec::with_capacity(raw_entries.len());
+    for (id, name, tokens) in raw_entries {
+        if id.is_empty() || id == CONTRAST {
+            continue;
+        }
+        if let Some(slot) = entries.iter_mut().find(|(existing, _, _)| *existing == id) {
+            *slot = (id, name, tokens);
+        } else {
+            entries.push((id, name, tokens));
+        }
+    }
     if entries.is_empty() {
         let guard = LIST.read().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_none_or(|list| !list.iter().any(|t| t.plugin_owned)) {
-            return;
+        if guard.as_ref().is_none_or(|list| !list.iter().any(|t| t.source == source)) {
+            return false;
         }
     }
     for (_, _, tokens) in &mut entries {
@@ -271,33 +300,52 @@ pub fn sync_plugin_themes(mut entries: Vec<PluginThemeEntry>) {
         Some(s) => s,
         None => desktop(),
     };
-    let mut existing = slice.iter().filter(|t| t.plugin_owned);
+    entries.retain(|(id, _, _)| !slice.iter().any(|t| t.source != source && t.id == *id));
+    let mut existing = slice.iter().filter(|t| t.source == source);
     let unchanged = entries.iter().all(|(id, name, toks)| {
         existing
             .next()
             .is_some_and(|old| old.id == *id && old.name == *name && old.with_tokens_opt(|t| *t == *toks) == Some(true))
     }) && existing.next().is_none();
     if unchanged {
-        return;
+        return false;
     }
-    let non_plugin = slice.iter().filter(|t| !t.plugin_owned).count();
-    let mut next: Vec<Arc<Info>> = Vec::with_capacity(non_plugin + entries.len());
-    next.extend(slice.iter().filter(|t| !t.plugin_owned).cloned());
+    let rank = source.rank();
+    let other = slice.iter().filter(|t| t.source != source).count();
+    let mut next: Vec<Arc<Info>> = Vec::with_capacity(other + entries.len());
+    next.extend(slice.iter().filter(|t| t.source.rank() < rank).cloned());
     next.extend(
         entries
             .into_iter()
-            .map(|(id, name, toks)| Arc::new(Info { id, name, plugin_owned: true, tokens: Tokens::Given(toks) })),
+            .map(|(id, name, toks)| Arc::new(Info { id, name, source, tokens: Tokens::Given(toks) })),
     );
+    next.extend(slice.iter().filter(|t| t.source.rank() > rank).cloned());
     *guard = Some(Arc::from(next.into_boxed_slice()));
     GENERATION.fetch_add(1, Ordering::Release);
     drop(guard);
     crate::palette::prune_stale();
+    true
+}
+
+/// Reconciles all plugin-owned themes against `entries`, adding/updating present themes and
+/// removing any whose plugin was disabled, unloaded, or withdrew its contribution. Moves
+/// [`generation`] only when the resolved set changes.
+pub fn sync_plugin_themes(entries: Vec<PluginThemeEntry>) {
+    sync_sourced_themes(ThemeSource::Plugin, entries);
+}
+
+/// Reconciles all disk-loaded custom themes against `entries`, adding/updating present themes and
+/// removing any whose file was removed or left the active project without colliding with bundled,
+/// host, or plugin themes. Moves [`generation`] and returns `true` only when the resolved set
+/// changes.
+pub fn sync_custom_themes(entries: Vec<ThemeEntry>) -> bool {
+    sync_sourced_themes(ThemeSource::Custom, entries)
 }
 
 /// Removes all plugin-owned themes contributed by `plugin_id` (keyed `"<plugin_id>:*"`).
 pub fn unregister_plugin(plugin_id: &str) {
     let matches_plugin = |t: &Arc<Info>| {
-        t.plugin_owned
+        t.source == ThemeSource::Plugin
             && t.id
                 .strip_prefix(plugin_id)
                 .is_some_and(|rest| rest.starts_with(':'))

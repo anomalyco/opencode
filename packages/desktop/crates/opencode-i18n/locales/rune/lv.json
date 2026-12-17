@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Servera process negaidīti pārtrauca darbību",
   "rune.sidecar.startTimedOut": "Iestājās noildze, gaidot fona pakalpojuma palaišanu",
   "rune.sidecar.competing": "Cita OpenCode instance, iespējams, konkurē par vietējo fona pakalpojumu.",
-  "rune.sidecar.retrying": "Atkārtoti mēģina palaist vietējo fona pakalpojumu ({{attempt}}. mēģinājums). Cita OpenCode instance, iespējams, to aizstāj."
+  "rune.sidecar.retrying": "Atkārtoti mēģina palaist vietējo fona pakalpojumu ({{attempt}}. mēģinājums). Cita OpenCode instance, iespējams, to aizstāj.",
+  "rune.settings.shortcuts.recordKeys": "Ierakstīt taustiņus",
+  "rune.settings.shortcuts.stopRecording": "Apturēt ierakstīšanu"
 }

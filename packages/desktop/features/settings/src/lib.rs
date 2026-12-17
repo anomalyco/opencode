@@ -420,7 +420,15 @@ impl Settings {
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
             scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
-            new_navigation: new_navigation::NavigationSettings::from_json(&v["newNavigation"]),
+            new_navigation: new_navigation::NavigationSettings::from_json(
+                if v["newNavigation"].is_object() {
+                    &v["newNavigation"]
+                } else if v["navigation"].is_object() {
+                    &v["navigation"]
+                } else {
+                    &v["newNavigation"]
+                },
+            ),
         }
     }
 
@@ -535,12 +543,28 @@ fn parse_leader_key(raw: Option<&str>) -> Option<String> {
     s.parse::<rune::Chord>().ok().map(|c| c.to_string())
 }
 
-/// A saved theme id: one of Desktop's, or a plugin's (`<plugin>:<id>`), kept as written since
-/// plugins register their themes after the settings load.
+/// Accepts any safe saved theme id — bundled, plugin (`<plugin>:<id>`), or custom theme loaded
+/// from disk (including spaces and non-ASCII filenames) — while rejecting empty strings, control
+/// characters, oversized values, and `CONTRAST`.
+fn is_valid_theme_id(id: &str) -> bool {
+    !id.is_empty()
+        && id != opencode_ui::themes::CONTRAST
+        && id.len() <= 128
+        && !id.chars().any(char::is_control)
+}
+
+/// A saved theme id: one of Desktop's, a plugin's (`<plugin>:<id>`), or a custom theme loaded
+/// from user/project config dirs, kept as written so startup and project switches preserve the
+/// selection until custom/plugin themes register (`packages/ui/src/theme/context.tsx:460-462`).
 fn theme_id(id: &str) -> String {
-    if id.contains(':') { return id.to_owned(); }
-    let all = opencode_ui::themes::all();
-    all.get(opencode_ui::themes::index(id)).map_or_else(|| opencode_ui::themes::DEFAULT.to_owned(), |t| t.id.clone())
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed == opencode_ui::themes::CONTRAST {
+        return opencode_ui::themes::DEFAULT.to_owned();
+    }
+    if opencode_ui::themes::all().iter().any(|t| t.id == trimmed) || is_valid_theme_id(trimmed) {
+        return trimmed.to_owned();
+    }
+    opencode_ui::themes::DEFAULT.to_owned()
 }
 
 /// The preferences, from memory (the boot packet before the first frame): Desktop's
@@ -617,6 +641,9 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
         p.console_expanded = false;
     }
     pages::go_usage::close(host);
+    if was_open && host.settings_pages().page == pages::Page::General {
+        pages::sidebar_nav::commit_show_days_on_leave(host);
+    }
     if was_open && host.settings_pages().page == pages::Page::Appearance {
         pages::appearance::commit_terminal_font_on_leave(host);
     }

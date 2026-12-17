@@ -80,6 +80,12 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
     });
 }
 
+/// Frames sit outside the collapsing list. Their height belongs to the outer row only.
+pub(crate) fn app_height<S: TimelineHost>(s: &S, session: &str, steps: &[Step]) -> f32 {
+    steps.iter().filter_map(call).filter(|c| c.summary().has_mcp_app())
+        .map(|c| s.mcp_apps_height(session, &c)).sum()
+}
+
 /// Conservative lower bound on what one planned row of an open group draws.
 fn row_height<S: TimelineHost>(
     s: &S,

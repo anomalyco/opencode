@@ -35,6 +35,11 @@ impl TabBreaks {
         self.items.len()
     }
 
+    pub(crate) fn horizontal_space(&self) -> f32 {
+        // Rune charges the measured width and one 6 pt gap for each horizontal break.
+        self.meta.iter().flatten().map(|&(_, bits)| f32::from_bits(bits) + 6.0).sum()
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -365,6 +370,7 @@ pub(super) fn item<'a>(
     hide_avatar: bool,
     label: Option<String>,
     shortcut: Option<usize>,
+    rail: Option<(rune::Color, bool)>,
     slot_breaks: Option<SlotBreaks>,
     ctx: StripCtx<'a>,
 ) -> TabItem<'a, App> {
@@ -417,6 +423,9 @@ pub(super) fn item<'a>(
     let can_memo_slot = !editing && !drag_active && slot_breaks.is_some();
     let slot_ver = can_memo_slot.then(|| {
         let mut h = DefaultHasher::new();
+        if let Some((color, last)) = rail {
+            ([color.r, color.g, color.b, color.a].map(f32::to_bits), last).hash(&mut h);
+        }
         (
             (uid.as_str(), t.server.as_str(), is_active, is_adjacent_to_active, prev_is_active, mark, display_mark, muted, has_draft, unread),
             (face.title.as_ref(), drag_active, ctx.drag_pressed, marked, active, flight.as_deref(), heard),
@@ -473,6 +482,13 @@ pub(super) fn item<'a>(
     }
     let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
+        // Each slot spans half the inter-tab gap so the rail follows shrink and scroll.
+        let slot = if let Some((color, last)) = rail {
+            slot.child(el().pin(Some(-3.0), None, Some(if last { 2.0 } else { -3.0 }), Some(0.0))
+                .h(2.0).fill(color).a11y_hidden())
+        } else {
+            slot
+        };
         if let Some(ver) = slot_ver {
             let slot_key = format!("t-{}", nav_ids[index]);
             // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the

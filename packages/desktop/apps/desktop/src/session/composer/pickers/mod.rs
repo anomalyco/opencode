@@ -112,6 +112,9 @@ impl PickerHost for App {
     fn picker_presets_single_list(&self) -> bool {
         self.settings.model_presets_list()
     }
+    fn picker_number_hints(&self) -> bool {
+        crate::tab_hints::picker_numbers(self)
+    }
     fn picker_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.shortcut(ev, tx)
     }

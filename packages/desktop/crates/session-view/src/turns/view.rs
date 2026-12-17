@@ -116,13 +116,25 @@ pub fn group<S: TimelineHost>(
             extra_after,
             &[],
         ));
-        return planned_group(s, p, session, key, &plan, turn, live, fade);
+        let row = draw_group(s, p, session, key, &plan.heading, Some(&plan), turn, live, fade);
+        return with_apps(s, p, session, row, steps);
     }
     let heading = Heading::new(
         steps,
         activity::activity_with(steps, s.full_codemode(session)),
     );
-    draw_group(s, p, session, key, &heading, None, turn, live, fade)
+    let row = draw_group(s, p, session, key, &heading, None, turn, live, fade);
+    with_apps(s, p, session, row, steps)
+}
+
+// Keep the frames beside the disclosure so folding the steps never unmounts a live app.
+fn with_apps<S: TimelineHost>(s: &S, p: &Pal, session: &str, mut row: El, steps: &[Step]) -> El {
+    let mut apps = steps.iter().filter_map(call).filter(|c| c.summary().has_mcp_app())
+        .filter_map(|c| s.mcp_apps_enabled(session).then(|| s.render_mcp_apps(p, session, &c)).flatten());
+    if let Some(first) = apps.next() {
+        row = row.child(first).children(apps).pb(TRIGGER_INSET);
+    }
+    row
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -132,11 +144,15 @@ pub(crate) fn planned_group<S: TimelineHost>(
     session: &str,
     key: &str,
     plan: &Rc<GroupPlan>,
+    messages: &[opencode_kit::model::Message],
     turn: std::ops::Range<usize>,
     live: bool,
     fade: f32,
 ) -> El {
-    draw_group(
+    let apps = plan.deps.mcp_apps.then(|| {
+        crate::timeline::group_hash::steps_from_locs(&plan.at, &messages[turn.clone()], s.full_codemode(session))
+    }).flatten();
+    let row = draw_group(
         s,
         p,
         session,
@@ -146,7 +162,11 @@ pub(crate) fn planned_group<S: TimelineHost>(
         turn,
         live,
         fade,
-    )
+    );
+    match apps {
+        Some(steps) => with_apps(s, p, session, row, &steps),
+        None => row,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

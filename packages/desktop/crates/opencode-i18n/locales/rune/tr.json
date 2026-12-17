@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Sunucu işlemi beklenmedik şekilde sonlandı",
   "rune.sidecar.startTimedOut": "Arka plan hizmetinin başlaması beklenirken zaman aşımına uğradı",
   "rune.sidecar.competing": "Başka bir OpenCode örneği yerel arka plan hizmeti için yarışıyor olabilir.",
-  "rune.sidecar.retrying": "Yerel arka plan hizmetini başlatma yeniden deneniyor ({{attempt}}. deneme). Başka bir OpenCode örneği onun yerini alıyor olabilir."
+  "rune.sidecar.retrying": "Yerel arka plan hizmetini başlatma yeniden deneniyor ({{attempt}}. deneme). Başka bir OpenCode örneği onun yerini alıyor olabilir.",
+  "rune.settings.shortcuts.recordKeys": "Tuşları kaydet",
+  "rune.settings.shortcuts.stopRecording": "Kaydı durdur"
 }

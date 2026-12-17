@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proses server berhenti secara tidak terduga",
   "rune.sidecar.startTimedOut": "Waktu habis saat menunggu layanan latar belakang dimulai",
   "rune.sidecar.competing": "Instans OpenCode lain mungkin sedang memperebutkan layanan latar belakang lokal.",
-  "rune.sidecar.retrying": "Mencoba lagi memulai layanan latar belakang lokal (percobaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya."
+  "rune.sidecar.retrying": "Mencoba lagi memulai layanan latar belakang lokal (percobaan #{{attempt}}). Instans OpenCode lain mungkin sedang menggantikannya.",
+  "rune.settings.shortcuts.recordKeys": "Rekam tombol",
+  "rune.settings.shortcuts.stopRecording": "Hentikan perekaman"
 }

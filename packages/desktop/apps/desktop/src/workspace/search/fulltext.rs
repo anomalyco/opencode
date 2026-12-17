@@ -115,7 +115,7 @@ impl FulltextHost for App {
     fn surface_archived(&self, which: Surface) -> ArchivedMode {
         match which {
             Surface::Palette if FulltextHost::palette_archived(self) => ArchivedMode::ArchivedOnly,
-            Surface::Home if self.settings.new_navigation.archived => {
+            Surface::Home if self.settings.new_navigation.effective_archived() => {
                 ArchivedMode::IncludeArchived
             }
             Surface::Palette | Surface::Home => ArchivedMode::ActiveOnly,

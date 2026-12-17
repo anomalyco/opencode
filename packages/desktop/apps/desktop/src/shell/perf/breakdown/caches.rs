@@ -50,6 +50,13 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.mcp_apps",
+        slots
+            .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
+            .map_or(0, |m| m.estimated_bytes()),
+    );
     push("app.files.tree_tls", tree_tls_bytes);
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())

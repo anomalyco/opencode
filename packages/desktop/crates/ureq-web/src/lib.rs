@@ -1,10 +1,10 @@
 //! The part of ureq's API the app and its crates use, over a page's `fetch` with
-//! `RequestCredentials::Omit`, so the same request code runs natively and in a browser (a file
-//! names it `ureq` on the web: `#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`). The app
-//! requests from `rune_core::task` work: a `fetch` the work waits on without holding the page,
-//! honoring global timeouts via `AbortController`, or adopts an already-settled prefetch outside
-//! task work. Synchronous `XMLHttpRequest` is intentionally absent so same-origin browser cookies
-//! are never attached.
+//! `RequestCredentials::SameOrigin` by default (opt out via `Config::omit_credentials`), so the
+//! same request code runs natively and in a browser (a file names it `ureq` on the web:
+//! `#[cfg(target_arch = "wasm32")] use ureq_web as ureq;`). The app requests from `rune_core::task`
+//! work: a `fetch` the work waits on without holding the page, honoring global timeouts via
+//! `AbortController`, or adopts an already-settled prefetch outside task work. Synchronous
+//! `XMLHttpRequest` is intentionally absent so `omit_credentials` callers never attach cookies.
 
 #![cfg(target_arch = "wasm32")]
 #![forbid(unsafe_code)]
@@ -59,12 +59,14 @@ pub struct Agent {
     status_errors: bool,
     timeout: Option<Duration>,
     max_redirects: Option<u32>,
+    omit_credentials: bool,
 }
 
 pub struct Config {
     status_errors: bool,
     timeout: Option<Duration>,
     max_redirects: Option<u32>,
+    omit_credentials: bool,
 }
 
 /// ureq's per-method `Agent` shorthands (`agent.get(url)`, ...).
@@ -78,7 +80,7 @@ macro_rules! methods {
 
 impl Agent {
     pub fn config_builder() -> Config {
-        Config { status_errors: true, timeout: None, max_redirects: None }
+        Config { status_errors: true, timeout: None, max_redirects: None, omit_credentials: false }
     }
     methods! {
         get("GET") -> WithoutBody, head("HEAD") -> WithoutBody, delete("DELETE") -> WithoutBody,
@@ -89,7 +91,7 @@ impl Agent {
         let (parts, body) = request.into_parts();
         let bytes = body.into_bytes().map_err(|e| Error::Io(e.to_string()))?;
         let headers: Vec<(&str, &str)> = parts.headers.iter().filter_map(|(k, v)| Some((k.as_str(), v.to_str().ok()?))).collect();
-        let opts = FetchOpts { timeout: self.timeout, manual_redirect: self.max_redirects == Some(0), max_body_bytes: None };
+        let opts = FetchOpts { timeout: self.timeout, manual_redirect: self.max_redirects == Some(0), max_body_bytes: None, omit_credentials: self.omit_credentials };
         call(parts.method.as_str(), &parts.uri.to_string(), &headers, (!bytes.is_empty()).then_some(bytes.as_slice()), self.status_errors, opts)
     }
 
@@ -102,6 +104,7 @@ impl Agent {
             timeout: self.timeout,
             max_redirects: self.max_redirects,
             max_body_bytes: None,
+            omit_credentials: self.omit_credentials,
             body: PhantomData,
         }
     }
@@ -127,6 +130,11 @@ impl Config {
     }
     pub fn max_redirects(mut self, max: u32) -> Self {
         self.max_redirects = Some(max);
+        self
+    }
+    /// Sends `credentials: 'omit'` instead of `'same-origin'` and skips adopting prefetches.
+    pub fn omit_credentials(mut self) -> Self {
+        self.omit_credentials = true;
         self
     }
     // Settings the browser owns: connect/read timeouts, HTTPS enforcement, proxy, and connections.
@@ -167,7 +175,7 @@ impl<B> RequestConfig<B> {
 
 impl From<Config> for Agent {
     fn from(config: Config) -> Agent {
-        Agent { status_errors: config.status_errors, timeout: config.timeout, max_redirects: config.max_redirects }
+        Agent { status_errors: config.status_errors, timeout: config.timeout, max_redirects: config.max_redirects, omit_credentials: config.omit_credentials }
     }
 }
 
@@ -181,6 +189,7 @@ struct FetchOpts {
     timeout: Option<Duration>,
     manual_redirect: bool,
     max_body_bytes: Option<u64>,
+    omit_credentials: bool,
 }
 
 fn call(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, status_errors: bool, opts: FetchOpts) -> Result<Response, Error> {
@@ -212,6 +221,7 @@ pub struct RequestBuilder<B> {
     timeout: Option<Duration>,
     max_redirects: Option<u32>,
     max_body_bytes: Option<u64>,
+    omit_credentials: bool,
     body: PhantomData<B>,
 }
 
@@ -231,6 +241,7 @@ impl<B> RequestBuilder<B> {
             timeout: self.timeout,
             manual_redirect: self.max_redirects == Some(0),
             max_body_bytes: self.max_body_bytes,
+            omit_credentials: self.omit_credentials,
         };
         call(self.method, &self.url, &headers, body, self.status_errors, opts)
     }
@@ -249,6 +260,7 @@ impl RequestBuilder<WithoutBody> {
             timeout: self.timeout,
             max_redirects: self.max_redirects,
             max_body_bytes: self.max_body_bytes,
+            omit_credentials: self.omit_credentials,
             body: PhantomData,
         }
     }
@@ -410,7 +422,7 @@ const CONN_FAILED: &str = "connection failed: the browser couldn't reach the ser
 
 /// Makes an HTTP request, returning the status code, lowercased response headers, and body bytes,
 /// or why the browser couldn't ask (no server, or CORS refuses this page's origin). Runs on a
-/// waitable `rune_core::task` fiber via `fetch` with `credentials: 'omit'`, or synchronously
+/// waitable `rune_core::task` fiber via `fetch` with `credentials: 'same-origin'`, or synchronously
 /// adopts an already-settled prefetch outside task work.
 pub fn request_with_headers(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
     let raw = request_with_timeout(method, url, headers, body, FetchOpts::default()).map_err(|e| match e {
@@ -428,7 +440,7 @@ fn request_with_timeout(method: &str, url: &str, headers: &[(&str, &str)], body:
         return answer;
     }
     // Never fall back to synchronous `XMLHttpRequest`: browsers attach same-origin cookies to XHR
-    // even with `withCredentials = false`, violating explicit token-only auth.
+    // even with `withCredentials = false`, violating `omit_credentials` opt-out.
     Err(Error::Io("network request requires a waitable task or settled prefetch".to_owned()))
 }
 
@@ -528,7 +540,7 @@ pub fn start_get(url: &str, headers: &[(&str, &str)]) {
         if !started.iter().any(|s| s.url == url && s.auth == auth) {
             let abort = web_sys::AbortController::new().ok();
             let signal = abort.as_ref().map(web_sys::AbortController::signal);
-            if let Ok(request) = build("GET", url, headers, None, signal.as_ref(), true) {
+            if let Ok(request) = build("GET", url, headers, None, signal.as_ref(), true, false) {
                 started.push(Started {
                     url: url.to_owned(),
                     auth,
@@ -625,10 +637,14 @@ fn take_started(url: &str, headers: &[(&str, &str)], can_wait: bool, requested_l
     taken
 }
 
-fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, signal: Option<&web_sys::AbortSignal>, manual_redirect: bool) -> Result<web_sys::Request, JsValue> {
+fn build(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, signal: Option<&web_sys::AbortSignal>, manual_redirect: bool, omit_credentials: bool) -> Result<web_sys::Request, JsValue> {
     let init = web_sys::RequestInit::new();
     init.set_method(method);
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(if omit_credentials {
+        web_sys::RequestCredentials::Omit
+    } else {
+        web_sys::RequestCredentials::SameOrigin
+    });
     if manual_redirect {
         init.set_redirect(web_sys::RequestRedirect::Manual);
     }
@@ -715,7 +731,7 @@ fn wait_started(
 fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, opts: FetchOpts) -> Option<Result<RawAnswer, Error>> {
     let can_wait = rune_core::task::can_wait();
     let requested_limit = effective_limit(url, opts.max_body_bytes);
-    if let Some(started) = (method == "GET" && body.is_none()).then(|| take_started(url, headers, can_wait, requested_limit)).flatten() {
+    if let Some(started) = (method == "GET" && body.is_none() && !opts.omit_credentials).then(|| take_started(url, headers, can_wait, requested_limit)).flatten() {
         // In already: no wait at all.
         let done = field(&started.entry, "done");
         if done.is_object() { return Some(Ok(parse_answer(&done, opts.manual_redirect, method, requested_limit))); }
@@ -735,7 +751,7 @@ fn fetch(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>,
     if opts.timeout.is_some_and(|d| d.is_zero()) { return Some(Err(Error::Timeout(Timeout))); }
     let window = web_sys::window()?;
     let Ok(abort) = web_sys::AbortController::new() else { return Some(Err(Error::Io(CONN_FAILED.to_owned()))); };
-    let promise = match build(method, url, headers, body, Some(&abort.signal()), opts.manual_redirect) {
+    let promise = match build(method, url, headers, body, Some(&abort.signal()), opts.manual_redirect, opts.omit_credentials) {
         Ok(request) => window.fetch_with_request(&request),
         Err(_) => return Some(Err(Error::Io(CONN_FAILED.to_owned()))),
     };

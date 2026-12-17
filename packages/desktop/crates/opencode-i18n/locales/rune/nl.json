@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverproces is onverwacht beëindigd",
   "rune.sidecar.startTimedOut": "Time-out bij het wachten op het starten van de achtergrondservice",
   "rune.sidecar.competing": "Een andere OpenCode-instantie concurreert mogelijk om de lokale achtergrondservice.",
-  "rune.sidecar.retrying": "Opstarten van lokale achtergrondservice wordt opnieuw geprobeerd (poging #{{attempt}}). Een andere OpenCode-instantie vervangt deze mogelijk."
+  "rune.sidecar.retrying": "Opstarten van lokale achtergrondservice wordt opnieuw geprobeerd (poging #{{attempt}}). Een andere OpenCode-instantie vervangt deze mogelijk.",
+  "rune.settings.shortcuts.recordKeys": "Toetsen opnemen",
+  "rune.settings.shortcuts.stopRecording": "Opname stoppen"
 }
