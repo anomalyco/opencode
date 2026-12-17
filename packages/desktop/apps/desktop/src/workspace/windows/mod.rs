@@ -18,6 +18,8 @@ use rune::{AppHandle, WindowHandle};
 use crate::App;
 
 pub mod close;
+#[cfg(target_arch = "wasm32")]
+mod legacy_web;
 #[cfg(not(target_arch = "wasm32"))]
 mod life;
 mod open;
