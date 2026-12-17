@@ -1,6 +1,11 @@
 import { ServerHandoff } from "@opencode/core/codemode/handoff-signal"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { PtyTicket } from "@opencode/core/pty/ticket"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { AbsolutePath } from "@opencode/core/schema"
+import { Plugin } from "@opencode/core/plugin/service"
+import { ShellSelect } from "@opencode/core/shell/select"
 import {
   ForbiddenError,
   InvalidRequestError,
@@ -12,6 +17,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
+import path from "node:path"
 import { Effect, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -19,6 +25,7 @@ import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
+import { requestRef } from "../location"
 import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
@@ -34,12 +41,23 @@ import { makePush } from "./push"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
 
+// The PTY service is machine-wide, but the `shell` option is config, so resolve it in the terminal's Location.
+// Without one, PersistentPty falls back to $SHELL as before.
+const configuredShell = (locations: LocationServiceMap.Interface, ref: Location.Ref) =>
+  // Config observers apply the `shell` option when plugins activate.
+  Plugin.awaitActivation.pipe(
+    Effect.andThen(ShellSelect.Service.use((shell) => shell.resolve({ priority: "config" }))),
+    Effect.provide(locations.get(ref)),
+    Effect.catchCause(() => Effect.succeed(undefined)),
+  )
+
 export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experimental", (handlers) =>
   Effect.gen(function* () {
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const auth = yield* ServerAuth.Config
     const pty = yield* PersistentPty.Service
+    const locations = yield* LocationServiceMap.Service
     const signal = yield* ServerHandoff.Service
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
@@ -127,7 +145,14 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           return {
             data: yield* pty
               .create(ctx.params.sessionID, {
-                command: ctx.payload.command,
+                command:
+                  ctx.payload.command ??
+                  (yield* configuredShell(
+                    locations,
+                    ctx.payload.cwd
+                      ? Location.Ref.make({ directory: AbsolutePath.make(path.resolve(ctx.payload.cwd)) })
+                      : requestRef(ctx.request),
+                  )),
                 args: ctx.payload.args,
                 cwd: ctx.payload.cwd,
                 title: ctx.payload.title,
