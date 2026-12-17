@@ -37,7 +37,6 @@ fn serialize_prompt_with_blobs(
         text,
         files,
         delivery,
-        compact,
         agents,
         skills,
         display_text,
@@ -94,10 +93,6 @@ fn serialize_prompt_with_blobs(
     out.push(b']');
     push_key(&mut out, &mut first, "delivery");
     serde_json::to_writer(&mut out, delivery)?;
-    if *compact {
-        push_key(&mut out, &mut first, "compact");
-        serde_json::to_writer(&mut out, compact)?;
-    }
     push_key(&mut out, &mut first, "agents");
     serde_json::to_writer(&mut out, agents)?;
     push_key(&mut out, &mut first, "skills");

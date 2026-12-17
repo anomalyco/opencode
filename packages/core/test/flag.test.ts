@@ -40,6 +40,7 @@ const every = (
   codemode_wait: { enabled: false, source: "default" },
   env_secrets: { enabled: false, source: "default" },
   model_speeds: { enabled: false, source: "default" },
+  model_switch_compaction: { enabled: false, source: "default" },
   idle_compaction: { enabled: false, source: "default" },
   opencode_api: local,
 })
@@ -56,23 +57,27 @@ describe("Flag.resolve", () => {
     )
   })
 
-  test.each(["todo", "codemode_wait", "env_secrets", "model_speeds", "idle_compaction"] as const)(
-    "%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s",
-    (key) => {
-      expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
-        enabled: false,
-        source: "default",
-      })
-      expect(Flag.resolve({ entries: [], channel: "latest", overrides: key })[key]).toEqual({
-        enabled: true,
-        source: "env",
-      })
-      expect(Flag.resolve({ entries: [document({ [key]: true })], channel: "latest" })[key]).toEqual({
-        enabled: true,
-        source: "config",
-      })
-    },
-  )
+  test.each([
+    "todo",
+    "codemode_wait",
+    "env_secrets",
+    "model_speeds",
+    "model_switch_compaction",
+    "idle_compaction",
+  ] as const)("%s is opt-in only: on only when named in OPENCODE_FLAGS or experimental.%s", (key) => {
+    expect(Flag.resolve({ entries: [], channel: "dev", overrides: "all" })[key]).toEqual({
+      enabled: false,
+      source: "default",
+    })
+    expect(Flag.resolve({ entries: [], channel: "latest", overrides: key })[key]).toEqual({
+      enabled: true,
+      source: "env",
+    })
+    expect(Flag.resolve({ entries: [document({ [key]: true })], channel: "latest" })[key]).toEqual({
+      enabled: true,
+      source: "config",
+    })
+  })
 
   test("opencode_api defaults to on in local and dev builds and stays unavailable in releases", () => {
     const resolve = (channel: string, overrides?: string, experimental?: { opencode_api?: boolean }) =>

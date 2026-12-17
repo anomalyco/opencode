@@ -986,12 +986,6 @@ pub struct PromptInputSkillAttachment {
     pub mention: Option<PromptMention>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct SessionPromptInputExperimental {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact: Option<bool>,
-}
-
 /// Input of `Client::session_prompt`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionPromptInput {
@@ -1001,7 +995,6 @@ pub struct SessionPromptInput {
     pub files: Option<Vec<PromptInputFileAttachment>>,
     pub agents: Option<Vec<PromptAgentAttachment>>,
     pub skills: Option<Vec<PromptInputSkillAttachment>>,
-    pub experimental: Option<SessionPromptInputExperimental>,
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
     pub delivery: Option<Option<SessionInboxDelivery>>,
     pub resume: Option<Option<bool>>,
@@ -1050,8 +1043,6 @@ pub struct SessionInboxUserPayload {
     pub agents: Option<Vec<PromptAgentAttachment>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<PromptSkillAttachment>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<SessionPromptInputExperimental>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<IndexMap<String, serde_json::Value>>,
 }
@@ -14983,7 +14974,7 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_api: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub compact_on_send: Option<bool>,
+    pub model_switch_compaction: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_compaction: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

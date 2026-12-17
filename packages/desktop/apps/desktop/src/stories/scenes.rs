@@ -97,7 +97,6 @@ const ORDER: &[&str] = &[
     "home",
     "no-server",
     "session",
-    "compact-send",
     "streaming",
     "busy",
     "busy-deliver",
@@ -157,11 +156,6 @@ rune_register::slice!(pub(crate) SCENE_LIST: Scene);
 rune_register::register!(SCENE_LIST: Scene = [
     ("home", |_| {}),
     ("session", open_settled),
-    ("compact-send", |s| {
-        open_settled(s);
-        let dir = s.session(&crate::stories::sid(s)).map(|info| info.directory.clone());
-        crate::session::meta::flags::set_fixture(s, dir, "compact_on_send", true);
-    }),
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),

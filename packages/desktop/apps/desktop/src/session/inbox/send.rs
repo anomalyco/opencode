@@ -3,7 +3,6 @@ use opencode_kit::model::{Delivery, Message, Transcript};
 use rune::{TextEdit, Tx};
 
 use crate::pickers::PickerHost as _;
-use crate::session::composer::compact;
 use crate::{App, Route, Source, attachments};
 
 /// How the user asked to submit the composer (`editor.tsx:388-394`, `#63109`, `#63111`).
@@ -352,8 +351,6 @@ impl App {
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = launch_from.map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
         let (agent, model) = self.picked_choice();
-        let compact = command.is_none()
-            && compact::offer(self, &self.selection().model).is_some_and(|offer| offer.enabled);
         // The server's user message takes this id, so it replaces the local copy below.
         let prompt = Prompt {
             id: Some(opencode_kit::client::message_id()),
@@ -371,7 +368,6 @@ impl App {
             skills: wire.skills,
             display_text: Some(wire.display.clone()),
             delivery: None,
-            compact,
             attachments: refs,
             command: command.map(|(name, _)| name),
             comments: quotes,
@@ -393,17 +389,15 @@ impl App {
         let quotes = prompt.comments.clone();
         let stay_in_place = mode == SubmitMode::InPlace || !self.settings.scroll_to_bottom_on_submit;
         if let Route::Session { id, .. } = (*self.route).clone()
-            && (compact || self.busy(&id) || self.steers_waiting(&id))
+            && (self.busy(&id) || self.steers_waiting(&id))
         {
             let local = prompt.id.clone().unwrap_or_default();
             // Alt+Enter always queues first while busy (`#63109`); Enter does what Settings ›
             // Follow-up behavior says and ⌘⏎ the other; with no run to queue behind, both send
             // as a steer does.
             let queue_first = mode == SubmitMode::QueueFirst && self.busy(&id);
-            // An idle queue admission wakes the runner normally. Keep the row editable and
-            // cancellable until delivery, including when compaction fails and the run stops.
-            let queue = compact || queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
-            if !queue || compact {
+            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
+            if !queue {
                 self.note_pick(&local, &prompt);
             }
             self.echo_mentions(&local);

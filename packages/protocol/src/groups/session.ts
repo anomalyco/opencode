@@ -389,10 +389,6 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
               "Sending the same ID again returns the original item instead of adding a second one, so retries are safe. Reusing it in another session or for another kind of item fails with 409.",
           }),
           ...PromptInput.Prompt.fields,
-          experimental: SessionInbox.UserPayload.fields.experimental.annotateKey({
-            description:
-              "Experimental: compact before delivery. On failure the message stays in the inbox. Defaults to false.",
-          }),
           metadata: Schema.Record(Schema.String, Schema.Unknown)
             .annotate({
               description: "Stored on the message. The model doesn't see it.",

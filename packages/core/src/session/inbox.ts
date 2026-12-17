@@ -262,7 +262,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     )
   })
 
-  // A compacting prompt is still pending. Removing the last requester stops only its
+  // New prompts stay pending during a switch. Removing the last one stops only its
   // summary; other prompts at this boundary remain eligible for the next delivery pass.
   const active = new Map<SessionSchema.ID, { ids: Set<SessionMessage.ID>; cancel: Deferred.Deferred<void> }>()
   const compact = Effect.fn("SessionInbox.compact")(function* <A, E>(
@@ -270,7 +270,7 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     items: readonly Prompt[],
     run: Effect.Effect<A, E>,
   ) {
-    const ids = new Set(items.filter((item) => item.compact).map((item) => item.id))
+    const ids = new Set(items.filter((item) => item.type === "user").map((item) => item.id))
     const cancel = yield* Deferred.make<void>()
     return yield* Effect.gen(function* () {
       const started = yield* serialized(
@@ -344,13 +344,12 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
 
   /**
    * Promotes pending input into visible messages and returns the promoted count,
-   * or undefined when the runner must first handle a pending control or compact.
+   * or undefined when the runner must first handle a pending control.
    * Steered compaction takes priority over pending prompts, without crossing a move.
    * Only the "input" scope may fall through to one queued input.
    */
-  const promote = Effect.fn("SessionInbox.promote")(
-    (sessionID: SessionSchema.ID, scope: Promotable, compacted = false) =>
-      serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope, compacted)),
+  const promote = Effect.fn("SessionInbox.promote")((sessionID: SessionSchema.ID, scope: Promotable) =>
+    serialized(sessionID, promoteUnlocked(db, bus, sessionID, scope)),
   )
 
   return {
@@ -567,7 +566,6 @@ export const moveIDs = Effect.fn("SessionInbox.moveIDs")(function* (db: Database
 export type Prompt = {
   readonly id: SessionMessage.ID
   readonly type: "user" | "synthetic"
-  readonly compact?: boolean
   readonly delivery: Delivery
 }
 
@@ -695,26 +693,17 @@ const publish = Effect.fn("SessionInbox.publish")(function* (
   return items.length
 })
 
-const promoteUnlocked = (
-  db: DatabaseService,
-  bus: Bus.Interface,
-  sessionID: SessionSchema.ID,
-  scope: Promotable,
-  compacted = false,
-) =>
+const promoteUnlocked = (db: DatabaseService, bus: Bus.Interface, sessionID: SessionSchema.ID, scope: Promotable) =>
   Effect.gen(function* () {
     const next = plan(yield* pending(db, sessionID), scope)
     if (next._tag === "Control") return undefined
     if (next._tag !== "Promote") return 0
-    // Recheck under the delivery lock: a steer may have arrived while the runner was preparing context.
-    if (!compacted && next.items.some((item) => item.compact)) return undefined
     const promoted = yield* publish(db, bus, sessionID, next.items)
     if (next.items[0].delivery === "steer") return promoted
     // Admission does not take the inbox lock: steers admitted while the queued prompt was
     // published join it at this boundary.
     const joined = plan(yield* pending(db, sessionID), "steer")
-    if (joined._tag !== "Promote" || (!compacted && joined.items.some((item) => item.compact))) return promoted
-    return promoted + (yield* publish(db, bus, sessionID, joined.items))
+    return promoted + (joined._tag === "Promote" ? yield* publish(db, bus, sessionID, joined.items) : 0)
   })
 
 /** The service's `promote`, for callers holding the database and bus. */
@@ -747,7 +736,5 @@ const promotion = (
 ): Promotion => {
   if (row.type === "move") return { id: row.id, type: "move", delivery: row.delivery, payload: decodeMove(row.payload) }
   if (row.type === "compaction") return { id: row.id, type: "compaction", delivery: row.delivery }
-  if (row.type === "user" && "experimental" in row.payload && row.payload.experimental?.compact)
-    return { id: row.id, type: row.type, delivery: row.delivery, compact: true }
   return { id: row.id, type: row.type, delivery: row.delivery }
 }

@@ -19,7 +19,7 @@ pub const FLAGS: &[&str] = &[
     "home_memory",
     "project_overlay",
     "opencode_api",
-    "compact_on_send",
+    "model_switch_compaction",
     "idle_compaction",
     "compaction_jobs",
     "sqlite_fts",
@@ -40,6 +40,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "codemode_wait",
     "env_secrets",
     "model_speeds",
+    "model_switch_compaction",
     "idle_compaction",
 ];
 

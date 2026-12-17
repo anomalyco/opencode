@@ -218,17 +218,20 @@ const layer = Layer.effect(
               }
               const ready = yield* restore(
                 Effect.gen(function* () {
-                  const compact = pending._tag === "Promote" && pending.items.some((item) => item.compact)
-                  if (compact) {
-                    const result = yield* inbox.compact(sessionID, pending.items, compactBeforeDelivery(sessionID))
+                  const selected = yield* selectContext(sessionID)
+                  if (
+                    pending._tag === "Promote" &&
+                    pending.items.some((item) => item.type === "user") &&
+                    (yield* compaction.switching(selected))
+                  ) {
+                    const result = yield* inbox.compact(sessionID, pending.items, compactBeforeDelivery(selected))
                     if (!result) return undefined
                     if (result.status === "completed") {
                       mediaLimits.clearSession(sessionID)
-                      // Reload the checkpoint and selection before delivering any input.
                       return undefined
                     }
                   }
-                  const selected = yield* prepareContext(sessionID)
+                  yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
                   // Keep new input (especially attachments) out of the checkpoint's text-only recent history.
                   if (
                     pending._tag === "Promote" &&
@@ -248,7 +251,6 @@ const layer = Layer.effect(
                   const promoted = yield* inbox.promote(
                     sessionID,
                     entering && at._tag !== "Continue" ? promotable : "steer",
-                    compact,
                   )
                   // A control admitted during context preparation owns this boundary.
                   if (promoted === undefined) return undefined
@@ -292,12 +294,13 @@ const layer = Layer.effect(
     })
 
     const compactBeforeDelivery = Effect.fn("SessionRunner.compactBeforeDelivery")(function* (
-      sessionID: SessionSchema.ID,
+      destination: SessionContext.Selection,
     ) {
+      const sessionID = destination.session.id
       // Preview before admitting the destination's instruction changes. Tools and encrypted
       // windows belong to the writer's model and credential, even when it is a fallback.
       const preview = Effect.fnUntraced(function* (writer?: SessionContext.Loaded["model"]) {
-        const selected = yield* context.select(sessionID, writer?.ref)
+        const selected = writer ? yield* context.select(sessionID, writer.ref) : destination
         const model =
           writer ?? (yield* context.resolveModel(selected.session, { kind: "primary", agent: selected.agent.id }))
         const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
@@ -312,7 +315,7 @@ const layer = Layer.effect(
         }
       })
       const result = yield* compaction.compact({
-        reason: "prompt",
+        reason: "switch",
         context: yield* preview(),
         preview: (writer) => preview(writer).pipe(Effect.mapError((error) => ({ error: toSessionError(error) }))),
       })
@@ -320,10 +323,14 @@ const layer = Layer.effect(
       return result
     })
 
-    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
+    const selectContext = Effect.fn("SessionRunner.selectContext")(function* (sessionID: SessionSchema.ID) {
       // Plugins can reload mid-turn; each step and retry must read the settled agents, models and skills.
       yield* plugins.awaitActivation
-      const selected = yield* context.select(sessionID)
+      return yield* context.select(sessionID)
+    })
+
+    const prepareContext = Effect.fn("SessionRunner.prepareContext")(function* (sessionID: SessionSchema.ID) {
+      const selected = yield* selectContext(sessionID)
       // A blocked initial instruction baseline must leave admitted input pending.
       yield* InstructionState.prepare(db, bus, selected.instructions, sessionID)
       return selected

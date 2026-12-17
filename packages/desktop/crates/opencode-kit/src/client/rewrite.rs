@@ -319,9 +319,6 @@ fn copy(payload: &Value) -> Value {
             body[key] = payload[key].clone();
         }
     }
-    if payload["experimental"]["compact"] == true {
-        body["experimental"] = json!({ "compact": true });
-    }
     body
 }
 
@@ -446,15 +443,11 @@ pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Val
     metadata.insert("displayText".into(), text.clone().into());
     metadata.insert("attachments".into(), prompt.attachments.iter().map(crate::prompt::PathAttachment::json).collect());
     // `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).
-    let mut body = json!({
+    json!({
         "text": format!("{}{notes}", request["text"].as_str().unwrap_or_default()),
         "files": files,
         "agents": agents,
         "skills": skills,
         "metadata": metadata,
-    });
-    if payload["experimental"]["compact"] == true {
-        body["experimental"] = json!({ "compact": true });
-    }
-    body
+    })
 }

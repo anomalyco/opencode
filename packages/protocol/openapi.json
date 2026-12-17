@@ -2212,15 +2212,6 @@
                       "$ref": "#/components/schemas/PromptInput.SkillAttachment"
                     }
                   },
-                  "experimental": {
-                    "type": "object",
-                    "properties": {
-                      "compact": {
-                        "type": "boolean"
-                      }
-                    },
-                    "additionalProperties": false
-                  },
                   "metadata": {
                     "type": "object",
                     "description": "Stored on the message. The model doesn't see it."
@@ -21936,7 +21927,7 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "compact_on_send": {
+              "model_switch_compaction": {
                 "type": "boolean"
               },
               "idle_compaction": {
@@ -29575,15 +29566,6 @@
             "items": {
               "$ref": "#/components/schemas/Prompt.SkillAttachment"
             }
-          },
-          "experimental": {
-            "type": "object",
-            "properties": {
-              "compact": {
-                "type": "boolean"
-              }
-            },
-            "additionalProperties": false
           },
           "metadata": {
             "type": "object"

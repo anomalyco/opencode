@@ -84,11 +84,6 @@ impl WireError {
         }
     }
 
-    /// A server predating the prompt option would silently ignore it.
-    pub fn is_compact_unavailable(&self) -> bool {
-        self.path == "/api/experimental/flag" && matches!(self.kind, WireKind::Shape(_))
-    }
-
     /// Structured `SkillLoadError` returned when preparing a prompt or loading a skill fails
     /// (`packages/protocol/src/groups/session.ts`, `opencode#66207`).
     pub fn is_skill_load_error(&self) -> bool {

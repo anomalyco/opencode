@@ -37,7 +37,8 @@ export const registry = {
     "Load a personal config dir for each project from ~/.config/opencode/project/<project-id>/, read like an extra .opencode dir that ranks above the repo's own.",
   opencode_api:
     'Let Code Mode scripts call the OpenCode HTTP API with fetch("opencode:///api/..."), in-process and already signed in, with calls checked as the equivalent opencode api shell command. On by default in local and dev builds and unavailable in releases.',
-  compact_on_send: "Offer to compact large conversations before sending a prompt after a model switch.",
+  model_switch_compaction:
+    "Before sending to a different model, compact at the lower of the two models' automatic compaction thresholds. Requires compaction.auto. Off by default.",
   idle_compaction:
     "Prepare a summary for idle sessions with at least 200k input tokens before the prompt cache expires and use it on a cold resume. Off by default in every build.",
   compaction_jobs:
@@ -65,20 +66,14 @@ export const registry = {
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = [
-  "full_codemode",
-  "mcp_apps",
-  "env_secrets",
-  "sidebar_multi_select",
-  "no_project",
-  "compact_on_send",
-]
+export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "env_secrets", "sidebar_multi_select", "no_project"]
 
 export const optInOnly: ReadonlySet<Key> = new Set([
   "todo",
   "codemode_wait",
   "env_secrets",
   "model_speeds",
+  "model_switch_compaction",
   "idle_compaction",
 ])
 

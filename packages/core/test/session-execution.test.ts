@@ -2475,7 +2475,7 @@ describe("SessionExecution interrupt continuation", () => {
       const item = yield* inbox.admit({
         sessionID,
         id: SessionMessage.ID.create(),
-        item: { type: "user", delivery: "steer", payload: { text: "Next", experimental: { compact: true } } },
+        item: { type: "user", delivery: "steer", payload: { text: "Next" } },
       })
       const drains: Session.ID[] = []
       const started = yield* Deferred.make<void>()
@@ -2487,7 +2487,7 @@ describe("SessionExecution interrupt continuation", () => {
           if (drains.length > 1) return
           yield* inbox.compact(
             sessionID,
-            [{ ...item, compact: true }],
+            [item],
             Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
           )
         }),

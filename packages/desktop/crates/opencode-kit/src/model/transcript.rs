@@ -588,16 +588,6 @@ impl Transcript {
                 if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
                 let pushed_idle = ending && self.apply_idle(d);
                 let mut low = pushed_idle.then_some(before);
-                // A disconnect can lose the final compaction event. A stopped run
-                // cannot keep streaming its summary after it has gone idle.
-                if ending && ty != "session.execution.succeeded"
-                    && let Some((idx, Message::Compaction(c))) = self.messages.iter_mut().enumerate().rev().find(|(_, m)| matches!(m, Message::Compaction(_)))
-                    && c.status == CompactionStatus::Running
-                {
-                    c.status = CompactionStatus::Failed;
-                    c.error = Some(("compaction.interrupted".into(), String::new()));
-                    low = Some(idx);
-                }
                 if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
                     if ending { a.shrink_settled(); }
                     if a.take_retry().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }

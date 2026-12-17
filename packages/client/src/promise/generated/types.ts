@@ -1513,7 +1513,6 @@ export type SessionInboxUserPayload = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
-  experimental?: { compact?: boolean }
   metadata?: { [x: string]: JsonValue }
 }
 
@@ -1533,7 +1532,6 @@ export type SessionInboxUserPayload1 = {
   files?: Array<PromptFileAttachment>
   agents?: Array<PromptAgentAttachment>
   skills?: Array<PromptSkillAttachment>
-  experimental?: { compact?: boolean }
   metadata?: { [x: string]: any }
 }
 
@@ -3189,7 +3187,7 @@ export type ConfigEntry =
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
-          compact_on_send?: boolean
+          model_switch_compaction?: boolean
           idle_compaction?: boolean
           compaction_jobs?: boolean
           sqlite_fts?: boolean
@@ -4182,7 +4180,6 @@ export type SessionPromptInput = {
         readonly mention?: { readonly start: number; readonly end: number; readonly text: string }
       }>
     | undefined
-  readonly experimental?: { readonly compact?: boolean } | undefined
   readonly metadata?: { readonly [x: string]: JsonValue } | undefined
   readonly delivery?: ("steer" | "queue") | null | undefined
   readonly resume?: boolean | null | undefined

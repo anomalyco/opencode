@@ -12,6 +12,7 @@ import {
 } from "@opencode/ai/effect"
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import {
   Cause,
@@ -74,9 +75,9 @@ export type Estimate = { readonly measured: number; readonly estimated: number }
 export type Trigger =
   /** `overflow`: the provider just rejected this context as too long. `estimate` is `estimatePrompt(context)`. */
   | { readonly reason: "auto" | "overflow"; readonly context: SessionContext.Loaded; readonly estimate?: Estimate }
-  /** A pending user prompt requests a portable checkpoint before delivery. */
+  /** A model switch may need a portable checkpoint before the next prompt is delivered. */
   | {
-      readonly reason: "prompt"
+      readonly reason: "switch"
       readonly context: SessionContext.Loaded
       readonly preview: (writer: SessionRunnerModel.Resolved) => Effect.Effect<SessionContext.Loaded, Failure>
     }
@@ -97,6 +98,8 @@ type Preparation = {
 type IdleWindow = { readonly id: SessionMessage.ID; readonly start: number; readonly expires: number }
 
 export interface Interface extends State.Transformable<Editor> {
+  /** Check the model pair before loading history or resolving a summary writer. */
+  readonly switching: (selection: SessionContext.Selection) => Effect.Effect<boolean>
   /** Take a ready idle summary before promoting the next prompt. */
   readonly resume: <E>(
     sessionID: SessionSchema.ID,
@@ -391,8 +394,8 @@ export const layer = Layer.effect(
       yield* FiberMap.remove(timers, context.session.id)
 
       // Only the user compacts when automatic compaction is off, overflow included.
-      if (trigger.reason === "prompt") return yield* beforePrompt(trigger, settings)
       if (trigger.reason !== "manual" && !settings.auto) return { status: "skipped" }
+      if (trigger.reason === "switch") return yield* onSwitch(trigger, settings)
       if (
         trigger.reason === "auto" &&
         !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
@@ -429,8 +432,15 @@ export const layer = Layer.effect(
       )
     })
 
-    const beforePrompt = Effect.fnUntraced(function* (
-      trigger: Extract<Trigger, { reason: "prompt" }>,
+    const switching = Effect.fnUntraced(function* (selection: SessionContext.Selection) {
+      if (!state.get().auto || !selection.model || selection.session.parentID) return false
+      if (!(yield* flags.enabled("model_switch_compaction"))) return false
+      const from = yield* store.lastModel(selection.session.id, "successful")
+      return !!from && (from.providerID !== selection.model.providerID || from.id !== selection.model.id)
+    })
+
+    const onSwitch = Effect.fnUntraced(function* (
+      trigger: Extract<Trigger, { reason: "switch" }>,
       settings: Settings,
     ): Effect.fn.Return<Outcome> {
       const context = trigger.context
@@ -438,21 +448,29 @@ export const layer = Layer.effect(
       const last = context.messages.findLast(
         (message) => message.type === "assistant" && message.time.completed !== undefined && !message.error,
       )
-      if (!last && !context.messages.some(SessionRecentText.messageToText)) return { status: "skipped" }
+      const to = context.model.ref
+      if (last?.type !== "assistant" || (last.model.providerID === to.providerID && last.model.id === to.id))
+        return { status: "skipped" }
+
+      const previous = yield* models
+        .resolve({ ...context.session, model: last.model }, catalog.available, {
+          kind: "compaction",
+          agent: context.agent.id,
+        })
+        .pipe(Effect.orElseSucceed(() => undefined))
+      // Compare the same conversation against both providers' effective limits. A provider
+      // switch can invalidate native history, so check the expanded destination preview too.
+      const ceiling = Math.min(
+        calculateCeiling(context.model.limit, settings.buffer),
+        previous ? calculateCeiling(previous.limit, settings.buffer) : Infinity,
+      )
+      if ((!last.tokens || TokenUsage.total(last.tokens) < ceiling) && !due(context, ceiling))
+        return { status: "skipped" }
 
       const sessionID = context.session.id
       yield* bus.publish(SessionEvent.Compaction.Started, { sessionID, reason: "auto" })
       const held = precomputed.get(sessionID)
       precomputed.delete(sessionID)
-      const previous =
-        last?.type === "assistant"
-          ? yield* models
-              .resolve({ ...context.session, model: last.model }, catalog.available, {
-                kind: "compaction",
-                agent: context.agent.id,
-              })
-              .pipe(Effect.orElseSucceed(() => undefined))
-          : undefined
 
       // Native windows are tied to one model and credential. Only a text checkpoint can safely cross models.
       const attempt = Effect.fnUntraced(function* (
@@ -461,7 +479,8 @@ export const layer = Layer.effect(
       ) {
         const writer = model.context.model
         const selected = { ...trigger, context: writer === context.model ? context : yield* trigger.preview(writer) }
-        const ready = cached && (yield* usePrecomputed(selected, cached, model.cap, false))
+        // The writer may have room to keep more recent text than the destination can replay.
+        const ready = cached && (yield* usePrecomputed(selected, cached, Math.min(model.cap, ceiling), false))
         const result = ready ?? (yield* summarize(selected, model.cap, settings.keep))
         if (result.native || !result.text.trim())
           return yield* Effect.fail<Failure>({
@@ -1191,6 +1210,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      switching,
       resume,
     })
   }),

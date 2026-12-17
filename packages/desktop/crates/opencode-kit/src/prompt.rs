@@ -16,9 +16,6 @@ pub struct Prompt {
     pub files: Vec<FileInput>,
     /// How to deliver it while the session is busy; None lets the server steer.
     pub delivery: Option<Delivery>,
-    /// One-shot request to compact before this prompt leaves the inbox. Kept on outbox retries.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub compact: bool,
     /// `@agent` mentions (`PromptInput.AgentAttachment`).
     pub agents: Vec<AgentInput>,
     /// `@skill` mentions (`PromptInput.SkillAttachment`).
@@ -219,9 +216,6 @@ impl Prompt {
         }
         if let Some(d) = self.delivery {
             body["delivery"] = d.as_str().into();
-        }
-        if self.compact {
-            body["experimental"] = serde_json::json!({ "compact": true });
         }
         body
     }

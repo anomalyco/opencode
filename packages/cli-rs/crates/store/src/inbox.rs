@@ -479,7 +479,6 @@ impl State {
                     files: optimistic_files(request.files.as_ref()),
                     agents: request.agents.clone(),
                     skills: None,
-                    experimental: request.experimental.clone(),
                     metadata: request.metadata.clone(),
                 },
             }));

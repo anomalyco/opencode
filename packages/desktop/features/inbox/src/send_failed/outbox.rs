@@ -46,12 +46,6 @@ fn ensure_listened(host: &dyn SendFailedHost, server: &str, token: u64) {
 }
 
 impl Log {
-    /// Failed drafts can be edited and resubmitted with a different compact choice.
-    pub fn has_in_flight_for_session(&self, session: &str) -> bool {
-        self.checks.contains_key(session)
-            || self.sent.iter().any(|s| s.session == session && !matches!(s.phase, Phase::Accepted | Phase::Failed { .. }))
-    }
-
     /// Session IDs referenced by any entry currently retained in this outbox log.
     pub fn session_ids(&self) -> impl Iterator<Item = &str> {
         self.sent.iter().map(|s| s.session.as_str())
@@ -642,9 +636,6 @@ pub fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) {
         OutboxAction::Retry => {
             if s.state() == State::Failed {
                 super::step_send(host, id, Event::Retry);
-                if s.prompt.as_ref().is_some_and(|p| p.compact) {
-                    super::move_to_inbox(host, &s, false);
-                }
                 if matches!(s.phase, Phase::Failed { restored: true, .. }) && matches_restored(host, &s) {
                     host.composer_mut().clear();
                     host.clear_composer_attachments_and_quotes();

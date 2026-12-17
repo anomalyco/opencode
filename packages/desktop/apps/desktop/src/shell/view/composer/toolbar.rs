@@ -11,7 +11,6 @@ use std::rc::Rc;
 
 use opencode_i18n::t;
 
-use crate::session::composer::compact;
 use super::super::narrow::{self, Agent};
 use super::super::*;
 use super::picker_trigger;
@@ -21,7 +20,6 @@ use super::picker_trigger;
 /// `SharedModels::find_key`, and `narrow::text_w` shaping run once instead of twice.
 struct ToolbarModelMeta {
     selected: crate::pickers::Selection,
-    compact: Option<compact::Offer>,
     presets: bool,
     show_agent: bool,
     has_effort: bool,
@@ -116,7 +114,6 @@ impl ToolbarModelMeta {
             })
         };
         Self {
-            compact: compact::offer(s, &selected.model),
             selected,
             presets,
             show_agent,
@@ -204,7 +201,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
         crate::speech::listening(s),
-        (queues, editing_ready, has_queue, meta.has_effort, meta.compact.is_some()),
+        (queues, editing_ready, has_queue, meta.has_effort),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -241,7 +238,6 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     });
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
-        meta.compact,
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),
         session_view::style::dock_w().to_bits(),
@@ -300,7 +296,7 @@ fn items_inner(
     let dictating = crate::dictation::is_active(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating, meta.compact.is_some())
+        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -370,39 +366,14 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
             out.push(m.mr(MIC_GAP));
         }
     }
-    if let Some(offer) = meta.compact {
-        out.push(compact_button(p, offer, 28.0).mr(MIC_GAP));
-    }
     out
-}
-
-pub(super) fn compact_button(p: &Pal, offer: compact::Offer, size: f32) -> El {
-    let tokens = opencode_i18n::integer(offer.tokens as i64);
-    let detail = if offer.limit > 0 && offer.tokens > offer.limit {
-        t!("rune.composer.compact.over", tokens = tokens, limit = opencode_i18n::integer(offer.limit as i64))
-    } else {
-        t!("rune.composer.compact.switch", tokens = tokens)
-    };
-    let label = t!("rune.composer.compact");
-    let glyph = opencode_plugin_runtime::native_icons::named("review-collapse-lines").unwrap_or(&ic::CHEVRON_DOWN);
-    let button = el().key("compact-on-send").role("checkbox").checked(offer.enabled).focusable(true)
-        .label_static(label).help(format!("{label}\n{detail}")).help_above()
-        .size(size, size).center().radius(6.0).focus_inset(p)
-        .preserve_focus_on_press(true).hover(p.hover).press(p.pressed)
-        .child(icon(glyph, 16.0).color(if offer.enabled { p.icon } else { p.icon_muted }))
-        .on_press(|s: &mut App, _: &mut Tx| compact::toggle(s));
-    if offer.enabled {
-        button.fill(p.pressed).border(1.0, if p.forced { p.text } else { p.border })
-    } else {
-        button
-    }
 }
 
 fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating, meta.compact.is_some())
+    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
 }
 
 fn shell_exit_w(s: &App) -> Option<f32> {
@@ -425,7 +396,6 @@ fn folds(
     effort_w: Option<f32>,
     mic: bool,
     dictating: bool,
-    compact: bool,
 ) -> narrow::Toolbar {
     let model_w = model_w.map(|w| w + badge_w);
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
@@ -435,9 +405,6 @@ fn folds(
         let picker_chev = t.chevrons;
         // The add button and its 2 pt margin, the room, and Send.
         let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
-        if compact {
-            sum += 28.0 + MIC_GAP;
-        }
         if mic && (dictating || (shell_w.is_none() && t.mic)) {
             sum += 28.0 + MIC_GAP;
         }

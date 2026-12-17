@@ -206,11 +206,6 @@ pub fn confirm_edit(host: &mut dyn QueueHost, alternate: bool) -> ConfirmedEdit 
         ..Default::default()
     };
     let payload = model::inbox_payload(&original).unwrap_or_else(|| {
-        if let Some(prompt) = host.send_failed().and_then(|sf| sf.unsent().get(&original)).and_then(|sent| sent.prompt.as_ref())
-            && prompt.compact
-        {
-            return prompt.body();
-        }
         serde_json::json!({
             "text": host.inboxes().get(&session).and_then(|i| i.items.iter().find(|i| i.id == original)).map(|i| i.text.clone()).unwrap_or_default()
         })

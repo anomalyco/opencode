@@ -231,8 +231,7 @@ pub(in crate::shell::view) fn composer_chrome_stamp_hash(s: &App) -> u64 {
     let has_pills = e.pills().next().is_some();
     let has_newline = e.text.contains('\n');
     let mut h = DefaultHasher::new();
-    let slash = opencode_feature_composer_input::slash::parse_slash(e.text.trim_start()).map(|(name, _)| name);
-    (id, empty, blank, composing, focused, has_pills, has_newline, slash).hash(&mut h);
+    (id, empty, blank, composing, focused, has_pills, has_newline).hash(&mut h);
     h.finish()
 }
 
@@ -345,7 +344,6 @@ fn composer_body_hash(s: &App, p: &Pal, pending_stamp: u64, chrome_stamp: u64) -
         .map(f32::to_bits);
     let active_option = session_view::TimelineHost::assistive(s).then(|| s.composer_active_option());
     let mut h = DefaultHasher::new();
-    crate::session::composer::compact::offer(s, &selected.model).hash(&mut h);
     (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
         opencode_i18n::locale().id(),

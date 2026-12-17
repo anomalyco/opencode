@@ -350,15 +350,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.prompt",
         Effect.fnUntraced(function* (ctx) {
-          if (ctx.payload.experimental?.compact) {
-            const info = yield* requireSession(ctx.params.sessionID)
-            const enabled = yield* Flag.enabled("compact_on_send").pipe(instances.provide(info), locationErrors)
-            if (!enabled)
-              return yield* new InvalidRequestError({
-                message: "Compact & Send is disabled",
-                field: "experimental.compact",
-              })
-          }
           return {
             data: yield* session
               .prompt({
@@ -370,7 +361,6 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
                 skills: ctx.payload.skills,
                 metadata: ctx.payload.metadata,
                 delivery: ctx.payload.delivery,
-                experimental: ctx.payload.experimental,
                 resume: ctx.payload.resume,
               })
               .pipe(

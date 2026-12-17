@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
-use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, PromptComment, Transcript};
+use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::TextEdit;
 use rune::task::Queue;
@@ -134,9 +134,8 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     fn remove_prompt_history(&mut self, _: &Entry) {}
     /// Restores a rejected prompt into a non-active `session`'s parked draft when empty; true if written.
     fn restore_inactive_draft(&mut self, _session: &str, _entry: Entry, _files: Vec<Attachment>, _paths: Vec<PathAttachment>, _quotes: Vec<PromptComment>) -> bool { false }
-    /// Whether the restored prompt still has the composer's selection.
-    fn matches_choice(&self, prompt: &Prompt) -> bool;
-    fn compact_choice(&self) -> Option<bool>;
+    /// Currently selected composer `(agent, model)` pair (used by `retry_restored`).
+    fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { (None, None) }
     /// Notified when prompt `id`'s [`SendResult`] changes (e.g. quote comment editor send waiter).
     fn on_send_result(&mut self, _id: &str, _result: SendResult) {}
     /// Whether `session` currently has a live run under way (`App::busy`).
@@ -545,7 +544,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
             return true;
         }
         opencode_kernel::diag_eprintln!("opencode-rune: prompt send failed: {error}");
-        let why = if error.is_compact_unavailable() { opencode_i18n::t!("rune.composer.compact.unavailable").to_owned() } else if error.is_skill_load_error() {
+        let why = if error.is_skill_load_error() {
             error.message().map(str::to_owned).unwrap_or_else(|| reason::words(error).to_owned())
         } else {
             reason::words(error).to_owned()
@@ -558,7 +557,7 @@ pub fn send_failed(host: &mut dyn SendFailedHost, id: &str, error: &WireError) -
                 outbox::Operation::Worktree { .. } | outbox::Operation::Revert => false,
                 _ => true,
             };
-            let verdict = if error.is_skill_load_error() || error.is_compact_unavailable() || code.is_some_and(|n| (400..500).contains(&n) && !matches!(n, 408 | 425 | 429)) {
+            let verdict = if error.is_skill_load_error() || code.is_some_and(|n| (400..500).contains(&n) && !matches!(n, 408 | 425 | 429)) {
                 Verdict::Rejected
             } else if code.is_none() && error.failed_for_sure() && not_started {
                 Verdict::Unsent

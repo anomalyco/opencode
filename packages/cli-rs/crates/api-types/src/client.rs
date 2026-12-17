@@ -260,9 +260,6 @@ pub fn session_prompt(input: &SessionPromptInput) -> Call<SessionPromptOutput> {
     if let Some(value) = &input.skills {
         call.field("skills", value);
     }
-    if let Some(value) = &input.experimental {
-        call.field("experimental", value);
-    }
     if let Some(value) = &input.metadata {
         call.field("metadata", value);
     }
@@ -2707,7 +2704,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 files: field(input, "files")?,
                 agents: field(input, "agents")?,
                 skills: field(input, "skills")?,
-                experimental: field(input, "experimental")?,
                 metadata: field(input, "metadata")?,
                 delivery: field(input, "delivery")?,
                 resume: field(input, "resume")?,

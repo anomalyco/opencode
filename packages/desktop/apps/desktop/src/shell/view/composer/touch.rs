@@ -84,9 +84,6 @@ pub(in crate::shell::view) fn bar(s: &App, p: &Pal) -> Option<El> {
                 s.submit(true, tx);
             }).child(text(alt.label()).font(LABEL).color(p.text)));
     }
-    if let Some(offer) = crate::session::composer::compact::offer(s, &s.selection().model) {
-        bar = bar.child(toolbar::compact_button(p, offer, 44.0));
-    }
     let submit = control(p, "touch-submit", action.label()).radius(12.0).px(16.0).gap(6.0);
     let stop = matches!(action, Delivery::Stop);
     let ink = if stop { p.text } else { session_view::composer::submit_ink(p, p.bg_base, sendable) };

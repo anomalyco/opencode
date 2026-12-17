@@ -69,7 +69,8 @@ pub(super) fn matches_restored(host: &dyn SendFailedHost, s: &Sent) -> bool {
 
 /// Enter on the untouched restored draft is Retry, not a second independently retryable bubble.
 pub fn retry_restored(host: &mut dyn SendFailedHost) -> bool {
-    let Some((id, compact)) = host
+    let picked = host.picked_choice();
+    let Some(id) = host
         .unsent()
         .sent
         .iter()
@@ -77,22 +78,12 @@ pub fn retry_restored(host: &mut dyn SendFailedHost) -> bool {
         .find(|s| {
             matches!(s.phase, Phase::Failed { restored: true, .. })
                 && matches_restored(host, s)
-                && s.prompt.as_ref().is_some_and(|p| host.matches_choice(p))
+                && s.prompt.as_ref().is_some_and(|p| (p.agent.clone(), p.model.clone()) == picked)
         })
-        .map(|s| (s.id.clone(), s.prompt.as_ref().is_some_and(|p| p.compact)))
+        .map(|s| s.id.clone())
     else {
         return false;
     };
-    let choice = host.compact_choice();
-    if compact && choice.is_none() {
-        host.toast_fail(opencode_i18n::t!("rune.composer.compact.unavailable").into(), opencode_i18n::t!("rune.composer.compact.edit").into());
-        return true;
-    }
-    if compact != choice.unwrap_or(false) {
-        // A confirmed rejection never reached the inbox. The changed choice is a new send.
-        outbox_action(host, &id, "outbox-delete");
-        return false;
-    }
     outbox_action(host, &id, "outbox-retry");
     true
 }
