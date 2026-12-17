@@ -325,12 +325,32 @@ impl App {
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
 
-    /// Drops server-scoped caches (catalogs, slash commands, mentions, terminal shell, flags)
+    /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags)
     /// when `key`'s connection is removed or replaced in `servers::runtime::refit`.
     pub(crate) fn forget_server_caches(&mut self, key: &opencode_kit::servers::ServerKey, old_base: &str) {
         self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
         self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
         self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
+        let mcp = self.kernel.slots.get_mut(&crate::mcp::MCP);
+        let dropped_mcp = mcp.forget_server(key);
+        let resync_mcp = mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone());
+        if !dropped_mcp.is_empty() || resync_mcp.is_some() {
+            let target = key.clone();
+            self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::servers::runtime::with_server(s, &target, |s| {
+                    for (dir, attempt) in dropped_mcp {
+                        s.start_mcp_settled(&dir, attempt, false, tx);
+                    }
+                    if let Some(dir) = resync_mcp
+                        && s.kernel.slots.get(&crate::mcp::MCP).open.as_ref().is_some_and(|o| o.server == target && o.dir == dir)
+                        && !matches!(s.launch.phase(target.as_str()), Some(crate::launch::Phase::Unlisted))
+                        && crate::servers::runtime::listed().iter().any(|l| l.key == target && !l.signed_out)
+                    {
+                        crate::mcp::sync_on(s, &target, &dir);
+                    }
+                });
+            }) as Apply);
+        }
         self.forget_server_queues(key);
         if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
         crate::session::meta::flags::connection_replaced(self, key);

@@ -7,7 +7,7 @@ use opencode_runtime::composer_mode::Mode;
 
 use crate::draft_stamp::drafts_stamp;
 use crate::state::{ActiveDraftKey, Digest, digest_str};
-use crate::{RestoreHost, RestoreRoute, doc, draft_doc, parked, undo};
+use crate::{RestoreHost, doc, draft_doc, parked, undo};
 
 fn encode_shown_draft(host: &dyn RestoreHost, k: &str) -> Option<String> {
     let r = host.restore();
@@ -96,13 +96,9 @@ pub fn draft_document_of(host: &dyn RestoreHost, key: &str) -> Option<String> {
 
 /// The tab key draft `key` is kept under: a draft tab's, or its session's on its server.
 pub fn draft_tab_key(host: &dyn RestoreHost, key: &str) -> TabKey {
-    if let Some(tab_key) = host.tab_key_by_id(key) { return tab_key; }
+    if let Some(tk) = host.tab_key_by_id(key) { return tk; }
     if key.starts_with("draft_") { return TabKey::draft(key); }
-    let server = match host.route() {
-        RestoreRoute::Session { server, id } if id == key => server,
-        _ => host.current_server(),
-    };
-    TabKey::session(server, key)
+    TabKey::session(parked::owner_server_for_draft(host, key), key)
 }
 
 fn tab_key_for_server(server: opencode_kit::servers::ServerKey, key: &str) -> TabKey {

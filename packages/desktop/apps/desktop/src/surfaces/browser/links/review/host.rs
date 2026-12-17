@@ -36,8 +36,9 @@ impl App {
             return false;
         }
         // Never fall back to another session's focused browser tab (`review-rd-tools.md` §2).
-        let existing = self.active_browser_tab_for_session(sid).or_else(|| {
-            self.workspace_panes.browser.session_tabs.get(sid)?.iter().rev().copied()
+        let active = crate::servers::runtime::active(self);
+        let existing = self.active_browser_tab_for_session_on(active, sid).or_else(|| {
+            self.workspace_panes.browser.tabs_for(active, sid)?.iter().rev().copied()
                 .find(|&id| self.workspace_panes.browser.host.tab(id).is_some())
         });
         let tab_id = if let Some(id) = existing {
@@ -127,7 +128,7 @@ impl App {
         if self.plugins.window_blurred.get()
             || self.narrow()
             || self.settings_open()
-            || !self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner))
+            || !self.browser_tab_owner(tab_id).is_some_and(|(srv, owner)| self.browser_panel_shows(srv, owner))
         {
             return false;
         }
@@ -171,7 +172,7 @@ impl App {
         let states: Vec<(u64, bool, bool)> = tab_ids
             .into_iter()
             .map(|tab_id| {
-                let shows_owner = self.browser_tab_session(tab_id).is_some_and(|owner| self.panel_shows(owner));
+                let shows_owner = self.browser_tab_owner(tab_id).is_some_and(|(srv, owner)| self.browser_panel_shows(srv, owner));
                 let tab_visible = shows_owner && pane_open && self.is_browser_tab_drawn_in_open_pane(tab_id);
                 (tab_id, shows_owner, tab_visible)
             })

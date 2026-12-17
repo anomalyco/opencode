@@ -12,7 +12,7 @@ use rune::Tx;
 
 use crate::entries::{Listed, MATCHES, active, asks_sessions, cached_matches_for, files_session, searching};
 use crate::shown::{Effect, Event, LOADING_AFTER, Shown};
-use crate::{Reply, Restore, SwitcherHost, restore_replied, search, servers};
+use crate::{Reply, Restore, SwitcherHost, restore_replied_on, search, servers};
 
 /// Searches workspace files via `/api/fs/find`, at most `limit` of them.
 pub fn fetch_live_find(server: &Server, directory: &str, query: &str, limit: usize) -> Vec<String> {
@@ -75,12 +75,12 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
         return changed || band_moved;
     }
     let restoring = match &host.switcher().restore {
-        Restore::Restoring { session, due, .. } => Some((session.clone(), *due)),
+        Restore::Restoring { server, session, due, .. } => Some((server.clone(), session.clone(), *due)),
         Restore::Idle | Restore::Detached { .. } => None,
     };
-    if let Some((session, due)) = restoring {
+    if let Some((server, session, due)) = restoring {
         if now + 1e-9 >= due {
-            restore_replied(host, session, false, "", tx);
+            restore_replied_on(host, &server, session, false, "", tx);
             changed = true;
         } else {
             tx.wake_at(due);

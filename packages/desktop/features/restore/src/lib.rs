@@ -338,6 +338,8 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
             continue;
         }
         let draft = draft_doc::decode(d);
+        let parked_kept = draft.parked.worth_keeping(&draft.text);
+        let keep_owner = !draft.text.trim().is_empty() || parked_kept || draft.shell;
         {
             let r = host.restore_mut();
             if !draft.text.is_empty() {
@@ -345,12 +347,12 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
                     ran_codec = true;
                 }
                 r.drafts.insert(k.clone(), DraftText::settled(&draft.text));
-                if let TabKey::Session { server, .. } = key && !draft.text.trim().is_empty() {
-                    r.draft_owners.insert(k.clone(), server.clone());
-                }
             }
-            if draft.parked.worth_keeping(&draft.text) {
+            if parked_kept {
                 r.parked.insert(k.clone(), draft.parked);
+            }
+            if let TabKey::Session { server, .. } = key && keep_owner {
+                r.draft_owners.insert(k.clone(), server.clone());
             }
         }
         if draft.shell {
@@ -468,13 +470,36 @@ pub fn trim_restore(
 /// Maintenance / FullRest trim for inactive drafts, disk-confirmed parked blobs, empty-undo
 /// parked editors, and collection slack. Only bumps `RESTORE` when work is actually present.
 fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
-    let has_work = {
+    let (has_work, orphan_owners) = {
         let r = host.restore();
         let shown = r.shown.as_deref();
-        r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
+        let win = host.window_id();
+        let mut modes: Option<Vec<(String, Mode)>> = None;
+        let orphans: Vec<String> = r
+            .draft_owners
+            .iter()
+            .filter(|(k, srv)| {
+                let key = k.as_str();
+                shown != Some(key)
+                    && !r.drafts.contains_key(key)
+                    && !r.parked.get(key).is_some_and(|p| !p.is_empty())
+                    && !r.blobs.has_any_for(key)
+                    && !parked::has_staged_attachments(win, *srv, key)
+                    && !modes
+                        .get_or_insert_with(|| host.parked_composer_modes())
+                        .iter()
+                        .rev()
+                        .find(|(mk, _)| mk.as_str() == key)
+                        .is_some_and(|(_, m)| *m == Mode::Shell)
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let work = !orphans.is_empty()
+            || r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
             || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
             || r.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
-            || r.has_collection_slack()
+            || r.has_collection_slack();
+        (work, orphans)
     };
     if !has_work {
         return;
@@ -497,6 +522,9 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
         }
         // Only drop inactive editors with empty undo/redo history so unpersisted undo is never lost.
         edits.retain(|k, e| shown == Some(k.as_str()) || e.history_len() != (0, 0));
+        for k in orphan_owners {
+            draft_owners.remove(&k);
+        }
         // Prune dead weak blob refs after dehydration drops `Arc<[u8]>` buffers.
         blobs.trim_slack();
         undo.shrink_slack();
@@ -559,7 +587,11 @@ pub fn save_on_quit(host: &mut dyn RestoreHost) {
 pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     let route = host.route();
     let key = draft_key(&route);
-    let next_server = route.server().cloned();
+    let next_server = match &route {
+        RestoreRoute::Session { server, .. } => Some(server.clone()),
+        RestoreRoute::Draft(id) => Some(parked::owner_server_for_draft(host, id)),
+        RestoreRoute::Home => None,
+    };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
             host.restore_mut().shown_server = next_server;
@@ -591,16 +623,7 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
         (r.shown.take(), r.shown_server.take())
     };
     if let Some(old) = old {
-        let has_text = !text.trim().is_empty();
-        parked::park_draft(host, old.clone(), text, parked);
-        if !old.starts_with("draft_") {
-            let r = host.restore_mut();
-            if has_text {
-                if let Some(srv) = old_server { r.draft_owners.insert(old.clone(), srv); }
-            } else {
-                r.draft_owners.remove(&old);
-            }
-        }
+        parked::park_draft_for(host, old.clone(), text, parked, old_server);
         parked::keep_edit(host, old, edit);
     }
     // Another draft replaces this one: no list or recalled prompt applies to it (`history.reset`).

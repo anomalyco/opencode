@@ -103,14 +103,14 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn layout_has_sidebar(&self) -> bool {
         false
     }
-    /// Whether session `id`'s browser pages made sound (`Some`), and whether all of those are muted.
-    fn browser_audio(&self, id: &str) -> Option<bool> {
-        let _ = id;
+    /// Whether session `(server, id)`'s browser pages made sound (`Some`), and whether all of those are muted.
+    fn browser_audio(&self, server: &ServerKey, id: &str) -> Option<bool> {
+        let _ = (server, id);
         None
     }
-    /// Mutes or unmutes every browser page of session `id`.
-    fn set_browser_muted(&mut self, id: &str, muted: bool) {
-        let _ = (id, muted);
+    /// Mutes or unmutes every browser page of session `(server, id)`.
+    fn set_browser_muted(&mut self, server: &ServerKey, id: &str, muted: bool) {
+        let _ = (server, id, muted);
     }
     /// Whether project/recent navigation (pin & mute items in menus) is enabled.
     fn project_navigation(&self) -> bool {

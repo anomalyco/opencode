@@ -193,7 +193,7 @@ pub(super) fn session_running_on(app: &App, server_key: &ServerKey, sid: &str) -
 
 /// Whether `sid` on `server_key` is currently busy (full `App::session_busy` on the checked-out
 /// server; parked server's `running` set otherwise).
-pub(super) fn session_busy_on(app: &App, server_key: &ServerKey, sid: &str) -> bool {
+pub(in super::super) fn session_busy_on(app: &App, server_key: &ServerKey, sid: &str) -> bool {
     if *server_key == *crate::servers::runtime::active(app) {
         app.session_busy(sid)
     } else {
@@ -247,7 +247,7 @@ pub(super) fn session_root_on(app: &App, server_key: &ServerKey, sid: &str) -> S
 
 /// Whether `sid` on a parked (non-active) `server_key` currently has active execution, queued
 /// steering/compaction work, pending permissions/questions, or in-flight requests.
-pub(super) fn parked_session_busy(app: &App, server_key: &ServerKey, sid: &str) -> bool {
+pub(in super::super) fn parked_session_busy(app: &App, server_key: &ServerKey, sid: &str) -> bool {
     if Tracked::untracked(&app.queue.starts).has(sid) {
         return true;
     }
@@ -316,7 +316,7 @@ fn preserve_live_sessions(app: &App, active_srv: &ServerKey, open_dirs: &mut BTr
         let owns_remote_tunnel = remote_servers_with_tabs.contains(key.0.as_str())
             && st.tunnels.owns_session(&key.0, &key.1, att.attach.connection_id());
         let parked_busy = key.0 != *active_srv && parked_session_busy(app, &key.0, &key.1);
-        let keep = comes_back::has_active_engine_browser_tab(app, &key.1)
+        let keep = comes_back::has_active_engine_browser_tab(app, &key.0, &key.1)
             || comes_back::has_attachment_pin(app, att)
             || owns_remote_tunnel
             || parked_busy

@@ -468,13 +468,13 @@ impl App {
         Some(draft)
     }
 
-    /// A start failed: session `id`'s tab turns back into draft `draft` in its place (the
-    /// promotion's rollback), or comes back at the end while its page is still showing.
-    pub(crate) fn demote_session(&mut self, id: &str, draft: &str, directory: &str) {
-        let back = Tab::draft(draft, directory);
-        match self.tabs.iter_mut().find(|t| t.id == id) {
+    /// A start failed: session `id`'s tab on `server` turns back into draft `draft` in its place
+    /// (the promotion's rollback), or comes back at the end while its page is still showing.
+    pub(crate) fn demote_session(&mut self, server: &opencode_kit::servers::ServerKey, id: &str, draft: &str, directory: &str) {
+        let back = Tab::draft(draft, directory).on(server.clone());
+        match self.tabs.iter_mut().find(|t| !t.is_draft() && t.server == *server && t.id == id) {
             Some(tab) => *tab = back,
-            None if self.route == Route::here(id.to_owned()) => self.tabs.push(back),
+            None if matches!(&*self.route, Route::Session { server: s, id: r } if s == server && r == id) => self.tabs.push(back),
             None => return,
         }
         self.save_tabs();
@@ -531,29 +531,10 @@ impl App {
             let still_open = self.tabs.iter().any(|t| !t.is_draft() && t.server == server && t.id == id)
                 || matches!(&*self.route, Route::Session { server: rsrv, id: rid } if *rsrv == server && rid == &id);
             if !still_open {
-                #[cfg(target_arch = "wasm32")]
                 crate::servers::runtime::with_server(self, &server, |s| {
                     s.leave_session_queue_edit_local(&id);
                 });
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    // `workspace_panes` browser ownership is keyed by bare session ID (window-wide), while
-                    // `ancestors` and session busyness resolve against the checked-out server. Resolve
-                    // eligible tab IDs while `server` is checked out (or exact bare `id` with tab-only
-                    // checks when no half exists), then hibernate strictly outside `with_server`.
-                    let any_server_still_open = self.tabs.iter().any(|t| !t.is_draft() && t.id == id)
-                        || matches!(&*self.route, Route::Session { id: rid, .. } if rid == &id);
-                    let to_hibernate = crate::servers::runtime::with_server(self, &server, |s| {
-                        s.leave_session_queue_edit_local(&id);
-                        if any_server_still_open { Vec::new() } else { s.eligible_browser_tabs_to_hibernate(&id) }
-                    });
-                    let to_hibernate = to_hibernate.unwrap_or_else(|| {
-                        if any_server_still_open { Vec::new() } else { self.eligible_browser_tabs_to_hibernate_exact(&id) }
-                    });
-                    if !to_hibernate.is_empty() {
-                        self.hibernate_browser_tab_ids(&to_hibernate);
-                    }
-                }
+                self.hibernate_browser_tabs_for_session(&server, &id);
             }
         }
         tx.request_cold_trim();

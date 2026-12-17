@@ -268,6 +268,7 @@ impl App {
     /// Why session `sid`'s folder is refused for browser previews as too broad (`$HOME` or a
     /// filesystem/system/broad-home root), if any.
     #[cfg(not(target_arch = "wasm32"))]
+    #[allow(dead_code)]
     pub(crate) fn broad_workspace_refusal(&self, sid: Option<&str>) -> Option<browser_policy::Refusal> {
         self.broad_workspace_refusal_for(None, sid, None)
     }

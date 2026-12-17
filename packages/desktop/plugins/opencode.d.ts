@@ -8179,6 +8179,11 @@ interface McpCallContext {
     sessionId: string;
     /** That session's workspace folder. */
     directory: string;
+    /**
+     * The open or routed session in the window handling the call (an ancestor or sibling session when a subagent is not itself open).
+     * @since 1.21
+     */
+    targetSessionId: string;
 }
 
 /** A window tab (session or draft). */

@@ -178,7 +178,7 @@ fn live_browser_tab_id(
     key: &str,
 ) -> Option<u64> {
     let (plugin, tid) = split_panel_key(key)?;
-    if plugin != PLUGIN {
+    if plugin != PLUGIN || !app.side_tab_on_active_server(key) {
         return None;
     }
     let id = tid.parse::<u64>().ok()?;

@@ -225,8 +225,8 @@ fn mute_line(server: &ServerKey, id: &str) -> Line {
 }
 
 /// Mute or Unmute session audio, once one of the session's browser pages made sound.
-fn audio_line(host: &dyn SessionMenuHost, id: &str) -> Option<Line> {
-    let muted = host.browser_audio(id)?;
+fn audio_line(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> Option<Line> {
+    let muted = host.browser_audio(server, id)?;
     Some(item(
         "audio-toggle",
         if muted { opencode_i18n::t!("rune.browser.audio.unmuteSession") } else { opencode_i18n::t!("rune.browser.audio.muteSession") },
@@ -315,7 +315,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain(extra)
             .chain(read_item)
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
-            .chain(audio_line(host, &t.id))
+            .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
@@ -351,7 +351,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .into_iter()
             .chain(read_item)
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
-            .chain(audio_line(host, &t.id))
+            .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([
@@ -503,8 +503,8 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
         "open-background" => host.open_session_in_background(&t.server, &t.id),
         "pin-toggle" => host.toggle_session_pin(&t.server, &t.id),
         "audio-toggle" => {
-            if let Some(muted) = host.browser_audio(&t.id) {
-                host.set_browser_muted(&t.id, !muted);
+            if let Some(muted) = host.browser_audio(&t.server, &t.id) {
+                host.set_browser_muted(&t.server, &t.id, !muted);
             }
         }
         "mute-toggle" => preferences::update(host, preferences::Kind::Muted, &t.server, &t.id, !preferences::muted(&t.server, &t.id)),

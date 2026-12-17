@@ -207,29 +207,24 @@ export default Plugin.define({
 })
 ```
 
-Bir [GUI eklentisi](/build/plugins/gui) masaüstü uygulamasının kendi sunucusunun istemcisini `ctx.client` üzerinden
-okur:
+Bir [GUI eklentisi](/build/plugins/gui), RPC'yi `Server` servisi üzerinden id değeriyle çağırır. Çağrı için `server-write` yetkisi gerekir:
 
-```tsx title="src/gui.tsx"
-import { Command, Plugin } from "@opencode/plugin/gui"
-import { Acme } from "opencode-acme-plugin/rpc"
+```js title="gui/init.js"
+const plugin = require("@opencode/plugin")
 
-export default Plugin.define({
-  setup(ctx) {
-    ctx.add(Command, {
-      id: "search",
-      title: "Search Acme",
-      run: async () => {
-        const result = await ctx.client.rpc(Acme).search({ query: "hello" })
-        console.log(result)
-      },
-    })
-  },
+module.exports = plugin.defineWindow((ctx) => {
+  const Server = ctx.GetService("Server")
+
+  ctx.AddCommand({
+    id: "search",
+    title: "Search Acme",
+    run: async () => {
+      const res = await Server.RpcAsync("acme", "search", { query: "hello" })
+      if (res.ok) console.log(res.json)
+    },
+  })
 })
 ```
-
-`ctx.client` değerini çağırdığınız yerde okuyun: sunucu yeniden başladıktan sonra değişir. Sunucuya ulaşılamadığı sürece
-her çağrı reddeder.
 
 ### Abone olma
 

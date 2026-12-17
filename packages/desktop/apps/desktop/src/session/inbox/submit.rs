@@ -2,6 +2,8 @@
 //! `ComposerSubmitState`): a send pressed while a session opens or a fresh draft's choices
 //! load is held rather than dropped. A change of draft or destination cancels the send.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use rune::machine::{Attempt, Effects, Seq};
@@ -11,14 +13,73 @@ use crate::connect::picker_reads::DraftChoices;
 use crate::send::SubmitMode;
 use crate::{App, Route};
 
+/// Non-text composer payload snapshot used to cancel a held submit if attachments, quotes,
+/// secrets, secret scope, or shell mode changed while waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComposerStamp {
+    attach_files_len: usize,
+    attach_paths_len: usize,
+    context_len: usize,
+    attachments_hash: u64,
+    quote_hash: u64,
+    secrets_hash: u64,
+    shell_mode: bool,
+}
+
+impl ComposerStamp {
+    fn of(s: &App) -> Self {
+        let attach = rune::Tracked::untracked(s.composer_ext.attach.queue_tracked());
+        let mut ah = DefaultHasher::new();
+        attach.files.len().hash(&mut ah);
+        for file in &attach.files {
+            (&file.name, &file.mime, &file.media, file.bytes.len(), file.bytes.as_ptr()).hash(&mut ah);
+        }
+        attach.paths.len().hash(&mut ah);
+        for path in &attach.paths {
+            (&path.name, &path.mime, &path.path).hash(&mut ah);
+        }
+        attach.context.hash(&mut ah);
+
+        let mut qh = DefaultHasher::new();
+        if let Some(quotes) = s.kernel.slots.try_untracked(&crate::quote::QUOTE) {
+            let snapshot = quotes.quotes();
+            snapshot.len().hash(&mut qh);
+            for (item, comment) in quotes.items.iter().zip(&snapshot) {
+                item.key.hash(&mut qh);
+                comment.json().hash(&mut qh);
+            }
+        }
+
+        let mut sh = DefaultHasher::new();
+        crate::session::composer::secrets::scope_key(s).hash(&mut sh);
+        let _ = crate::session::composer::secrets::hash_payload(s, &mut sh);
+
+        let shell_mode = s
+            .kernel
+            .slots
+            .try_untracked(&crate::add_menu::ADD_MENU)
+            .is_some_and(|m| m.shell());
+
+        Self {
+            attach_files_len: attach.files.len(),
+            attach_paths_len: attach.paths.len(),
+            context_len: attach.context.len(),
+            attachments_hash: ah.finish(),
+            quote_hash: qh.finish(),
+            secrets_hash: sh.finish(),
+            shell_mode,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum State {
     #[default]
     Idle,
     /// Enter (or ⌘⏎ / Alt+⏎) on `draft` in `route`'s composer while it opened.
-    Held { attempt: Attempt, mode: SubmitMode, draft: String, route: Route },
+    Held { attempt: Attempt, mode: SubmitMode, draft: String, route: Route, stamp: ComposerStamp },
     /// A draft tab can change folder or server without changing its route.
-    Catalog { mode: SubmitMode, draft: String, route: Route, server: ServerKey, directory: String, deadline: f64 },
+    Catalog { mode: SubmitMode, draft: String, route: Route, server: ServerKey, directory: String, deadline: f64, stamp: ComposerStamp },
 }
 
 #[derive(Default)]
@@ -28,12 +89,12 @@ pub struct Submit {
 }
 
 pub enum Event<'a> {
-    Pressed { mode: SubmitMode, draft: String, route: Route },
-    WaitingForCatalog { mode: SubmitMode, server: ServerKey, directory: String, draft: String, route: Route, deadline: f64 },
+    Pressed { mode: SubmitMode, draft: String, route: Route, stamp: ComposerStamp },
+    WaitingForCatalog { mode: SubmitMode, server: ServerKey, directory: String, draft: String, route: Route, deadline: f64, stamp: ComposerStamp },
     Cancel,
-    /// What the window shows now, after a frame: the draft, the route, and whether the session
-    /// still opens.
-    Settled { draft: &'a str, route: &'a Route, opening: bool },
+    /// What the window shows now, after a frame: the draft, the route, its composer stamp, and
+    /// whether the session still opens.
+    Settled { draft: &'a str, route: &'a Route, stamp: ComposerStamp, opening: bool },
 }
 
 #[derive(Debug, PartialEq)]
@@ -44,20 +105,23 @@ pub enum Effect {
 impl Submit {
     pub fn step(&mut self, event: Event<'_>) -> Effects<Effect> {
         match (&self.state, event) {
-            (State::Idle, Event::Pressed { mode, draft, route }) => {
-                self.state = State::Held { attempt: self.seq.next(), mode, draft, route };
+            (State::Idle, Event::Pressed { mode, draft, route, stamp }) => {
+                self.state = State::Held { attempt: self.seq.next(), mode, draft, route, stamp };
                 Effects::none()
             }
-            (State::Idle, Event::WaitingForCatalog { mode, draft, route, server, directory, deadline }) => {
-                self.state = State::Catalog { mode, draft, route, server, directory, deadline };
+            (State::Idle, Event::WaitingForCatalog { mode, draft, route, server, directory, deadline, stamp }) => {
+                self.state = State::Catalog { mode, draft, route, server, directory, deadline, stamp };
                 Effects::none()
             }
             (_, Event::Cancel) => {
                 self.state = State::Idle;
                 Effects::none()
             }
-            (State::Held { mode, draft, route, .. } | State::Catalog { mode, draft, route, .. }, Event::Settled { draft: now, route: at, opening, .. }) => {
-                if draft != now || route != at {
+            (
+                State::Held { mode, draft, route, stamp, .. } | State::Catalog { mode, draft, route, stamp, .. },
+                Event::Settled { draft: now, route: at, stamp: now_stamp, opening },
+            ) => {
+                if draft != now || route != at || *stamp != now_stamp {
                     self.state = State::Idle;
                     return Effects::none();
                 }
@@ -84,6 +148,7 @@ impl App {
             route: (*self.route).clone(),
             directory: self.draft_dir().to_owned(),
             server: crate::servers::runtime::active(self).clone(),
+            stamp: ComposerStamp::of(self),
         };
         self.queue.submit.step(event);
         tx.wake_after(LIMIT);
@@ -94,7 +159,12 @@ impl App {
         if self.opening.is_none() {
             return false;
         }
-        let event = Event::Pressed { mode, draft: self.composer.text.clone(), route: (*self.route).clone() };
+        let event = Event::Pressed {
+            mode,
+            draft: self.composer.text.clone(),
+            route: (*self.route).clone(),
+            stamp: ComposerStamp::of(self),
+        };
         self.queue.submit.step(event);
         true
     }
@@ -104,8 +174,8 @@ pub(crate) fn choices_failed(s: &mut App) {
     crate::status_toast::say(s, opencode_i18n::t!("rune.send.failed"), opencode_i18n::t!("rune.send.choicesFailed"));
 }
 
-/// Each frame: a held send goes through once the session has opened, or ends when its draft or
-/// route changed. True when it went.
+/// Each frame: a held send goes through once the session has opened, or ends when its draft,
+/// route, or composer payload changed. True when it went.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if s.queue.submit.state == State::Idle {
         return false;
@@ -114,8 +184,14 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         s.queue.submit.step(Event::Cancel);
         return false;
     }
-    if let State::Catalog { server, directory, route, draft, deadline, .. } = &s.queue.submit.state {
-        if server != crate::servers::runtime::active(s) || directory != s.draft_dir() || route != &*s.route || draft != &s.composer.text {
+    let current_stamp = ComposerStamp::of(s);
+    if let State::Catalog { server, directory, route, draft, deadline, stamp, .. } = &s.queue.submit.state {
+        if server != crate::servers::runtime::active(s)
+            || directory != s.draft_dir()
+            || route != &*s.route
+            || draft != &s.composer.text
+            || *stamp != current_stamp
+        {
             s.queue.submit.step(Event::Cancel);
             return false;
         }
@@ -129,7 +205,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             return false;
         }
     }
-    let event = Event::Settled { draft: &s.composer.text, route: &s.route, opening: s.opening.is_some() };
+    let event = Event::Settled { draft: &s.composer.text, route: &s.route, stamp: current_stamp, opening: s.opening.is_some() };
     let mut sent = false;
     for effect in s.queue.submit.step(event) {
         let Effect::Submit { mode } = effect;

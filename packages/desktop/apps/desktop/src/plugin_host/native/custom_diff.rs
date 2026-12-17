@@ -91,7 +91,7 @@ impl CustomDiffEntry {
     }
 }
 
-fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
+pub(super) fn drop_entries_off_ui(entries: Vec<CustomDiffEntry>) {
     if entries.is_empty() {
         return;
     }
@@ -109,7 +109,7 @@ fn shrink_entries_map(entries: &mut FxHashMap<u64, CustomDiffEntry>) {
     }
 }
 
-fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
+pub(super) fn shrink_pending_vec(pending: &mut Vec<CustomDiffEntry>) {
     if pending.is_empty() {
         pending.shrink_to_fit();
     } else if pending.capacity() > pending.len().max(4).saturating_mul(2) {

@@ -251,6 +251,7 @@ mod native {
         pub(crate) fn window_closed(&mut self) {
             super::super::persist_poll::flush_deferred(self, None);
             let id = rune::Tracked::untracked(&self.window).id.clone();
+            let was_opening = super::super::clear_opening(&id);
             if id.is_empty() {
                 self.run_placement_save(PlacementSaveEvent::Close, None);
                 return;
@@ -281,18 +282,38 @@ mod native {
             // and `on_host_window_closed`, and unconditionally forget its rows so closing before
             // `on_created` never strands `opencode.window.<id>.dat` on disk.
             if is_torn(&id, rune::Tracked::untracked(&self.window).life) {
-                close_torn(&id);
+                close_torn(&id, was_opening);
                 self.run_placement_save(PlacementSaveEvent::Close, None);
                 return;
             }
-            let last = OPEN.with(|o| !o.borrow().iter().any(|w| w.id != id && w.life.saved()));
+            let last = !super::super::has_other_saved(&id);
+            let keep = rune::quitting() || last;
             // A window closed while others stay is kept, to open again (`reopen`).
-            if !last && !rune::quitting() {
+            if !keep {
                 // Where it was: as it closed, or (closed minimized) as it last settled.
                 self.keep_closed_window(frame.or(latest));
             }
-            let effect = life(&id, life::LifeEvent::Closing { keep: rune::quitting() || last });
-            life(&id, life::LifeEvent::Closed);
+            let registered = OPEN.with(|o| o.borrow().iter().any(|w| w.id == id));
+            let effect = if registered {
+                let effect = life(&id, life::LifeEvent::Closing { keep });
+                life(&id, life::LifeEvent::Closed);
+                effect
+            } else {
+                let was_pending_kept = super::super::step_pre_reg_id(&id, super::super::PreRegEvent::ClearPending)
+                    == super::super::PreRegEffect::ClearedPendingKept;
+                if was_opening || was_pending_kept {
+                    if keep {
+                        super::super::step_pre_reg_id(&id, super::super::PreRegEvent::Keep);
+                        life::LifeEffect::Keep
+                    } else {
+                        store::save_ids(&saved_ids());
+                        store::forget(&id);
+                        life::LifeEffect::None
+                    }
+                } else {
+                    life::LifeEffect::None
+                }
+            };
             if last {
                 close_settings_window();
             }

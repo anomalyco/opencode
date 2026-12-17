@@ -309,4 +309,10 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
         let _ = (id, tx);
     }
+    /// Whether stored strip key `key` belongs to the currently active server (returns `false` for
+    /// browser tabs owned by another server while `SideState` remains keyed by bare session ID).
+    fn side_tab_on_active_server(&self, key: &str) -> bool {
+        let _ = key;
+        true
+    }
 }

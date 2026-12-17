@@ -511,6 +511,9 @@ impl session_view::TimelineHost for App {
         let _paused = rune::tracked::Paused::new();
         tool_open::action(self, p, session, call)
     }
+    fn changed_file_actions(&self, p: &palette::Pal, session: &str, file: session_view::ChangedFile, row: &str) -> Option<rune::El> {
+        tool_open::file_actions(self, p, session, file, row)
+    }
     fn tool_row_action_version(&self, id: &str) -> u64 {
         state::tool_row_action_version(self, id)
     }

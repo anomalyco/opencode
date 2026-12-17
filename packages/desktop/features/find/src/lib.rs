@@ -220,12 +220,48 @@ impl Find {
         }
     }
 
-    /// A closed Find holds nothing: retire the closed pipeline off-thread and cancel its workers.
+    /// A closed Find holds nothing: cancel its workers and retire uniquely-owned pipeline buffers
+    /// off-thread when they reach the 64 KiB threshold.
     pub(crate) fn finish_close(&mut self, open: Box<OpenFind>) {
-        retire(open);
         self.input.clear();
         self.indexer.cancel();
         self.matcher.cancel();
+        let OpenFind {
+            session,
+            checked,
+            copying,
+            source,
+            index,
+            answer,
+            matching,
+            anchor,
+            source_id: _,
+            active: _,
+            indexing: _,
+            preview: _,
+        } = *open;
+        let matching_query = match matching {
+            scan::Matching::Idle => None,
+            scan::Matching::Running { query, .. } => Some(query),
+        };
+        let anchor_msg = match anchor {
+            Anchor::Message(msg) => Some(msg),
+            _ => None,
+        };
+        let checked_session = checked.map(|((_, s, _, _), _)| s);
+        let extra_bytes = session
+            .capacity()
+            .saturating_add(checked_session.as_ref().map_or(0, String::capacity))
+            .saturating_add(matching_query.as_ref().map_or(0, String::capacity))
+            .saturating_add(anchor_msg.as_ref().map_or(0, String::capacity));
+        scan::retire_pipeline_with(
+            copying,
+            source,
+            index,
+            answer,
+            (session, checked_session, matching_query, anchor_msg),
+            extra_bytes,
+        );
     }
 
     pub fn query(&self) -> &str {
@@ -337,6 +373,15 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
 
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+    let switching = match &event {
+        Event::Open { source_id, session } | Event::SessionChanged { source_id, session } => {
+            s.find().open().is_some_and(|o| (o.source_id, o.session.as_str()) != (*source_id, *session))
+        }
+        _ => false,
+    };
+    if switching && let Some(open) = s.find_mut().open_mut() {
+        scan::retire_pipeline(open);
+    }
     let effects = s.find_mut().state.step(event);
     for effect in effects {
         match effect {
@@ -359,7 +404,8 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
             Effect::Reveal => seek_active(s, tx),
             Effect::RequestPoll => tx.request_poll(),
             Effect::Release(open) => s.find_mut().finish_close(open),
-            Effect::RetireAnswer(answer) => retire(answer),
+            // `retire_pipeline` already drained superseded session state before `step`.
+            Effect::RetireAnswer(_) => {}
             Effect::Preview(effect) => preview::run_effect(effect, tx),
         }
     }

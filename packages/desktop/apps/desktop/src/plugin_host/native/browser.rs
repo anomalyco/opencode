@@ -119,16 +119,20 @@ impl binding::Service for BrowserServiceHost {
                     return Ok(Vec::new());
                 };
                 Some(target)
+            } else if let Some(req) = sid.as_deref() {
+                let Some(target) = scope.resolve_in_flight(req) else {
+                    return Ok(Vec::new());
+                };
+                Some(target.to_owned())
             } else {
-                sid
+                None
             };
             let host = &app.workspace_panes.browser.host;
             Ok(match scoped {
                 Some(sid) => app
                     .workspace_panes
                     .browser
-                    .session_tabs
-                    .get(&sid)
+                    .tabs_for(crate::servers::runtime::active(app), &sid)
                     .map(|ids| ids.iter().copied().filter(|&id| host.tab(id).is_some()).collect())
                     .unwrap_or_default(),
                 None => host
@@ -303,7 +307,7 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
             return done.complete(Data::Nil);
         }
         let sid = scope.target_session(s, spec.session_id.as_deref());
-        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser) {
+        if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
             return done.complete(Data::Nil);
         }
         let url = if spec.url.trim().is_empty() { "about:blank" } else { spec.url.as_str() };
@@ -540,9 +544,9 @@ pub fn version(app: &App) -> u64 {
     browser.unseen_tabs.iter().for_each(|&id| unseen.insert_hash(id));
     unseen.finish_into(&mut h);
     let mut sessions = super::UnorderedHash::default();
-    for (sid, ids) in &browser.session_tabs {
+    for ((srv, sid), ids) in &browser.session_tabs {
         let mut sh = std::hash::DefaultHasher::new();
-        (sid, ids.len()).hash(&mut sh);
+        (srv.as_str(), sid, ids.len()).hash(&mut sh);
         ids.iter().for_each(|&id| (id, browser.openers.is_unnamed(id)).hash(&mut sh));
         sessions.insert_hash(sh.finish());
     }

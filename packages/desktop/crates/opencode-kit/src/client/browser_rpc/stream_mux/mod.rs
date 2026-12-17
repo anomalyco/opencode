@@ -420,14 +420,17 @@ impl ClientMux {
         let mut g = self.lock();
         loop {
             if abort.is_aborted() {
-                if g.streams.get(&id).is_some_and(|s| s.status == StreamStatus::Opening) {
+                if let Some(status) = g.streams.get(&id).map(|s| s.status) {
+                    let send_reset =
+                        (status != StreamStatus::Closed).then(|| (ResetCode::Cancelled, String::new()));
                     g.cleanup_stream(
                         id,
                         Some("Browser tunnel open was cancelled.".into()),
-                        Some((ResetCode::Cancelled, String::new())),
+                        send_reset,
                     );
                     g.streams.remove(&id);
                     drop(g);
+                    self.cv.notify_all();
                     self.poller.notify().ok();
                 }
                 return Err("Browser tunnel open was cancelled.".into());

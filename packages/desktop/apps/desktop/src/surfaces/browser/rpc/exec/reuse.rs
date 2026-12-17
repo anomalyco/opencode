@@ -34,14 +34,16 @@ pub(super) fn try_reuse_open_tab(
     att.ensure_tab_cdp(app, host_id);
 
     if focus {
-        if nav::shows_on_request(app, sid) {
+        if nav::shows_on_request(app, &att.server_key, sid) {
             let was = crate::panels::panes_shown(app);
-            app.workspace_panes.browser.host.focus_tab(host_id);
+            if att.server_key == *crate::servers::runtime::active(app) {
+                app.workspace_panes.browser.host.focus_tab(host_id);
+            }
             let key = crate::panels::panel_key(
                 crate::surfaces::browser::PLUGIN,
                 &host_id.to_string(),
             );
-            app.keeping_keyboard(|s| s.open_side_tab_for_session(sid, &key, None, false, false));
+            app.open_side_tab_for_owner_keeping_keyboard(&att.server_key, sid, &key);
             if crate::panels::panes_shown(app) != was {
                 crate::panels::state::flight::note_moved(app);
             }

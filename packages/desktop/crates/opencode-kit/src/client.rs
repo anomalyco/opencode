@@ -6,7 +6,7 @@
 //! Authorization header.
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use rune_core::time::Instant;
@@ -108,6 +108,117 @@ pub(crate) fn encode_component(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// Splits `base` at `#` and `?` after trimming surrounding whitespace.
+pub(crate) fn split_base_query(base: &str) -> (&str, &str) {
+    let without_frag = base.trim().split('#').next().unwrap_or("");
+    without_frag.split_once('?').unwrap_or((without_frag, ""))
+}
+
+/// Splits `base` at `#` and `?`, returning a lowercase `ws://` or `wss://` prefix without
+/// trailing slashes and any existing query string. Scheme-less inputs default to `ws://`; any
+/// other scheme returns `Err(scheme)`.
+pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
+    let (raw_base, existing_query) = split_base_query(base);
+    let ws_base = match raw_base.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") => {
+            format!("wss://{}", rest.trim_end_matches('/'))
+        }
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") => {
+            format!("ws://{}", rest.trim_end_matches('/'))
+        }
+        Some((scheme, _)) => return Err(scheme),
+        None => format!("ws://{}", raw_base.trim_end_matches('/')),
+    };
+    Ok((ws_base, existing_query))
+}
+
+/// Resolves an `http(s)` or `ws(s)` URL's authority to deduplicated socket addresses, ordered
+/// IPv4-first with dual-stack loopback for exact `localhost` (without rewriting `*.localhost`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn resolve_url_addrs(url: &str) -> Vec<SocketAddr> {
+    let Some((scheme, rest)) = url.trim().split_once("://") else { return Vec::new() };
+    let default_port = if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("wss") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") {
+        80
+    } else {
+        return Vec::new();
+    };
+    let Some(raw_auth) = rest.split(['/', '?', '#']).next() else { return Vec::new() };
+    let authority = raw_auth.rsplit_once('@').map_or(raw_auth, |(_, h)| h);
+    if authority.is_empty() {
+        return Vec::new();
+    }
+    let parse_port = |p: &str| -> Option<u16> {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        p.parse::<u16>().ok()
+    };
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((h, after_close)) = after_open.split_once(']') else { return Vec::new() };
+        let Ok(v6) = h.parse::<Ipv6Addr>() else { return Vec::new() };
+        let port = if let Some(p) = after_close.strip_prefix(':') {
+            let Some(port) = parse_port(p) else { return Vec::new() };
+            port
+        } else if after_close.is_empty() {
+            default_port
+        } else {
+            return Vec::new();
+        };
+        return vec![SocketAddr::new(IpAddr::V6(v6), port)];
+    }
+    let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+        let Some(port) = parse_port(p) else { return Vec::new() };
+        if h.contains(':') {
+            return Vec::new();
+        }
+        (h, port)
+    } else {
+        (authority, default_port)
+    };
+    if host.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return vec![SocketAddr::new(ip, port)];
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return vec![
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+        ];
+    }
+    let mut out = Vec::new();
+    if let Ok(iter) = (host, port).to_socket_addrs() {
+        for addr in iter {
+            if !out.contains(&addr) {
+                out.push(addr);
+            }
+        }
+    }
+    out.sort_by_key(|a| u8::from(a.is_ipv6()));
+    out
+}
+
+/// Connects to the first reachable address in `addrs` within `deadline`, splitting remaining time
+/// across attempts while giving each non-final attempt at least `min_slice` when time permits.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn connect_first_tcp(addrs: &[SocketAddr], deadline: Instant, min_slice: Duration) -> Option<TcpStream> {
+    for (idx, addr) in addrs.iter().enumerate() {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let left = (addrs.len() - idx).min(u32::MAX as usize) as u32;
+        let slice = if left > 1 { (rem / left).max(min_slice).min(rem) } else { rem };
+        if let Ok(tcp) = TcpStream::connect_timeout(addr, slice) {
+            return Some(tcp);
+        }
+    }
+    None
 }
 
 /// `data:<mime>;base64,<bytes>`.
@@ -216,6 +327,22 @@ impl Server {
         Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
     }
 
+    /// Joins `self.base` (without surrounding whitespace, `#fragment`, or trailing `/`) with
+    /// `path`, preserving any query string carried on `self.base`.
+    pub(crate) fn endpoint_url(&self, path: &str) -> String {
+        let base = self.base.trim();
+        let (raw_base, base_query) = if base.contains(['?', '#']) { split_base_query(base) } else { (base, "") };
+        let clean_base = raw_base.trim_end_matches('/');
+        if base_query.is_empty() {
+            return format!("{clean_base}{path}");
+        }
+        match path.split_once('?') {
+            Some((route, q)) if !q.is_empty() => format!("{clean_base}{route}?{base_query}&{q}"),
+            Some((route, _)) => format!("{clean_base}{route}?{base_query}"),
+            None => format!("{clean_base}{path}?{base_query}"),
+        }
+    }
+
     /// Binds this connection to server scope `scope` (typically `ServerKey::as_str()`) so
     /// off-thread project/worktree/VCS metadata stays isolated per server.
     pub fn with_scope(mut self, scope: impl AsRef<str>) -> Server {
@@ -271,23 +398,15 @@ impl Server {
         self.get_with(path, self.media_refs.then_some(MEDIA_CAPABILITY))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn addr(&self) -> Option<SocketAddr> {
-        let (scheme, rest) = self.base.split_once("://")?;
-        let host = rest.split('/').next()?.replace("localhost", "127.0.0.1");
-        if let Ok(a) = host.parse() {
-            return Some(a);
-        }
-        // A name, as a remote server behind a tunnel has.
-        let port = if scheme == "https" { 443 } else { 80 };
-        let host = if host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { host } else { format!("{host}:{port}") };
-        std::net::ToSocketAddrs::to_socket_addrs(&host).ok()?.next()
-    }
-
     /// A quick TCP check, so a missing server falls back to the fixture without waiting.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reachable(&self) -> bool {
-        self.addr().is_some_and(|a| TcpStream::connect_timeout(&a, Duration::from_millis(250)).is_ok())
+        let addrs = resolve_url_addrs(&self.base);
+        if addrs.is_empty() {
+            return false;
+        }
+        let deadline = Instant::now() + Duration::from_millis(250);
+        connect_first_tcp(&addrs, deadline, Duration::from_millis(75)).is_some()
     }
 
     /// The server shares this machine's filesystem, so a local path means the same file there.

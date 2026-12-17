@@ -6,6 +6,7 @@
 
 use browser_pane::policy::extension_origin;
 use browser_pane::{ContextKind, PreviewSpec, TabDriver};
+use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use url::Url;
 
@@ -82,11 +83,12 @@ fn web_context_matches(expected: &ContextKind, actual: &ContextKind) -> bool {
 fn find_matching_tab(
     app: &App,
     att: Option<&SessionAttachment>,
+    server: &ServerKey,
     sid: &str,
     target: &ReuseTarget<'_>,
 ) -> Option<u64> {
     let browser = Tracked::untracked(&app.workspace_panes.browser);
-    let session_tab_ids = browser.session_tabs.get(sid)?;
+    let session_tab_ids = browser.tabs_for(server, sid)?;
     if session_tab_ids.is_empty() {
         return None;
     }
@@ -101,7 +103,7 @@ fn find_matching_tab(
         {
             continue;
         }
-        if app.browser_tab_session(tab_id) != Some(sid)
+        if app.browser_tab_owner(tab_id) != Some((server, sid))
             || crate::plugin_host::native::embeds::is_embed_tab(app, tab_id)
         {
             continue;
@@ -176,12 +178,12 @@ pub(in super::super) fn find_reusable_agent_tab_for_rpc(
 ) -> Option<u64> {
     if let Some((display_url, spec)) = preview {
         let target = ReuseTarget::Preview { display_url, spec };
-        return find_matching_tab(app, Some(att), &att.session_id, &target);
+        return find_matching_tab(app, Some(att), &att.server_key, &att.session_id, &target);
     }
     let key = web_url_key(target_url)?;
-    let expected_context = app.browser_context_for_session(Some(&att.session_id));
+    let expected_context = app.browser_context_for_session_for(Some(&att.server_key), Some(&att.session_id));
     let target = ReuseTarget::Web { key, expected_context };
-    find_matching_tab(app, Some(att), &att.session_id, &target)
+    find_matching_tab(app, Some(att), &att.server_key, &att.session_id, &target)
 }
 
 /// Finds an idle, unclaimed, agent-opened tab in `sid` eligible for reuse by the built-in
@@ -191,17 +193,18 @@ pub fn find_reusable_agent_tab(app: &App, sid: &str, target_url: &str) -> Option
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
         return None;
     }
-    match app.resolve_preview_target(Some(sid), trimmed, true) {
+    let server = app.browser_server_for_session(Some(sid));
+    match app.resolve_preview_target_for(Some(&server), Some(sid), None, trimmed, true) {
         crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
             let target = ReuseTarget::Preview { display_url: &display_url, spec: &spec };
-            find_matching_tab(app, None, sid, &target)
+            find_matching_tab(app, None, &server, sid, &target)
         }
         crate::browser::preview::PreviewTarget::Refused(_) => None,
         crate::browser::preview::PreviewTarget::NotPreview => {
             let key = web_url_key(trimmed)?;
-            let expected_context = app.browser_context_for_session(Some(sid));
+            let expected_context = app.browser_context_for_session_for(Some(&server), Some(sid));
             let target = ReuseTarget::Web { key, expected_context };
-            find_matching_tab(app, None, sid, &target)
+            find_matching_tab(app, None, &server, sid, &target)
         }
     }
 }

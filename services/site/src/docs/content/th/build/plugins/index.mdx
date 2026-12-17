@@ -31,10 +31,10 @@ export default Plugin.define({
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
-  "files": ["src", "dist"],
+  "files": ["src", "gui"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }
@@ -45,14 +45,11 @@ export default Plugin.define({
   การเชื่อมต่อ คำสั่ง และเอเจนต์ ดู[เซิร์ฟเวอร์](/build/plugins/server) หรือ[ปลั๊กอิน Effect](/build/plugins/effect)
   สำหรับ API ของ Effect
 - **TUI** (`./tui`) ทำงานใน UI เทอร์มินัลด้วย `@opencode/plugin/tui` ดู [TUI](/build/plugins/cli)
-- **GUI** (`./gui-experimental`) รัน `setup` ในทุกหน้าต่างของ OpenCode Desktop และรัน `main` ในโปรเซสหลักของ
-  แอปเดสก์ท็อปด้วย `@opencode/plugin/gui` ดู [GUI](/build/plugins/gui)
+- **GUI** (`./gui-experimental`) คือ manifest `plugin.toml` และซอร์ส CommonJS ที่ OpenCode Desktop โหลด ดู [GUI](/build/plugins/gui)
 - **RPC** (`./rpc`) เป็นสัญญาที่มีชนิดซึ่งส่วนเซิร์ฟเวอร์ใช้งาน และส่วนอื่นกับไคลเอนต์เรียก ดู
   [RPC](/build/plugins/rpc)
 
-`id` ของปลั๊กอินมาจาก `Plugin.define` ของส่วนเซิร์ฟเวอร์ แพ็กเกจที่มีส่วน GUI และไม่มีส่วนเซิร์ฟเวอร์ใช้
-ชื่อแพ็กเกจ (หรือชื่อไดเรกทอรีในเครื่อง) เป็น `id` ส่วน TUI ประกาศ `id` ของตัวเอง ส่วน GUI ไม่ประกาศและ
-ใช้ของปลั๊กอิน
+`id` ของปลั๊กอินมาจาก `Plugin.define` ของส่วนเซิร์ฟเวอร์ แพ็กเกจที่มีส่วน GUI และไม่มีส่วนเซิร์ฟเวอร์ใช้ชื่อแพ็กเกจ (หรือชื่อไดเรกทอรีในเครื่อง) เป็น `id` ส่วน TUI ประกาศ `id` ของตัวเอง และส่วน GUI ประกาศ `id` ใน `plugin.toml` ของตัวเอง
 
 ## การโหลด
 
@@ -84,9 +81,7 @@ export default Plugin.define({
 - รายการเดียวโหลดทุกส่วน TUI โหลดส่วน TUI ของปลั๊กอินที่เซิร์ฟเวอร์โหลด และ OpenCode Desktop โหลด
   ส่วน GUI ของปลั๊กอินใน `opencode.json(c)` ส่วนกลาง
 - แพ็กเกจที่มีเฉพาะส่วน TUI ให้ใส่ใน [`cli.json`](/cli/plugins) แทน
-- ถ้า `package.json` ของปลั๊กอินในเครื่องระบุ `name` และ `exports` ระบบจะโหลดแต่ละส่วนตามค่าเหล่านี้เหมือนแพ็กเกจ
-  ที่เผยแพร่ หากไม่มี จะใช้ชื่อไฟล์ที่ราก: `server` (หรือ `index`), `tui` และ `rpc` ที่มีนามสกุล `.ts`,
-  `.tsx` หรือ `.js` และ `gui-experimental.cjs` (หรือ `.js`)
+- ถ้า `package.json` ของไดเรกทอรีปลั๊กอินในเครื่องระบุ `name` และ `exports` ระบบจะโหลดแต่ละส่วนตามค่าเหล่านี้เหมือนแพ็กเกจที่เผยแพร่ หากไม่มี จะใช้ชื่อไฟล์ที่ราก: `server` (หรือ `index`), `tui` และ `rpc` ที่มีนามสกุล `.ts`, `.tsx` หรือ `.js` และ `plugin.toml` สำหรับส่วน GUI
 - ดู[กำหนดค่าปลั๊กอิน](/plugins)สำหรับตัวเลือกการโหลดและการกำหนดค่าเพิ่มเติม
 
 ## การเผยแพร่
@@ -100,8 +95,7 @@ npm publish
 
 - ส่งออก `./rpc` เมื่อปลั๊กอินและไคลเอนต์อื่นควรนำเข้า[สัญญา RPC](/build/plugins/rpc)โดยไม่โหลด
   การใช้งาน
-- สร้างบันเดิล GUI ก่อนเผยแพร่ และรวมผ่าน `files` ดู
-  [สร้างบันเดิล](/build/plugins/gui#build-the-bundle)
+- รวมโฟลเดอร์ GUI ผ่าน `files` ดู [แพ็กเกจ](/build/plugins/gui#package)
 - ใช้เวอร์ชันที่เข้ากันได้กับรุ่น OpenCode ที่คุณกำหนดเป้าหมาย และทดสอบแพ็กเกจที่ติดตั้ง ไม่ใช่เฉพาะ
   สำเนาที่ลิงก์กับเวิร์กสเปซ เผยแพร่อัปเดตปลั๊กอินที่เข้ากันได้เมื่อคุณใช้สัญญา API ใหม่
 

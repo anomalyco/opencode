@@ -38,7 +38,10 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
     let st = panel_sid.and_then(|sid| slots.untracked(&SIDE).sessions.get(sid));
     let owns_key = |ts: &tabs::SessionTabState, pid: &str| {
         let (m, t) = (
-            |k: &str| k.strip_prefix(pid).is_some_and(|r| r.starts_with(':')),
+            |k: &str| {
+                k.strip_prefix(pid).is_some_and(|r| r.starts_with(':'))
+                    && app.side_tab_on_active_server(k)
+            },
             &ts.tabs,
         );
         t.all.iter().any(|k| m(k))
@@ -158,6 +161,9 @@ pub(super) fn panel_tabs_stamp(app: &App) -> u64 {
                     list_len += 1;
                 }
                 for k in st.tab_state.tabs.all.iter().filter(|_| list_len > 0) {
+                    if !app.side_tab_on_active_server(k) {
+                        continue;
+                    }
                     let Some(kid) = k.strip_prefix(pid).and_then(|r| r.strip_prefix(':')) else {
                         continue;
                     };
