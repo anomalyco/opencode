@@ -20,7 +20,7 @@ pub const DEFINITIONS: &[Definition] = &[
     Definition { name: "app.toggle.file_context", default: "\"none\"", description: "Toggle file context" },
     Definition { name: "app.toggle.diffwrap", default: "\"none\"", description: "Toggle diff wrapping" },
     Definition { name: "app.toggle.paste_summary", default: "\"none\"", description: "Toggle paste summary" },
-    Definition { name: "command.palette.show", default: "\"ctrl+p\"", description: "List available commands" },
+    Definition { name: "command.palette.show", default: "\"ctrl+p,ctrl+shift+p,super+k\"", description: "List available commands" },
     Definition { name: "help.show", default: "\"none\"", description: "Open help dialog" },
     Definition { name: "docs.open", default: "\"none\"", description: "Open documentation" },
     Definition { name: "opencode.settings", default: "\"none\"", description: "Open settings" },
