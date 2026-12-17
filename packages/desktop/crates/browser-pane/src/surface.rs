@@ -533,7 +533,8 @@ impl BrowserHost {
         };
         let drawn_rect = self.bind_surface_drawn_rect(tab_id, scale, z);
         let host_key = self.viewport_host_key();
-        let probe = read.is_none().then(|| self.shared_probe.clone());
+        let probe_drawn = read.is_none().then(|| self.shared_probe.clone());
+        let probe_layout = probe_drawn.clone();
         let focus_key: Arc<str> = Arc::from(key_str.as_str());
         let unmount_key = Arc::clone(&focus_key);
         let ime_child = (self.is_surface_ime_focused(&key_str, tab_id)
@@ -576,45 +577,11 @@ impl BrowserHost {
             // move as layout feedback and suppresses `on_drawn_layout_tx`; `drawn_rect_into` backs it
             // with a rest-only poll fallback while `on_drawn_layout_tx` handles open-feedback rest.
             .drawn_rect_into(&drawn_rect)
-            .on_drawn_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
-                if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5 {
-                    let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
-                    if width_pt.is_finite() && height_pt.is_finite() && sc.is_finite() {
-                        let same = match read {
-                            Some(r) => {
-                                let host = r(s);
-                                host.tab(tab_id).is_none_or(|t| {
-                                    viewport::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
-                                })
-                            }
-                            None => probe.as_ref().is_some_and(|p| {
-                                viewport::last_synced_viewport_matches(host_key, p, tab_id, ((x, y), z), width_pt, height_pt, sc)
-                            }),
-                        };
-                        if !same {
-                            access(s).sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
-                        }
-                    }
-                }
-                tx.live_only();
+            .on_drawn_layout_tx(move |s: &mut S, rect, tx| {
+                viewport::on_surface_layout(s, host_key, probe_drawn.as_ref(), read, access, (tab_id, scale, z, false), rect, tx);
             })
-            .on_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
-                let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
-                if let Some(r) = read {
-                    let host = r(s);
-                    let same_last = host.last_viewport.0.0.to_bits() == width_pt.to_bits()
-                        && host.last_viewport.0.1.to_bits() == height_pt.to_bits()
-                        && host.last_viewport.1.to_bits() == sc.to_bits();
-                    let same_tab = host
-                        .tab(tab_id)
-                        .is_none_or(|t| viewport::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc));
-                    if same_last && same_tab {
-                        tx.live_only();
-                        return;
-                    }
-                }
-                access(s).sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
-                tx.live_only();
+            .on_layout_tx(move |s: &mut S, rect, tx| {
+                viewport::on_surface_layout(s, host_key, probe_layout.as_ref(), read, access, (tab_id, scale, z, true), rect, tx);
             })
             .on_secondary_press_local(move |s: &mut S, p: PointerEvent, tx| {
                 if access(s).tab(tab_id).is_some_and(|t| t.prompts.has_blocking_modal()) {
