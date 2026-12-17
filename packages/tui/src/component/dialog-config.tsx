@@ -176,6 +176,16 @@ export const settings: Setting[] = [
     keywords: ["escape", "stop", "interrupt", "undo"],
   },
   {
+    title: "Message action",
+    category: "Session",
+    path: ["session", "message_action"],
+    description: "Action selected first when opening message actions",
+    default: "jump",
+    values: ["jump", "revert"],
+    labels: ["jump to message", "revert"],
+    keywords: ["timeline", "revert", "jump", "message actions"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],

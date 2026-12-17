@@ -191,6 +191,9 @@ export const Info = Schema.Struct({
         description:
           "What interrupting a run does; 'undo' restores an unanswered prompt, 'stop' only interrupts",
       }),
+      message_action: Schema.optional(Schema.Literals(["jump", "revert"])).annotate({
+        description: "Action selected first in the message actions dialog",
+      }),
     }),
   ).annotate({ description: "Session transcript presentation settings" }),
   tabs: Schema.optional(
@@ -284,12 +287,13 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
   }
   session: Omit<
     NonNullable<Info["session"]>,
-    "new_location" | "permissions" | "tps" | "interrupt_behavior"
+    "new_location" | "permissions" | "tps" | "interrupt_behavior" | "message_action"
   > & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
     interrupt_behavior: "undo" | "stop"
+    message_action: "jump" | "revert"
   }
   tabs: {
     mode: "auto" | "on" | "off"
@@ -341,6 +345,7 @@ export function resolve(
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,
       interrupt_behavior: input.session?.interrupt_behavior ?? "undo",
+      message_action: input.session?.message_action ?? "jump",
     },
     tabs: {
       ...input.tabs,
