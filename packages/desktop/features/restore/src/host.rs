@@ -184,6 +184,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether any cross-server queue drafts are currently parked outside `Restore`.
+    fn has_parked_queue_drafts(&self) -> bool { false }
+    /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.
+    fn parked_queue_drafts(&self, _out: &mut Vec<(ServerKey, String, String, Mode, crate::Parked)>) {}
     /// Resets composer suggestion popovers and prompt recall when switching drafts (`suggest_drop`).
     fn suggest_drop(&mut self) {}
 

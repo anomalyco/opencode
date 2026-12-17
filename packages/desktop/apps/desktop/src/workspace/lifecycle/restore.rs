@@ -220,6 +220,8 @@ impl RestoreHost for App {
         fn resume_queue_edit(&mut self, session: &str);
         fn leave_queue_edits(&mut self);
         fn active_queue_edit_stash(&self, session: &str) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)>;
+        fn has_parked_queue_drafts(&self) -> bool;
+        fn parked_queue_drafts(&self, out: &mut Vec<(ServerKey, String, String, Mode, Parked)>);
         fn suggest_drop(&mut self);
         fn read_toward_place(&mut self, id: &str, tx: &mut Tx) -> bool;
         fn restore_browser_tabs(&mut self, value: &Value) -> bool;

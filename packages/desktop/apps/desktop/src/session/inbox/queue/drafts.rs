@@ -456,21 +456,26 @@ fn take_alias_resume_skip(app: &App, server: &ServerKey, session: &str) -> bool 
         .is_some_and(|(k, sid)| same_peer_key(&k, server) && sid.as_str() == session)
 }
 
-fn save_to_restore(app: &mut App, server: &ServerKey, session: &str, entry: &ParkedDraft) {
-    if !parked_has_content(entry) { return; }
-    let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) else { return };
+fn to_restore_parts(entry: &ParkedDraft) -> (session_view::composer::mode::Mode, crate::restore::Parked) {
     let d = &entry.draft;
     let mode = if d.shell { session_view::composer::mode::Mode::Shell } else { session_view::composer::mode::Mode::Normal };
-    app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
     let caret = d.entry.text.floor_char_boundary(d.caret.min(d.entry.text.len()));
     let parked = crate::restore::Parked::from_parts_with_dehydrated(
         d.entry.pills.clone(), Some(caret), d.files.clone(), entry.dehydrated.clone(),
         d.paths.clone(), d.context.clone(), d.quotes.clone(),
     );
+    (mode, parked)
+}
+
+fn save_to_restore(app: &mut App, server: &ServerKey, session: &str, entry: &ParkedDraft) {
+    if !parked_has_content(entry) { return; }
+    let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) else { return };
+    let (mode, parked) = to_restore_parts(entry);
+    app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
     if !key.starts_with("draft_") {
         app.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(key.clone(), server.clone());
     }
-    app.park_draft(key, d.entry.text.clone(), parked);
+    app.park_draft(key, entry.draft.entry.text.clone(), parked);
 }
 
 fn park_outgoing_same_id_draft(app: &mut App, prev: &ServerKey, session: &str) {
@@ -716,6 +721,24 @@ impl App {
     pub(crate) fn leave_session_queue_edit(&mut self, session: &str) {
         let target = queue_edit_server(self, session);
         self.run_session_queue_edit(target, session, |s, sid| leave_edit(s, sid));
+    }
+
+    pub(crate) fn has_parked_queue_drafts(&self) -> bool {
+        self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| !ops.parked_drafts.is_empty())
+    }
+
+    pub(crate) fn parked_queue_drafts(
+        &self,
+        out: &mut Vec<(ServerKey, String, String, session_view::composer::mode::Mode, crate::restore::Parked)>,
+    ) {
+        let Some(ops) = self.kernel.slots.try_untracked(&QUEUE_OPS) else { return };
+        for (server, sessions) in &ops.parked_drafts {
+            for (session, entry) in sessions {
+                if !parked_has_content(entry) { continue; }
+                let (mode, parked) = to_restore_parts(entry);
+                out.push((server.clone(), session.clone(), entry.draft.entry.text.clone(), mode, parked));
+            }
+        }
     }
 
     pub(crate) fn leave_queue_edits(&mut self) {
