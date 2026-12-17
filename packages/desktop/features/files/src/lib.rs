@@ -81,8 +81,9 @@ pub struct SessionFiles {
     /// Recently opened paths, oldest first (at most 30; the oldest drops off the front in O(1)).
     pub recent: VecDeque<String>,
     pub highlighted_filter_path: Option<String>,
-    /// The server's search for the filter's query.
+    /// The server's search for the filter's query, and its latest in-flight request sequence.
     pub search: Search,
+    pub(crate) search_seq: u64,
     /// Single-slot cached result of sidebar filtered-file ranking.
     filtered_cache: std::cell::RefCell<Option<FilteredCacheEntry>>,
     /// Cached non-placeholder visible row indices and `visible_ids_version` for `tree`.
@@ -224,6 +225,7 @@ impl Default for SessionFiles {
             recent: VecDeque::new(),
             highlighted_filter_path: None,
             search: Search::Idle,
+            search_seq: 0,
             filtered_cache: std::cell::RefCell::new(None),
             visible_tree_cache: std::cell::RefCell::new(None),
             pending_jump: HashMap::new(),
@@ -532,7 +534,7 @@ pub(crate) struct DirBatch {
     pub is_refresh: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
-pub(crate) struct FindBatch { pub server_base: String, pub session_id: String, pub query: String, pub found: Vec<String> }
+pub(crate) struct FindBatch { pub server_base: String, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
@@ -547,8 +549,9 @@ pub struct FilesPane {
     pub empty_doc: CodeDocState,
     pub filter: TextEdit,
     pub wrap: markdown::WrapPrefs,
-    /// Each file's reads (`content`).
+    /// Each file's reads (`content`), and each spawned read attempt's originating server base URL.
     pub reads: content::Reads,
+    pub(crate) read_servers: HashMap<u64, String>,
     /// Authenticated remote video downloads (`Authorization` header -> `TempMediaFile`).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) auth_videos: video::AuthVideoDownloads,
@@ -578,6 +581,7 @@ pub struct FilesPane {
     /// Completed file-search batches and in-flight worker count (1:1 via `FindGuard`).
     pub(crate) find_results: (std::sync::mpsc::Sender<FindBatch>, std::sync::mpsc::Receiver<FindBatch>),
     pub(crate) pending_finds: std::cell::Cell<usize>,
+    pub(crate) find_seq: u64,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
     /// Monotonic MRU counter assigned to `FileImage::last_used`.
@@ -625,6 +629,7 @@ impl Default for FilesPane {
             filter: TextEdit::new(""),
             wrap: markdown::WrapPrefs::default(),
             reads: Default::default(),
+            read_servers: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             auth_videos: Default::default(),
             watches: Default::default(),
@@ -640,6 +645,7 @@ impl Default for FilesPane {
             pending_dir_batches: std::cell::Cell::new(0),
             find_results: std::sync::mpsc::channel(),
             pending_finds: std::cell::Cell::new(0),
+            find_seq: 0,
             images: None,
             image_seq: 0,
             doc_seq: 0,

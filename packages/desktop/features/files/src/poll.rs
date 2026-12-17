@@ -93,16 +93,16 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     }
     while let Ok(batch) = host.files().find_results.1.try_recv() {
         let pending = &host.files().pending_finds;
-        let remaining = pending.get().saturating_sub(1);
-        pending.set(remaining);
+        pending.set(pending.get().saturating_sub(1));
         let awaiting = host.files().sessions.get(&batch.session_id).is_some_and(|ws| {
-            matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
+            ws.search_seq == batch.seq
+                && matches!(&ws.search, crate::Search::Searching { query, .. } if query == &batch.query)
         });
         if !awaiting {
             continue;
         }
         let same_server = host.session_live_dir_key(&batch.session_id).is_some_and(|(base, _)| {
-            base.trim_end_matches('/') == batch.server_base.trim_end_matches('/')
+            watch::normalize_server_base(&base) == watch::normalize_server_base(&batch.server_base)
         });
         if same_server
             && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
@@ -110,7 +110,6 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         {
             changed = true;
         } else if !same_server
-            && remaining == 0
             && let Some(ws) = host.files_mut().sessions.get_mut(&batch.session_id)
         {
             ws.search = crate::Search::Idle;
@@ -150,8 +149,9 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             && host.files().pending_mounted_images.borrow().is_empty());
     if !vis_quiet {
         // A session that comes on screen reads what changed while it was off.
-        if host.active_session_id() != host.files().shown_session.as_deref() {
-            let session = host.active_session_id().map(str::to_owned);
+        let active_session = host.checked_out_active_session_id();
+        if active_session != host.files().shown_session.as_deref() {
+            let session = active_session.map(str::to_owned);
             let pane = host.files_mut();
             pane.shown_session.clone_from(&session);
             pane.mounted_image_pins.clear();

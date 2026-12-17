@@ -478,6 +478,9 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
     let image_cache = need_image_cache.then(|| pane.image_cache());
     pane.reads
         .start(&server, &directory, sid, path, attempt, find, prior, image_cache, local_pdf);
+    if pane.reads.running(sid, path) {
+        pane.read_servers.insert(attempt, server.base);
+    }
 }
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
@@ -753,18 +756,25 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
         return;
     }
     let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
-    if !host.files_mut().sessions.entry(sid.clone()).or_default().search.ask(&q) {
-        return;
-    }
-    let files = host.files();
-    let (sender, waker) = (files.find_results.0.clone(), files.waker.clone());
-    files.pending_finds.set(files.pending_finds.get().saturating_add(1));
+    let pane = host.files_mut();
+    let seq = {
+        let ws = pane.sessions.entry(sid.clone()).or_default();
+        if !ws.search.ask(&q) {
+            return;
+        }
+        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
+        ws.search_seq = pane.find_seq;
+        pane.find_seq
+    };
+    let (sender, waker) = (pane.find_results.0.clone(), pane.waker.clone());
+    pane.pending_finds.set(pane.pending_finds.get().saturating_add(1));
     let mut guard = FindGuard {
         sender,
         waker,
         pending: Some(FindBatch {
             server_base: srv.base.clone(),
             session_id: sid,
+            seq,
             query: q,
             found: Vec::new(),
         }),

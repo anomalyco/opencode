@@ -17,7 +17,7 @@ pub(crate) enum AuthVideoSource {
     Temp(opencode_kit::client::TempMediaFile),
 }
 
-type AuthVideoDone = (String, String, u64, Result<AuthVideoSource, String>);
+type AuthVideoDone = (String, String, u64, String, Result<AuthVideoSource, String>);
 
 /// Lifecycle of one authenticated remote video download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +75,7 @@ impl AuthVideoDownloads {
     pub(crate) fn start(&mut self, server: &opencode_kit::client::Server, directory: &str, sid: &str, path: &str, waker: Option<rune::Waker>) -> bool {
         let AuthVideoEffect::Spawn { attempt } = self.step(sid, path, AuthVideoEvent::Start) else { return self.is_loading(sid, path) };
         let srv = server.clone();
+        let server_base = server.base.clone();
         let (req, ext) = remote_read_request(directory, path);
         let (sid_owned, path_owned) = (sid.to_owned(), path.to_owned());
         let is_machine = crate::data::is_machine_file(path);
@@ -88,6 +89,7 @@ impl AuthVideoDownloads {
                     sid: sid_owned,
                     path: path_owned,
                     attempt,
+                    server_base,
                     done: false,
                 };
                 // Paired-machine videos on password-protected servers stream via signed ticket URLs
@@ -135,7 +137,7 @@ impl AuthVideoDownloads {
 /// whether any open video or document changed.
 pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
     let mut loaded_changed = false;
-    while let Some((sid, path, attempt, res)) = host.files().auth_videos.take() {
+    while let Some((sid, path, attempt, server_base, res)) = host.files().auth_videos.take() {
         let waker = host.files().waker.clone();
         let clip = res.ok().and_then(|src| match src {
             AuthVideoSource::Stream { url, expires_in } => Some(FileVideo::with_ticket(&url, expires_in, waker)),
@@ -165,10 +167,13 @@ pub(super) fn drain(host: &mut dyn FilesHost, tx: &mut rune::Tx) -> bool {
                 }
             }
             AuthVideoEffect::FallbackRead => {
-                if let Some(ws) = host.files_mut().sessions.get_mut(&sid) {
+                let same_server = crate::watch::matches_live_server(host, &server_base);
+                if same_server
+                    && let Some(ws) = host.files_mut().sessions.get_mut(&sid)
+                {
                     ws.docs.insert(path.clone(), wrap.doc(&path, ""));
                 }
-                if host.checked_out_active_session_id() == Some(sid.as_str()) {
+                if host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
                     crate::ops::read_file(host, &sid, &path, true);
                 } else {
                     host.files_mut().reads.outdate(&sid, &path);
@@ -189,6 +194,7 @@ struct AuthVideoGuard {
     sid: String,
     path: String,
     attempt: u64,
+    server_base: String,
     done: bool,
 }
 
@@ -197,7 +203,8 @@ impl AuthVideoGuard {
         self.done = true;
         let sid = std::mem::take(&mut self.sid);
         let path = std::mem::take(&mut self.path);
-        if self.tx.send((sid, path, self.attempt, res)).is_ok()
+        let server_base = std::mem::take(&mut self.server_base);
+        if self.tx.send((sid, path, self.attempt, server_base, res)).is_ok()
             && let Some(w) = self.waker.take()
         {
             w();

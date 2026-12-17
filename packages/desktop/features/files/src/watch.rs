@@ -50,8 +50,13 @@ pub struct WatchEntry {
 /// Active server file watches keyed by canonical `(server_base, folder, path)`.
 pub type Watches = HashMap<WatchKey, WatchEntry>;
 
-fn normalize_server_base(base: &str) -> &str {
+pub(crate) fn normalize_server_base(base: &str) -> &str {
     base.trim_end_matches('/')
+}
+
+pub(crate) fn matches_live_server(host: &dyn FilesHost, server_base: &str) -> bool {
+    host.live_server()
+        .is_some_and(|srv| normalize_server_base(&srv.base) == normalize_server_base(server_base))
 }
 
 fn canonical_watch_part(part: &str, windows: bool) -> String {
@@ -522,6 +527,9 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
 /// screen, read files that changed while it was off silently (the shown tab first), and refresh a
 /// stale visible workspace tree.
 pub fn shown(host: &mut dyn FilesHost, sid: &str) {
+    if host.checked_out_active_session_id() != Some(sid) {
+        return;
+    }
     let root = host.panel_root(sid).to_owned();
     let mut seen = BTreeSet::new();
     let need_watch: Vec<String> = host
