@@ -3,16 +3,14 @@
 //! `opencode#67793`, `opencode#67795`).
 
 use opencode_i18n::{key, t};
-use opencode_ui::focus::FocusExt;
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
-use opencode_ui::style::UI_SMALL;
-use rune::{Align, El, Tx, icon, row, text};
-use rune_theme_opencode::icons as ic;
+use rune::{Align, El, Tx};
+use rune_kit::Select;
 
 use crate::host::SettingsHost;
 use crate::mode_card::{Sketch, card, group};
-use crate::new_navigation::{AutoArchive, NavMode, RowAction, TabPosition, toggle_row_action};
+use crate::new_navigation::{AutoArchive, NavMode, ROW_ACTION_NONE, RowAction, TabPosition, pick_row_action};
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::{Settings, change_settings, setting, setting_at};
 
@@ -65,8 +63,34 @@ const AUTO_ARCHIVE: PreferenceRow = PreferenceRow::select(
 
 pub(crate) const PREFERENCES: &[PreferenceRow] = &[TAB_POSITION, AUTO_ARCHIVE];
 
+const ANCHOR: &str = "settings-navigation-row-actions";
+
+fn actions_menu(s: &dyn SettingsHost) -> Menu {
+    let nav = &s.settings().new_navigation;
+    let mut menu = Menu::new(t!("navigation.setting.rowActions.title")).align(Align::End).min_width(180.0).gap(6.0);
+    menu = menu.item(Item::new(ROW_ACTION_NONE, t!("navigation.setting.rowActions.none")).checked(nav.row_actions.is_empty()));
+    menu = menu.separator();
+    for act in RowAction::ALL {
+        menu = menu.item(Item::new(act.name(), act.label()).checked(nav.row_actions.contains(&act)));
+    }
+    menu
+}
+
+fn pick_action(s: &mut dyn SettingsHost, id: &str) {
+    let Some(next) = pick_row_action(&s.settings().new_navigation.row_actions, id) else { return };
+    change_settings(s, move |x| x.new_navigation.row_actions = next);
+}
+
+fn open_actions<H: SettingsHost + PopupHost + 'static>(s: &mut H, tx: &mut Tx) {
+    let menu = actions_menu(s);
+    popup::open(s, menu, ANCHOR, tx, |s: &mut H, picked, tx| {
+        let Some(id) = picked else { return };
+        tx.instant();
+        pick_action(s, id);
+    });
+}
+
 fn row_actions_picker<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    const ANCHOR: &str = "settings-navigation-row-actions";
     let list = &s.settings().new_navigation.row_actions;
     let label = if list.is_empty() {
         t!("navigation.setting.rowActions.none").to_owned()
@@ -82,37 +106,16 @@ fn row_actions_picker<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> 
         out
     };
     let open = s.popup().open_at(ANCHOR);
-    row()
+    // RowActionsPicker uses the inline select face over a checkbox menu, matching every other
+    // Settings dropdown trigger.
+    Select::new(ANCHOR, &[label.as_str()])
+        .current(Some(&label))
+        .label(t!("navigation.setting.rowActions.title").to_owned())
+        .open(open)
+        .trigger(&kit(p))
         .key(ANCHOR)
         .role("button")
-        .label_static(t!("navigation.setting.rowActions.title"))
-        .expanded(open)
-        .h(28.0)
-        .px(10.0)
-        .gap(6.0)
-        .center_y()
-        .radius(6.0)
-        .fill(if open { p.pressed } else { p.layer1 })
-        .hover(if open { p.pressed } else { p.hover })
-        .press(p.pressed)
-        .focus_inset(p)
-        .menu_button(ANCHOR, |s: &mut H, tx: &mut Tx| {
-            let cur = s.settings().new_navigation.row_actions.clone();
-            let mut menu = Menu::new(t!("navigation.setting.rowActions.title")).align(Align::End).min_width(180.0).gap(6.0);
-            for act in RowAction::ALL {
-                menu = menu.item(Item::new(act.name(), act.label()).checked(cur.contains(&act)));
-            }
-            popup::open(s, menu, ANCHOR, tx, |s: &mut H, picked, tx| {
-                let Some(act) = picked.and_then(RowAction::parse) else { return };
-                tx.instant();
-                let next_on = !s.settings().new_navigation.row_actions.contains(&act);
-                change_settings(s, |x| {
-                    x.new_navigation.row_actions = toggle_row_action(&x.new_navigation.row_actions, act, next_on);
-                });
-            });
-        })
-        .child(text(label).font(UI_SMALL).color(p.text).truncate())
-        .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted))
+        .menu_button(ANCHOR, open_actions::<H>)
 }
 
 /// Navigation rows at the top of Settings > Preferences.
