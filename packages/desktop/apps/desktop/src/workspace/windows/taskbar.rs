@@ -239,11 +239,14 @@ mod native {
                     };
                     (attention, unread, busy, failed)
                 } else {
-                    if self
-                        .checkout
-                        .snap_archived(&t.server, &t.id)
-                        .unwrap_or_else(|| archived_in_cache(&t.server, &t.id))
-                    {
+                    let archived = self.checkout.snap_archived(&t.server, &t.id).unwrap_or_else(|| {
+                        archived_in_cache(&t.server, &t.id)
+                            || self
+                                .checkout
+                                .snap_missing_root(&t.server, &t.id)
+                                .is_some_and(|root| archived_in_cache(&t.server, root))
+                    });
+                    if archived {
                         return sum;
                     }
                     match self.checkout.snap(&t.server, &t.id) {
