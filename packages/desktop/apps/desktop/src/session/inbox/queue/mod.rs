@@ -27,7 +27,7 @@ use crate::{App, Route, Source};
 pub(crate) struct ServerQueues {
     by_server: HashMap<ServerKey, HashMap<String, machine::Queue>>,
     /// Queue drafts parked per server when another server owned the shared `RESTORE` slot.
-    parked_drafts: HashMap<ServerKey, HashMap<String, machine::Draft>>,
+    parked_drafts: HashMap<ServerKey, HashMap<String, drafts::ParkedDraft>>,
     /// Skips `resume_queue_edit` right after `park_queue_edit` ignores an alias-equivalent
     /// same-session server transition in `show_draft`.
     alias_resume_skip: RefCell<Option<(ServerKey, String)>>,

@@ -197,74 +197,70 @@ fn merge_drafts(into: &mut machine::Draft, incoming: machine::Draft) {
     into.shell |= incoming.shell;
 }
 
+/// Queue or displaced composer draft parked per server with any pending/unhydrated blob stubs.
+#[derive(Default)]
+pub(super) struct ParkedDraft {
+    draft: machine::Draft,
+    dehydrated: Vec<(usize, opencode_runtime::DehydratedFile)>,
+}
+
+impl ParkedDraft {
+    fn from_draft(draft: machine::Draft) -> Self { Self { draft, dehydrated: Vec::new() } }
+}
+
+fn parked_has_content(p: &ParkedDraft) -> bool { draft_has_content(&p.draft) || !p.dehydrated.is_empty() }
+
+fn merge_parked_drafts(into: &mut ParkedDraft, incoming: ParkedDraft) {
+    let base = into.draft.files.len().saturating_add(into.dehydrated.len());
+    merge_drafts(&mut into.draft, incoming.draft);
+    if !incoming.dehydrated.is_empty() {
+        into.dehydrated.extend(incoming.dehydrated.into_iter().map(|(s, f)| (s.saturating_add(base), f)));
+        into.dehydrated.sort_by_key(|(s, _)| *s);
+    }
+}
+
 impl super::ServerQueues {
     fn has_parked_draft(&self, server: &ServerKey, session: &str) -> bool {
         !self.parked_drafts.is_empty()
-            && self
-                .parked_drafts
-                .iter()
-                .any(|(k, m)| same_peer_key(k, server) && m.contains_key(session))
+            && self.parked_drafts.iter().any(|(k, m)| same_peer_key(k, server) && m.contains_key(session))
     }
 
     pub(super) fn has_parked_server(&self, server: &ServerKey) -> bool {
-        !self.parked_drafts.is_empty()
-            && self.parked_drafts.keys().any(|k| same_peer_key(k, server))
+        !self.parked_drafts.is_empty() && self.parked_drafts.keys().any(|k| same_peer_key(k, server))
     }
 
-    fn park_draft(&mut self, server: ServerKey, session: &str, draft: machine::Draft) {
+    fn park_draft(&mut self, server: ServerKey, session: &str, draft: ParkedDraft) {
         let key = super::peer_key(&self.parked_drafts, &server).unwrap_or(server);
         let entry = self.parked_drafts.entry(key).or_default();
         match entry.get_mut(session) {
-            Some(existing) => merge_drafts(existing, draft),
-            None => {
-                entry.insert(session.to_owned(), draft);
-            }
+            Some(existing) => merge_parked_drafts(existing, draft),
+            None => { entry.insert(session.to_owned(), draft); }
         }
     }
 
-    fn take_parked_draft(&mut self, server: &ServerKey, session: &str) -> Option<machine::Draft> {
-        if self.parked_drafts.is_empty() {
-            return None;
-        }
-        let keys: Vec<ServerKey> = self
-            .parked_drafts
-            .keys()
-            .filter(|k| same_peer_key(k, server))
-            .cloned()
-            .collect();
-        let mut out: Option<machine::Draft> = None;
+    fn take_parked_draft(&mut self, server: &ServerKey, session: &str) -> Option<ParkedDraft> {
+        if self.parked_drafts.is_empty() { return None; }
+        let keys: Vec<ServerKey> = self.parked_drafts.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
+        let mut out: Option<ParkedDraft> = None;
         for k in keys {
             let empty = self.parked_drafts.get_mut(&k).is_some_and(|map| {
                 if let Some(draft) = map.remove(session) {
-                    match &mut out {
-                        Some(existing) => merge_drafts(existing, draft),
-                        None => out = Some(draft),
-                    }
-                    if !map.is_empty() {
-                        shrink_map(map);
-                    }
+                    match &mut out { Some(e) => merge_parked_drafts(e, draft), None => out = Some(draft) }
+                    if !map.is_empty() { shrink_map(map); }
                 }
                 map.is_empty()
             });
-            if empty {
-                self.parked_drafts.remove(&k);
-            }
+            if empty { self.parked_drafts.remove(&k); }
         }
-        if out.is_some() {
-            shrink_map(&mut self.parked_drafts);
-        }
+        if out.is_some() { shrink_map(&mut self.parked_drafts); }
         out
     }
 
     pub(super) fn forget_parked_session(&mut self, server: &ServerKey, session: &str) {
         let _ = self.alias_resume_skip.get_mut().take_if(|(k, sid)| same_peer_key(k, server) && sid.as_str() == session);
-        if self.parked_drafts.is_empty() {
-            return;
-        }
+        if self.parked_drafts.is_empty() { return; }
         self.parked_drafts.retain(|k, map| {
-            if same_peer_key(k, server) && map.remove(session).is_some() && !map.is_empty() {
-                shrink_map(map);
-            }
+            if same_peer_key(k, server) && map.remove(session).is_some() && !map.is_empty() { shrink_map(map); }
             !map.is_empty()
         });
         shrink_map(&mut self.parked_drafts);
@@ -272,9 +268,7 @@ impl super::ServerQueues {
 
     pub(super) fn forget_parked_server(&mut self, server: &ServerKey) {
         let _ = self.alias_resume_skip.get_mut().take_if(|(k, _)| same_peer_key(k, server));
-        if self.parked_drafts.is_empty() {
-            return;
-        }
+        if self.parked_drafts.is_empty() { return; }
         self.parked_drafts.retain(|k, _| !same_peer_key(k, server));
         shrink_map(&mut self.parked_drafts);
     }
@@ -284,7 +278,7 @@ impl super::ServerQueues {
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = map_slot_bytes::<ServerKey, HashMap<String, machine::Queue>>(self.by_server.capacity())
-            .saturating_add(map_slot_bytes::<ServerKey, HashMap<String, machine::Draft>>(self.parked_drafts.capacity()));
+            .saturating_add(map_slot_bytes::<ServerKey, HashMap<String, ParkedDraft>>(self.parked_drafts.capacity()));
         for (srv, queues) in &self.by_server {
             total = total.saturating_add(server_key_bytes(srv, seen_bytes))
                 .saturating_add(map_slot_bytes::<String, machine::Queue>(queues.capacity()));
@@ -300,9 +294,12 @@ impl super::ServerQueues {
         }
         for (srv, drafts) in &self.parked_drafts {
             total = total.saturating_add(server_key_bytes(srv, seen_bytes))
-                .saturating_add(map_slot_bytes::<String, machine::Draft>(drafts.capacity()));
-            for (sid, draft) in drafts {
-                total = total.saturating_add(sid.capacity()).saturating_add(draft_estimated_bytes(draft, seen_bytes));
+                .saturating_add(map_slot_bytes::<String, ParkedDraft>(drafts.capacity()));
+            for (sid, parked) in drafts {
+                total = total.saturating_add(sid.capacity())
+                    .saturating_add(draft_estimated_bytes(&parked.draft, seen_bytes))
+                    .saturating_add(parked.dehydrated.capacity().saturating_mul(size_of::<(usize, opencode_runtime::DehydratedFile)>()));
+                for (_, stub) in &parked.dehydrated { total = total.saturating_add(stub.estimated_bytes()); }
             }
         }
         if let Ok(skip) = self.alias_resume_skip.try_borrow()
@@ -368,62 +365,47 @@ fn draft_estimated_bytes(draft: &machine::Draft, seen_bytes: &mut HashSet<usize>
 
 fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
     if map.is_empty() {
-        if map.capacity() > 0 {
-            *map = HashMap::new();
-        }
+        if map.capacity() > 0 { *map = HashMap::new(); }
     } else if map.capacity() > map.len().saturating_mul(2).saturating_add(16) {
         map.shrink_to(map.len());
     }
 }
 
-fn take_parked_draft(app: &mut App, server: &ServerKey, session: &str) -> Option<machine::Draft> {
-    let has = app
-        .kernel
-        .slots
-        .try_untracked(&QUEUE_OPS)
-        .is_some_and(|ops| ops.has_parked_draft(server, session));
-    if !has {
+fn take_stub_snapshot(app: &App, session: &str, has_blobs: bool) -> Vec<(usize, opencode_runtime::DehydratedFile)> {
+    if !has_blobs { return Vec::new(); }
+    app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or_else(Vec::new, |r| r.draft_stub_files(session))
+}
+
+fn hydrate_shifted(app: &mut App, session: &str, mut dehydrated: Vec<(usize, opencode_runtime::DehydratedFile)>, offset: usize) {
+    if dehydrated.is_empty() { return; }
+    if offset > 0 { for (slot, _) in &mut dehydrated { *slot = slot.saturating_add(offset); } }
+    crate::restore::hydrate_draft_files(app, session, dehydrated);
+}
+
+fn take_parked_draft(app: &mut App, server: &ServerKey, session: &str) -> Option<ParkedDraft> {
+    if !app.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.has_parked_draft(server, session)) {
         return None;
     }
     app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session)
 }
 
-fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, key: String, draft: machine::Draft) {
-    if !draft_has_content(&draft) {
-        return;
-    }
+fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, key: String, incoming: ParkedDraft) {
+    if !parked_has_content(&incoming) { return; }
+    let ParkedDraft { draft, dehydrated } = incoming;
     if draft.shell {
-        app.kernel
-            .slots
-            .get_mut(&crate::add_menu::ADD_MENU)
-            .park(key.clone(), session_view::composer::mode::Mode::Shell);
+        app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), session_view::composer::mode::Mode::Shell);
     }
     let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
     let current = r.draft_text_owned(&key).unwrap_or_default();
-    let current_blank = current.trim_end().is_empty();
-    let incoming_blank = draft.entry.text.trim().is_empty();
-    let merged = if current_blank {
-        draft.entry.text.clone()
-    } else if incoming_blank {
-        current.clone()
-    } else {
-        machine::merged_text(&current, &draft.entry.text)
-    };
+    let (current_blank, incoming_blank) = (current.trim_end().is_empty(), draft.entry.text.trim().is_empty());
+    let merged = if current_blank { draft.entry.text.clone() } else if incoming_blank { current.clone() } else { machine::merged_text(&current, &draft.entry.text) };
     let caret = if current_blank {
         draft.entry.text.floor_char_boundary(draft.caret.min(draft.entry.text.len()))
-    } else if incoming_blank {
-        current.len()
-    } else {
-        merged.len()
-    };
+    } else if incoming_blank { current.len() } else { merged.len() };
     r.set_draft_text(key.clone(), merged.clone());
-    if !key.starts_with("draft_") && r.draft_owner(&key).is_none() {
-        r.set_draft_owner(key.clone(), server.clone());
-    }
-    let needs_parked = !draft.files.is_empty()
-        || !draft.paths.is_empty()
-        || !draft.context.is_empty()
-        || !draft.quotes.is_empty()
+    if !key.starts_with("draft_") && r.draft_owner(&key).is_none() { r.set_draft_owner(key.clone(), server.clone()); }
+    let needs_parked = !draft.files.is_empty() || !dehydrated.is_empty() || !draft.paths.is_empty()
+        || !draft.context.is_empty() || !draft.quotes.is_empty()
         || (!incoming_blank && (!draft.entry.pills.is_empty() || caret != merged.len()))
         || r.parked.contains_key(&key);
     if needs_parked {
@@ -433,14 +415,11 @@ fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, key: String,
             append_shifted_pills(&mut parked.pills, draft.entry.pills, prefix_len, &merged);
             parked.caret = Some(caret);
         }
-        parked.files.extend(draft.files.into_iter().map(crate::restore::ParkedFile::loaded));
+        let extra = crate::restore::Parked::from_parts_with_dehydrated(Vec::new(), None, draft.files, dehydrated, Vec::new(), Vec::new(), Vec::new());
+        parked.files.extend(extra.files);
         parked.paths.extend(draft.paths);
         parked.context.extend(draft.context);
-        for q in draft.quotes {
-            if !parked.quotes.contains(&q) {
-                parked.quotes.push(q);
-            }
-        }
+        for q in draft.quotes { if !parked.quotes.contains(&q) { parked.quotes.push(q); } }
         r.note_parked_drafts_changed();
     }
 }
@@ -479,41 +458,37 @@ fn take_alias_resume_skip(app: &App, server: &ServerKey, session: &str) -> bool 
 
 fn park_outgoing_same_id_draft(app: &mut App, prev: &ServerKey, session: &str) {
     if session.starts_with("draft_") { return; }
-    let (has_blobs, prev_owns_restore, has_restore_entry, unowned) =
-        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((false, false, false, false), |r| {
+    let (has_blobs, other_owner, has_restore_entry) =
+        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or((false, None, false), |r| {
+            let has_blobs = r.has_any_draft_blobs(session);
             let owner = r.draft_owner(session);
-            let has = owner.is_some()
-                || r.drafts.contains_key(session)
-                || r.parked.contains_key(session)
-                || r.edits.contains_key(session);
-            (r.has_any_draft_blobs(session), owner.is_none_or(|o| same_peer_key(o, prev)), has, owner.is_none())
+            let has = has_blobs || owner.is_some() || r.drafts.contains_key(session)
+                || r.parked.contains_key(session) || r.edits.contains_key(session);
+            (has_blobs, owner.filter(|o| !same_peer_key(o, prev)).cloned(), has)
         });
-    if has_blobs {
-        if unowned {
-            app.kernel.slots.get_mut(&crate::restore::RESTORE).set_draft_owner(session.to_owned(), prev.clone());
-        }
-        return;
-    }
+    let stubs = take_stub_snapshot(app, session, has_blobs);
     let current = super::composer_draft(&*app);
-    let dirty = draft_is_dirty(app, &current);
-    if draft_has_content(&current) {
-        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev.clone(), session, current);
+    let dirty = has_blobs || draft_is_dirty(app, &current);
+    let (prev_stubs, other_stubs) = if other_owner.is_some() { (Vec::new(), stubs) } else { (stubs, Vec::new()) };
+    let prev_parked = ParkedDraft { draft: current, dehydrated: prev_stubs };
+    if parked_has_content(&prev_parked) {
+        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev.clone(), session, prev_parked);
     }
-    if prev_owns_restore && has_restore_entry {
+    if let Some(blob_server) = other_owner.as_ref() && !other_stubs.is_empty() {
+        let entry = ParkedDraft { draft: machine::Draft::default(), dehydrated: other_stubs };
+        app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(blob_server.clone(), session, entry);
+    }
+    if other_owner.is_none() && has_restore_entry {
         app.kernel.slots.get_mut(&crate::restore::RESTORE).clear_draft_memory(session);
+    } else if has_blobs {
+        app.kernel.slots.get_mut(&crate::restore::RESTORE).cancel_draft_blobs(session);
     }
-    if dirty {
-        put_composer_draft(app, machine::Draft::default(), true, true);
-    }
+    if dirty { put_composer_draft(app, machine::Draft::default(), true, true); }
     app.suggest_drop();
 }
 
 fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
-    let has_parked = app
-        .kernel
-        .slots
-        .try_untracked(&QUEUE_OPS)
-        .is_some_and(|ops| ops.has_parked_draft(server, session));
+    let has_parked = app.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.has_parked_draft(server, session));
     let (other_owner, has_blobs) = if session.starts_with("draft_") {
         (None, false)
     } else {
@@ -522,86 +497,72 @@ fn restore_parked_draft(app: &mut App, server: &ServerKey, session: &str) {
             (other, r.has_any_draft_blobs(session))
         })
     };
-    if (!has_parked && other_owner.is_none()) || (other_owner.is_some() && has_blobs) {
-        return;
-    }
-    let draft = if has_parked {
-        app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session)
-    } else {
-        None
-    };
+    if !has_parked && other_owner.is_none() { return; }
+    let parked = if has_parked { app.kernel.slots.get_mut(&QUEUE_OPS).take_parked_draft(server, session) } else { None };
     let current = super::composer_draft(&*app);
     if let Some(prev_server) = other_owner {
-        let dirty = draft_is_dirty(app, &current);
-        if draft_has_content(&current) {
-            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev_server, session, current);
+        let prev_parked = ParkedDraft { draft: current, dehydrated: take_stub_snapshot(app, session, has_blobs) };
+        let dirty = has_blobs || draft_is_dirty(app, &prev_parked.draft);
+        if parked_has_content(&prev_parked) {
+            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(prev_server, session, prev_parked);
         }
         let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
         r.clear_draft_memory(session);
-        if let Some(draft) = draft {
+        if let Some(ParkedDraft { draft, dehydrated }) = parked {
             r.set_draft_owner(session.to_owned(), server.clone());
             put_composer_draft(app, draft, true, true);
+            hydrate_shifted(app, session, dehydrated, 0);
         } else if dirty {
             put_composer_draft(app, machine::Draft::default(), true, true);
         }
         return;
     }
-    let Some(draft) = draft else {
-        return;
-    };
+    let Some(ParkedDraft { draft: mut incoming, dehydrated }) = parked else { return };
+    let existing_stubs = if has_blobs {
+        app.kernel.slots.try_untracked(&crate::restore::RESTORE).map_or(0, |r| r.draft_stub_files(session).len())
+    } else { 0 };
     if !draft_has_content(&current) {
-        put_composer_draft(app, draft, true, true);
+        put_composer_draft(app, incoming, true, true);
+        hydrate_shifted(app, session, dehydrated, existing_stubs);
         return;
     }
+    let base_slots = current.files.len().saturating_add(existing_stubs);
     let mut merged = current;
-    let mut incoming = draft;
     let text_changed = !incoming.entry.text.trim().is_empty();
     let incoming_quotes = std::mem::take(&mut incoming.quotes);
     merge_drafts(&mut merged, incoming);
     put_composer_draft(app, merged, text_changed, false);
     if !incoming_quotes.is_empty() {
         let q = app.kernel.slots.get_mut(&crate::quote::QUOTE);
-        for c in incoming_quotes {
-            if !q.items.iter().any(|i| i.comment == c) {
-                q.push(c);
-            }
-        }
+        for c in incoming_quotes { if !q.items.iter().any(|i| i.comment == c) { q.push(c); } }
     }
+    hydrate_shifted(app, session, dehydrated, base_slots);
 }
 
-pub(super) fn set_parked_draft(app: &mut App, session: &str, mut draft: machine::Draft) {
+pub(super) fn set_parked_draft(app: &mut App, session: &str, draft: machine::Draft) {
     let server = app.checkout.active_untracked().clone();
     if !owns_session_draft(app, session) {
         if draft_has_content(&draft) {
-            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, draft);
+            app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, ParkedDraft::from_draft(draft));
         }
         return;
     }
+    let mut out = ParkedDraft::from_draft(draft);
     if let Some(mut prior) = take_parked_draft(app, &server, session) {
-        merge_drafts(&mut prior, draft);
-        draft = prior;
+        merge_parked_drafts(&mut prior, out);
+        out = prior;
     }
+    let ParkedDraft { draft, dehydrated } = out;
     if let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) {
-        let mode = if draft.shell {
-            session_view::composer::mode::Mode::Shell
-        } else {
-            session_view::composer::mode::Mode::Normal
-        };
+        let mode = if draft.shell { session_view::composer::mode::Mode::Shell } else { session_view::composer::mode::Mode::Normal };
         app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), mode);
         let caret = draft.entry.text.floor_char_boundary(draft.caret.min(draft.entry.text.len()));
-        let parked = crate::restore::Parked::from_parts(
-            draft.entry.pills,
-            Some(caret),
-            draft.files,
-            draft.paths,
-            draft.context,
-            draft.quotes,
+        let parked = crate::restore::Parked::from_parts_with_dehydrated(
+            draft.entry.pills, Some(caret), draft.files, dehydrated, draft.paths, draft.context, draft.quotes,
         );
         if !key.starts_with("draft_") {
             let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
-            if r.draft_owner(&key).is_none() {
-                r.set_draft_owner(key.clone(), server);
-            }
+            if r.draft_owner(&key).is_none() { r.set_draft_owner(key.clone(), server); }
         }
         app.park_draft(key, draft.entry.text, parked);
     }
@@ -616,8 +577,8 @@ pub(super) fn merge_parked_draft(
 ) {
     let server = app.checkout.active_untracked().clone();
     if !owns_session_draft(app, session) {
-        let incoming = merge_input_draft(text, files, paths);
-        if draft_has_content(&incoming) {
+        let incoming = ParkedDraft::from_draft(merge_input_draft(text, files, paths));
+        if parked_has_content(&incoming) {
             app.kernel.slots.get_mut(&QUEUE_OPS).park_draft(server, session, incoming);
         }
         return;
@@ -625,7 +586,7 @@ pub(super) fn merge_parked_draft(
     let prior = take_parked_draft(app, &server, session);
     if let Some(key) = crate::restore::draft_key(&Route::session(server.clone(), session)) {
         if let Some(mut prior) = prior {
-            merge_drafts(&mut prior, merge_input_draft(text, files, paths));
+            merge_drafts(&mut prior.draft, merge_input_draft(text, files, paths));
             merge_full_draft_into_restore(app, &server, key, prior);
             return;
         }
