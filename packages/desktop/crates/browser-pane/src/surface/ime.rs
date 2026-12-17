@@ -6,7 +6,7 @@ use std::time::Duration;
 use rune::time::Instant;
 
 use super::SurfaceImeStamp;
-use crate::client::BrowserHost;
+use crate::client::{BrowserHost, BrowserTab};
 use crate::protocol::HostMsg;
 
 /// Size in surface-local layout points of the invisible `El::ime_cursor` anchor.
@@ -37,6 +37,33 @@ struct HostImeState {
     composing: HashSet<u64>,
     /// Active tab's accumulated `Ctrl/Cmd+wheel` or pinch zoom delta in notch-equivalent steps.
     zoom_wheel: Option<ZoomWheelAccum>,
+    /// Last quiet drawn surface rect `[x, y, w, h]` paired with `(scale, view_zoom)` per tab.
+    drawn_rects: HashMap<u64, (rune::Live<[f32; 4]>, f32, f32)>,
+}
+
+#[inline]
+pub(super) fn tab_viewport_matches(
+    host: &BrowserHost,
+    t: &BrowserTab,
+    origin_zoom: ((f32, f32), f32),
+    width_pt: f32,
+    height_pt: f32,
+    sc: f32,
+) -> bool {
+    let ((x, y), z) = origin_zoom;
+    let origin_same = t.surface_origin.0.to_bits() == x.to_bits()
+        && t.surface_origin.1.to_bits() == y.to_bits()
+        && t.view_zoom.to_bits() == z.to_bits();
+    let vp_same = t.viewport_pt.0.to_bits() == width_pt.to_bits()
+        && t.viewport_pt.1.to_bits() == height_pt.to_bits()
+        && t.scale.to_bits() == sc.to_bits();
+    let needs_resize = host.is_connected()
+        && t.sent_resize.is_none_or(|(pw, ph, ps)| {
+            (pw - width_pt).abs() > 0.5
+                || (ph - height_pt).abs() > 0.5
+                || (ps - sc).abs() > 0.01
+        });
+    origin_same && vp_same && !needs_resize
 }
 
 thread_local! {
@@ -80,6 +107,105 @@ impl BrowserHost {
         st.anchors.retain(|&id, _| self.tab_alive_for_ime(id));
         st.rects.retain(|&id, _| self.tab_alive_for_ime(id));
         st.composing.retain(|&id| self.tab_alive_for_ime(id));
+        st.drawn_rects.retain(|&id, _| self.tab_alive_for_ime(id));
+    }
+
+    pub(super) fn bind_surface_drawn_rect(&self, tab_id: u64, scale: f32, view_zoom: f32) -> rune::Live<[f32; 4]> {
+        with_host_ime_mut(self.ime_host_key(), |st| {
+            self.prune_stale_ime(st);
+            match st.drawn_rects.get_mut(&tab_id) {
+                Some((live, s, z)) => {
+                    *s = scale;
+                    *z = view_zoom;
+                    live.clone()
+                }
+                None => {
+                    let live = rune::Live::new([0.0; 4]);
+                    st.drawn_rects.insert(tab_id, (live.clone(), scale, view_zoom));
+                    live
+                }
+            }
+        })
+    }
+
+    fn unsynced_drawn_viewport(
+        &self,
+        st: &HostImeState,
+        tab_id: u64,
+    ) -> Option<(u64, f32, f32, f32, f32, f32, f32)> {
+        let (live, scale, view_zoom) = st.drawn_rects.get(&tab_id)?;
+        let [x, y, w, h] = live.get();
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5) {
+            return None;
+        }
+        let z = view_zoom.max(0.01);
+        let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
+        if !(width_pt.is_finite() && height_pt.is_finite() && sc.is_finite() && z.is_finite()) {
+            return None;
+        }
+        let t = self.tab(tab_id)?;
+        (!tab_viewport_matches(self, t, ((x, y), z), width_pt, height_pt, sc))
+            .then_some((tab_id, x, y, width_pt, height_pt, sc, z))
+    }
+
+    pub(super) fn sync_tab_viewport(
+        &mut self,
+        tab_id: u64,
+        origin_zoom: ((f32, f32), f32),
+        width_pt: f32,
+        height_pt: f32,
+        sc: f32,
+    ) {
+        self.last_viewport = ((width_pt, height_pt), sc);
+        if self.apply_tab_viewport(tab_id, Some(origin_zoom), width_pt, height_pt, sc) {
+            self.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
+            if let Some(device) = self.tab(tab_id).and_then(|t| t.device.clone()) {
+                // CEF receives ordinary surface-local input; the CDP metrics scale
+                // maps the composited page to that surface's window points.
+                let scale = device.fit([width_pt, height_pt]);
+                self.send(HostMsg::Emulate { tab_id, device: Some(device), scale });
+            }
+        }
+    }
+
+    /// Whether any visible tab's latest quiet `drawn_rect_into` bounds differ from its synced
+    /// origin, zoom, viewport size, scale, or last sent engine resize.
+    pub fn has_unsynced_drawn_viewports(&self) -> bool {
+        if self.visible_tabs.is_empty() {
+            return false;
+        }
+        with_host_ime(self.ime_host_key(), |st| {
+            let Some(st) = st.filter(|s| !s.drawn_rects.is_empty()) else {
+                return false;
+            };
+            self.visible_tabs
+                .iter()
+                .any(|&tab_id| self.unsynced_drawn_viewport(st, tab_id).is_some())
+        })
+    }
+
+    /// Applies any visible tab's unsynced `drawn_rect_into` bounds and dispatches engine resize
+    /// messages when the size or scale changed beyond the resize tolerance.
+    pub fn reconcile_drawn_viewports(&mut self) -> bool {
+        if self.visible_tabs.is_empty() {
+            return false;
+        }
+        let pending: Vec<_> = with_host_ime(self.ime_host_key(), |st| {
+            let Some(st) = st.filter(|s| !s.drawn_rects.is_empty()) else {
+                return Vec::new();
+            };
+            self.visible_tabs
+                .iter()
+                .filter_map(|&tab_id| self.unsynced_drawn_viewport(st, tab_id))
+                .collect()
+        });
+        if pending.is_empty() {
+            return false;
+        }
+        for (tab_id, x, y, width_pt, height_pt, sc, z) in pending {
+            self.sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
+        }
+        true
     }
 
     pub(super) fn is_surface_ime_focused(&self, key: &str, tab_id: u64) -> bool {
@@ -253,6 +379,7 @@ impl BrowserHost {
             st.anchors.remove(&tab_id);
             st.rects.remove(&tab_id);
             st.composing.remove(&tab_id);
+            st.drawn_rects.remove(&tab_id);
             if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
                 st.zoom_wheel = None;
             }

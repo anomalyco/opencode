@@ -479,6 +479,9 @@ fn is_live_tabs_poll_quiet(
     filter_wake: Option<Instant>,
 ) -> bool {
     let host = &b.host;
+    if host.has_unsynced_drawn_viewports() {
+        return false;
+    }
     let super::poll::PaneTrack::Observed { visible, visible_panes, .. } = &b.visibility.track else {
         return false;
     };
@@ -538,4 +541,12 @@ fn is_live_tabs_poll_quiet(
     };
     let earliest = [prompts_wake, filter_wake, residency_wake].into_iter().flatten().min();
     b.visibility.poll_wake.get().is_settled(now_clock, earliest)
+}
+
+/// Reconciles visible browser tab viewports from quiet `drawn_rect_into` handles without
+/// bumping `Tracked` when every visible tab already matches its last drawn rect.
+pub(super) fn reconcile_drawn_viewports(app: &mut App) {
+    if Tracked::untracked(&app.workspace_panes.browser).host.has_unsynced_drawn_viewports() {
+        let _ = app.workspace_panes.browser.host.reconcile_drawn_viewports();
+    }
 }
