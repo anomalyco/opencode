@@ -52,6 +52,7 @@ fn on_key_inner(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 _ => false,
             }
         }
+        Key::Up | Key::Down if assistive_arrow_key(s, ev, tx) => true,
         _ => crate::type_to_compose::key(s, ev, tx),
     }
 }
@@ -158,4 +159,56 @@ pub(crate) fn on_key_from_leader(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> boo
 /// the composer and Home search ask for them first too, so Alt+Home goes Home from them.
 pub(crate) fn global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     crate::shortcuts::run_global(s, ev, tx)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn assistive_arrow_key(_s: &App, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    false
+}
+
+/// Fallback arrow navigation for native assistive clients (such as NVDA/JAWS/Narrator/VoiceOver/Orca)
+/// when unmodified `Up`/`Down` reaches `App::on_key` unclaimed. Runs only from `on_key_inner` (never
+/// from `global`, `timeline_key`, or `on_key_from_leader`), strictly after focused `on_key` handlers,
+/// `focus_key` (roving focus groups, sliders, comboboxes), `try_focused_key_edit`, and
+/// `caret_browse_key`. Steps clamped across the root `"zoom"` scope (which wraps main, narrow,
+/// settings, and connect windows; `Tx::focus_next_in` ignores an empty scope).
+#[cfg(not(target_arch = "wasm32"))]
+fn assistive_arrow_key(s: &App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !tx.assistive_technology()
+        || ev.mods != rune::Mods::default()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || covers_input(s)
+        || s.diag.knobs.open
+        || s.composer.focused
+        || s.composer.is_composing()
+        || crate::plugin_host::field_focused(s)
+        || s.kernel.slots.get(&crate::find::FIND).input.focused
+        || s.search.focused
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+        || crate::shell::navigation::groups::is_renaming(s)
+        || s.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
+        || crate::files::split::ready_module(s).is_some_and(|m| (m.find_focused)(s))
+        || s.focused_browser_pane(false).is_some()
+        || s.workspace_panes.browser.host.popup_focused()
+    {
+        return false;
+    }
+    if let Some(focused) = tx.focused()
+        && (focused == "timeline"
+            || focused == "browser-surface"
+            || focused == crate::terminal::grid::SCREEN_KEY
+            || focused == "settings-secret-value"
+            || focused.starts_with("secret-dock-input-")
+            || focused.starts_with("secret-input-")
+            || tx.input_at_visual_edge(focused, true).is_some())
+    {
+        return false;
+    }
+    if ev.key == Key::Up {
+        tx.focus_previous_in("zoom", true);
+    } else {
+        tx.focus_next_in("zoom", true);
+    }
+    true
 }
