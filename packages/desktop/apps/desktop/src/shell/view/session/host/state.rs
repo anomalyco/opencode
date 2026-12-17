@@ -568,7 +568,7 @@ pub(super) fn script_file_fallback<'a>(
             Content::Failed { .. } => ScriptFileFallback::Failed,
             Content::Loading => {
                 if request_load && can_auto_read_script_file(app, dir, &key) {
-                    pane.queue_script_read(session, key);
+                    pane.queue_script_read(session, key, script_origin(app), dir.unwrap_or(""));
                     ScriptFileFallback::Loading
                 } else {
                     ScriptFileFallback::Unloaded
@@ -577,7 +577,7 @@ pub(super) fn script_file_fallback<'a>(
         };
     }
     if request_load && can_auto_read_script_file(app, dir, &key) {
-        pane.queue_script_read(session, key);
+        pane.queue_script_read(session, key, script_origin(app), dir.unwrap_or(""));
         return ScriptFileFallback::Loading;
     }
     ScriptFileFallback::Unloaded
@@ -677,6 +677,13 @@ fn script_doc_path(path: &str, directory: Option<&str>) -> Option<String> {
     let fwd = trimmed.replace('\\', "/");
     let rel = crate::files::data::normalize_path(fwd.trim_start_matches("./"));
     (!rel.is_empty()).then_some(rel)
+}
+
+fn script_origin(app: &App) -> Option<&str> {
+    match rune::Tracked::untracked(&app.source) {
+        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Fixture => None,
+    }
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {

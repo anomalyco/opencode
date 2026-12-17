@@ -430,8 +430,9 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
 /// `Workspace.OpenDocument` handles or viewer tabs) so budgets and sweeps can evict it once
 /// unpinned.
 pub fn read_script_file(host: &mut dyn FilesHost, sid: &str, path: &str, force: bool) {
-    let Some((srv, directory)) = live_server_and_dir(host, sid) else { return };
-    if !bind_live_session_dir(host, sid, &srv.base, &directory) { return; }
+    let Some(base) = host.live_server().map(|s| s.base.clone()) else { return };
+    let Some(directory) = crate::data::read_directory(host, sid, path) else { return };
+    if !bind_live_session_dir(host, sid, &base, &directory) { return; }
     {
         let pane = host.files_mut();
         let ws = pane.sessions.entry(sid.to_owned()).or_default();

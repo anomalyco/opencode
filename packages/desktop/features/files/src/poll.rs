@@ -59,12 +59,19 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     let mut should_trim_images = false;
     let mut should_trim_caches = false;
     if !host.files().pending_script_reads.borrow().is_empty() {
-        let reqs: Vec<(String, String)> = host.files().pending_script_reads.borrow_mut().drain(..).collect();
-        for (sid, path) in reqs {
+        let reqs: Vec<_> = host.files().pending_script_reads.borrow_mut().drain(..).collect();
+        for (sid, path, origin) in reqs {
             let prev_rev = host.files().docs_version(&sid);
-            if host.is_live() {
-                ops::read_script_file(host, &sid, &path, false);
-            } else if host.fixture_root().is_some_and(|v| !v.is_null()) {
+            if let Some(base) = host.live_server().map(|s| s.base.clone()) {
+                if host.checked_out_active_session_id().is_some()
+                    && let Some(directory) = crate::data::read_directory(host, &sid, &path)
+                    && origin.matches_live(&base, &directory)
+                {
+                    ops::read_script_file(host, &sid, &path, false);
+                }
+            } else if host.fixture_root().is_some_and(|v| !v.is_null())
+                && origin == path_index::DirKey::fixture(host.session_directory(&sid).unwrap_or(""))
+            {
                 {
                     let pane = host.files_mut();
                     let ws = pane.sessions.entry(sid.clone()).or_default();

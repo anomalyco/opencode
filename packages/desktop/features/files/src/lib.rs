@@ -593,7 +593,7 @@ pub struct FilesPane {
     /// Evicted images rendered by a live pane and queued for reload on the next `poll_files`.
     pub(crate) pending_mounted_images: std::cell::RefCell<Vec<(String, String)>>,
     /// Open patchless script file rows rendered unloaded and queued for read on the next `poll_files`.
-    pub(crate) pending_script_reads: std::cell::RefCell<Vec<(String, String)>>,
+    pub(crate) pending_script_reads: std::cell::RefCell<Vec<(String, String, path_index::DirKey)>>,
     /// Active-session open script fallback docs pinned against immediate self-eviction (at most 4;
     /// cleared on session switch so background script docs evict under hidden-tab budgets).
     pub(crate) mounted_script_pins: std::cell::RefCell<VecDeque<(String, String)>>,
@@ -705,13 +705,16 @@ impl FilesPane {
 
     /// Queues an asynchronous read for an expanded patchless script file row on the next
     /// `poll_files` tick without mutating `Tracked` state during view construction.
-    pub fn queue_script_read(&self, sid: &str, path: String) {
+    pub fn queue_script_read(&self, sid: &str, path: String, server_base: Option<&str>, directory: &str) {
+        let origin = match server_base {
+            Some(base) if !base.trim_end_matches('/').is_empty() => path_index::DirKey::live(base, directory),
+            Some(_) => return,
+            None => path_index::DirKey::fixture(directory),
+        };
         let mut pending = self.pending_script_reads.borrow_mut();
-        if pending.len() < 32 && !pending.iter().any(|(s, p)| s == sid && p == &path) {
-            pending.push((sid.to_owned(), path));
-            if let Some(w) = &self.waker {
-                w();
-            }
+        if pending.len() < 32 && !pending.iter().any(|(s, p, o)| s == sid && p == &path && o == &origin) {
+            pending.push((sid.to_owned(), path, origin));
+            if let Some(w) = &self.waker { w(); }
         }
     }
 
@@ -747,7 +750,7 @@ impl FilesPane {
         drop(pins);
         let mut pending = self.pending_script_reads.borrow_mut();
         if !pending.is_empty() {
-            pending.retain(|(s, p)| !(s == sid && p == path));
+            pending.retain(|(s, p, _)| !(s == sid && p == path));
         }
     }
 
@@ -760,7 +763,7 @@ impl FilesPane {
         drop(pins);
         let mut pending = self.pending_script_reads.borrow_mut();
         if !pending.is_empty() {
-            pending.retain(|(s, _)| s != sid);
+            pending.retain(|(s, _, _)| s != sid);
         }
     }
 
