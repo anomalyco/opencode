@@ -141,8 +141,9 @@ impl binding::Service for TerminalServiceHost {
                     session_id,
                     new_terminal.unwrap_or(false),
                     tx,
-                    Box::new(move |id, placement| {
-                        done.resolve(spec::TerminalOpened { id, placement });
+                    Box::new(move |res| match res {
+                        Ok((id, placement)) => done.resolve(spec::TerminalOpened { id, placement }),
+                        Err(err) => done.reject(err),
                     }),
                 );
             }));

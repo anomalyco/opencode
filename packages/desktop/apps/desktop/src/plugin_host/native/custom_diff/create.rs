@@ -201,10 +201,16 @@ fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usi
             cx::ask(&vmx.half.id, Request::CustomDiffFlush);
             return Ok(());
         }
-        crate::files::split::queue_custom_diff(app, crate::files::split::PendingCustomDiff {
-            id, plugin, vm, file_diffs, input_bytes,
-        });
-        Ok(())
+        let parsed_bytes: usize = file_diffs.iter().fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
+        let approx_bytes = input_bytes.max(parsed_bytes).max(256);
+        let active_path = file_diffs.first().map(|f| f.path().to_owned());
+        crate::files::split::insert_pending_custom_diff(
+            app,
+            crate::files::split::PendingCustomDiff {
+                id, plugin, vm, file_diffs, active_path, input_bytes, approx_bytes, stamp: 1,
+            },
+        )
+        .map_err(JsError::runtime)
     })?;
     Ok(id)
 }

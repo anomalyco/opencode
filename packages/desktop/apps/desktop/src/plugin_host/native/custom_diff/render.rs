@@ -26,6 +26,9 @@ pub fn view(app: &App, a: &mut NodeArgs, id: u64, plugin: Option<&str>) -> Resul
     if let Some(m) = crate::files::split::ready_module(app) {
         return (m.custom_diff_view)(app, &pal, args);
     }
+    if !crate::files::split::is_failed(app) && !crate::files::split::has_pending_custom_diff(app, plugin, id) {
+        return Err("ui.diffView: custom diff handle is closed or belongs to another plugin".into());
+    }
     crate::files::split::request_load_from_render(app, false);
     let key = format!("custom-diff-split-{id}");
     Ok(crate::files::split::render_lazy(app, &pal, &key, "Diff", false, |_| rune::el()))

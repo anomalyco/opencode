@@ -291,7 +291,7 @@ pub(crate) fn close_doc_impl(app: &mut App, plugin: &str, id: u64) {
 
 /// Dependency version for `Dep::CustomDiff(id)`.
 pub fn version(app: &App, id: u64) -> u64 {
-    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::split_version(app), |m| (m.custom_diff_version)(app, id))
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_version(app, id), |m| (m.custom_diff_version)(app, id))
 }
 
 pub(crate) fn version_impl(app: &App, id: u64) -> u64 {
@@ -321,7 +321,7 @@ pub(crate) fn version_impl(app: &App, id: u64) -> u64 {
 
 /// Returns a hash of all custom diffs' stamps for `plugin_watched_stamp` when subscribed.
 pub fn watched_stamp(app: &App) -> u64 {
-    crate::files::split::ready_module(app).map_or(0, |m| (m.custom_diff_watched_stamp)(app))
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_watched_stamp(app), |m| (m.custom_diff_watched_stamp)(app))
 }
 
 pub(crate) fn watched_stamp_impl(app: &App) -> u64 {
@@ -351,7 +351,8 @@ pub(crate) fn watched_stamp_impl(app: &App) -> u64 {
 /// Dependency version for `FileTreeModel:Version`, returning `0` and skipping `Dep::CustomDiff`
 /// when `id` does not belong to `plugin`.
 pub fn version_owned(app: &App, plugin: &str, id: u64) -> u64 {
-    if !crate::files::split::ready_module(app).is_some_and(|m| (m.custom_diff_is_owned)(app, plugin, id)) {
+    let owned = crate::files::split::ready_module(app).map_or_else(|| crate::files::split::has_pending_custom_diff(app, plugin, id), |m| (m.custom_diff_is_owned)(app, plugin, id));
+    if !owned {
         return 0;
     }
     cx::read(Dep::CustomDiff(id));
@@ -363,7 +364,7 @@ pub(crate) fn is_owned_impl(app: &App, plugin: &str, id: u64) -> bool {
 }
 
 pub fn file_paths_owned(app: &App, plugin: &str, id: u64) -> Option<Vec<String>> {
-    crate::files::split::ready_module(app).and_then(|m| (m.custom_diff_file_paths_owned)(app, plugin, id))
+    crate::files::split::ready_module(app).map_or_else(|| crate::files::split::pending_custom_diff_paths(app, plugin, id), |m| (m.custom_diff_file_paths_owned)(app, plugin, id))
 }
 
 pub(crate) fn file_paths_owned_impl(app: &App, plugin: &str, id: u64) -> Option<Vec<String>> {

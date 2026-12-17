@@ -241,8 +241,19 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
     {
         return Ok(el);
     }
-    let plain = text(content.to_owned()).font(crate::view::CODE).color(pal.text);
+    let preview = match max_lines {
+        Some(limit) if !wrap => content
+            .match_indices('\n')
+            .nth((limit as usize).saturating_sub(1))
+            .map_or(content, |(idx, _)| &content[..idx]),
+        _ => content,
+    };
+    let plain = text(preview.to_owned()).font(crate::view::CODE).color(pal.text);
     let plain = if wrap { plain.wrap_anywhere().w_full() } else { plain };
+    let body = match max_lines {
+        Some(limit) => col().w_full().max_h(limit as f32 * LINE_H).clip_soft(0.0).child(plain),
+        None => col().w_full().child(plain),
+    };
     let card = col()
         .w_full()
         .padding(10.0)
@@ -251,7 +262,7 @@ pub(crate) fn node(a: &mut NodeArgs) -> Result<El, String> {
         .border(0.5, pal.border_muted)
         .border_layout()
         .clip_rounded(6.0)
-        .child(plain);
+        .child(body);
     Ok(match key { Some(k) => card.key(k), None => card })
 }
 

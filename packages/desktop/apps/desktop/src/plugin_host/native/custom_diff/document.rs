@@ -34,7 +34,10 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Totals", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let (files, added, removed) = with_app("DiffDocument.Totals", |app| {
-            Ok(crate::files::split::ready_module(app).map_or((0, 0, 0), |m| (m.custom_diff_totals)(app, &p_tot, id)))
+            Ok(crate::files::split::ready_module(app)
+                .map(|m| (m.custom_diff_totals)(app, &p_tot, id))
+                .or_else(|| crate::files::split::pending_custom_diff_totals(app, &p_tot, id))
+                .unwrap_or((0, 0, 0)))
         })?;
         Ok(data_to_val(ctx, &map([("files", Data::Integer(files as i64)), ("added", Data::Integer(added as i64)), ("removed", Data::Integer(removed as i64))])))
     });
@@ -44,7 +47,9 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
         cx::read(Dep::CustomDiff(id));
         let list = with_app("DiffDocument.Files", |app| {
             Ok(crate::files::split::ready_module(app)
-                .map_or_else(Vec::new, |m| (m.custom_diff_files)(app, &p_files, id))
+                .map(|m| (m.custom_diff_files)(app, &p_files, id))
+                .or_else(|| crate::files::split::pending_custom_diff_files(app, &p_files, id))
+                .unwrap_or_default()
                 .into_iter()
                 .map(|f| map([("path", Data::String(f.path)), ("status", Data::String(file_status_str(f.status).into())), ("added", Data::Integer(f.additions as i64)), ("removed", Data::Integer(f.deletions as i64))]))
                 .collect::<Vec<_>>())
@@ -54,15 +59,42 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
 
     method(ctx, obj, "Source", |ctx, _| Ok(ctx.new_str(spec::DiffSource::Custom.as_str())));
     method(ctx, obj, "Sources", |ctx, _| Ok(ctx.new_array(0)));
-    method(ctx, obj, "Status", |ctx, _| Ok(ctx.new_str("ready")));
-    method(ctx, obj, "Error", |_, _| Ok(Val::NULL));
-    method(ctx, obj, "Loading", |_, _| Ok(Val::bool(false)));
+    let p_st = plugin.clone();
+    method(ctx, obj, "Status", move |ctx, _| {
+        cx::read(Dep::CustomDiff(id));
+        let st = with_app("DiffDocument.Status", |app| {
+            if crate::files::split::ready_module(app).is_some() { return Ok("ready"); }
+            if crate::files::split::is_failed(app) { return Ok("error"); }
+            if crate::files::split::has_pending_custom_diff(app, &p_st, id) { return Ok("loading"); }
+            Ok("ready")
+        })?;
+        Ok(ctx.new_str(st))
+    });
+    method(ctx, obj, "Error", |ctx, _| {
+        let err = with_app("DiffDocument.Error", |app| {
+            Ok(crate::files::split::is_failed(app).then_some("Diff viewer failed to load"))
+        })?;
+        Ok(opt_str_val(ctx, err))
+    });
+    let p_load = plugin.clone();
+    method(ctx, obj, "Loading", move |_, _| {
+        cx::read(Dep::CustomDiff(id));
+        let loading = with_app("DiffDocument.Loading", |app| {
+            Ok(crate::files::split::ready_module(app).is_none()
+                && !crate::files::split::is_failed(app)
+                && crate::files::split::has_pending_custom_diff(app, &p_load, id))
+        })?;
+        Ok(Val::bool(loading))
+    });
 
     let p_ver = plugin.clone();
     method(ctx, obj, "Version", move |_, _| {
         cx::read(Dep::CustomDiff(id));
         let v = with_app("DiffDocument.Version", |app| {
-            Ok(crate::files::split::ready_module(app).map_or(0, |m| (m.custom_diff_stamp)(app, &p_ver, id)) as f64)
+            Ok(crate::files::split::ready_module(app)
+                .map(|m| (m.custom_diff_stamp)(app, &p_ver, id))
+                .or_else(|| crate::files::split::pending_custom_diff_stamp(app, &p_ver, id))
+                .unwrap_or(0) as f64)
         })?;
         Ok(Val::num(v))
     });
@@ -71,7 +103,10 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Active", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let active = with_app("DiffDocument.Active", |app| {
-            Ok(crate::files::split::ready_module(app).and_then(|m| (m.custom_diff_active)(app, &p_act, id)))
+            Ok(crate::files::split::ready_module(app)
+                .map(|m| (m.custom_diff_active)(app, &p_act, id))
+                .or_else(|| crate::files::split::pending_custom_diff_active(app, &p_act, id))
+                .flatten())
         })?;
         Ok(opt_str_val(ctx, active.as_deref()))
     });

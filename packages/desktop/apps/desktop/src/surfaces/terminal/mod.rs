@@ -401,7 +401,7 @@ impl App {
     pub(crate) fn live_terminals(&self) -> Option<(Server, bool)> { split::live_terminals(self) }
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn terminal_dark(&self) -> bool { terminal_dark(self) }
-    pub fn terminal_waker(&self) -> Waker { terminal_waker(self) }
+    pub fn terminal_waker(&self) -> Waker { split::terminal_waker(self) }
     pub fn terminal_workspace_key_for_session(&self, session_id: &str) -> String { split::workspace_key_for_session(self, session_id) }
     pub fn active_terminal_workspace_key(&self) -> Option<String> {
         self.active_session_id().map(|sid| split::workspace_key_for_session(self, sid))
@@ -452,6 +452,8 @@ impl Feature<App> for TerminalSurfaceFeature {
         builder.add_setup("terminal.split_waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             s.kernel.slots.get_or_default_mut_untracked(&TERMINAL_SURFACE_SPLIT).set_waker(w);
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+            split::init_eager(s);
         });
         builder.register_overlay(
             OverlayRegistration::<App>::new(paste::PASTE_OVERLAY_ID)

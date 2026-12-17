@@ -260,8 +260,22 @@ pub(crate) fn video(app: &App, session: &str, href: &str) -> Option<String> {
 /// them (`code_paths::reply_media_found`); a tile shows once one answers yes. The view itself
 /// touches neither disk nor network.
 pub(crate) fn media_sources(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
-    super::split::ready_module(app)
-        .map_or_else(|| vec![None; files.len()], |m| (m.reply_media_sources)(app, session, files, lookup))
+    if let Some(m) = super::split::ready_module(app) {
+        return (m.reply_media_sources)(app, session, files, lookup);
+    }
+    if files.is_empty() { return Vec::new(); }
+    if let Some(sid) = resolve_session(app, Some(session)) {
+        let dir = super::app_link_directory(app, sid);
+        let has_probe = files.iter().any(|&(path, folder)| {
+            session_view::media::parse::candidate_paths(Some(&dir), path, folder, lookup)
+                .into_iter()
+                .any(|cand| media_preview(app, Some(sid), &cand, true).is_some())
+        });
+        if has_probe && (app.live() || cfg!(not(target_arch = "wasm32"))) {
+            super::split::request_load_from_render(app, false);
+        }
+    }
+    vec![None; files.len()]
 }
 
 pub(crate) fn media_sources_impl(app: &App, session: &str, files: &[(&str, Option<&str>)], lookup: bool) -> Vec<Option<String>> {
@@ -292,7 +306,7 @@ pub(crate) fn media_sources_impl(app: &App, session: &str, files: &[(&str, Optio
 /// Moves when an answer [`media_sources`] gave for `session` may have changed.
 pub(crate) fn media_version(app: &App, session: &str) -> u64 {
     super::split::ready_module(app).map_or(0, |m| {
-        resolve_session(app, Some(session)).map_or(0, |sid| (m.reply_versions)(app, sid).1)
+        resolve_session(app, Some(session)).map_or(0, |sid| (m.reply_versions)(app, sid).1.wrapping_add(1))
     })
 }
 

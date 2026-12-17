@@ -148,7 +148,9 @@ impl App {
 
     pub fn open_link(&mut self, sid: &str, from: Option<&str>, href: &str, tx: &mut Tx) { split::open_link(self, sid, from, href, tx); }
     pub fn reply_code_links(&self, session: &str, body: &str, live: bool) -> Option<Rc<HashMap<String, Option<String>>>> {
-        split::ready_module(self).and_then(|m| (m.reply_code_links)(self, session, body, live))
+        if let Some(m) = split::ready_module(self) { return (m.reply_code_links)(self, session, body, live); }
+        if !live && self.live() && split::has_code_path_candidate(body) { split::request_load_from_render(self, false); }
+        None
     }
     pub fn toggle_rendered(&mut self, sid: &str, path: &str, tx: &mut Tx) {
         if let Some(m) = split::ready_module(self) { (m.toggle_rendered)(self, sid, path, tx); }

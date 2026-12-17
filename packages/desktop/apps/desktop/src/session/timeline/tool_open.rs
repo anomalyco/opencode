@@ -464,6 +464,8 @@ impl App {
     /// Esc while a step's view shows: puts the side region back. True when it did.
     pub fn dismiss_tool_step(&mut self, tx: &mut Tx) -> bool {
         let Some(o) = self.workspace_panes.tool_open.take().filter(|o| self.showing(o)) else { return false };
+        crate::files::split::cancel_review_opens(self);
+        if o.tab.starts_with("file:") { crate::files::split::cancel_file_opens(self, None); }
         tx.keep_on_screen(format!("tool-{}", o.step));
         // Back to the tab it showed: a tab switch, at once (`select_side_tab`); or shut, as the
         // region's toggle does: on `SIDE_SPRING`.

@@ -489,7 +489,7 @@ pub(super) fn code_links(
 #[inline]
 pub(super) fn code_links_version(app: &App, session: &str) -> u64 {
     let sid = if session.is_empty() { active_session_id(app) } else { Some(session) };
-    sid.zip(crate::files::split::ready_module(app)).map_or(0, |(sid, m)| (m.reply_versions)(app, sid).0)
+    sid.zip(crate::files::split::ready_module(app)).map_or(0, |(sid, m)| (m.reply_versions)(app, sid).0.wrapping_add(1))
 }
 
 pub(super) fn composer_rim_card(app: &App) -> bool {

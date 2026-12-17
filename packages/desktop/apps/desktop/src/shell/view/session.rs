@@ -133,7 +133,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
     let shown_extras = displayed.map(|shown| {
         (
             {
-                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| (m.reply_versions)(s, shown));
+                let (rv, rmv) = crate::files::split::ready_module(s).map_or((0, 0), |m| { let (a, b) = (m.reply_versions)(s, shown); (a.wrapping_add(1), b.wrapping_add(1)) });
                 (rv, rmv, crate::session::media::version(s, shown))
             },
             session_view::TimelineHost::script_file_version(s, shown),

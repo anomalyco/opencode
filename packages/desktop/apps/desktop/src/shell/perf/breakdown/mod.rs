@@ -122,8 +122,8 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
         push(key, bytes);
     }
 
-    if let Some(m) = crate::files::split::ready_module(app) {
-        let [docs, images, paths, md, rev, syn, _, _] = (m.perf_bytes)(app);
+    let ws_bytes = crate::files::split::ready_module(app).map(|m| (m.perf_bytes)(app));
+    if let Some([docs, images, paths, md, rev, syn, _, _]) = ws_bytes {
         push("app.files.docs", docs);
         push("app.files.images", images);
         push("app.files.paths", paths);
@@ -183,7 +183,7 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
 
     push("app.diag.capture_viewer", slots.try_untracked(&crate::diag_viewer::CAPTURE_VIEWER).map_or(0, |v| v.estimated_bytes()));
     push("app.tab_preview.popup_host", crate::view::tab_preview::estimated_bytes(app));
-    caches::collect(app, &mut push);
+    caches::collect(app, ws_bytes.map_or((0, 0), |b| (b[6], b[7])), &mut push);
     stores::collect(app, has_rune_rewind, &mut seen_bytes, &mut push);
 
     BreakdownReport { rows: out, diagnostics: srv.diagnostics }

@@ -1,17 +1,27 @@
 //! Shared helpers for lazy WebAssembly code-splitting surface boundaries (`#[rune::split]`).
 
 use std::collections::VecDeque;
+use std::sync::Weak;
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
-use rune::lazy::LazyError;
-use rune::split::SplitError;
-use rune::{El, Tx, col, el, row, text};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::lazy::{LazyError, LazyState};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::split::{SplitError, SplitSlot};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use rune::{El, col, el, row, text};
+use rune::{PointerButton, Tx};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use rune_kit::ButtonVariant;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use session_view::palette::Pal;
-
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 use crate::palette::kit;
-use crate::{App, Route, Source, widgets};
+use crate::surfaces::browser::links::{LinkOpen, LinkSource};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use crate::widgets;
+use crate::{App, Route, Source};
 
 /// Maximum queued actions retained per split slot while its Wasm chunk downloads.
 pub(crate) const MAX_PENDING_ACTIONS: usize = 32;
@@ -21,29 +31,87 @@ pub(crate) const MAX_PENDING_ACTIONS: usize = 32;
 pub(crate) enum LoadPhase {
     #[default]
     Idle,
-    Requested,
+    /// Load requested by a caller; `retry` is consumed once when transitioning out of `Failed`.
+    Requested { retry: bool },
+    /// Module fetched and `init_state` has populated its state slots.
     Initialized,
+    /// Latest load settled permanently failed (retryable only via explicit Retry or fresh user action).
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    Failed { stale: bool },
 }
 
-/// Captures the active server checkout at action enqueue time so deferred split replay drops
-/// stale work after switching servers or routing to a different server's session.
+impl LoadPhase {
+    #[inline]
+    pub(crate) const fn is_requested(self) -> bool {
+        matches!(self, Self::Requested { .. })
+    }
+
+    #[inline]
+    pub(crate) const fn is_failed(self) -> bool {
+        matches!(self, Self::Failed { .. })
+    }
+}
+
+/// Returns `true` when `slot` is in `LazyState::Failed` and `true` in `stale` if `SplitError::Stale`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(crate) fn slot_failed_stale<T>(slot: &SplitSlot<T>) -> Option<bool> {
+    match slot.state() {
+        LazyState::Failed(err) => Some(matches!(err, LazyError::Load(SplitError::Stale { .. }))),
+        _ => None,
+    }
+}
+
+/// Captures server, connection generation, route, session, directory, and navigation index at
+/// action enqueue time so deferred split replay never leaks into a different session or server.
 #[derive(Clone)]
-pub(crate) struct ServerOrigin {
-    key: Option<ServerKey>,
+pub(crate) struct ActionOrigin {
+    pub(crate) server: Option<ServerKey>,
     base: Option<String>,
+    token: Weak<()>,
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    route: Route,
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    pub(crate) session: Option<String>,
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    directory: Option<String>,
+    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    nav_index: usize,
 }
 
-impl ServerOrigin {
+impl ActionOrigin {
     pub(crate) fn capture(app: &App) -> Self {
         let base = match rune::Tracked::untracked(&app.source) {
             Source::Live { server, .. } => Some(server.base.clone()),
             Source::Fixture => None,
         };
-        let key = base.is_some().then(|| app.checkout.active_untracked().clone());
-        Self { key, base }
+        let server = base.is_some().then(|| app.checkout.active_untracked().clone());
+        let route = rune::Tracked::untracked(&app.route).clone();
+        let session = match &route {
+            Route::Session { id, .. } => Some(id.clone()),
+            _ => None,
+        };
+        let directory = session
+            .as_deref()
+            .and_then(|sid| app.session_untracked(sid))
+            .map(|i| i.directory.as_str().to_owned())
+            .filter(|d| !d.is_empty());
+        Self {
+            server,
+            base,
+            token: app.server_jobs_token(),
+            route,
+            session,
+            directory,
+            nav_index: app.nav.index(),
+        }
     }
 
-    pub(crate) fn matches(&self, app: &App) -> bool {
+    /// True while the originating server checkout and live connection generation match `app`.
+    pub(crate) fn matches_server(&self, app: &App) -> bool {
+        if self.token.upgrade().is_none() {
+            return false;
+        }
         let cur_base = match rune::Tracked::untracked(&app.source) {
             Source::Live { server, .. } => Some(server.base.as_str()),
             Source::Fixture => None,
@@ -51,7 +119,7 @@ impl ServerOrigin {
         if cur_base.map(|s| s.trim_end_matches('/')) != self.base.as_deref().map(|s| s.trim_end_matches('/')) {
             return false;
         }
-        match &self.key {
+        match &self.server {
             Some(key) => {
                 crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked())
                     && !matches!(
@@ -62,14 +130,123 @@ impl ServerOrigin {
             None => true,
         }
     }
+
+    /// True when `matches_server` holds and an explicitly targeted session `sid` has not moved directories.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn matches_target_session(&self, app: &App, sid: &str) -> bool {
+        if !self.matches_server(app) {
+            return false;
+        }
+        if self.session.as_deref() == Some(sid) && let Some(orig_dir) = self.directory.as_deref() {
+            return app.session_untracked(sid).is_none_or(|i| i.directory.as_str() == orig_dir);
+        }
+        true
+    }
+
+    /// True when the user is still on the exact same server, route, session, directory, and navigation step.
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn matches_foreground(&self, app: &App) -> bool {
+        if !self.matches_server(app) || app.settings_open() || app.nav.index() != self.nav_index {
+            return false;
+        }
+        if rune::Tracked::untracked(&app.route) != &self.route {
+            return false;
+        }
+        if let (Some(sid), Some(orig_dir)) = (self.session.as_deref(), self.directory.as_deref()) {
+            return app.session_untracked(sid).is_none_or(|i| i.directory.as_str() == orig_dir);
+        }
+        true
+    }
+
+    /// True while the originating server checkout's live token has not been dropped.
+    #[inline]
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) fn token_alive(&self) -> bool {
+        self.token.upgrade().is_some()
+    }
+
+    /// True when this origin belongs to `key` (or its server token has already expired).
+    pub(crate) fn belongs_to_server(&self, key: &ServerKey) -> bool {
+        self.token.upgrade().is_none()
+            || self.server.as_ref().is_some_and(|k| crate::servers::runtime::same_peer_key(k, key))
+    }
 }
 
-/// Pushes `action` onto a bounded `VecDeque`, dropping the oldest entry when full.
-pub(crate) fn push_bounded<T>(queue: &mut VecDeque<T>, action: T) {
-    while queue.len() >= MAX_PENDING_ACTIONS {
-        queue.pop_front();
-    }
+/// Pushes `action` onto a bounded `VecDeque`, returning any evicted oldest entry.
+pub(crate) fn push_bounded<T>(queue: &mut VecDeque<T>, action: T) -> Option<T> {
+    let evicted = (queue.len() >= MAX_PENDING_ACTIONS).then(|| queue.pop_front()).flatten();
     queue.push_back(action);
+    evicted
+}
+
+/// Handles raw UNC refusal, middle-clicks, and direct `http(s)`/`mailto` links synchronously
+/// without downloading `workspace_code`, preserving the original pointer button and modifiers.
+/// Returns `true` when the link was fully handled.
+pub(crate) fn try_handle_immediate_link(
+    s: &mut App,
+    sid: Option<&str>,
+    href: &str,
+    from_file: bool,
+    tx: &mut Tx,
+) -> bool {
+    if browser_policy::is_raw_unc_href(href) {
+        crate::status_toast::say(s, t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+        return true;
+    }
+    let is_web = ["http:", "https:", "mailto:"]
+        .iter()
+        .any(|p| href.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
+    if tx.button() == PointerButton::Middle {
+        if is_web {
+            s.route_web_or_app_link(sid, href, LinkSource::Chat, LinkOpen::Click, tx);
+        }
+        return true;
+    }
+    if is_web && !href.starts_with(opencode_ui::style::CODE_LINK) {
+        if crate::plugin_host::open_link(s, href, tx) {
+            return true;
+        }
+        let source = if from_file { LinkSource::FileViewer } else { LinkSource::Chat };
+        s.route_web_or_app_link(sid, href, source, LinkOpen::Click, tx);
+        return true;
+    }
+    false
+}
+
+/// Cancels pending foreground surface opens when navigating to another route.
+pub(crate) fn on_navigation(s: &mut App) {
+    crate::files::split::cancel_foreground_for_navigation(s);
+    crate::terminal::split::cancel_pending_opens(s, "Terminal request cancelled: navigated away");
+}
+
+/// Cancels pending surface opens targeting the previous server when switching checkouts.
+pub(crate) fn on_server_switch(s: &mut App) {
+    crate::files::split::prune_stale_pending(s);
+    crate::terminal::split::cancel_pending_opens(s, "Terminal request cancelled: server changed");
+}
+
+/// Cancels pending surface actions tied to a removed or torn-down server.
+pub(crate) fn cancel_for_server(s: &mut App, key: &ServerKey) {
+    crate::files::split::cancel_for_server(s, key);
+    crate::terminal::split::cancel_for_server(s, key, "Terminal request cancelled: server removed");
+}
+
+/// Displays a concise status toast when an explicit user action fails to load a split chunk.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn toast_load_failure(s: &mut App, surface: &str, stale: bool) {
+    if stale {
+        crate::status_toast::fail(
+            s,
+            "A new version is available".to_owned(),
+            format!("Reload the page to open {surface} with the latest build."),
+        );
+    } else {
+        crate::status_toast::fail(
+            s,
+            format!("Couldn't load {surface}"),
+            "Check your connection and try again.".to_owned(),
+        );
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -79,12 +256,14 @@ pub(crate) fn wake_app(s: &App) {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
 pub(crate) fn skeleton_bar(p: &Pal, w: f32, h: f32, alpha: f32) -> El {
     el().w(w).h(h).radius(4.0).fill(p.border_muted.alpha(alpha))
 }
 
 /// Clean themed `oc-2` loading skeleton filling a side/bottom panel while a split chunk downloads.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn loading_pane(p: &Pal, key: &str, compact: bool) -> El {
     let mut body = col()
         .key(key.to_owned())
@@ -106,6 +285,7 @@ pub(crate) fn loading_pane(p: &Pal, key: &str, compact: bool) -> El {
 }
 
 /// Clean themed `oc-2` retry or stale-build reload prompt for a failed split Wasm surface.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn failed_pane(
     p: &Pal,
     key_prefix: &'static str,
@@ -244,7 +424,7 @@ pub(crate) fn reload_browser_page() -> bool {
     call_location_reload(&window)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), rune_wasm_split))]
 pub(crate) fn reload_browser_page() -> bool {
     false
 }
