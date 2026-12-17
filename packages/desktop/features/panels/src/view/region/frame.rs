@@ -216,7 +216,6 @@ pub(super) struct OpenSideBodyPrep<'a> {
     pub ratio: f32,
     pub pane_visible: bool,
     pub body_in_strip: bool,
-    pub active_follows_open: bool,
     pub unlisted: bool,
     pub bottom_corners: Option<[f32; 2]>,
     pub body_inputs: u64,
@@ -344,7 +343,6 @@ pub(super) fn prepare_open_side_body<'a>(
                     csk.as_deref(),
                     cspk.as_deref(),
                     unlisted,
-                    follows,
                     pt,
                     body_w,
                 );
@@ -394,7 +392,7 @@ pub(super) fn prepare_open_side_body<'a>(
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (
-            active_follows_open && host.composer_focused_untracked(),
+            host.composer_focused_untracked(),
             opencode_ui::style::a11y_active(),
         ),
     )
@@ -412,7 +410,6 @@ pub(super) fn prepare_open_side_body<'a>(
         ratio,
         pane_visible,
         body_in_strip,
-        active_follows_open,
         unlisted,
         bottom_corners,
         body_inputs: h.finish(),

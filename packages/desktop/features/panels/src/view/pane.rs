@@ -97,7 +97,6 @@ pub(super) fn hash_side_region_stamp(
     compact_side: Option<&str>,
     compact_split: Option<&str>,
     unlisted: bool,
-    track_focus: bool,
     pose_target: Option<(SessionPane, crate::menus::PosePaneTarget)>,
     body_w: f32,
 ) -> u64 {
@@ -124,7 +123,7 @@ pub(super) fn hash_side_region_stamp(
         let shown_new = shown_new_tab(host, &reg.session_id, pane, active_key);
         let live_new = live_new_tabs(host, &reg.session_id, pane, active_key);
         let entries = reg.pane_entries(pane);
-        let focused = track_focus && side.focus.is_focused() && side.active_pane_focus == pane;
+        let focused = side.focus.is_focused() && side.active_pane_focus == pane;
         (
             pane as u8,
             active_key,
@@ -173,23 +172,6 @@ pub(crate) fn pane_box<H: PanelsHost + 'static>(
     compact_key: Option<&str>,
     flags: (bool, bool, bool, bool),
 ) -> El {
-    side_pane_box(host, p, reg, pane, pane_size, env_scale, pose_owner, held, compact_key, flags, true)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn side_pane_box<H: PanelsHost + 'static>(
-    host: &H,
-    p: &Pal,
-    reg: &ResolvedRegion,
-    pane: SessionPane,
-    pane_size: (f32, f32),
-    env_scale: f32,
-    pose_owner: Option<SessionPane>,
-    held: Option<&ResolvedEntry>,
-    compact_key: Option<&str>,
-    flags: (bool, bool, bool, bool),
-    track_focus: bool,
-) -> El {
     let (reserve_toggle, pane_visible, in_strip, unlisted) = flags;
     let side = host.side_untracked();
     let empty_tabs = SessionTabs::default();
@@ -232,7 +214,7 @@ pub(super) fn side_pane_box<H: PanelsHost + 'static>(
     };
     let bar = (!hide_bar).then(|| {
         let active = pane_active.as_deref();
-        let focused = track_focus && is_pane_focused(host, pane, &entries, active);
+        let focused = is_pane_focused(host, pane, &entries, active);
         let bar_hash = compute_bar_hash(
             host, p, pane, &reg.session_id, bar_w, &entries, active, preview_key, shown_new, &live_new, reserve_toggle,
             compact_bar, in_strip, focused,
@@ -267,7 +249,7 @@ pub(super) fn side_pane_box<H: PanelsHost + 'static>(
     let content = if shown_new.is_some() {
         new_tab_view_in_pane(host, p, reg, pane, pane_size.0, pose_input)
     } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
-        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible, track_focus)
+        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible)
     } else if unlisted && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
@@ -366,7 +348,6 @@ fn render_selected_panel(
     hide_bar: bool,
     compact_active: bool,
     visible: bool,
-    track_focus: bool,
 ) -> El {
     let bar_h = if hide_bar {
         0.0
@@ -388,7 +369,7 @@ fn render_selected_panel(
         env_scale,
         tab: &selected.tab,
         visible,
-        focused: track_focus && side.focus.is_focused() && side.active_pane_focus == pane,
+        focused: side.focus.is_focused() && side.active_pane_focus == pane,
         mobile: false,
     };
     let panel_el = selected.provider.render(host, p, &vctx);
