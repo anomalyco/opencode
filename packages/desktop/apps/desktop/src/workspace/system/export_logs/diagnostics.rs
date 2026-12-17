@@ -281,27 +281,18 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("smoothTimelineV2".into(), st.smooth_timeline().into());
     s.insert("styledMenus".into(), st.styled_menus().into());
     s.insert("timelineTiles".into(), st.timeline_tiles().into());
-    s.insert("tabLayout".into(), st.tab_layout.name().into());
     s.insert("effectiveTabLayout".into(), st.effective_tab_layout().name().into());
-    s.insert("navigation".into(), st.navigation.name().into());
-    s.insert("tabGrouping".into(), st.tab_grouping.name().into());
     s.insert("sharedSidePanel".into(), st.shared_side_panel.into());
-    s.insert("sidebarOrganize".into(), st.sidebar_organize.name().into());
     s.insert("mobileDiffWrap".into(), st.mobile_diff_wrap.into());
     s.insert("mobileTitlebarPosition".into(), st.mobile_titlebar.name().into());
-    s.insert("tabGroups".into(), st.tab_groups().into());
-    s.insert("sidebarSections".into(), st.sidebar_sections().into());
     s.insert("snoozeTabs".into(), st.snooze_tabs().into());
     s.insert(
         "newNavigation".into(),
         json!({
-            "enabled": st.new_navigation.enabled,
             "mode": st.new_navigation.mode.name(),
             "tabPosition": st.new_navigation.tab_position.name(),
             "groupBy": st.new_navigation.group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
-            "show": st.new_navigation.show.name(),
-            "showDays": st.new_navigation.show_days,
             "subagents": st.new_navigation.subagents,
             "archived": st.new_navigation.archived,
             "runningAtBottom": st.new_navigation.running_at_bottom,

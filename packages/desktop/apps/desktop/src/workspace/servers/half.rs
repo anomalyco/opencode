@@ -208,10 +208,6 @@ impl Half {
             .merge(server_data_r)
             .merge(crate::inbox_model::parked_archived_readiness(s, key, source, now, now_inst));
         if out.is_ready() { return out; }
-        if s.tab_layout() == crate::layout_state::TabLayout::Inbox {
-            out = out.merge(Tracked::untracked(&self.branches).parked_readiness(key, source, now, now_inst));
-            if out.is_ready() { return out; }
-        }
         out = out.merge(s.services.session_states.parked_readiness(key.as_str(), now, now_inst, |sid| store.has_session_untracked(sid)));
         if out.is_ready() { return out; }
         let routed = match Tracked::untracked(&s.route) {
@@ -232,7 +228,7 @@ impl Half {
         out = out.merge(Tracked::untracked(&self.pages).parked_readiness(parked_fp, routed, stall_suppressed, now_inst));
         if out.is_ready() { return out; }
         if let Some(cells) = cells {
-            if snap::is_parked_stale(s, key, self, &cells) {
+            if snap::is_parked_stale(s, key, &cells) {
                 return ParkedReadiness::ReadyNow;
             }
             let source_cell = (Tracked::id(&self.source), Tracked::version(&self.source));

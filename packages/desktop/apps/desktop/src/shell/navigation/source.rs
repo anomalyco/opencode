@@ -708,13 +708,13 @@ pub fn collect_input(s: &App) -> ViewInput {
     };
     drop(cache);
 
-    let drafts: Vec<NavDraft> = crate::view::inbox::draft_ids(s)
+    let drafts: Vec<NavDraft> = super::drafts::draft_ids(s)
         .into_iter()
         .filter_map(|id| {
             let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
             if !server_included(&t.server) { return None; }
             // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(crate::view::inbox::draft_text_untracked(s, &t.id));
+            let preview = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &t.id));
             Some(NavDraft {
                 key: format!("draft:{}", t.id).into_boxed_str(),
                 uid: t.uid().into_boxed_str(),
@@ -754,7 +754,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
-        expanded: nav_state.expanded.share(),
         subagents,
     }
 }

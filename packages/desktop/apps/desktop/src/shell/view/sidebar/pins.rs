@@ -23,8 +23,6 @@ pub(crate) fn draft_mark(p: &Pal) -> El {
     icon(&crate::view::tab_strip::DRAFT_PENCIL, 12.0).key("unsent-draft").color(p.icon_faint).help(t!("rune.sidebar.unsentDraft"))
 }
 
-pub(crate) fn draft_mark_right(p: &Pal) -> El { draft_mark(p).help_side(rune::Side::Right) }
-
 /// Narrow untracked draft-indicator stamp for titlebar and tab-strip cache gates: reads
 /// `s.composer` only while Settings covers a session so active typing never invalidates.
 pub(crate) fn draft_stamp(s: &App) -> (u64, bool) {
@@ -90,21 +88,6 @@ pub(crate) fn row_description(mark: Option<TabItemStatus>, muted: bool, has_draf
 /// Accessible description for a muted `role("tab")`: preserves both `"Muted"` and any underlying
 /// status (`Needs attention`, `Unread`, `Failed`, `Working`) that the muted bell replaced visually.
 pub(crate) fn muted_description(mark: Option<TabItemStatus>) -> String { row_description(mark, true, false) }
-
-pub(crate) fn inbox_draft_description(status: crate::inbox_model::InboxStatus) -> String {
-    use crate::inbox_model::InboxStatus;
-    if let InboxStatus::Queued(count) = status {
-        return format!("{}, {}", opencode_i18n::plural!("session.queue.count", count), t!("rune.sidebar.unsentDraft"));
-    }
-    let tab_status = match status {
-        InboxStatus::Working => Some(TabItemStatus::Busy),
-        InboxStatus::Approval | InboxStatus::Input => Some(TabItemStatus::Attention),
-        InboxStatus::Done => Some(TabItemStatus::Unread),
-        InboxStatus::Failed => Some(TabItemStatus::Failed),
-        InboxStatus::Ready | InboxStatus::Queued(_) => None,
-    };
-    row_description(tab_status, false, true)
-}
 
 /// The kit's decorated element wraps the entire tab. Reserve a column beside the
 /// pill so its title and close button keep their own space.

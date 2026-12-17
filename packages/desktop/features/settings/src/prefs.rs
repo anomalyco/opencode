@@ -205,60 +205,6 @@ choice! {
     BackgroundActivity { Off => "off", "settings.timeline.row.backgroundActivity.off", Left => "left", "settings.timeline.row.backgroundActivity.left", Center => "center", "settings.timeline.row.backgroundActivity.center", Right => "right", "settings.timeline.row.backgroundActivity.right" } default Left
 }
 
-choice! {
-    /// How side tabs list sessions (`general.sidebarOrganize`, `settings/model.tsx:141`): one
-    /// list of tabs, Customize's grouped, sorted and filtered sections, Recent's pinned and recent
-    /// sessions in place of tabs, or Consolidated's navigation prototype (pinned sessions & groups,
-    /// and Tabs or List). `Projects` is retired (#64727) and omitted from [`Organize::options`];
-    /// keeping the variant preserves a saved `"projects"` value until the user picks a new option
-    /// (its label, never offered, is Home's `home.projects`: official dropped the old one)
-    /// while [`Organize::effective`] resolves it to Consolidated (local/dev) or Customize.
-    Organize { List => "list", "settings.experimental.sidebarOrganize.list", Projects => "projects", "home.projects", Customize => "customize", "settings.experimental.sidebarOrganize.customize", Recent => "recent", "settings.experimental.sidebarOrganize.recent", Consolidated => "consolidated", "settings.experimental.sidebarOrganize.consolidated" } default List
-}
-
-impl Organize {
-    /// What Settings offers (`sidebarOrganizeOptions`, `settings/model.tsx`): Recent and
-    /// Consolidated only in local and dev desktop builds (`recentSessionsAvailable`). A PR
-    /// build (channel `pr-<n>`) offers what a dev build does: it is an internal build of a
-    /// change on its way to `dev`, and it has to be able to show what that change does there.
-    /// Official has no such channel. This is Settings' own copy of the channel
-    /// (`SettingsConfig`); the updater and the app's folders read theirs and are not asked here.
-    pub fn options() -> &'static [Organize] {
-        let channel = crate::build_channel();
-        if !cfg!(target_arch = "wasm32") && (matches!(channel, "local" | "dev") || channel.starts_with("pr-")) {
-            &[Organize::List, Organize::Customize, Organize::Recent, Organize::Consolidated]
-        } else {
-            &[Organize::List, Organize::Customize]
-        }
-    }
-
-    /// The effective mode (`resolveSidebarOrganize`, `settings/model.tsx`): retired `Projects`
-    /// resolves to Consolidated where offered and Customize elsewhere; any other unsupported value
-    /// falls back to One list while keeping the stored value intact on disk.
-    pub fn effective(self) -> Organize {
-        if self == Organize::Projects {
-            return if Organize::options().contains(&Organize::Consolidated) {
-                Organize::Consolidated
-            } else {
-                Organize::Customize
-            };
-        }
-        if Organize::options().contains(&self) { self } else { Organize::default() }
-    }
-}
-
-choice! {
-    /// The navigation prototype's layout (`appearance.navigation`, Settings › Preferences ›
-    /// Navigation, #64668): keep active sessions as tabs, or see every session in one list.
-    Navigation { Tabs => "tabs", "settings.general.row.navigation.tabs", List => "list", "settings.general.row.navigation.list" } default Tabs
-}
-
-choice! {
-    /// How Consolidated's open tabs are grouped (`appearance.tabGrouping`, Settings > Preferences >
-    /// Group tabs, anomalyco/opencode#66350): not at all, by their project, or by their server.
-    TabGrouping { None => "none", "settings.general.row.tabGrouping.none", Project => "project", "settings.general.row.tabGrouping.project", Server => "server", "settings.general.row.tabGrouping.server" } default None
-}
-
 /// The composer-integrated New question UI is available in every build
 /// (`settings/model.tsx`, `opencode#68047`).
 pub fn question_composer_available() -> bool {
@@ -354,17 +300,6 @@ impl crate::Settings {
     /// results before jumping (off by default).
     pub fn find_previews(&self) -> bool {
         self.find_previews.unwrap_or(false)
-    }
-
-    /// Experimental › Sidebar sections: off unless turned on.
-    pub fn sidebar_sections(&self) -> bool {
-        self.sidebar_sections.unwrap_or(false)
-    }
-
-    /// Experimental › Tab groups (`general.tabGroups`, #64407): opt-in (`false` by default) in
-    /// every build while preserving any explicit `Some(true)` / `Some(false)` saved by the user.
-    pub fn tab_groups(&self) -> bool {
-        self.tab_groups.unwrap_or(false)
     }
 }
 

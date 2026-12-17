@@ -4,12 +4,13 @@
 
 pub mod archive;
 pub mod customize;
+pub mod drafts;
 pub mod groups;
 pub mod hide;
 pub mod layout_editor;
 pub mod list;
-pub mod migrate;
 pub mod model;
+mod rename;
 pub(crate) mod pin_drag;
 mod row;
 mod row_actions;
@@ -139,7 +140,6 @@ pub(crate) enum DeferredFocus {
 pub struct NavState {
     pub groups: groups::Store,
     pub collapsed: model::Shared<HashSet<String>>,
-    pub expanded: model::Shared<HashMap<String, usize>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub(crate) last_auto_archive: std::cell::Cell<Option<f64>>,
@@ -216,19 +216,6 @@ fn collapsed_rc_bytes(set: &Rc<HashSet<String>>, seen_bytes: &mut HashSet<usize>
 }
 
 #[cfg(feature = "perf-monitor")]
-fn expanded_rc_bytes(map: &Rc<HashMap<String, usize>>, seen_bytes: &mut HashSet<usize>) -> usize {
-    if !seen_bytes.insert(Rc::as_ptr(map).addr()) {
-        return 0;
-    }
-    let mut total = size_of::<HashMap<String, usize>>()
-        .saturating_add(map.capacity().saturating_mul(size_of::<String>() + size_of::<usize>() + 1));
-    for k in map.keys() {
-        total = total.saturating_add(k.capacity());
-    }
-    total
-}
-
-#[cfg(feature = "perf-monitor")]
 fn nav_draft_bytes(d: &model::NavDraft) -> usize {
     d.key
         .len()
@@ -258,7 +245,6 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
     let mut total = size_of::<model::Section>()
         .saturating_add(sec.id.capacity())
         .saturating_add(sec.vhdr_key.capacity())
-        .saturating_add(sec.vmore_key.capacity())
         .saturating_add(sec.rows.capacity().saturating_mul(size_of::<model::Row>()))
         .saturating_add(section_keys_rc_bytes(&sec.hidden_sessions, seen_bytes))
         .saturating_add(section_keys_rc_bytes(&sec.unread, seen_bytes))
@@ -272,8 +258,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
                 .saturating_add(shelf.as_ref().map_or(0, |l| source::rc_str_bytes(&l.first_uid, seen_bytes))),
             model::SectionHeading::Server { name } => name.capacity(),
             model::SectionHeading::Group(g) => g.id.capacity().saturating_add(g.name.capacity()),
-            model::SectionHeading::Pinned
-            | model::SectionHeading::Status(_)
+            model::SectionHeading::Status(_)
             | model::SectionHeading::Date(_)
             | model::SectionHeading::Running
             | model::SectionHeading::Archived => 0,
@@ -302,7 +287,7 @@ fn section_rc_bytes(sec: &Rc<model::Section>, seen_bytes: &mut HashSet<usize>) -
 
 impl NavState {
     /// Approximate heap bytes owned by `NavState` (`session_cache`, `view_cache`, `groups`,
-    /// `collapsed`, `expanded`, `subagents`, and `deferred_focus`), deduplicating shared
+    /// `collapsed`, `subagents`, and `deferred_focus`), deduplicating shared
     /// `Rc` handles against `seen_bytes`.
     #[cfg(feature = "perf-monitor")]
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
@@ -312,7 +297,6 @@ impl NavState {
             .map_or(0, |cache| cache.estimated_bytes(seen_bytes))
             .saturating_add(groups_doc_bytes(&self.groups.doc))
             .saturating_add(collapsed_rc_bytes(self.collapsed.as_rc(), seen_bytes))
-            .saturating_add(expanded_rc_bytes(self.expanded.as_rc(), seen_bytes))
             .saturating_add(self.subagents.capacity().saturating_mul(size_of::<(String, model::SubagentView)>()));
         for (k, _) in &self.subagents {
             total = total.saturating_add(k.capacity());
@@ -333,7 +317,6 @@ impl NavState {
                     .saturating_add(input.selected.as_ref().map_or(0, String::capacity))
                     .saturating_add(source::nav_projects_rc_bytes(Some(&input.projects), seen_bytes))
                     .saturating_add(collapsed_rc_bytes(&input.collapsed, seen_bytes))
-                    .saturating_add(expanded_rc_bytes(&input.expanded, seen_bytes))
                     .saturating_add(subagents_rc_bytes(&input.subagents, seen_bytes));
                 if seen_bytes.insert(Rc::as_ptr(input.sessions.as_rc()).cast::<()>().addr()) {
                     total = total.saturating_add(input.sessions.len().saturating_mul(size_of::<Rc<model::NavSession>>()));
@@ -390,7 +373,6 @@ fn focus_in_panes(tx: &rune::Tx) -> bool {
             || f.starts_with("nav-row-")
             || f.starts_with("nav-draft-")
             || f.starts_with("nav-sec-hdr-")
-            || f.starts_with("nav-more-")
             || f.starts_with("nav-sub-more-")
             || f.starts_with("nav-sub-toggle-")
     })
@@ -418,7 +400,6 @@ impl Feature<App> for NewNavigationFeature {
         builder.register_slot(&NEW_NAV);
         builder.register_slot(&pin_drag::PIN_DRAG);
         builder.register_slot(&pin_drag::PIN_LIVE);
-        builder.register_slot(&crate::view::sidebar::customized::CUSTOMIZE_VIEW_CACHE);
         builder.register_overlay(
             OverlayRegistration::<App>::new(layout_editor::OVERLAY_ID)
                 .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
@@ -616,7 +597,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
     NavCacheStamp {
         rest: NavInputStamp {
             source: tracked(&s.source),
-            sessions: crate::view::sidebar::list_stamp::stamp(s, crate::tabs::actions::NavSurface::NewNavSessions),
+            sessions: crate::view::sidebar::list_stamp::stamp(s),
             projects: tracked(&s.projects),
             running: tracked(&s.running),
             working_jobs: slot(s, &crate::subagents::WORKING_JOBS),
@@ -636,7 +617,7 @@ fn read_cache_stamp(s: &App) -> NavCacheStamp {
             permission_sent: slot(s, &crate::permission::PERMISSION_SENT),
             menus: slot(s, &crate::session_menu::MENUS),
             new_worktree: slot(s, &crate::new_worktree::NEW_WORKTREE),
-            draft_stamp: crate::view::inbox::drafts_restore_stamp(s),
+            draft_stamp: drafts::drafts_restore_stamp(s),
             servers_ver: crate::servers::version(),
             servers_runtime_ver: crate::servers::runtime::version(),
             servers_health_ver: crate::servers::health::version(),
@@ -721,7 +702,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             next_input.selected = next_selected;
             let next_input = Rc::new(next_input);
             let next_list = Rc::new(
-                view_model::try_patch_selection(&prev.list, &prev.input, nav_settings, next_input.selected.as_deref())
+                view_model::try_patch_selection(&prev.list, &prev.input, next_input.selected.as_deref())
                     .unwrap_or_else(|| view_model::project(&next_input, nav_settings)),
             );
             prev.stamp = stamp;

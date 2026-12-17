@@ -285,26 +285,13 @@ impl App {
         }
     }
 
-    /// Settings' Interface layout: saves the choice and starts the switch. It ends a tab drag,
-    /// a rename and the peek first, so nothing is mid-gesture while the tabs fly.
-    pub fn set_tab_layout(&mut self, layout: TabLayout, tx: &mut Tx) {
-        if self.settings.tab_layout != layout {
-            self.change_settings(|s| s.tab_layout = layout);
-        }
-        self.sync_tab_layout(tx);
-    }
-
-    /// Reconciles the shell layout and Consolidated Tabs/List snapshot with current settings.
+    /// Reconciles the shell layout with Settings' Layout and Tab position, and starts the switch.
+    /// It ends a tab drag, a rename and the peek first, so nothing is mid-gesture while the tabs fly.
     pub fn sync_tab_layout(&mut self, tx: &mut Tx) {
-        crate::model_prefs::ensure_layout_stores(self, tx);
-        crate::tabs::navigation_switch::sync(self, tx);
-        let prev = self.layout.motion.target();
+        crate::model_prefs::ensure_layout_stores(self);
         let layout = self.settings.effective_tab_layout();
         if !self.layout.motion.switch(layout, *self.clock) {
             return;
-        }
-        if prev == TabLayout::Inbox && layout != TabLayout::Inbox {
-            self.ensure_routed_session_tab();
         }
         self.gestures.tab_drag.cancel();
         self.finish_rename(true);

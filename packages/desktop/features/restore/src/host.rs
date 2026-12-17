@@ -216,19 +216,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     /// Applies restored organized-sidebar state.
     fn apply_organize(&mut self, _state: OrganizeState) {}
 
-    /// Restores Customize sidebar preferences (`sidebar.view`).
-    fn restore_sidebar_view(&mut self, _value: &Value) {}
-    /// Serializes Customize sidebar preferences (`sidebar.view`).
-    fn sidebar_view_json(&self) -> Value { Value::Null }
-    /// Hash/stamp of Customize sidebar preferences.
-    fn sidebar_view_stamp(&self) -> u64 { 0 }
-
-    /// Restores Recent sidebar pins and limits (`sidebar.recent`).
-    fn restore_sidebar_recent(&mut self, _value: &Value) {}
-    /// Serializes Recent sidebar pins and limits (`sidebar.recent`).
-    fn sidebar_recent_json(&self) -> Value { Value::Null }
-    /// Hash/stamp of Recent sidebar pins.
-    fn sidebar_recent_pins_stamp(&self) -> u64 { 0 }
+    /// Whether session `id` is pinned in the navigation (its side panel is kept among the saved ones).
+    fn session_pinned(&self, _id: &str) -> bool { false }
 
     /// Whether the Settings overlay/page is currently open.
     fn settings_open(&self) -> bool { false }

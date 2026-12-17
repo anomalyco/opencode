@@ -45,8 +45,7 @@ fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
 
 pub(crate) fn enabled(s: &App) -> bool {
     let settings = rune::Tracked::untracked(&s.settings);
-    settings.new_navigation_enabled()
-        && settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
+    settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
         && settings.new_navigation.subagents
 }
 

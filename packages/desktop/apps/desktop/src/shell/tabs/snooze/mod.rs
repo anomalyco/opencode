@@ -327,11 +327,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let (now_ms, clock, on) = (*s.now_ms, *s.clock, on(s));
-    let routed = match &*s.route {
-        crate::Route::Session { id, server } if s.tab_layout() == crate::layout_state::TabLayout::Inbox => Some((server.clone(), s.root_of(id).to_owned())),
-        _ => None,
-    };
-    let shown = Shown { tabs: &s.tabs, routed: routed.as_ref().map(|(server, id)| (server, id.as_str())) };
+    let shown = Shown { tabs: &s.tabs, routed: None };
     if s.kernel.slots.untracked(&SNOOZE).quiet(now_ms, clock, shown, on) {
         return false;
     }

@@ -94,6 +94,15 @@ pub fn next_after_removal(view: &ListView, uid: &str) -> Option<String> {
         .or_else(|| idx.checked_sub(1).and_then(|i| view.order.get(i).cloned()))
 }
 
+/// Lets a sidebar action's row moves (a pin, an archive, a status change) ride the list's
+/// springs, unless the action switched the open page away from `before`: that switch, and the
+/// list with it, land at once (the 0 ms switch).
+pub fn animate_unless_switched(s: &App, before: &crate::Route, tx: &mut Tx) {
+    if *s.route == *before {
+        tx.animated();
+    }
+}
+
 /// If `uid` (or one of its subagent descendants) is the currently selected row, moves selection
 /// to the next surviving row first.
 pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
@@ -109,11 +118,8 @@ pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
     }
 }
 
-/// Periodic New navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
+/// Periodic navigation housekeeping: resurfaces replied hidden sessions and runs auto-archive.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    if !s.settings.new_navigation_enabled() {
-        return false;
-    }
     let mut changed = super::hide::prune_replied(s);
     let setting = s.settings.new_navigation.auto_archive;
     if setting == AutoArchive::Never || !s.persists() {

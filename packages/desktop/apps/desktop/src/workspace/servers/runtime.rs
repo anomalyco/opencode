@@ -35,7 +35,7 @@ pub use self::refit::{bind, leave_all, moved};
 use super::half::{Listing, Meta};
 pub use super::half::{Boot, Checkout, Half, InboxRx};
 use super::snap;
-pub(crate) use super::snap::{CellVer, CoreServerStamp, LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, cell, servers_semantic_digest, snaps_digest};
+pub(crate) use super::snap::{LinkStatusKind, active_link_status_kind, active_server_semantic_stamp, servers_semantic_digest, snaps_digest};
 use crate::windows::peer::{self, ServerPeer};
 use crate::{App, Route, Source};
 
@@ -298,14 +298,6 @@ pub fn label(key: &ServerKey) -> String {
         return super::health::hostname(key).unwrap_or_else(|| opencode_i18n::t!("server.thisComputer").to_owned());
     }
     strip_scheme(key.as_str())
-}
-
-/// What tells server `key` apart where tabs of several servers mix (`servers.tag`,
-/// `registry.tsx:357-359`): its name, while more than one server is listed and it isn't the
-/// app's own local server.
-pub fn tag(key: &ServerKey) -> Option<String> {
-    let all = RUNTIME.with_borrow(|r| r.listed.len());
-    opencode_servers::registry::server_tag(all, is_local_sidecar(key), || label(key))
 }
 
 /// Server `key`'s health (`global.servers.health[key]`).
@@ -792,5 +784,5 @@ fn background(s: &mut App, key: &ServerKey, tx: &mut Tx) -> bool {
         }),
         None => scheduler.run_per_server(s, *s.clock, tx),
     };
-    snap::snap_background(s, key, before_tab, before_inbox, redraw) || redraw
+    snap::snap_background(s, key, before_tab, before_inbox) || redraw
 }

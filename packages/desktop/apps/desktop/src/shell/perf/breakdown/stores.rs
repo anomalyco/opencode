@@ -133,21 +133,7 @@ fn half_and_projects_state_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> 
                 .organize_order
                 .iter()
                 .map(|(k, v)| k.capacity().saturating_add(string_slice_bytes(v.as_slice(), v.capacity()))),
-        ))
-        .saturating_add(
-            inner
-                .customize
-                .collapsed
-                .len()
-                .saturating_mul(size_of::<(String, bool)>().saturating_mul(2)),
-        )
-        .saturating_add(sat_sum(inner.customize.collapsed.keys().map(String::capacity)))
-        .saturating_add(vec_bytes(&inner.customize.filters.status))
-        .saturating_add(string_slice_bytes(&inner.customize.filters.server, inner.customize.filters.server.capacity()))
-        .saturating_add(string_slice_bytes(&inner.customize.filters.project, inner.customize.filters.project.capacity()))
-        .saturating_add(table_bytes::<String, usize>(inner.customize.limits.capacity()))
-        .saturating_add(sat_sum(inner.customize.limits.keys().map(String::capacity)))
-        .saturating_add(string_slice_bytes(&inner.recent.pins, inner.recent.pins.capacity()));
+        ));
     match &inner.import.state {
         crate::projects::import::State::Idle => {}
         crate::projects::import::State::Picking { target, .. }

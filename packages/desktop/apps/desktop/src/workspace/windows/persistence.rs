@@ -185,16 +185,10 @@ mod native {
         }
 
         /// Synchronous per-frame reconciliation: cancels orphaned tab tear-out drags when active
-        /// and clears the drop-target strip in Inbox layout (zero storage or OS placement work).
+        /// (zero storage or OS placement work).
         pub(crate) fn poll_window_sync(&mut self) {
             if !matches!(rune::Tracked::untracked(&self.window).tear, super::super::tear::Tear::Idle) {
                 self.poll_tear();
-            }
-            if rune::Tracked::untracked(&self.window).strip.is_some()
-                && self.tab_layout() == crate::layout_state::TabLayout::Inbox
-            {
-                // The inbox has no strip to drop a tab on.
-                self.set_window_strip(None);
             }
         }
 

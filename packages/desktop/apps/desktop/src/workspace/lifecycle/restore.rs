@@ -373,17 +373,12 @@ impl RestoreHost for App {
     fn organize_expanded(&self) -> Option<&HashSet<String>> { Some(&self.project_state.organize_expanded) }
     fn organize_order(&self) -> Option<&BTreeMap<String, Vec<String>>> { Some(&self.project_state.organize_order) }
 
+    fn session_pinned(&self, id: &str) -> bool { crate::tabs::pins::state(self).doc.refs().any(|r| r.session_id == id) }
     fn apply_organize(&mut self, state: OrganizeState) {
         let st = &mut *self.project_state;
         (st.organize_collapsed, st.organize_expanded, st.organize_order) = (state.collapsed, state.expanded, state.order);
     }
 
-    fn restore_sidebar_view(&mut self, value: &Value) { self.project_state.customize.restore(value); }
-    fn sidebar_view_json(&self) -> Value { self.project_state.customize.to_json() }
-    fn sidebar_view_stamp(&self) -> u64 { self.project_state.state_version() }
-    fn restore_sidebar_recent(&mut self, value: &Value) { self.project_state.recent.restore(value); }
-    fn sidebar_recent_json(&self) -> Value { self.project_state.recent.to_json() }
-    fn sidebar_recent_pins_stamp(&self) -> u64 { self.project_state.state_version() }
     fn settings_page_id(&self) -> &str { self.kernel.slots.get(&crate::settings::SETTINGS_PAGES).page.id() }
 
     fn open_restored_settings(&mut self, tab: &str) {
@@ -614,9 +609,7 @@ impl App {
                 }
             }
         }
-        let pinned: HashSet<&str> = self.project_state.recent.pins.iter()
-            .filter_map(|p| p.split_once('\0').and_then(|(_, id)| (!id.is_empty()).then_some(id)))
-            .collect();
+        let pinned: HashSet<&str> = crate::tabs::pins::state(self).doc.refs().map(|r| r.session_id.as_str()).collect();
         let routed_child = self.routed_child().map(|(_, sid)| sid);
         let r = self.kernel.slots.untracked(&RESTORE);
         let transcripts = rune::Tracked::untracked(&self.transcripts);

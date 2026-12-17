@@ -86,19 +86,6 @@ impl App {
         if prev.close_to_tray && !self.settings.close_to_tray {
             self.reveal();
         }
-        if !prev.new_navigation.enabled
-            && self.settings.new_navigation.enabled
-            && !self.settings.new_navigation.seeded
-        {
-            crate::shell::navigation::migrate::run(self);
-            self.settings.new_navigation = crate::settings::new_navigation::seed(
-                self.settings.tab_layout,
-                self.settings.sidebar_organize,
-                self.settings.navigation,
-                self.settings.tab_grouping,
-                &self.settings.new_navigation,
-            );
-        }
         if prev.scheme != self.settings.scheme {
             tx.set_color_scheme(self.settings.scheme.color_scheme());
         }
@@ -148,11 +135,7 @@ impl App {
         }
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.
-        let nav_changed = prev.tab_layout != self.settings.tab_layout
-            || prev.sidebar_organize != self.settings.sidebar_organize
-            || prev.navigation != self.settings.navigation
-            || prev.new_navigation.enabled != self.settings.new_navigation.enabled
-            || prev.new_navigation.mode != self.settings.new_navigation.mode
+        let nav_changed = prev.new_navigation.mode != self.settings.new_navigation.mode
             || prev.new_navigation.tab_position != self.settings.new_navigation.tab_position
             || prev.effective_tab_layout() != self.settings.effective_tab_layout();
         if nav_changed {

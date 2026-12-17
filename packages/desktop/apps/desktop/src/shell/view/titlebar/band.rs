@@ -33,9 +33,7 @@ pub(in crate::shell::view) fn titlebar_band(
     let sidebar_open = *s.sidebar_open;
     let show_tabs_stamp = top || chrome_now.narrow || !sidebar_open;
     let show_titlebar_items = top || chrome_now.narrow;
-    let include_pins = top
-        && !chrome_now.narrow
-        && (s.settings.navigation_prototype() || s.settings.new_navigation_enabled());
+    let include_pins = top && !chrome_now.narrow;
     let bar_inputs = (
         (p.theme, p.generation, p.dark),
         chrome_now,

@@ -56,6 +56,17 @@ pub fn shortcut_badge(p: &Pal, shortcut: usize) -> El {
 
 /// A session row's avatar (`SessionTabAvatarView`): the project's badge, the open-tab bar 6 before
 /// it when `open`, and the unread dot on its corner when `unread`, cut clear of the badge.
+/// A session's project avatar with a status dot on its corner (cut out of the face, as unread's).
+pub fn marked_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, dot: rune::Color) -> El {
+    let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));
+    let face = s.appearance_state.icons.unread_face(&palette(p), project);
+    el().key("badge")
+        .size(16.0, 16.0)
+        .a11y_hidden()
+        .child(face)
+        .child(el().key("mark").absolute(13.0, -3.0).size(6.0, 6.0).radius(3.0).fill(dot).unmirrored())
+}
+
 pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
     let face = if unread {
         let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));

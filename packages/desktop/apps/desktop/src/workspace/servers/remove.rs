@@ -111,7 +111,6 @@ impl App {
         let mut removed_drafts = Vec::new();
         for i in removed_indices.into_iter().rev() {
             let tab = self.tabs.remove(i);
-            self.notify_tab_closed_groups(&tab);
             match tab.kind {
                 crate::tabs::TabKind::Session => closed_sessions.push(tab.into_server_id()),
                 crate::tabs::TabKind::Draft => {

@@ -333,23 +333,6 @@ impl Branches {
         !(self.loading() < BRANCH_BATCH && self.queue.iter().any(|((srv, _), _)| srv == server_key))
     }
 
-    /// Tri-state readiness probe for parked servers (`inbox_model::poll_branches`).
-    pub(crate) fn parked_readiness(
-        &self,
-        server_key: &ServerKey,
-        s: &Source,
-        now: f64,
-        now_inst: rune::time::Instant,
-    ) -> crate::tick::ParkedReadiness {
-        if !self.is_quiet(server_key, s, now) {
-            return crate::tick::ParkedReadiness::ReadyNow;
-        }
-        match self.wake {
-            BranchWake::Armed(due) => crate::tick::ParkedReadiness::from_clock_due(due, now, now_inst),
-            BranchWake::Idle => crate::tick::ParkedReadiness::Idle,
-        }
-    }
-
     /// Merely showing a row must not boot its server location: booting advances project recency.
     /// On a local server, [`poll`] resolves observed folders directly from `.git/HEAD` off-thread
     /// so Inbox and Home show the same branch mark as official without touching `/api/vcs`.

@@ -62,16 +62,8 @@ impl Feature<App> for SidebarSelectionFeature {
 /// Whether sidebar multi-select is enabled for the active sidebar surface.
 pub(crate) fn enabled(s: &App) -> bool {
     s.shows_sidebar()
-        && !matches!(
-            s.nav_surface(),
-            NavSurface::Sections | NavSurface::ConsolidatedSections | NavSurface::Narrow
-        )
+        && s.nav_surface() != NavSurface::Narrow
         && crate::session::meta::flags::any_server_flag(s, "sidebar_multi_select")
-}
-
-/// Whether `mods` engages sidebar multi-select (`Shift` or `Cmd`/`Ctrl`).
-pub(crate) fn is_modifier(mods: rune::Mods) -> bool {
-    machine::is_modifier(mods)
 }
 
 /// Whether a sidebar multi-selection is currently non-empty.
