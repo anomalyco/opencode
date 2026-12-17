@@ -353,8 +353,41 @@ pub fn forget(id: &str) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const LOGICAL_FRAME_KEY: &str = "rune.frameLogical";
+#[cfg(not(target_arch = "wasm32"))]
+const SETTINGS_LOGICAL_FRAME_KEY: &str = "rune.settingsFrameLogical";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn logical_frame_slot(id: &str) -> (String, &'static str) {
+    if id == super::SETTINGS_WINDOW_ID {
+        ("opencode.settings".to_owned(), SETTINGS_LOGICAL_FRAME_KEY)
+    } else {
+        (opencode_storage::window_namespace(id), LOGICAL_FRAME_KEY)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn load_frame(id: &str) -> Option<Frame> {
     crate::storage::frame(id)
+}
+
+/// Loads window `id`'s frame for `displays`, converting once from Electron logical DIPs when
+/// seeded from Official Desktop, then fitting it onto the connected displays.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_frame_for(id: &str, displays: &[rune::Display]) -> Option<Frame> {
+    let frame = load_frame(id)?;
+    if displays.is_empty() {
+        return Some(frame);
+    }
+    let (ns, key) = logical_frame_slot(id);
+    let frame = if crate::storage::text(&ns, key).as_deref() == Some("true") {
+        let physical = super::placement::from_logical(frame, displays);
+        save_frame(id, physical);
+        physical
+    } else {
+        frame
+    };
+    super::placement::fit(frame, displays)
 }
 
 /// The key of a window's layout reads in its namespace.
@@ -565,6 +598,10 @@ pub fn save_layout(id: &str, seed: &rune::LayoutSeed) {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_frame(id: &str, frame: Frame) {
     crate::storage::set_frame(id, frame);
+    let (ns, key) = logical_frame_slot(id);
+    if crate::storage::text(&ns, key).is_some() {
+        crate::storage::delete(&ns, key);
+    }
 }
 
 #[cfg(target_os = "linux")]
