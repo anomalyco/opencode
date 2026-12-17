@@ -95,7 +95,7 @@ export function TileImage(props: { item: MediaItem }) {
   const source = createImageSource(() => props.item)
   return (
     <Show when={!source.failed()} fallback={<TileLabel item={props.item} />}>
-      <image source={source.source()} fit="cover" protocol="auto" width="100%" height="100%" onError={source.onError} />
+      <image source={source.source()} fit="cover" protocol="blocks" width="100%" height="100%" onError={source.onError} />
     </Show>
   )
 }
