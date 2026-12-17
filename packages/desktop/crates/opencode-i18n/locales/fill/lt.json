@@ -182,8 +182,6 @@
   "navigation.detached": "Atskirta",
   "navigation.empty.description": "Pradėkite naują seansą, kad matytumėte jį čia.",
   "navigation.empty.title": "Seansų dar nėra",
-  "navigation.experiment.description": "Skirtukai arba vienas pritaikomas seansų sąrašas. Pakeičia toliau esančius šoninės juostos eksperimentus.",
-  "navigation.experiment.title": "Nauja navigacija",
   "navigation.group.options": "Grupės parinktys",
   "navigation.group.unpin": "Atsegti grupę",
   "navigation.layout.description": "Vilkite elementus tarp eilučių arba naudokite elemento meniu",

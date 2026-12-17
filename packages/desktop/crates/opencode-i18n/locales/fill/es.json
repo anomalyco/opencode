@@ -183,8 +183,6 @@
   "navigation.detached": "Desacoplado",
   "navigation.empty.description": "Inicia una sesión nueva para verla aquí.",
   "navigation.empty.title": "Aún no hay sesiones",
-  "navigation.experiment.description": "Pestañas o una lista de sesiones personalizable. Sustituye los experimentos de la barra lateral que aparecen abajo.",
-  "navigation.experiment.title": "Nueva navegación",
   "navigation.group.options": "Opciones de grupo",
   "navigation.group.unpin": "Desfijar grupo",
   "navigation.layout.description": "Arrastra elementos entre líneas o usa el menú de un elemento",

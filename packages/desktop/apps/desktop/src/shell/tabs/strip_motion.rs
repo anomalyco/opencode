@@ -287,35 +287,10 @@ impl App {
     }
 
     /// The tab to show when `uid` closes: the next shown one after it, else before it. Never one
-    /// waiting to close. Follows the displayed Tabs-mode order when New navigation is enabled.
+    /// waiting to close.
     pub(crate) fn next_tab_after_closing(&self, uid: &str) -> Option<String> {
-        self.next_tab_in_displayed_order(uid, |s, t| s.tab_visible(t) && !closing(s, t))
-    }
-
-    /// The tab to show when `uid` leaves with a batch of tabs: skips every tab `removed` matches.
-    pub(crate) fn next_tab_after_removing(&self, uid: &str, removed: impl Fn(&Tab) -> bool) -> Option<String> {
-        let skip_closing = crate::shell::navigation::tabs::displayed_order_applies(self);
-        self.next_tab_in_displayed_order(uid, move |s, t| {
-            s.tab_visible(t) && (!skip_closing || !closing(s, t)) && !removed(t)
-        })
-    }
-
-    fn next_tab_in_displayed_order(&self, uid: &str, keep: impl Fn(&App, &Tab) -> bool) -> Option<String> {
-        if crate::shell::navigation::tabs::displayed_order_applies(self) {
-            let order = crate::shell::navigation::tabs::displayed_open_uids(self);
-            if let Some(i) = order.iter().position(|u| u == uid) {
-                let next = order[i + 1..]
-                    .iter()
-                    .filter_map(|u| self.tabs.iter().find(|t| t.uid_eq(u.as_str()) && keep(self, t)).map(Tab::uid));
-                let previous = order[..i]
-                    .iter()
-                    .rev()
-                    .filter_map(|u| self.tabs.iter().find(|t| t.uid_eq(u.as_str()) && keep(self, t)).map(Tab::uid));
-                return next.chain(previous).next();
-            }
-        }
         let i = self.tab_at(uid)?;
-        let shown = |t: &&Tab| keep(self, t);
+        let shown = |t: &&Tab| self.tab_visible(t) && !closing(self, t);
         self.tabs[i + 1..].iter().find(shown).or_else(|| self.tabs[..i].iter().rev().find(shown)).map(Tab::uid)
     }
 }

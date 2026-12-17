@@ -183,8 +183,6 @@
   "navigation.detached": "გამოყოფილი",
   "navigation.empty.description": "დაიწყეთ ახალი სესია, რომ აქ გამოჩნდეს.",
   "navigation.empty.title": "სესიები ჯერ არ არის",
-  "navigation.experiment.description": "ჩანართები ან სესიების ერთი მორგებადი სია. ანაცვლებს ქვემოთ მოცემულ გვერდითი პანელის ექსპერიმენტებს.",
-  "navigation.experiment.title": "ახალი ნავიგაცია",
   "navigation.group.options": "ჯგუფის პარამეტრები",
   "navigation.group.unpin": "ჯგუფის მიმაგრების მოხსნა",
   "navigation.layout.description": "გადაათრიეთ ელემენტები ხაზებს შორის ან გამოიყენეთ ელემენტის მენიუ",

@@ -12,8 +12,7 @@
 //! `permission.*` and `form.*` events keep them current (`session::events`).
 
 use opencode_kit::client::Request;
-use opencode_kit::model::Pending;
-use opencode_kit::servers::ServerKey;
+use opencode_kit::model::{Pending, SessionInfo};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -41,7 +40,7 @@ pub struct Marks {
 /// and `family_queued`.
 pub(crate) struct MarksSnapshot<'a> {
     app: &'a App,
-    active_server: &'a ServerKey,
+    active_server: &'a opencode_kit::servers::ServerKey,
     requests_by_root: FxHashMap<&'a str, (Option<&'a str>, Option<&'a str>)>,
     busy_roots: FxHashSet<&'a str>,
     working_jobs: FxHashMap<&'a str, Option<i64>>,
@@ -74,7 +73,9 @@ impl<'a> MarksSnapshot<'a> {
         Marks {
             attention,
             busy,
-            unread: attention || self.app.session_unread(self.active_server, root_id),
+            unread: attention
+                || self.app.session_untracked(root_id).is_some_and(SessionInfo::unread)
+                || crate::session_menu::unread::manual(self.app, self.active_server, root_id),
         }
     }
 
@@ -193,16 +194,9 @@ impl App {
         found
     }
 
-    /// Both live menus and parked tab snapshots use this decision. Only the server's
-    /// natural unread signal is subject to an explicit read watermark.
-    pub(crate) fn session_unread(&self, server: &ServerKey, id: &str) -> bool {
-        if crate::session_menu::unread::manual(self, server, id) {
-            return true;
-        }
-        self.session_untracked(id).is_some_and(|info| {
-            info.unread() && (!self.settings.new_navigation.enabled
-                || (info.parent.is_none() && !info.is_archived() && !crate::session_viewed::cleared(server, info)))
-        })
+    /// Both live menus and parked tab snapshots use this decision.
+    pub(crate) fn session_unread(&self, server: &opencode_kit::servers::ServerKey, id: &str) -> bool {
+        crate::session_menu::unread::manual(self, server, id) || self.session_untracked(id).is_some_and(|info| info.unread())
     }
 
     /// `id`'s marks, across its family.
@@ -221,7 +215,7 @@ impl App {
         Marks {
             attention,
             busy,
-            unread: attention || self.session_unread(crate::servers::runtime::active(self), id),
+            unread: attention || self.session_untracked(id).is_some_and(SessionInfo::unread) || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), id),
         }
     }
 

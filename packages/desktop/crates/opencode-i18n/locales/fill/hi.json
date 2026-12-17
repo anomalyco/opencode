@@ -183,8 +183,6 @@
   "navigation.detached": "अलग किया गया",
   "navigation.empty.description": "इसे यहाँ देखने के लिए एक नया सेशन शुरू करें।",
   "navigation.empty.title": "अभी कोई सेशन नहीं",
-  "navigation.experiment.description": "टैब या एक कस्टमाइज़ करने योग्य सेशन सूची। नीचे दिए गए साइडबार प्रयोगों की जगह लेता है।",
-  "navigation.experiment.title": "नया नेविगेशन",
   "navigation.group.options": "समूह विकल्प",
   "navigation.group.unpin": "समूह अनपिन करें",
   "navigation.layout.description": "आइटम को पंक्तियों के बीच खींचें, या किसी आइटम के मेनू का उपयोग करें",

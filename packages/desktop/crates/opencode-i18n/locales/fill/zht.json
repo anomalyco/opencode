@@ -298,8 +298,6 @@
   "navigation.detached": "已分離",
   "navigation.empty.description": "開始新的工作階段即可在此查看。",
   "navigation.empty.title": "尚無工作階段",
-  "navigation.experiment.description": "分頁或單一可自訂的工作階段清單。將取代下方的側邊欄實驗功能。",
-  "navigation.experiment.title": "新版導覽",
   "navigation.group.options": "群組選項",
   "navigation.group.unpin": "取消釘選群組",
   "navigation.layout.description": "在各行之間拖曳項目，或使用項目選單",

@@ -183,8 +183,6 @@
   "navigation.detached": "Irrotettu",
   "navigation.empty.description": "Aloita uusi istunto, niin se näkyy tässä.",
   "navigation.empty.title": "Ei vielä istuntoja",
-  "navigation.experiment.description": "Välilehdet tai yksi mukautettava istuntoluettelo. Korvaa alla olevat sivupalkin kokeilut.",
-  "navigation.experiment.title": "Uusi navigointi",
   "navigation.group.options": "Ryhmän asetukset",
   "navigation.group.unpin": "Irrota ryhmä",
   "navigation.layout.description": "Vedä kohteita riviltä toiselle tai käytä kohteen valikkoa",

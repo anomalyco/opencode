@@ -128,13 +128,6 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     .filter(|d| !starts.has_rollback(d) && (!keep_child || open_here.as_deref() != Some(d.as_str())))
                     .cloned()
                     .collect();
-                // Keep the missing child route open, but forget its deleted session's group and rank.
-                if keep_child && s.settings.new_navigation.enabled
-                    && let Some(child) = open_here.as_ref()
-                    && !starts.has_rollback(child)
-                {
-                    crate::shell::navigation::groups::prune_deleted(s, &server, std::slice::from_ref(child));
-                }
                 pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
                 moved = pruned && open_deleted && !keep_child;
                 let mark_missing = !pruned || keep_child;

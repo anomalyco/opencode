@@ -183,8 +183,6 @@
   "navigation.detached": "E shkëputur",
   "navigation.empty.description": "Nis një sesion të ri për ta parë këtu.",
   "navigation.empty.title": "Nuk ka ende sesione",
-  "navigation.experiment.description": "Skeda ose një listë sesionesh e personalizueshme. Zëvendëson eksperimentet e shiritit anësor më poshtë.",
-  "navigation.experiment.title": "Navigimi i ri",
   "navigation.group.options": "Opsionet e grupit",
   "navigation.group.unpin": "Hiq fiksimin e grupit",
   "navigation.layout.description": "Tërhiq elementet mes rreshtave ose përdor menynë e një elementi",
