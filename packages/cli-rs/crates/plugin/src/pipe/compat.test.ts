@@ -986,6 +986,10 @@ test("a built renderable added by a ref draws, and the renderer has a root", () 
   // The root holds none of the host's renderables, so a search of it finds nothing, which is no renderable (CT-40:
   // recap's transcript walk).
   expect(renderer.root.findDescendantById("msg_1")).toBeUndefined()
+  // A listener on the root is kept nowhere, but does not throw (#72290: @slkiser/opencode-quota's layout-changed).
+  const measure = () => {}
+  expect(renderer.root.on("layout-changed", measure)).toBe(renderer.root)
+  expect(renderer.root.off("layout-changed", measure)).toBe(renderer.root)
   expect([undefined, renderer.root, refs.box].map(core.isRenderable)).toEqual([false, false, true])
   expect(renderer.currentFocusedEditor).toBeUndefined()
   expect(fake.warnings()).toEqual([
