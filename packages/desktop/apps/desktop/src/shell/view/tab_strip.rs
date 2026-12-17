@@ -508,6 +508,8 @@ fn strip(
             .collect();
         let order: std::rc::Rc<[usize]> = indices.into();
         let order_for_tabs = std::rc::Rc::clone(&order);
+        let break_plan = break_plan.map(std::rc::Rc::new);
+        let break_plan_for_tabs = break_plan.as_ref().map(std::rc::Rc::clone);
         let bare = sections.bare;
         let labels = sections.labels;
         let nav_ids_for_tabs = std::rc::Rc::clone(&nav_ids);
@@ -539,7 +541,7 @@ fn strip(
                     hide_avatars || bare.get(index).copied().unwrap_or(false),
                     label,
                     shortcuts.as_deref().and_then(|v| v[index]),
-                    break_plan.as_ref().map(|bp| bp.for_tab(index)),
+                    break_plan_for_tabs.as_deref().map(|bp| bp.for_tab(index)),
                     ctx,
                 )
             })
@@ -579,7 +581,19 @@ fn strip(
                 s.preview_hover(id, inside, tx);
             })
             .on_reorder(move |s: &mut App, r, _| {
-                s.reorder_visible_tabs(&order, r.from, r.to);
+                if r.from >= order.len() || r.to >= order.len() || r.from == r.to {
+                    return;
+                }
+                if let Some(bp) = break_plan.as_deref() {
+                    let lane = bp.for_tab(r.from);
+                    let (lo, hi) = (lane.lane_start.min(order.len()), lane.lane_end.min(order.len()));
+                    if !(lo..hi).contains(&r.from) || !(lo..hi).contains(&r.to) {
+                        return;
+                    }
+                    s.reorder_visible_tabs(&order[lo..hi], r.from - lo, r.to - lo);
+                } else {
+                    s.reorder_visible_tabs(&order, r.from, r.to);
+                }
             });
         if !sel_mod {
             strip = strip.drag_state(&s.gestures.tab_drag, |s: &mut App| &mut s.gestures.tab_drag);
