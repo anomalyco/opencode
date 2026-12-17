@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto"
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Cause, Duration, Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { eq } from "drizzle-orm"
 import { Artifact } from "@opencode/core/artifact"
+import { ArtifactProgress } from "@opencode/core/artifact/progress"
 import { ArtifactTable } from "@opencode/core/artifact/sql"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
 import { Flag } from "@opencode/core/flag"
 import { Integration } from "@opencode/core/integration"
+import { Job } from "@opencode/core/job"
+import type { Progress } from "@opencode/schema/job"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
@@ -30,11 +33,15 @@ function fakeConsole() {
     configs: 0,
     blobs: new Map<string, Uint8Array>(),
     blobReads: new Array<string>(),
+    blobRequests: new Array<string>(),
     uploads: new Array<string>(),
     prepared: new Array<Record<string, unknown>>(),
     published: new Array<{ slug: string; body: Record<string, unknown> }>(),
     deleted: new Array<string>(),
     gone: false,
+    hold: undefined as
+      | ((operation: "prepare" | "upload" | "publish", slug: string) => Promise<void> | undefined)
+      | undefined,
   }
   const server = Bun.serve({
     port: 0,
@@ -56,10 +63,13 @@ function fakeConsole() {
       if (url.pathname === "/api/artifacts/prepare") {
         const body = (await request.json()) as { files: { sha256: string }[] }
         state.prepared.push(body)
+        await state.hold?.("prepare", slug)
         return Response.json({ missing: body.files.map((file) => file.sha256).filter((sha) => !state.blobs.has(sha)) })
       }
       if (url.pathname.startsWith("/api/artifacts/blobs/")) {
         const bytes = new Uint8Array(await request.arrayBuffer())
+        state.blobRequests.push(slug)
+        await state.hold?.("upload", slug)
         state.uploads.push(slug)
         state.blobs.set(slug, bytes)
         return Response.json({ sha256: slug, bytes: bytes.byteLength })
@@ -83,6 +93,7 @@ function fakeConsole() {
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "PUT") {
         const body = (await request.json()) as Record<string, unknown>
         state.published.push({ slug, body })
+        await state.hold?.("publish", slug)
         return Response.json({ url: `https://opencode.ai/console/org_1/artifacts/${slug}`, watching: false })
       }
       if (url.pathname.startsWith("/api/artifacts/") && request.method === "DELETE") {
@@ -93,6 +104,14 @@ function fakeConsole() {
     },
   })
   return { server, state }
+}
+
+function gate() {
+  let release!: () => void
+  const promise = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { promise, release }
 }
 
 const withConsole = <A, E, R>(use: (console: ReturnType<typeof fakeConsole>) => Effect.Effect<A, E, R>) =>
@@ -358,6 +377,245 @@ describe("OpencodePlugin artifacts", () => {
         const content = yield* artifacts.get(created.id)
         expect(content).toMatchObject({ source: "live" })
         expect(Object.keys(content.files).toSorted()).toEqual(["artifact.json", "public/index.html"])
+      }),
+    ),
+  )
+
+  it.effect("reports job progress through prepare, upload, and publish", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        const jobs = yield* Job.Service
+        const session = yield* (yield* start(console)).session.create({})
+        const prepareGate = gate()
+        const uploadGate = gate()
+        const publishGate = gate()
+        let uploadHeld = false
+        console.state.hold = (operation) => {
+          if (operation === "prepare") return prepareGate.promise
+          if (operation === "publish") return publishGate.promise
+          if (uploadHeld) return undefined
+          uploadHeld = true
+          return uploadGate.promise
+        }
+        const job = yield* jobs.start({
+          id: "cm_artifact_progress",
+          type: "codemode",
+          title: "Script",
+          run: Effect.never,
+        })
+        const reported: Progress[] = []
+        const fiber = yield* artifacts
+          .create({
+            title: "Progress",
+            files: { "index.html": "aaaa", "app.js": "bbbb" },
+            sessionID: session.id,
+          })
+          .pipe(
+            Effect.provideService(ArtifactProgress.Report, (update) =>
+              Effect.sync(() => {
+                reported.push(update)
+              }),
+            ),
+            Effect.provideService(Job.BlockingParent, job.id),
+            Effect.forkChild({ startImmediately: true }),
+          )
+        yield* Effect.gen(function* () {
+          yield* eventually(
+            Effect.sync(() => console.state.prepared.length),
+            (length) => length === 1,
+          )
+          expect((yield* jobs.get(job.id))?.progress).toMatchObject({ phase: "preparing" })
+          prepareGate.release()
+          yield* eventually(
+            Effect.sync(() => console.state.blobRequests.length),
+            (length) => length === 2,
+          )
+          yield* eventually(
+            jobs.get(job.id).pipe(Effect.map((info) => info?.progress)),
+            (progress) => progress?.progress === 4,
+          )
+          expect((yield* jobs.get(job.id))?.progress).toMatchObject({
+            phase: "uploading",
+            progress: 4,
+            total: 8,
+            message: "Uploading 1 of 2 files (4 B of 8 B)",
+          })
+          uploadGate.release()
+          yield* eventually(
+            Effect.sync(() => console.state.uploads.length),
+            (length) => length === 2,
+          )
+          yield* eventually(
+            Effect.sync(() => console.state.published.length),
+            (length) => length === 1,
+          )
+          expect((yield* jobs.get(job.id))?.progress).toMatchObject({
+            phase: "publishing",
+            message: "Publishing artifact",
+          })
+          publishGate.release()
+          const created = yield* Fiber.join(fiber)
+          expect(created.url).toBe(`https://opencode.ai/console/org_1/artifacts/${console.state.published[0]?.slug}`)
+          expect(reported).toMatchObject([
+            { phase: "preparing" },
+            { phase: "uploading", progress: 0, total: 8 },
+            { phase: "uploading", progress: 4, total: 8 },
+            { phase: "uploading", progress: 8, total: 8 },
+            { phase: "publishing" },
+          ])
+        }).pipe(
+          Effect.onExit(() =>
+            Effect.sync(() => {
+              prepareGate.release()
+              uploadGate.release()
+              publishGate.release()
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.effect("times out a stalled upload with progress details and publishes nothing", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const uploadGate = gate()
+        let uploadsAllowed = 1
+        console.state.hold = (operation) => {
+          if (operation !== "upload") return undefined
+          if (uploadsAllowed > 0) {
+            uploadsAllowed--
+            return undefined
+          }
+          return uploadGate.promise
+        }
+        const fiber = yield* artifacts
+          .create({ title: "Stuck", files: { "index.html": "0123456789abcd", "app.js": "abcdefghijklmn" } })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+        yield* Effect.gen(function* () {
+          yield* eventually(
+            Effect.sync(() => [console.state.blobRequests.length, console.state.uploads.length] as const),
+            ([requests, uploads]) => requests === 2 && uploads === 1,
+          )
+          const limit = OpencodeArtifacts.transferTimeout(14)
+          yield* TestClock.adjust(limit)
+          const exit = yield* Fiber.join(fiber)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const failure = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
+          expect(failure).toContain(
+            `OpenCode Console artifact upload timed out after ${Duration.format(limit)} while uploading files (1 of 2 files uploaded, 14 B of 28 B).`,
+          )
+          expect(failure).toContain("publish again to resume")
+          expect(yield* artifacts.list()).toEqual([])
+          expect(console.state.published).toEqual([])
+        }).pipe(
+          Effect.onExit(() =>
+            Effect.sync(() => {
+              uploadGate.release()
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.effect("scales the publish deadline with bytes and bounds slow upload waves", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const prepareGate = gate()
+        const uploadGates = [gate(), gate()]
+        let uploadRequests = 0
+        console.state.hold = (operation) => {
+          if (operation === "prepare") return prepareGate.promise
+          if (operation !== "upload") return undefined
+          return uploadGates[Math.floor(uploadRequests++ / 4)]?.promise
+        }
+        const fileBytes = 64 * 1024
+        const files = Object.fromEntries(
+          Array.from({ length: 8 }, (_, index) => [
+            index === 0 ? "index.html" : `f${index}.txt`,
+            String(index).padEnd(fileBytes, "x"),
+          ]),
+        )
+        const fiber = yield* artifacts
+          .create({ title: "Slow", files })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+        yield* Effect.gen(function* () {
+          // Stay under prepare and per-file limits so only the 2m + 8s whole-publish deadline can fire.
+          yield* eventually(
+            Effect.sync(() => console.state.prepared.length),
+            (length) => length === 1,
+          )
+          yield* TestClock.adjust(Duration.seconds(50))
+          prepareGate.release()
+          yield* eventually(
+            Effect.sync(() => console.state.blobRequests.length),
+            (length) => length === 4,
+          )
+          yield* TestClock.adjust(Duration.seconds(60))
+          uploadGates[0]!.release()
+          yield* eventually(
+            Effect.sync(() => console.state.blobRequests.length),
+            (length) => length === 8,
+          )
+          yield* TestClock.adjust(Duration.seconds(20))
+          const exit = yield* Fiber.join(fiber)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const failure = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
+          expect(failure).toContain(
+            `OpenCode Console artifact upload timed out after ${Duration.format(OpencodeArtifacts.transferTimeout(8 * fileBytes))} while uploading files (4 of 8 files uploaded, 256 KiB of 512 KiB).`,
+          )
+          expect(failure).toContain("publish again to resume")
+          expect(yield* artifacts.list()).toEqual([])
+        }).pipe(
+          Effect.onExit(() =>
+            Effect.sync(() => {
+              prepareGate.release()
+              uploadGates.forEach((item) => item.release())
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.effect("bounds a stalled prepare request before any upload starts", () =>
+    withConsole((console) =>
+      Effect.gen(function* () {
+        const artifacts = yield* Artifact.Service
+        yield* start(console)
+        const prepareGate = gate()
+        console.state.hold = (operation) => (operation === "prepare" ? prepareGate.promise : undefined)
+        const fiber = yield* artifacts
+          .create({ title: "Stuck", files: { "index.html": "<h1>Stuck</h1>" } })
+          .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }))
+        yield* Effect.gen(function* () {
+          yield* eventually(
+            Effect.sync(() => console.state.prepared.length),
+            (length) => length === 1,
+          )
+          yield* TestClock.adjust(OpencodeArtifacts.REQUEST_TIMEOUT)
+          const exit = yield* Fiber.join(fiber)
+          expect(Exit.isFailure(exit)).toBe(true)
+          const failure = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : ""
+          expect(failure).toContain(
+            "OpenCode Console artifact upload timed out after 1m while preparing the upload (1 file, 14 B).",
+          )
+          expect(failure).not.toContain("publish again to resume")
+          expect(yield* artifacts.list()).toEqual([])
+          expect(console.state.blobRequests).toEqual([])
+        }).pipe(
+          Effect.onExit(() =>
+            Effect.sync(() => {
+              prepareGate.release()
+            }),
+          ),
+        )
       }),
     ),
   )

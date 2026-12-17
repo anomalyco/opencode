@@ -3,9 +3,11 @@ export * as OpencodeArtifacts from "./opencode-artifacts.js"
 import { createHash } from "node:crypto"
 import type { ArtifactPublishInput } from "@opencode/plugin/effect/artifact"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Progress } from "@opencode/schema/job"
 import { Session } from "@opencode/schema/session"
-import { Effect, Schema } from "effect"
+import { Duration, Effect, Ref, Schema, Semaphore } from "effect"
 import { type HttpClient, HttpClientResponse } from "effect/http"
+import { ArtifactProgress } from "../../artifact/progress.js"
 import { ConsoleAccess } from "../../console-access.js"
 import type { Credential } from "../../credential.js"
 import { IntegrationConnection } from "../../integration/connection.js"
@@ -13,6 +15,14 @@ import { OpencodeWatches } from "./opencode-watches.js"
 
 /** The `GET /api/v2/config` response header Console sends while the caller may share artifacts. */
 export const header = "x-opencode-artifacts"
+export const REQUEST_TIMEOUT = Duration.seconds(60)
+export const TRANSFER_TIMEOUT = Duration.minutes(2)
+export const TRANSFER_BYTES_PER_SECOND = 64 * 1024
+
+/** A small transfer gets a base window; larger ones get time proportional to their bytes at 64 KiB/s. */
+export function transferTimeout(bytes: number) {
+  return Duration.sum(TRANSFER_TIMEOUT, Duration.seconds(Math.ceil(bytes / TRANSFER_BYTES_PER_SECOND)))
+}
 const providerID = "console"
 
 type Connection = NonNullable<Effect.Success<ReturnType<Context["integration"]["connection"]["active"]>>>
@@ -48,32 +58,104 @@ export const make = Effect.fnUntraced(function* (ctx: Context, http: HttpClient.
         return yield* Effect.fail(
           new Error(`OpenCode Console opens artifacts at index.html or index.md, not ${input.entry}`),
         )
-      const send = yield* sender(ctx, http, connection, slug)
       const files = Object.entries(input.assets).map(([path, file]) => ({
         path,
         bytes: file.bytes,
         sha256: createHash("sha256").update(file.bytes).digest("hex"),
       }))
-      const prepared = yield* send("POST", "/api/artifacts/prepare", {
-        slug,
-        files: files.map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes.length })),
-        ...(replace ? { replace } : {}),
-      }).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Prepared)))
-      const sessionID =
-        wakes && input.sessionID ? yield* OpencodeWatches.rootSession(ctx, Session.ID.make(input.sessionID)) : undefined
-      const missing = new Set(prepared.missing)
-      // Files with the same bytes upload once.
-      yield* Effect.forEach(
-        new Map(files.filter((file) => missing.has(file.sha256)).map((file) => [file.sha256, file.bytes])),
-        ([sha256, bytes]) => send("PUT", `/api/artifacts/blobs/${sha256}`, bytes),
-        { concurrency: 4, discard: true },
-      )
-      return yield* send("PUT", `/api/artifacts/${slug}`, {
-        title: input.title.slice(0, 200).trim(),
-        files: files.map((file) => ({ path: file.path, sha256: file.sha256 })),
-        ...(replace ? { replace } : {}),
-        ...(sessionID ? { sessionID } : {}),
-      }).pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Published)))
+      const totalBytes = files.reduce((total, file) => total + file.bytes.length, 0)
+      const deadline = transferTimeout(totalBytes)
+      const state = yield* Ref.make<PublishState>({
+        phase: "preparing",
+        files: 0,
+        totalFiles: files.length,
+        bytes: 0,
+        totalBytes,
+      })
+      const progress = yield* Semaphore.make(1)
+      const timedOut = (limit: Duration.Duration) =>
+        Ref.get(state).pipe(Effect.flatMap((current) => Effect.fail(new Error(timeoutMessage(limit, current)))))
+      yield* ArtifactProgress.report({
+        phase: "preparing",
+        message: `Preparing upload of ${files.length} file${files.length === 1 ? "" : "s"} (${formatSize(totalBytes)})`,
+      })
+      const publishOnce = Effect.gen(function* () {
+        const send = yield* sender(ctx, http, connection, slug)
+        const prepared = yield* send("POST", "/api/artifacts/prepare", {
+          slug,
+          files: files.map((file) => ({ path: file.path, sha256: file.sha256, bytes: file.bytes.length })),
+          ...(replace ? { replace } : {}),
+        }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Prepared)),
+          Effect.timeoutOrElse({ duration: REQUEST_TIMEOUT, orElse: () => timedOut(REQUEST_TIMEOUT) }),
+        )
+        const sessionID =
+          wakes && input.sessionID
+            ? yield* OpencodeWatches.rootSession(ctx, Session.ID.make(input.sessionID))
+            : undefined
+        const missing = new Set(prepared.missing)
+        // Files with the same bytes upload once.
+        const uploads = Array.from(
+          new Map(files.filter((file) => missing.has(file.sha256)).map((file) => [file.sha256, file.bytes])),
+        )
+        const uploadBytes = uploads.reduce((total, [, bytes]) => total + bytes.length, 0)
+        yield* progress.withPermit(
+          Ref.set(state, {
+            phase: uploads.length > 0 ? "uploading" : "publishing",
+            files: 0,
+            totalFiles: uploads.length,
+            bytes: 0,
+            totalBytes: uploadBytes,
+          } satisfies PublishState).pipe(
+            Effect.andThen(
+              uploads.length > 0
+                ? ArtifactProgress.report(uploadProgress(0, uploads.length, 0, uploadBytes))
+                : ArtifactProgress.report(publishingProgress),
+            ),
+          ),
+        )
+        yield* Effect.forEach(
+          uploads,
+          ([sha256, bytes]) =>
+            send("PUT", `/api/artifacts/blobs/${sha256}`, bytes).pipe(
+              Effect.timeoutOrElse({
+                duration: transferTimeout(bytes.length),
+                orElse: () => timedOut(transferTimeout(bytes.length)),
+              }),
+              Effect.andThen(
+                progress.withPermit(
+                  Ref.updateAndGet(state, (current) => ({
+                    ...current,
+                    files: current.files + 1,
+                    bytes: current.bytes + bytes.length,
+                  })).pipe(
+                    Effect.flatMap((current) =>
+                      ArtifactProgress.report(
+                        uploadProgress(current.files, current.totalFiles, current.bytes, current.totalBytes),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          { concurrency: 4, discard: true },
+        )
+        yield* progress.withPermit(
+          Ref.update(state, (current) => ({ ...current, phase: "publishing" as const })).pipe(
+            Effect.andThen(ArtifactProgress.report(publishingProgress)),
+          ),
+        )
+        return yield* send("PUT", `/api/artifacts/${slug}`, {
+          title: input.title.slice(0, 200).trim(),
+          files: files.map((file) => ({ path: file.path, sha256: file.sha256 })),
+          ...(replace ? { replace } : {}),
+          ...(sessionID ? { sessionID } : {}),
+        }).pipe(
+          Effect.flatMap(HttpClientResponse.schemaBodyJson(Published)),
+          Effect.timeoutOrElse({ duration: REQUEST_TIMEOUT, orElse: () => timedOut(REQUEST_TIMEOUT) }),
+        )
+      }).pipe(Effect.scoped)
+      return yield* publishOnce.pipe(Effect.timeoutOrElse({ duration: deadline, orElse: () => timedOut(deadline) }))
     }, Effect.scoped)
     const slugOf = (id: string) =>
       ctx.storage
@@ -177,6 +259,48 @@ function workspaceOf(credential: Credential.Value | undefined) {
   return Effect.succeed(
     server === ConsoleAccess.defaultServer ? `console:${workspace}` : `console:${new URL(server).host}:${workspace}`,
   )
+}
+
+type PublishPhase = "preparing" | "uploading" | "publishing"
+type PublishState = {
+  readonly phase: PublishPhase
+  readonly files: number
+  readonly totalFiles: number
+  readonly bytes: number
+  readonly totalBytes: number
+}
+
+const publishingProgress: Progress = { phase: "publishing", message: "Publishing artifact" }
+
+function uploadProgress(files: number, totalFiles: number, bytes: number, totalBytes: number): Progress {
+  const message = `Uploading ${files} of ${totalFiles} files (${formatSize(bytes)} of ${formatSize(totalBytes)})`
+  return totalBytes > 0
+    ? { phase: "uploading", progress: bytes, total: totalBytes, message }
+    : { phase: "uploading", progress: files, total: totalFiles, message }
+}
+
+function timeoutMessage(limit: Duration.Duration, state: PublishState) {
+  const action =
+    state.phase === "preparing"
+      ? "preparing the upload"
+      : state.phase === "uploading"
+        ? "uploading files"
+        : "publishing the artifact"
+  const counts =
+    state.phase === "preparing"
+      ? `${state.totalFiles} file${state.totalFiles === 1 ? "" : "s"}, ${formatSize(state.totalBytes)}`
+      : `${state.files} of ${state.totalFiles} files uploaded, ${formatSize(state.bytes)} of ${formatSize(state.totalBytes)}`
+  const resume =
+    state.files > 0 || state.phase === "publishing"
+      ? " OpenCode Console keeps the files already uploaded, so publish again to resume."
+      : ""
+  return `OpenCode Console artifact upload timed out after ${Duration.format(limit)} while ${action} (${counts}).${resume}`
+}
+
+function formatSize(bytes: number) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KiB`
+  return `${bytes} B`
 }
 
 /** Console's slug rules: lowercase letters, digits and single dashes, at most 54 characters. */
