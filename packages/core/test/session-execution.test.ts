@@ -482,7 +482,8 @@ describe("SessionExecution lifecycle", () => {
   it.effect("honors a job cancellation persisted before its child could release the claim", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_cancel_parent")
       const child = Session.ID.make("ses_cancel_child")
       yield* seedSessions(database, [parent])
@@ -502,6 +503,7 @@ describe("SessionExecution lifecycle", () => {
       })
       yield* jobs.cancel(child)
       const scope = yield* Scope.fork(yield* Effect.scope)
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Scope.provide(scope))
       const drained: Session.ID[] = []
       const context = yield* buildExecution(
@@ -711,7 +713,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const bus = yield* Bus.Service
       const parent = Session.ID.make("ses_background_recovery_parent")
       const child = Session.ID.make("ses_background_recovery_child")
@@ -728,6 +731,7 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -798,7 +802,8 @@ describe("SessionRestart background recovery", () => {
   it.live("counts a suspended parent's restart attempt before its shell-woken child can wake it", () =>
     Effect.gen(function* () {
       const db = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_shell_wake_budget_parent")
       const child = Session.ID.make("ses_shell_wake_budget_child")
       yield* seedSessions(db, [parent], { time_suspended: Date.now(), resume_attempts: 1 })
@@ -815,6 +820,7 @@ describe("SessionRestart background recovery", () => {
       daemon.daemon.exit(1, 0)
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Scope.provide(scope))
       const shell = yield* daemon.openShell("/project").pipe(Scope.provide(scope))
       const store = yield* SessionStore.Service
@@ -877,7 +883,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const bus = yield* Bus.Service
       const parent = Session.ID.make("ses_background_shell_survived")
       yield* seedSessions(database, [parent])
@@ -899,6 +906,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const shell = yield* daemon.openShell("/project").pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
@@ -1029,7 +1037,8 @@ describe("SessionRestart background recovery", () => {
           const database = yield* Database.Service
           const store = yield* SessionStore.Service
           const bus = yield* Bus.Service
-          const jobs = yield* Job.Service
+          const previous = yield* jobRegistryBeforeRestart
+          const jobs = previous.jobs
           const parent = Session.ID.make(`ses_background_shell_unsettled_${exited}`)
           yield* seedSessions(database, [parent], { time_suspended: Date.now() })
           const assistantMessageID = yield* seedShellCall(bus, parent, "call-shell")
@@ -1053,6 +1062,7 @@ describe("SessionRestart background recovery", () => {
 
           const scope = yield* Scope.make()
           yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+          yield* previous.stop
           const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
           const shell = yield* daemon.openShell("/project").pipe(Effect.provideService(Scope.Scope, scope))
           const context = yield* buildExecution(
@@ -1088,7 +1098,8 @@ describe("SessionRestart background recovery", () => {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
       const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_background_shell_child_parent")
       const child = Session.ID.make("ses_background_shell_child")
       yield* seedSessions(database, [parent])
@@ -1120,6 +1131,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const shell = yield* daemon.openShell("/project").pipe(Effect.provideService(Scope.Scope, scope))
       const seen = yield* Deferred.make<unknown>()
@@ -1147,7 +1159,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const bus = yield* Bus.Service
       const worker = Session.ID.make("ses_dead_worker_shells")
       yield* seedSessions(database, [worker], {
@@ -1182,11 +1195,13 @@ describe("SessionRestart background recovery", () => {
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
       const shell = yield* daemon.openShell("/project")
+      yield* previous.stop
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
       const context = yield* buildExecution(
         scope,
         ({ sessionID }) => SessionInbox.promote(database.db, bus, sessionID, "steer").pipe(Effect.asVoid),
         undefined,
-        undefined,
+        restarted,
         shell,
       )
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -1208,7 +1223,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const store = yield* SessionStore.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const bus = yield* Bus.Service
       const snapshots = yield* CodeModeSnapshots.Service
       const worker = Session.ID.make("ses_dead_worker_silent")
@@ -1230,7 +1246,14 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)))
+      yield* previous.stop
+      const restarted = yield* Job.make.pipe(Scope.provide(scope))
+      const context = yield* buildExecution(
+        scope,
+        ({ sessionID }) => Effect.sync(() => void drained.push(sessionID)),
+        undefined,
+        restarted,
+      )
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
 
       // The worker stays asleep even though its script was interrupted: no notice sits in its inbox to wake it.
@@ -1375,7 +1398,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("wakes the owner for a silent shell failure persisted before its completion notification", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_background_completed_shell")
       yield* seedSessions(database, [sessionID])
       const complete = yield* Deferred.make<string>()
@@ -1396,6 +1420,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const drained: Session.ID[] = []
       const context = yield* buildExecution(
@@ -1430,7 +1455,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("delivers an image outcome persisted before its notification, and cancels one still running", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_background_image")
       yield* seedSessions(database, [sessionID])
       const recovery = (path: string) => ({ kind: "image" as const, sessionID, path, model: "test/painter" })
@@ -1452,6 +1478,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -1468,7 +1495,8 @@ describe("SessionRestart background recovery", () => {
   it.live("waits again for a running video after a restart, then saves it and delivers the notice", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_background_video")
       yield* seedSessions(database, [sessionID])
       const videoID = VideoID.create()
@@ -1482,6 +1510,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const directory = (yield* tmpdirScoped("opencode-video-restart-")).path
       const storage = yield* Layer.buildWithScope(
@@ -1526,7 +1555,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("reports an unexpected recovery error for a running video when its services are unavailable", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_background_video_unavailable")
       yield* seedSessions(database, [sessionID])
       const videoID = VideoID.create()
@@ -1540,6 +1570,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -1559,7 +1590,8 @@ describe("SessionRestart background recovery", () => {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
       const store = yield* SessionStore.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const directory = (yield* tmpdirScoped("opencode-video-remote-restart-")).path
       const hostEnvironment = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true })
       const remoteID = Environment.ID.make("gpu")
@@ -1627,6 +1659,7 @@ describe("SessionRestart background recovery", () => {
       )
       const blobs = Context.get(services, BlobStore.Service)
       const [b0, b1] = yield* Effect.all([0, 1].map((n) => blobs.write(Stream.make(Uint8Array.of(1, n)))))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const videos = VideoGeneration.Service.of({
         start: () => Effect.die("a recovered video must not be submitted again"),
@@ -1664,7 +1697,8 @@ describe("SessionRestart background recovery", () => {
       Effect.gen(function* () {
         const database = yield* Database.Service
         const bus = yield* Bus.Service
-        const jobs = yield* Job.Service
+        const previous = yield* jobRegistryBeforeRestart
+        const jobs = previous.jobs
         const sessions = yield* Session.Service
         const inbox = yield* SessionInbox.Service
         const sessionID = Session.ID.make("ses_shell_notification_retry")
@@ -1696,6 +1730,7 @@ describe("SessionRestart background recovery", () => {
 
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        yield* previous.stop
         const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
         const drained: Session.ID[] = []
         const context = yield* buildExecution(
@@ -1728,7 +1763,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("acknowledges recovery markers when their owning session is deleted", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_background_deleted")
       yield* seedSessions(database, [sessionID])
       yield* seedBackground(jobs, sessionID, [{ id: "call-deleted-shell", shellID: "sh_deleted", command: "sleep 60" }])
@@ -1736,6 +1772,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -1747,7 +1784,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("delivers cancellation at the resumed parent's next step", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const store = yield* SessionStore.Service
       const bus = yield* Bus.Service
       const parent = Session.ID.make("ses_background_claimed_parent")
@@ -1757,6 +1795,7 @@ describe("SessionRestart background recovery", () => {
       const observed = yield* Deferred.make<string[]>()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -1790,7 +1829,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("does not bypass a claimed owner's restart budget for a shell notice", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessionID = Session.ID.make("ses_shell_recovery_exhausted")
       yield* seedSessions(database, [sessionID], { time_suspended: Date.now(), resume_attempts: 2 })
       yield* seedBackground(jobs, sessionID, [
@@ -1800,6 +1840,7 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Scope.provide(scope))
       const context = yield* buildExecution(
         scope,
@@ -1831,7 +1872,8 @@ describe("SessionRestart background recovery", () => {
         () =>
           Effect.gen(function* () {
             const database = yield* Database.Service
-            const jobs = yield* Job.Service
+            const previous = yield* jobRegistryBeforeRestart
+            const jobs = previous.jobs
             const bus = yield* Bus.Service
             const store = yield* SessionStore.Service
             const parent = Session.ID.make("ses_shell_child_parent")
@@ -1870,6 +1912,7 @@ describe("SessionRestart background recovery", () => {
             const drained: Session.ID[] = []
             const scope = yield* Scope.make()
             yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+            yield* previous.stop
             const restarted = yield* Job.make.pipe(Scope.provide(scope))
             const context = yield* buildExecution(
               scope,
@@ -1929,7 +1972,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("resumes a background subagent and notifies its parent exactly once", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_subagent_recovery_parent")
       const child = Session.ID.make("ses_subagent_recovery_child")
       const unrelated = Session.ID.make("ses_subagent_unrelated_child")
@@ -1957,6 +2001,7 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -2010,7 +2055,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("delivers a subagent result persisted before restart without rerunning the child", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_subagent_completed_parent")
       const child = Session.ID.make("ses_subagent_completed_child")
       yield* seedSessions(database, [parent])
@@ -2037,6 +2083,7 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -2066,7 +2113,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("delivers a completed outbox row at boot without touching the child", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_outbox_parent")
       const child = Session.ID.make("ses_outbox_child")
       yield* seedSessions(database, [parent])
@@ -2089,6 +2137,7 @@ describe("SessionRestart background recovery", () => {
       const parentWoken = yield* Deferred.make<void>()
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -2199,7 +2248,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const sessions = yield* Session.Service
       const parent = Session.ID.make("ses_outbox_delivered_parent")
       const child = Session.ID.make("ses_outbox_delivered_child")
@@ -2233,6 +2283,7 @@ describe("SessionRestart background recovery", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(scope, () => Effect.void, undefined, restarted)
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -2313,7 +2364,8 @@ describe("SessionRestart background recovery", () => {
       Effect.gen(function* () {
         const database = yield* Database.Service
         const bus = yield* Bus.Service
-        const jobs = yield* Job.Service
+        const previous = yield* jobRegistryBeforeRestart
+        const jobs = previous.jobs
         const parent = Session.ID.make("ses_subagent_budget_parent")
         const children = [
           Session.ID.make("ses_subagent_budget_child_1"),
@@ -2349,6 +2401,7 @@ describe("SessionRestart background recovery", () => {
         )
         const scope = yield* Scope.make()
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+        yield* previous.stop
         const restarted = yield* Job.make.pipe(Scope.provide(scope))
         const context = yield* buildExecution(
           scope,
@@ -2392,7 +2445,8 @@ describe("SessionRestart background recovery", () => {
   it.effect("terminalizes a recovered subagent that exhausts its resume budget", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_subagent_exhausted_parent")
       const child = Session.ID.make("ses_subagent_exhausted_child")
       yield* seedSessions(database, [parent])
@@ -2415,6 +2469,7 @@ describe("SessionRestart background recovery", () => {
       const drained: Session.ID[] = []
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -2446,7 +2501,8 @@ describe("SessionRestart background recovery", () => {
     Effect.gen(function* () {
       const database = yield* Database.Service
       const bus = yield* Bus.Service
-      const jobs = yield* Job.Service
+      const previous = yield* jobRegistryBeforeRestart
+      const jobs = previous.jobs
       const parent = Session.ID.make("ses_restart_order_parent")
       const child = Session.ID.make("ses_restart_order_child")
       yield* seedSessions(database, [parent], { time_suspended: Date.now(), resume_attempts: 1 })
@@ -2476,6 +2532,7 @@ describe("SessionRestart background recovery", () => {
       let parentDrains = 0
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      yield* previous.stop
       const restarted = yield* Job.make.pipe(Effect.provideService(Scope.Scope, scope))
       const context = yield* buildExecution(
         scope,
@@ -2897,6 +2954,12 @@ function attempts(database: Database.Service["Service"], sessionID: Session.ID) 
       Effect.map((row) => row?.attempts),
     )
 }
+
+const jobRegistryBeforeRestart = Effect.gen(function* () {
+  const previous = yield* Scope.fork(yield* Effect.scope)
+  const jobs = yield* Job.make.pipe(Scope.provide(previous))
+  return { jobs, stop: Scope.close(previous, Exit.void) }
+})
 
 /** Builds the local execution layer plus the restart actions against the test harness services. */
 function buildExecution(

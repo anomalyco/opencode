@@ -725,6 +725,12 @@ describe("durable tool calls across a graceful restart", () => {
         const session = yield* create(sessions, project)
         yield* sessions.prompt({ sessionID: session.id, text: "run it" })
         yield* Deferred.await(started)
+        // The inner tool can start before the durable publish lands on the part.
+        yield* waitFor(() =>
+          toolParts(sessions, session.id).pipe(
+            Effect.map((parts) => savedData(parts).some((data) => typeof data.runID === "string")),
+          ),
+        )
         const parts = yield* toolParts(sessions, session.id)
         expect(parts).toMatchObject([
           { id: "call-execute", state: { status: "running", data: { runID: expect.any(String) } } },

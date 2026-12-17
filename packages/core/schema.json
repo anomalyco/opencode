@@ -5,6 +5,10 @@
   "prevIds": ["51c1b500-1d2b-4e04-8b99-d5084944eea3"],
   "ddl": [
     {
+      "name": "execution_lease",
+      "entityType": "tables"
+    },
+    {
       "name": "account_state",
       "entityType": "tables"
     },
@@ -151,6 +155,36 @@
     {
       "name": "worktree",
       "entityType": "tables"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "key",
+      "entityType": "columns",
+      "table": "execution_lease"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "generation",
+      "entityType": "columns",
+      "table": "execution_lease"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "expires_at",
+      "entityType": "columns",
+      "table": "execution_lease"
     },
     {
       "type": "integer",
@@ -3426,6 +3460,13 @@
       "name": "worktree_pk",
       "entityType": "pks",
       "table": "worktree"
+    },
+    {
+      "columns": ["key"],
+      "nameExplicit": false,
+      "name": "execution_lease_pk",
+      "table": "execution_lease",
+      "entityType": "pks"
     },
     {
       "columns": ["id"],

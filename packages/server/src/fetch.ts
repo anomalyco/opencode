@@ -62,7 +62,7 @@ export const serve = Effect.fnUntraced(function* (
 ) {
   // Forked so the returned handler is never delayed; resumed drains are already logged and durably recorded by the
   // execution layer. The sweep runs in the built context, outside the caller's trace.
-  yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions.pipe(
+  yield* Context.get(context, SessionRestart.Service).run.pipe(
     Effect.provideContext(context),
     withoutParentSpan,
     Effect.forkScoped,
