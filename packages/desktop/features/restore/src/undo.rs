@@ -99,12 +99,15 @@ struct UndoCandidate {
     /// Exact undo document key captured while `settle`'s draft was shown, so cross-server
     /// or child-session tab switches flush to the right document key.
     doc: Option<String>,
+    /// Composer `Tracked` version whose full-text digest was deferred by [`arm_undo_settle`].
+    deferred_version: Option<u64>,
 }
 
 impl UndoCandidate {
     fn clear(&mut self) {
         self.settle.step(SettleEvent::Matched);
         self.doc = None;
+        self.deferred_version = None;
     }
 }
 
@@ -232,6 +235,11 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         let restored = matches!(state, Some(Draft::Empty | Draft::Written { .. }));
         if restored {
             let cand = r.undo.candidate.borrow();
+            if cand.deferred_version == Some(version)
+                && let Some(at) = cand.settle.wake_if(|(k, _)| k.as_str() == key, now, SETTLE)
+            {
+                return tx.wake_at(at);
+            }
             let idle = cand.settle.is_idle();
             match state {
                 Some(Draft::Empty) => {
@@ -294,8 +302,16 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     if let Some(at) = host.restore().undo.candidate.borrow().settle.wake_if(|(k, pr)| *k == key && *pr == p, now, SETTLE) {
         return tx.wake_at(at);
     }
+    let version = host.composer_version();
     let (effect, need_doc) = {
         let mut cand = host.restore().undo.candidate.borrow_mut();
+        let cand = &mut *cand;
+        if cand.deferred_version.take() == Some(version)
+            && let Settle::Waiting { value: (k, pr), .. } = &mut cand.settle
+            && *k == key
+        {
+            *pr = p;
+        }
         let same_key = matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if *k == key);
         let effect = cand.settle.step(SettleEvent::Changed { value: (key.clone(), p), now, delay: SETTLE });
         (effect, !same_key || cand.doc.is_none())
@@ -333,6 +349,7 @@ fn take_parked_candidate(host: &dyn RestoreHost) -> Option<(String, u64, String,
         let Settle::Waiting { value: (prev_key, prev_print), .. } = std::mem::take(&mut cand.settle) else {
             return None;
         };
+        cand.deferred_version = None;
         (prev_key, prev_print, cand.doc.take())
     };
     let state = r.undo.drafts.get(&prev_key).copied();
@@ -466,9 +483,9 @@ fn shown_tab_key(r: &crate::Restore, key: &str, server: &ServerKey) -> TabKey {
     }
 }
 
-/// Arms or slides the [`SETTLE`] undo-history deadline for the shown draft using untracked state
-/// without scheduling a full poll. Returns `false` when the caller must call `tx.request_poll()`
-/// (parked candidate from another draft, unloaded undo history, or an elapsed settle window).
+/// Arms or slides the [`SETTLE`] undo-history deadline in O(1) from `composer_version` without
+/// hashing `composer.text`, reading `Tracked` cells, or requesting a same-frame poll.
+/// Full-text digesting runs lazily in [`poll_undo`] / [`flush_undo`] when settling or switching.
 pub fn arm_undo_settle(
     r: &crate::Restore,
     window_id: &str,
@@ -477,81 +494,71 @@ pub fn arm_undo_settle(
     composer_version: u64,
     now: f64,
     tx: &mut Tx,
-) -> bool {
+) {
     if window_id.is_empty() || composer.is_secure() {
-        return true;
+        return;
     }
-    let Some(key) = r.shown.as_deref() else { return true };
-    if matches!(
-        &r.undo.candidate.borrow().settle,
-        Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key
-    ) {
-        return false;
+    let Some(key) = r.shown.as_deref() else { return };
+    let mut cand = r.undo.candidate.borrow_mut();
+    let cand = &mut *cand;
+    if matches!(&cand.settle, Settle::Waiting { value: (prev, _), .. } if prev.as_str() != key) {
+        tx.wake_after(std::time::Duration::ZERO);
+        return;
     }
     let state = r.undo.drafts.get(key).copied();
     match state {
-        None => return false,
-        Some(Draft::Asked) => return true,
+        None => { tx.wake_after(std::time::Duration::ZERO); return; }
+        Some(Draft::Asked) => return,
         Some(Draft::Empty | Draft::Written { .. }) => {}
     }
-    let len = composer.history_len();
-    let next_print = if len == (0, 0)
+    if composer.history_len() == (0, 0)
         && matches!(state, Some(Draft::Empty | Draft::Written { len: (0, 0), .. }))
     {
-        None
-    } else {
-        let p = print_of(&r.undo, key, composer_version, composer);
-        if matches!(state, Some(Draft::Written { print: wp, .. }) if wp == p) {
-            None
-        } else {
-            Some(p)
-        }
-    };
-    let mut cand = r.undo.candidate.borrow_mut();
-    let cand = &mut *cand;
-    let Some(p) = next_print else {
         if !cand.settle.is_idle() {
             cand.clear();
         }
-        return true;
+        return;
+    }
+    let same_ver = match cand.deferred_version {
+        Some(v) => v == composer_version && matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if k.as_str() == key),
+        None => r.undo.print.borrow().as_ref().is_some_and(|p| p.key == key && p.version == composer_version),
     };
-    match &mut cand.settle {
-        Settle::Waiting { value: (k, pr), since } if k.as_str() == key && *pr == p => {
-            if now - *since + 1e-9 < SETTLE {
-                tx.wake_at(*since + SETTLE);
-                true
-            } else {
-                false
-            }
+    if same_ver {
+        if let Settle::Waiting { value: (k, _), since } = &cand.settle
+            && k.as_str() == key
+            && (!now.is_finite() || now - *since + 1e-9 >= SETTLE)
+        {
+            tx.wake_after(std::time::Duration::ZERO);
         }
+        return;
+    }
+    if !now.is_finite() {
+        tx.wake_after(std::time::Duration::ZERO);
+        return;
+    }
+    match &mut cand.settle {
         Settle::Waiting { value: (k, pr), since } if k.as_str() == key => {
-            *pr = p;
+            *pr = 0;
             *since = now;
             if cand.doc.is_none() {
                 cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
             }
-            tx.wake_at(now + SETTLE);
-            true
         }
-        _ => match cand.settle.step(SettleEvent::Changed { value: (key.to_owned(), p), now, delay: SETTLE }) {
-            SettleEffect::WakeAt(at) => {
-                cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
-                tx.wake_at(at);
-                true
-            }
-            SettleEffect::Ready(_) => false,
-            SettleEffect::None => true,
-        },
+        _ => {
+            cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since: now };
+            cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+        }
     }
+    cand.deferred_version = Some(composer_version);
+    tx.wake_at(now + SETTLE);
 }
 
 /// The shown draft's print: the same while its step counts and words are.
 fn print(host: &dyn RestoreHost, key: &str) -> u64 {
-    print_of(&host.restore().undo, key, host.composer_version(), host.composer())
-}
-
-fn print_of(kept: &Kept, key: &str, version: u64, composer: &rune::TextEdit) -> u64 {
+    let version = host.composer_version();
+    let composer = host.composer();
     let len = composer.history_len();
+    let kept = &host.restore().undo;
     let mut slot = kept.print.borrow_mut();
     if let Some(p) = slot.as_mut()
         && p.key == key

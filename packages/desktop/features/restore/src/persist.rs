@@ -484,7 +484,7 @@ fn flush_drafts_debounced(
 
 /// Arms `DraftPersistDebounce` for a retained same-route composer edit without polling.
 /// Returns `true` only when the 1.0 s max-wait ceiling elapsed (`draft_debounce` stays pending
-/// for [`flush_pending_active_draft`]); calls `tx.request_poll()` if a full tick is needed.
+/// for [`flush_pending_active_draft`]); schedules a keyed next-frame wake on transition edge cases.
 pub fn arm_draft_persist(
     r: &crate::Restore, composer: (u64, u64, u64, u64), full: (u64, u64, u64, u64),
     server: &opencode_kit::servers::ServerKey, now: f64, tx: &mut rune::Tx,
@@ -496,11 +496,9 @@ pub fn arm_draft_persist(
             && r.last_seen_route.get() == Some(full.2)
             && ((p.parked_drafts, p.tabs, p.route, p.checkout) == full
                 || r.full_drafts_ver.get() == Some(full_key))
-    }) else { tx.request_poll(); return false; };
-    if composer_key(prev) == composer {
-        RouteDraftDebounce::reset(&r.route_draft_debounce); r.reset_draft_debounce(); return false;
-    }
-    if r.route_draft_debounce.get().is_pending() { tx.request_poll(); return false; }
+    }) else { tx.wake_after_key(DRAFT_PERSIST_WAKE_KEY, std::time::Duration::ZERO); return false; };
+    RouteDraftDebounce::reset(&r.route_draft_debounce);
+    if composer_key(prev) == composer { r.reset_draft_debounce(); return false; }
     if !r.draft_debounce.get().is_pending() { *r.pending_draft_server.borrow_mut() = Some(server.clone()); }
     let mut state = r.draft_debounce.get();
     match state.step(DraftPersistDebounceEvent::Dirty { composer, now }) {

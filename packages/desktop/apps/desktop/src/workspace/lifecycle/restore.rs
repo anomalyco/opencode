@@ -684,11 +684,10 @@ impl App {
     pub(crate) fn draft_documents(&self) -> HashMap<String, String> { draft_documents(self) }
     pub(crate) fn flush_pending_draft(&mut self) { if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); } }
     pub(crate) fn arm_composer_draft_persist(&mut self, tx: &mut Tx) {
-        let win = rune::Tracked::untracked(&self.window);
-        if !crate::attended() || win.is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }
+        if !crate::attended() || rune::Tracked::untracked(&self.window).is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }
         let (v, now, r, srv) = (urgent_persist_ver(self), tx.clock(), self.kernel.slots.untracked(&RESTORE), self.checkout.active_untracked());
         let flush = persist::arm_draft_persist(r, (v.composer, v.attach, v.quote, v.add_menu), (v.parked_drafts, v.tabs, v.route, v.checkout), srv, now, tx);
-        if !undo::arm_undo_settle(r, &win.id, srv, rune::Tracked::untracked(&self.composer), rune::Tracked::version(&self.composer), now, tx) { tx.request_poll(); }
+        undo::arm_undo_settle(r, &rune::Tracked::untracked(&self.window).id, srv, rune::Tracked::untracked(&self.composer), rune::Tracked::version(&self.composer), now, tx);
         if flush { let _p = rune::tracked::Paused::new(); persist::flush_pending_active_draft(self); }
     }
     pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> {
