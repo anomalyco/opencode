@@ -190,8 +190,11 @@ opt-level = 3
 [profile.dev.package.memchr]
 opt-level = 3
 
-# Cold tooling and OS-shell crates (not per-frame paint/layout/text loops): skip -O2 LLVM codegen
-# in dev (109.40 s / 100.07 s CG and 43.98 s / 39.01 s CG on Apple M4); -O0 avoids the 1.99.1 -O1 bug.
+# Outside normal windowed app frames (`rune-devtools` still holds optional `--desktop` compositing
+# in `tooling/virtual_desktop/composite.rs`, `inspect_socket` recording in
+# `tooling/inspect_socket/recording.rs`, and debug-only `tooling/perf_warn.rs` meters): skip -O2
+# LLVM codegen in dev (109.40 s / 100.07 s CG and 43.98 s / 39.01 s CG on Apple M4); -O0 avoids
+# rustc 1.99.1's AArch64 -O1 bug.
 [profile.dev.package.rune-devtools]
 opt-level = 0
 [profile.dev.package.rune-shell]
