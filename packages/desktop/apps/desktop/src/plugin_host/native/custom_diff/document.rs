@@ -64,10 +64,11 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
         cx::read(Dep::CustomDiff(id));
         let st = with_app("DiffDocument.Status", |app| {
             if crate::files::split::is_failed_custom_diff(app, &p_st, id) { return Ok("error"); }
-            if crate::files::split::ready_module(app).is_some() { return Ok("ready"); }
+            if let Some(m) = crate::files::split::ready_module(app) {
+                return Ok(if (m.custom_diff_is_owned)(app, &p_st, id) { "ready" } else { "error" });
+            }
             if crate::files::split::has_pending_custom_diff(app, &p_st, id) { return Ok("loading"); }
-            if crate::files::split::is_failed(app) { return Ok("error"); }
-            Ok("ready")
+            Ok("error")
         })?;
         Ok(ctx.new_str(st))
     });

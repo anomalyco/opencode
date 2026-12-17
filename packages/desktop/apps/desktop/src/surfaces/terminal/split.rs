@@ -317,6 +317,11 @@ pub(crate) fn cancel_for_server(s: &mut App, key: &ServerKey, reason: &str) {
 
 /// Drops pending opens for a closing terminal tab and queues its close if the chunk is loading/restoring.
 pub(crate) fn on_tab_closing(s: &mut App, sid: &str, id: &str) {
+    let origin = ActionOrigin::capture_for_session(s, Some(sid));
+    on_tab_closing_with_origin(s, sid, id, origin);
+}
+
+fn on_tab_closing_with_origin(s: &mut App, sid: &str, id: &str, origin: ActionOrigin) {
     if ready_module(s).is_some() { return; }
     let _ = retain_pending(s, "Terminal tab closed", |a| match a {
         PendingTerminalAction::Select { sid: a_sid, id: a_id, .. }
@@ -331,7 +336,6 @@ pub(crate) fn on_tab_closing(s: &mut App, sid: &str, id: &str) {
         st.pending.iter().any(|a| matches!(a, PendingTerminalAction::CloseSessionTab { sid: s0, id: i0, .. } if s0 == sid && i0 == id))
     });
     if should_queue && !dup {
-        let origin = ActionOrigin::capture_for_session(s, Some(sid));
         let evicted = push_bounded(
             &mut s.kernel.slots.get_or_default_mut_untracked(&TERMINAL_SURFACE_SPLIT).pending,
             PendingTerminalAction::CloseSessionTab { origin, sid: sid.to_owned(), id: id.to_owned() },
@@ -594,9 +598,9 @@ pub(crate) fn start_terminal(s: &App, sid: &str, title: Option<String>, cwd: Opt
     Err("Terminal is loading on split web; retry once ready or use Terminal.OpenAsync".to_owned())
 }
 
-pub(crate) fn close_session_tab(s: &mut App, sid: &str, id: &str, tx: &mut Tx) {
+pub(crate) fn close_session_tab_with_origin(s: &mut App, sid: &str, id: &str, origin: ActionOrigin, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.close_session_terminal_tab)(s, sid, id, tx); return; }
-    on_tab_closing(s, sid, id);
+    on_tab_closing_with_origin(s, sid, id, origin);
 }
 
 pub(crate) fn write_session(s: &App, sid: &str, id: &str, bytes: Vec<u8>) {

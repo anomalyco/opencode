@@ -344,8 +344,9 @@ pub(crate) fn open_link(s: &mut App, sid: &str, from: Option<&str>, href: &str, 
 }
 
 pub(crate) fn custom_diff_focus(s: &mut App, plugin: &str, id: u64, path: &str) {
+    if super::is_failed_custom_diff(s, plugin, id) { return; }
     if let Some(m) = ready_module(s) { (m.custom_diff_focus)(s, plugin, id, path); return; }
-    if focus_pending_custom_diff(s, plugin, id, path) || super::is_failed_custom_diff(s, plugin, id) { return; }
+    if focus_pending_custom_diff(s, plugin, id, path) { return; }
     enqueue(s, Some(PA::CustomDiffFocus { plugin: plugin.to_owned(), id, path: path.to_owned() }), false, None);
 }
 

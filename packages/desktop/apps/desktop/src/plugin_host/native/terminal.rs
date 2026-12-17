@@ -194,8 +194,11 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
     method(ctx, obj, "Close", move |_, _| {
         let (sid, id) = (s_close.clone(), i_close.clone());
         with_app("PtySession.Close", |app| {
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&sid));
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                crate::terminal::split::close_session_tab(s, &sid, &id, tx);
+                if origin.matches_target_session(s, &sid) {
+                    crate::terminal::split::close_session_tab_with_origin(s, &sid, &id, origin, tx);
+                }
             }));
             Ok(())
         })?;
@@ -207,8 +210,11 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
         let text = arg_str(ctx, args, 0)?;
         let (sid, id) = (s_write.clone(), i_write.clone());
         with_app("PtySession.Write", |app| {
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&sid));
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                crate::terminal::split::write_session(s, &sid, &id, text.into_bytes());
+                if origin.matches_target_session(s, &sid) {
+                    crate::terminal::split::write_session(s, &sid, &id, text.into_bytes());
+                }
             }));
             Ok(())
         })?;
