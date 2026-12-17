@@ -177,7 +177,7 @@ pub(crate) fn choices_failed(s: &mut App) {
 /// Each frame: a held send goes through once the session has opened, or ends when its draft,
 /// route, or composer payload changed. True when it went.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    if s.queue.submit.state == State::Idle {
+    if rune::Tracked::untracked(&s.queue.submit).state == State::Idle {
         return false;
     }
     if crate::location_missing::replaces_composer(s) {
@@ -185,24 +185,36 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         return false;
     }
     let current_stamp = ComposerStamp::of(s);
-    if let State::Catalog { server, directory, route, draft, deadline, stamp, .. } = &s.queue.submit.state {
-        if server != crate::servers::runtime::active(s)
-            || directory != s.draft_dir()
-            || route != &*s.route
-            || draft != &s.composer.text
-            || *stamp != current_stamp
-        {
-            s.queue.submit.step(Event::Cancel);
-            return false;
+    match &rune::Tracked::untracked(&s.queue.submit).state {
+        State::Idle => return false,
+        State::Held { draft, route, stamp, .. } => {
+            if draft == &rune::Tracked::untracked(&s.composer).text
+                && route == rune::Tracked::untracked(&s.route)
+                && *stamp == current_stamp
+                && rune::Tracked::untracked(&s.opening).is_some()
+            {
+                return false;
+            }
         }
-        let choices = s.picker_reads().draft_choices(directory);
-        if *s.clock >= *deadline || !s.server_connected() || choices == DraftChoices::Unavailable {
-            s.queue.submit.step(Event::Cancel);
-            choices_failed(s);
-            return true;
-        }
-        if choices == DraftChoices::Loading {
-            return false;
+        State::Catalog { server, directory, route, draft, deadline, stamp, .. } => {
+            if !crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(s))
+                || directory != s.draft_dir()
+                || route != rune::Tracked::untracked(&s.route)
+                || draft != &rune::Tracked::untracked(&s.composer).text
+                || *stamp != current_stamp
+            {
+                s.queue.submit.step(Event::Cancel);
+                return false;
+            }
+            let choices = s.picker_reads().draft_choices(directory);
+            if *s.clock >= *deadline || !s.server_connected() || choices == DraftChoices::Unavailable {
+                s.queue.submit.step(Event::Cancel);
+                choices_failed(s);
+                return true;
+            }
+            if choices == DraftChoices::Loading || rune::Tracked::untracked(&s.opening).is_some() {
+                return false;
+            }
         }
     }
     let event = Event::Settled { draft: &s.composer.text, route: &s.route, stamp: current_stamp, opening: s.opening.is_some() };

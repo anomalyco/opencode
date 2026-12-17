@@ -590,6 +590,9 @@ impl session_view::TimelineHost for App {
     fn chip_preview(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
         Some(self.kernel.slots.get(&crate::app::CHIP_PREVIEW))
     }
+    fn chip_preview_untracked(&self) -> Option<&session_view::session_chips::preview::ChipPreview> {
+        self.kernel.slots.try_untracked(&crate::app::CHIP_PREVIEW)
+    }
     fn chip_preview_mut(&mut self) -> Option<&mut session_view::session_chips::preview::ChipPreview> {
         Some(self.kernel.slots.get_mut(&crate::app::CHIP_PREVIEW))
     }
