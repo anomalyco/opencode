@@ -100,14 +100,21 @@ struct DesiredTunnel {
 /// Sends `experimental.browser/tunnel.grant` on the active remote [`TunnelProxy`] for a trusted
 /// desktop navigation URL (`packages/gui-plugins/src/browser/pane.ts:609-644`, opencode#66217).
 /// No-op for local servers, non-HTTP(S) URLs, or legacy servers that did not advertise `tunnel.ws.v1`.
-pub fn grant_remote_navigation(app: &App, sid: Option<&str>, url: &str) {
-    let server_key = app.browser_server_for_session(sid);
-    if server_key.is_sidecar() && app.session_server_is_local(sid) {
+pub fn grant_remote_navigation_for(app: &App, owner: Option<&ServerKey>, sid: Option<&str>, url: &str) {
+    let inferred;
+    let server_key = match owner {
+        Some(k) => k,
+        None => {
+            inferred = app.browser_server_for_session(sid);
+            &inferred
+        }
+    };
+    if server_key.is_sidecar() && app.session_server_is_local_for(owner, sid) {
         return;
     }
     let Some(target) = parse_http_url_target(url) else { return };
     let st = app.kernel.slots.untracked(&BROWSER_RPC);
-    if let Some(active) = st.tunnels.tunnels.get(&server_key) {
+    if let Some(active) = st.tunnels.tunnels.get(server_key) {
         active.proxy.grant_private_target(target, Vec::new());
     }
 }

@@ -2,6 +2,8 @@
 // arguments, the scripts run inside a distro, and the parsers for `--list --verbose`,
 // `--list --online` and `opencode --version`.
 
+const decode = require("./decode");
+
 const runtime = {};
 
 // How long a `wsl.exe` command may take: long enough for a cold start, short enough to fail
@@ -32,9 +34,103 @@ runtime.quote = function quote(value) {
     return "'" + value.replace(/'/g, "'\"'\"'") + "'";
 };
 
+// Format-split sentinel so shell startup echoing the command line cannot forge a match.
+const PATH_PROBE_CMD = "printf '\\n__OC_%s__=%s\\n' PATH \"$PATH\"";
+const FISH_PATH_PROBE_CMD = "printf '\\n__OC_%s__=%s\\n' PATH (string join : -- $PATH)";
+
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const RESERVED_ENV_KEYS = new Set([
+    "XDG_STATE_HOME",
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_CLIENT",
+    "WSLENV",
+]);
+
+function isAllowedServiceEnv(key, value) {
+    return (
+        typeof key === "string" &&
+        typeof value === "string" &&
+        ENV_KEY.test(key) &&
+        !RESERVED_ENV_KEYS.has(key) &&
+        !key.startsWith("__oc_") &&
+        !key.includes("\0") &&
+        !value.includes("\0")
+    );
+}
+
 // The managed CLI's path, when installed.
 runtime.DISCOVER_SCRIPT =
     'cli=""\nif [ -z "$cli" ] && [ -x "$HOME/.opencode/bin/opencode" ]; then cli="$HOME/.opencode/bin/opencode"; fi\nif [ -n "$cli" ]; then printf \'%s\\n\' "$cli"; fi\n';
+
+// Prints the saved `service.json` (or `service-local.json` for local builds) inside a
+// format-split sentinel so login-shell startup output cannot corrupt JSON parsing. Matches
+// `shell_env.rs` config-dir resolution: `OPENCODE_CONFIG_DIR`, else `<XDG_CONFIG_HOME ||
+// $HOME/.config>/opencode`. Prints nothing when absent or unreadable.
+runtime.serviceConfigScript = function serviceConfigScript(packaged, marker) {
+    const file = packaged ? "service.json" : "service-local.json";
+    const lines = [
+        '__oc_d="${OPENCODE_CONFIG_DIR:-}"',
+        '[ -n "$__oc_d" ] || [ -z "${XDG_CONFIG_HOME:-}" ] || __oc_d="$XDG_CONFIG_HOME/opencode"',
+        '[ -n "$__oc_d" ] || [ -z "${HOME:-}" ] || __oc_d="$HOME/.config/opencode"',
+        `__oc_f="$__oc_d/${file}"`,
+        'if [ -n "$__oc_d" ] && [ -f "$__oc_f" ] && [ -r "$__oc_f" ]; then',
+    ];
+    if (marker) {
+        lines.push(`  printf '\\n__OC_%s__\\n' ${runtime.quote(`SVC_BEGIN_${marker}`)}`);
+    }
+    lines.push('  cat -- "$__oc_f" 2>/dev/null || true');
+    if (marker) {
+        lines.push(`  printf '\\n__OC_%s__\\n' ${runtime.quote(`SVC_END_${marker}`)}`);
+    }
+    lines.push("fi", "");
+    return lines.join("\n");
+};
+
+// Extracts valid string-to-string entries from a `service.json` payload's top-level `env`
+// object, skipping reserved sidecar keys and NUL bytes. Returns an empty map on missing,
+// non-object, or malformed JSON.
+runtime.parseServiceEnv = function parseServiceEnv(output, marker) {
+    const out = Object.create(null);
+    if (typeof output !== "string" || output.length === 0) {
+        return out;
+    }
+    let text = output;
+    if (marker) {
+        const begin = `\n__OC_SVC_BEGIN_${marker}__\n`;
+        const end = `\n__OC_SVC_END_${marker}__\n`;
+        const normalized = text.replace(/\r\n/g, "\n");
+        const start = normalized.indexOf(begin);
+        if (start === -1) {
+            return out;
+        }
+        const from = start + begin.length;
+        const stop = normalized.indexOf(end, from);
+        if (stop === -1) {
+            return out;
+        }
+        text = normalized.slice(from, stop);
+    }
+    const parsed = decode(text);
+    if (
+        parsed === null ||
+        typeof parsed !== "object" ||
+        Array.isArray(parsed) ||
+        !Object.prototype.hasOwnProperty.call(parsed, "env")
+    ) {
+        return out;
+    }
+    const env = parsed.env;
+    if (env === null || typeof env !== "object" || Array.isArray(env)) {
+        return out;
+    }
+    for (const key of Object.keys(env)) {
+        const value = env[key];
+        if (isAllowedServiceEnv(key, value)) {
+            out[key] = value;
+        }
+    }
+    return out;
+};
 
 runtime.versionScript = function versionScript(command) {
     return `if [ -x ${command} ]; then ${command} --version 2>/dev/null || true; fi\n`;
@@ -57,18 +153,116 @@ runtime.installScript = function installScript(version) {
     );
 };
 
-// The server's script: off the Windows PATH, a password, no file watcher, `serve` on `port`.
-runtime.sidecarScript = function sidecarScript(opencode, password, port, packaged) {
+// The server's script: bounded login-shell PATH probe (merged ahead of inherited PATH and
+// deduplicated), standard user bin dirs, Windows `/mnt/*` stripped, saved `opencode service set
+// env` applied before loopback `NO_PROXY`/`no_proxy` merge and sidecar-authoritative overrides,
+// then `serve` on `port`.
+runtime.sidecarScript = function sidecarScript(opencode, password, port, packaged, serviceEnv) {
+    const envLines = [];
+    if (serviceEnv !== null && typeof serviceEnv === "object" && !Array.isArray(serviceEnv)) {
+        for (const key of Object.keys(serviceEnv)) {
+            const value = serviceEnv[key];
+            if (isAllowedServiceEnv(key, value)) {
+                envLines.push(`__oc_export ${runtime.quote(key)} ${runtime.quote(value)}`);
+            }
+        }
+    }
+    if (envLines.length > 0) {
+        envLines.unshift(
+            "__oc_export() {",
+            '  __oc_decl=$(declare -p "$1" 2>/dev/null || true)',
+            '  __oc_attrs="${__oc_decl#declare -}"',
+            '  case "${__oc_attrs%% *}" in *[raA]*) return 0 ;; esac',
+            '  export -- "$1=$2" 2>/dev/null || true',
+            "}"
+        );
+    }
     return [
         "set -euo pipefail",
-        'cd "$HOME" || cd /',
-        'PATH=$(awk -v RS=: -v ORS=: \'$0 !~ /^\\/mnt\\//\' <<<"$PATH" | sed "s/:$//")',
+        'cd "${HOME:-/}" || cd /',
+        "__oc_user=$(id -un 2>/dev/null || true)",
+        '__oc_shell=""',
+        'if [ -n "$__oc_user" ]; then',
+        '  __oc_shell=$(getent passwd "$__oc_user" 2>/dev/null | head -n 1 | cut -d: -f7 || true)',
+        "fi",
+        'if [ -z "$__oc_shell" ]; then',
+        '  __oc_shell="${SHELL:-/bin/bash}"',
+        "fi",
+        '__oc_shell_name="${__oc_shell##*/}"',
+        'if [ -n "$__oc_shell" ] && [ -f "$__oc_shell" ] && [ -x "$__oc_shell" ]; then',
+        '  case "$__oc_shell_name" in',
+        '    ""|nu|nu.exe) ;;',
+        "    *)",
+        `      __oc_probe_cmd=${runtime.quote(PATH_PROBE_CMD)}`,
+        '      if [ "$__oc_shell_name" = "fish" ]; then',
+        `        __oc_probe_cmd=${runtime.quote(FISH_PATH_PROBE_CMD)}`,
+        "      fi",
+        "      for __oc_probe_flag in -ilc -lc; do",
+        "        __oc_probe_rc=0",
+        "        if command -v timeout >/dev/null 2>&1; then",
+        '          __oc_probe_out=$(timeout 5 "$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null 2>/dev/null) || __oc_probe_rc=$?',
+        "        else",
+        '          __oc_probe_out=$("$__oc_shell" "$__oc_probe_flag" "$__oc_probe_cmd" </dev/null 2>/dev/null) || __oc_probe_rc=$?',
+        "        fi",
+        '        __oc_probed_path=$(printf \'%s\\n\' "$__oc_probe_out" | awk \'/^__OC_PATH__=/{sub(/^__OC_PATH__=/, ""); val=$0} END{printf "%s", val}\' || true)',
+        '        if [ -n "$__oc_probed_path" ]; then',
+        '          PATH="${__oc_probed_path}${PATH:+:$PATH}"',
+        "          break",
+        "        fi",
+        '        if [ "$__oc_probe_rc" -eq 124 ]; then',
+        "          break",
+        "        fi",
+        "      done",
+        "      ;;",
+        "  esac",
+        "fi",
+        'PATH="${PATH:-}"',
+        'if [ -n "${HOME:-}" ]; then',
+        '  for __oc_dir in "$HOME/.local/bin" "$HOME/.opencode/bin"; do',
+        '    case ":$PATH:" in',
+        '      *":$__oc_dir:"*) ;;',
+        '      *) PATH="${__oc_dir}${PATH:+:$PATH}" ;;',
+        "    esac",
+        "  done",
+        "fi",
+        '__oc_clean=""',
+        '__oc_rest="${PATH}:"',
+        'while [ -n "$__oc_rest" ]; do',
+        '  __oc_entry="${__oc_rest%%:*}"',
+        '  __oc_rest="${__oc_rest#*:}"',
+        '  case "$__oc_entry" in',
+        '    ""|/mnt|/mnt/*) continue ;;',
+        "  esac",
+        '  case ":$__oc_clean:" in',
+        '    *":$__oc_entry:"*) ;;',
+        '    *) __oc_clean="${__oc_clean:+$__oc_clean:}$__oc_entry" ;;',
+        "  esac",
+        "done",
+        'PATH="$__oc_clean"',
         "export PATH",
         "export WSLENV=",
         "export OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER=true",
+        ...envLines,
+        '__oc_no_proxy=""',
+        'for __oc_np_src in "${NO_PROXY:-}" "${no_proxy:-}" "127.0.0.1,localhost,::1"; do',
+        '  __oc_rest="${__oc_np_src},"',
+        '  while [ -n "$__oc_rest" ]; do',
+        '    __oc_entry="${__oc_rest%%,*}"',
+        '    __oc_rest="${__oc_rest#*,}"',
+        '    __oc_entry="${__oc_entry#"${__oc_entry%%[![:space:]]*}"}"',
+        '    __oc_entry="${__oc_entry%"${__oc_entry##*[![:space:]]}"}"',
+        '    [ -n "$__oc_entry" ] || continue',
+        '    case ",$__oc_no_proxy," in',
+        '      *",$__oc_entry,"*) ;;',
+        '      *) __oc_no_proxy="${__oc_no_proxy:+$__oc_no_proxy,}$__oc_entry" ;;',
+        "    esac",
+        "  done",
+        "done",
+        'export NO_PROXY="$__oc_no_proxy"',
+        'export no_proxy="$__oc_no_proxy"',
         "export OPENCODE_CLIENT=desktop",
         `export OPENCODE_SERVER_PASSWORD=${runtime.quote(password)}`,
-        'export XDG_STATE_HOME="$HOME/.local/state"',
+        'export XDG_STATE_HOME="${HOME:-}/.local/state"',
         `exec ${runtime.quote(opencode)} --log-level ${packaged ? "warn" : "info"} serve --hostname 0.0.0.0 --port ${port}`,
     ].join("\n");
 };

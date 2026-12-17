@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use opencode_kit::integration::{Authorization, McpServer, McpStatus};
+use opencode_kit::servers::ServerKey;
 use rune::machine::{Attempt, Seq};
 use rune::{Key, KeyEvent, TextEdit, Tx};
 
@@ -42,6 +43,8 @@ pub enum Detail {
 }
 
 pub struct Dialog {
+    /// The server whose folder it lists.
+    pub server: ServerKey,
     /// The folder whose servers it lists.
     pub dir: String,
     pub search: TextEdit,
@@ -52,6 +55,7 @@ pub struct Dialog {
 /// One server's connect, disconnect or sign-in in flight (`McpToggle`), in a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Toggle {
+    pub server: ServerKey,
     pub dir: String,
     pub name: String,
     pub attempt: Attempt,
@@ -105,6 +109,26 @@ pub enum McpReply {
 pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
     fn mcp(&self) -> &Mcp;
     fn mcp_mut(&mut self) -> &mut Mcp;
+    /// Untracked shared reference to the MCP state when registered (avoids recording a `Tracked`
+    /// read or panicking when the slot is absent during server teardown).
+    fn mcp_untracked(&self) -> Option<&Mcp> {
+        Some(self.mcp())
+    }
+    /// Whether `a` and `b` identify the same live server peer (hosts with aliased peer keys may
+    /// override this to compare canonical peers).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        a == b
+    }
+    /// The server the window currently works against (defaults to the local sidecar).
+    fn active_server(&self) -> ServerKey {
+        ServerKey::sidecar()
+    }
+    /// The server the window's foreground page is on (defaults to [`Self::active_server`]).
+    /// Hosts that temporarily check out parked servers while polling background jobs override
+    /// this so background replies are not mistaken for the foreground server.
+    fn foreground_server(&self) -> ServerKey {
+        self.active_server()
+    }
     /// Folder opened when toggling the MCPs dialog (the active session's or draft's directory).
     fn active_directory(&self) -> String;
     /// Whether this window may mutate server state (defaults to [`opencode_kernel::AppEnv::is_live`]).
@@ -132,9 +156,19 @@ pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + open
     }
     /// Schedules an off-thread server request, timer, or next-poll deferred reply.
     fn spawn_job(&mut self, job: McpJob);
+    /// Schedules an off-thread server request, timer, or deferred reply on `server`.
+    fn spawn_job_on(&mut self, server: &ServerKey, job: McpJob) {
+        let _ = server;
+        self.spawn_job(job);
+    }
     /// Notified when an active MCP toggle for `dir` settles or times out (for new-session startup).
     fn on_toggle_settled(&mut self, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
         let _ = (dir, attempt, ok, tx);
+    }
+    /// Notified when an active MCP toggle for `(server, dir)` settles or times out.
+    fn on_toggle_settled_on(&mut self, server: &ServerKey, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
+        let _ = server;
+        self.on_toggle_settled(dir, attempt, ok, tx);
     }
 }
 
@@ -144,8 +178,8 @@ pub trait McpHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + open
 #[derive(Default)]
 pub struct Mcp {
     pub open: Option<Dialog>,
-    /// Servers by folder (`""` for the server's default location).
-    servers: HashMap<String, Vec<McpServer>>,
+    /// Servers by `(server, folder)` (`""` for the server's default location).
+    servers: HashMap<(ServerKey, String), Vec<McpServer>>,
     toggles: Vec<Toggle>,
     issued: Seq,
     /// The sign-in that also takes a pasted redirect URL.
@@ -153,19 +187,40 @@ pub struct Mcp {
 }
 
 impl Mcp {
-    /// `dir`'s servers by name, once read.
-    pub fn servers(&self, dir: &str) -> Option<&[McpServer]> {
-        self.servers.get(dir).map(Vec::as_slice)
+    /// `dir`'s servers by name on `server`, once read.
+    pub fn servers_on(&self, server: &ServerKey, dir: &str) -> Option<&[McpServer]> {
+        self.servers.iter().find_map(|((s, d), v)| (s == server && d == dir).then_some(v.as_slice()))
     }
 
-    /// A row's toggle is running: it takes no new toggle.
-    pub fn is_busy(&self, dir: &str, name: &str) -> bool {
-        self.toggles.iter().any(|t| t.dir == dir && t.name == name)
+    /// All cached `(server, dir, list)` entries across servers.
+    pub fn iter_servers(&self) -> impl Iterator<Item = (&ServerKey, &str, &[McpServer])> {
+        self.servers.iter().map(|((s, d), v)| (s, d.as_str(), v.as_slice()))
     }
 
-    /// The toggles in flight in `dir`, which a new session there waits for (`toggling`).
-    pub fn toggling_in(&self, dir: &str) -> Vec<Attempt> {
-        self.toggles.iter().filter(|t| t.dir == dir).map(|t| t.attempt).collect()
+    /// A row's toggle is running on `server`: it takes no new toggle.
+    pub fn is_busy_on(&self, server: &ServerKey, dir: &str, name: &str) -> bool {
+        self.toggles.iter().any(|t| t.server == *server && t.dir == dir && t.name == name)
+    }
+
+    /// The toggles in flight in `dir` on `server`, which a new session there waits for (`toggling`).
+    pub fn toggling_in_on(&self, server: &ServerKey, dir: &str) -> Vec<Attempt> {
+        self.toggles.iter().filter(|t| t.server == *server && t.dir == dir).map(|t| t.attempt).collect()
+    }
+
+    /// Drops cached server lists and in-flight toggles for `server` when its connection is
+    /// removed or replaced, leaving `open` and `sign_in` untouched so `OverlayStack` stays in sync.
+    /// Returns each dropped toggle's `(dir, attempt)` so callers can settle waiting session starts.
+    pub fn forget_server(&mut self, server: &ServerKey) -> Vec<(String, Attempt)> {
+        self.servers.retain(|(s, _), _| s != server);
+        let mut dropped = Vec::new();
+        self.toggles.retain(|t| {
+            if t.server != *server {
+                return true;
+            }
+            dropped.push((t.dir.clone(), t.attempt));
+            false
+        });
+        dropped
     }
 
     pub fn is_open(&self) -> bool {
@@ -181,27 +236,39 @@ impl Mcp {
     }
 }
 
-/// `dir`'s servers by name, once read.
+/// `dir`'s servers by name on the active server, once read.
 pub fn servers<'a>(host: &'a dyn McpHost, dir: &str) -> Option<&'a [McpServer]> {
-    host.mcp().servers(dir)
+    let server = host.active_server();
+    host.mcp().servers_on(&server, dir)
 }
 
-/// A row's toggle is running: it takes no new toggle.
+/// A row's toggle is running on the active server: it takes no new toggle.
 pub fn busy(host: &dyn McpHost, dir: &str, name: &str) -> bool {
-    host.mcp().is_busy(dir, name)
+    let server = host.active_server();
+    host.mcp().is_busy_on(&server, dir, name)
 }
 
-/// The toggles in flight in `dir`, which a new session there waits for (`toggling`).
+/// The toggles in flight in `dir` on the active server, which a new session there waits for (`toggling`).
 pub fn toggling_in(host: &dyn McpHost, dir: &str) -> Vec<Attempt> {
-    host.mcp().toggling_in(dir)
+    let server = host.active_server();
+    host.mcp().toggling_in_on(&server, dir)
 }
 
-/// Reads `dir`'s servers again.
+/// Reads `dir`'s servers again on the active server.
 pub fn sync(host: &mut dyn McpHost, dir: &str) {
-    host.spawn_job(McpJob::Server {
-        delay: Duration::ZERO,
-        request: McpRequest::ListServers { dir: dir.to_owned() },
-    });
+    let server = host.active_server();
+    sync_on(host, &server, dir);
+}
+
+/// Reads `dir`'s servers again on `server`.
+pub fn sync_on(host: &mut dyn McpHost, server: &ServerKey, dir: &str) {
+    host.spawn_job_on(
+        server,
+        McpJob::Server {
+            delay: Duration::ZERO,
+            request: McpRequest::ListServers { dir: dir.to_owned() },
+        },
+    );
 }
 
 /// Opens the MCPs dialog on the active session's or draft's folder, or closes it.
@@ -215,14 +282,19 @@ pub fn toggle_dialog(host: &mut dyn McpHost, tx: &mut Tx) {
     open_dialog(host, dir, None, tx);
 }
 
-/// Opens the dialog on `dir`; `server` opens it straight on that server's error.
+/// Opens the dialog on `dir` for the active server; `server` opens it straight on that server's error.
 pub fn open_dialog(host: &mut dyn McpHost, dir: String, server: Option<&str>, tx: &mut Tx) {
+    let target = host.active_server();
+    open_dialog_on(host, target, dir, server, tx);
+}
+
+fn open_dialog_on(host: &mut dyn McpHost, server_key: ServerKey, dir: String, server: Option<&str>, tx: &mut Tx) {
     tx.instant();
     host.before_dialog_open();
     let mut search = TextEdit::new("");
     search.focused = server.is_none();
-    sync(host, &dir);
-    host.mcp_mut().open = Some(Dialog { dir, search, active: None, detail: Detail::Closed });
+    sync_on(host, &server_key, &dir);
+    host.mcp_mut().open = Some(Dialog { server: server_key, dir, search, active: None, detail: Detail::Closed });
     let return_focus = tx.focused().map(str::to_owned);
     host.on_overlay_opened(OVERLAY_ID, return_focus);
     if let Some(name) = server {
@@ -242,6 +314,25 @@ pub fn close_dialog(host: &mut dyn McpHost, tx: &mut Tx) {
     host.auto_focus_composer(tx);
 }
 
+/// Closes an open MCP dialog (on permanent removal) and browser OAuth sign-in dialog targeting
+/// `server`, without bumping `mcp_mut` when neither matches.
+pub fn close_for_server(host: &mut dyn McpHost, server: &ServerKey, permanent: bool, tx: &mut Tx) {
+    let Some(mcp) = host.mcp_untracked() else {
+        return;
+    };
+    let close_open = permanent && mcp.open.as_ref().is_some_and(|o| host.same_peer_key(&o.server, server));
+    let close_sign_in = mcp.sign_in.as_ref().is_some_and(|x| host.same_peer_key(&x.server, server));
+    if !close_open && !close_sign_in {
+        return;
+    }
+    if close_sign_in {
+        sign_in::close_for_server(host, permanent, tx);
+    }
+    if close_open {
+        close_dialog(host, tx);
+    }
+}
+
 /// The error view of `name`, opened from the list, while it has failed.
 pub fn open_detail(host: &mut dyn McpHost, name: &str) {
     open_detail_with(host, name, true);
@@ -250,10 +341,11 @@ pub fn open_detail(host: &mut dyn McpHost, name: &str) {
 fn open_detail_with(host: &mut dyn McpHost, name: &str, focus: bool) {
     let effects = {
         let mcp = host.mcp_mut();
-        let Some(dir) = mcp.open.as_ref().map(|o| o.dir.clone()) else { return };
-        let list = mcp.servers.get(&dir);
+        let Some((server, dir)) = mcp.open.as_ref().map(|o| (o.server.clone(), o.dir.clone())) else { return };
+        let list = mcp.servers_on(&server, &dir);
+        let loaded = list.is_some();
         let status = list.and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
-        let event = Event::DetailOpened { name, loaded: list.is_some(), status: status.as_ref(), focus };
+        let event = Event::DetailOpened { name, loaded, status: status.as_ref(), focus };
         step(mcp, event)
     };
     apply_effects(host, effects, &mut Tx::default());
@@ -270,21 +362,33 @@ pub fn mark_copied(host: &mut dyn McpHost, error: String) {
     let _ = step(host.mcp_mut(), Event::DetailCopied { error });
 }
 
-/// Connects (`enabled`) or disconnects a server, or starts its sign-in when it needs one
-/// (`mcp.tsx` `toggle`). One toggle per server at a time; a connecting server takes none.
+/// Connects (`enabled`) or disconnects a server on the active server, or starts its sign-in
+/// when it needs one (`mcp.tsx` `toggle`). One toggle per server at a time; a connecting server takes none.
 pub fn toggle_server(host: &mut dyn McpHost, dir: &str, name: &str, enabled: bool) {
-    let status = servers(host, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
-    let effects = step(host.mcp_mut(), Event::ToggleRequested { dir, name, enabled, status: status.as_ref() });
+    let server = host.active_server();
+    toggle_server_on(host, server, dir, name, enabled);
+}
+
+/// Connects (`enabled`) or disconnects a server on `server`, or starts its sign-in when it needs one.
+pub fn toggle_server_on(host: &mut dyn McpHost, server: ServerKey, dir: &str, name: &str, enabled: bool) {
+    let status = host.mcp().servers_on(&server, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
+    let effects = step(host.mcp_mut(), Event::ToggleRequested { server, dir, name, enabled, status: status.as_ref() });
     apply_effects(host, effects, &mut Tx::default());
 }
 
-/// Applies a completed [`McpReply`] back onto `host` on the UI thread.
+/// Applies a completed [`McpReply`] back onto `host` on the UI thread for the active server.
 pub fn apply_reply(host: &mut dyn McpHost, reply: McpReply, tx: &mut Tx) {
+    let server = host.active_server();
+    apply_reply_on(host, &server, reply, tx);
+}
+
+/// Applies a completed [`McpReply`] back onto `host` on the UI thread for `server`.
+pub fn apply_reply_on(host: &mut dyn McpHost, server: &ServerKey, reply: McpReply, tx: &mut Tx) {
     match reply {
         McpReply::ServersListed { dir, result } => {
             if let Ok(list) = result {
                 tx.instant();
-                apply_listed(host, &dir, list, tx);
+                apply_listed(host, server, &dir, list, tx);
             }
         }
         McpReply::ToggleSettled { toggle, outcome } => apply_settled(host, &toggle, outcome, tx),
@@ -293,14 +397,14 @@ pub fn apply_reply(host: &mut dyn McpHost, reply: McpReply, tx: &mut Tx) {
             let effects = step(host.mcp_mut(), Event::ToggleTimedOut { toggle: &toggle });
             apply_effects(host, effects, tx);
             if live {
-                host.on_toggle_settled(&toggle.dir, toggle.attempt, false, tx);
+                host.on_toggle_settled_on(&toggle.server, &toggle.dir, toggle.attempt, false, tx);
             }
         }
-        McpReply::SignInWaitingTimedOut { attempt } => sign_in::apply_waiting_timed_out(host, &attempt, tx),
-        McpReply::SignInPolled { attempt, poll, outcome } => sign_in::apply_polled(host, &attempt, poll, outcome, tx),
-        McpReply::SignInSubmitted { attempt, submit, result } => sign_in::apply_submitted(host, &attempt, submit, result, tx),
-        McpReply::SignInSynced { dir, attempt, sync, result } => sign_in::apply_synced(host, &dir, &attempt, sync, result, tx),
-        McpReply::SignInSyncTimedOut { attempt, sync } => sign_in::apply_sync_timed_out(host, &attempt, sync, tx),
+        McpReply::SignInWaitingTimedOut { attempt } => sign_in::apply_waiting_timed_out(host, server, &attempt, tx),
+        McpReply::SignInPolled { attempt, poll, outcome } => sign_in::apply_polled(host, server, &attempt, poll, outcome, tx),
+        McpReply::SignInSubmitted { attempt, submit, result } => sign_in::apply_submitted(host, server, &attempt, submit, result, tx),
+        McpReply::SignInSynced { dir, attempt, sync, result } => sign_in::apply_synced(host, server, &dir, &attempt, sync, result, tx),
+        McpReply::SignInSyncTimedOut { attempt, sync } => sign_in::apply_sync_timed_out(host, server, &attempt, sync, tx),
         McpReply::None => {}
     }
 }
@@ -330,17 +434,17 @@ pub fn key(host: &mut dyn McpHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     view::list_key(host, ev, tx)
 }
 
-/// `dir`'s servers as the server listed them; the error view follows its server.
-pub(crate) fn apply_listed(host: &mut dyn McpHost, dir: &str, list: Vec<McpServer>, tx: &mut Tx) {
+/// `dir`'s servers as `server` listed them; the error view follows its server.
+pub(crate) fn apply_listed(host: &mut dyn McpHost, server: &ServerKey, dir: &str, list: Vec<McpServer>, tx: &mut Tx) {
     let effects = {
         let mcp = host.mcp_mut();
-        mcp.servers.insert(dir.to_owned(), list);
-        let Some(open) = mcp.open.as_ref().filter(|o| o.dir == dir) else { return };
+        mcp.servers.insert((server.clone(), dir.to_owned()), list);
+        let Some(open) = mcp.open.as_ref().filter(|o| o.server == *server && o.dir == dir) else { return };
         let name = match &open.detail {
             Detail::Closed => return,
             Detail::Opening { name, .. } | Detail::Open { name, .. } => name.clone(),
         };
-        let status = mcp.servers.get(dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
+        let status = mcp.servers_on(server, dir).and_then(|l| l.iter().find(|s| s.name == name)).map(|s| s.status.clone());
         step(mcp, Event::ServerSynced { loaded: true, status: status.as_ref() })
     };
     apply_effects(host, effects, tx);
@@ -355,7 +459,7 @@ fn apply_effects(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
                     host.open_external(&url, tx);
                 }
             }
-            Effect::OpenSignIn { dir, name, integration, auth } => sign_in::open(host, dir, name, integration, auth, tx),
+            Effect::OpenSignIn { server, dir, name, integration, auth } => sign_in::open(host, server, dir, name, integration, auth, tx),
             Effect::Focus { search } => {
                 if let Some(open) = host.mcp_mut().open.as_mut() {
                     open.search.focused = search;
@@ -371,32 +475,48 @@ fn apply_effects(host: &mut dyn McpHost, effects: Vec<Effect>, tx: &mut Tx) {
 
 /// `run-toggle`: the request, with its 60 s timeout.
 fn run_toggle(host: &mut dyn McpHost, toggle: Toggle, enabled: bool) {
+    let server = toggle.server.clone();
     if !host.can_write() {
         let error = opencode_i18n::t!("rune.jobs.readOnly").to_owned();
-        host.spawn_job(McpJob::Defer {
-            reply: McpReply::ToggleSettled { toggle, outcome: ToggleOutcome::Threw(error) },
-        });
+        host.spawn_job_on(
+            &server,
+            McpJob::Defer {
+                reply: McpReply::ToggleSettled { toggle, outcome: ToggleOutcome::Threw(error) },
+            },
+        );
         return;
     }
-    host.spawn_job(McpJob::Timer {
-        delay: Duration::from_secs_f64(TOGGLE_TIMEOUT_S),
-        reply: McpReply::ToggleTimedOut { toggle: toggle.clone() },
-    });
-    host.spawn_job(McpJob::Server {
-        delay: Duration::ZERO,
-        request: McpRequest::Toggle { toggle, enabled },
-    });
+    host.spawn_job_on(
+        &server,
+        McpJob::Timer {
+            delay: Duration::from_secs_f64(TOGGLE_TIMEOUT_S),
+            reply: McpReply::ToggleTimedOut { toggle: toggle.clone() },
+        },
+    );
+    host.spawn_job_on(
+        &server,
+        McpJob::Server {
+            delay: Duration::ZERO,
+            request: McpRequest::Toggle { toggle, enabled },
+        },
+    );
 }
 
 /// What toggle `toggle` came to: a sign-in it started, then its server's refreshed status.
 fn apply_settled(host: &mut dyn McpHost, toggle: &Toggle, outcome: ToggleOutcome, tx: &mut Tx) {
     tx.instant();
+    let mut auth_rejected = false;
     let (event, list) = match outcome {
         ToggleOutcome::Threw(error) => (Event::ToggleFailed { toggle, error, server: false }, None),
         ToggleOutcome::Listed { list, started } => {
             if let Some((integration, auth)) = started {
-                let effects = step(host.mcp_mut(), Event::ToggleAuthorizing { toggle, integration, auth });
-                apply_effects(host, effects, tx);
+                if auth.paste && host.mcp().toggles.contains(toggle) && sign_in::blocks_open(host, &toggle.server, &integration, &auth.attempt) {
+                    sign_in::cancel_attempt(host, &toggle.server, toggle.dir.clone(), integration, auth.attempt);
+                    auth_rejected = true;
+                } else {
+                    let effects = step(host.mcp_mut(), Event::ToggleAuthorizing { toggle, integration, auth });
+                    apply_effects(host, effects, tx);
+                }
             }
             let failed = list.iter().find(|x| x.name == toggle.name).and_then(|x| match &x.status {
                 McpStatus::Failed(e) => Some(e.clone()),
@@ -410,17 +530,17 @@ fn apply_settled(host: &mut dyn McpHost, toggle: &Toggle, outcome: ToggleOutcome
         }
     };
     let live = host.mcp().toggles.contains(toggle);
-    let ok = matches!(event, Event::ToggleSucceeded { .. });
+    let ok = matches!(event, Event::ToggleSucceeded { .. }) && !auth_rejected;
     let effects = step(host.mcp_mut(), event);
     apply_effects(host, effects, tx);
     if live {
-        host.on_toggle_settled(&toggle.dir, toggle.attempt, ok, tx);
+        host.on_toggle_settled_on(&toggle.server, &toggle.dir, toggle.attempt, ok, tx);
     }
     match list {
-        Some(list) => apply_listed(host, &toggle.dir, list, tx),
+        Some(list) => apply_listed(host, &toggle.server, &toggle.dir, list, tx),
         None => {
-            if let Some(list) = host.mcp().servers.get(&toggle.dir).cloned() {
-                apply_listed(host, &toggle.dir, list, tx);
+            if let Some(list) = host.mcp().servers_on(&toggle.server, &toggle.dir).map(<[McpServer]>::to_vec) {
+                apply_listed(host, &toggle.server, &toggle.dir, list, tx);
             }
         }
     }
@@ -440,18 +560,18 @@ pub(crate) fn set_active_on_hover(host: &mut dyn McpHost, name: &str, inside: bo
     }
 }
 
-pub(crate) fn open_error_from_row(host: &mut dyn McpHost, dir: &str, name: &str, tx: &mut Tx) {
+pub(crate) fn open_error_from_row(host: &mut dyn McpHost, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
     tx.instant();
-    if host.mcp().open.as_ref().is_some_and(|o| o.dir == dir) {
+    if host.mcp().open.as_ref().is_some_and(|o| o.server == *server && o.dir == dir) {
         open_detail(host, name);
     } else {
-        open_dialog(host, dir.to_owned(), Some(name), tx);
+        open_dialog_on(host, server.clone(), dir.to_owned(), Some(name), tx);
     }
 }
 
-pub(crate) fn toggle_from_ui(host: &mut dyn McpHost, dir: &str, name: &str, enabled: bool, tx: &mut Tx) {
+pub(crate) fn toggle_from_ui(host: &mut dyn McpHost, server: &ServerKey, dir: &str, name: &str, enabled: bool, tx: &mut Tx) {
     tx.instant();
-    toggle_server(host, dir, name, enabled);
+    toggle_server_on(host, server.clone(), dir, name, enabled);
 }
 
 pub(crate) fn close_detail_from_ui(host: &mut dyn McpHost, tx: &mut Tx) {
@@ -464,6 +584,8 @@ pub(crate) fn copy_error(host: &mut dyn McpHost, details: &str, error: String, t
     mark_copied(host, error);
 }
 
-pub(crate) fn detail_busy(host: &dyn McpHost, dir: &str, name: &str) -> bool {
-    busy(host, dir, name) || servers(host, dir).and_then(|l| l.iter().find(|m| m.name == name)).is_some_and(|m| m.status == McpStatus::Pending)
+pub(crate) fn detail_busy(host: &dyn McpHost, server: &ServerKey, dir: &str, name: &str) -> bool {
+    let mcp = host.mcp();
+    mcp.is_busy_on(server, dir, name)
+        || mcp.servers_on(server, dir).and_then(|l| l.iter().find(|m| m.name == name)).is_some_and(|m| m.status == McpStatus::Pending)
 }

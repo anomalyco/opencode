@@ -9,7 +9,8 @@ use rune::{Drag, El, Phase, PointerEvent, TextStyle, Tx, col, el, memo, row, tex
 
 use super::index::OverviewIndex;
 use super::{
-    BUCKETS, BandKind, MAX_TICKS, MIN_OVERVIEW_ROWS, MIN_VIEW_W, RAIL_W, RailEvent, RailMode,
+    BUCKETS, BandKind, MAX_TICKS, MIN_OVERVIEW_ROWS, MIN_VIEW_W, RAIL_H_BUCKET, RAIL_W, RailEvent,
+    RailMode,
     ScrubDrag, apply_rail_event, frac_to_bucket, frac_to_tick_bucket, jump_to_row, nearest_band,
     nearest_tick, resolve_scrub_row, step_rail,
 };
@@ -80,17 +81,21 @@ pub(crate) fn build_rail<S: 'static>(
         doc.overview.sync_viewport_fallback(&doc.state, true);
     }
     let rail_h = doc.overview.viewport.rail_h.get();
-    let rail_h_q = rail_h.round() as i32;
+    let rail_h_bucket = if rail_h.is_finite() && rail_h > 1.0 {
+        (rail_h / RAIL_H_BUCKET).floor() as i32
+    } else {
+        -1
+    };
 
     let markers = memo(
         [root_key, "-overview-markers"].concat(),
-        (p.theme, p.generation, key, rail_h_q, scrubbing),
+        (p.theme, p.generation, key, rail_h_bucket, scrubbing),
         || {
             let borrow = doc.overview.cache.borrow();
             let Some(idx) = borrow.as_ref() else {
                 return el();
             };
-            build_markers(p, idx, rail_h, scrubbing)
+            build_markers(p, idx, marker_layout_height(rail_h), scrubbing)
         },
     );
 
@@ -134,6 +139,7 @@ pub(crate) fn build_rail<S: 'static>(
         .w(RAIL_W)
         .grow(1.0)
         .min_h(0.0)
+        .clip_soft(0.0)
         .fill(p.code_bg)
         .border_sides([0.0, 0.0, 0.0, 0.5], p.border_muted)
         .role("navigation")
@@ -155,7 +161,12 @@ pub(crate) fn build_rail<S: 'static>(
         .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
             let doc = (gm_move)(s);
             let frac = norm_frac(ev.y, ev.h);
-            let row = doc.overview.resolve_click_row(doc, frac);
+            let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
+            let row = if marker_h > 0.0 {
+                doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
+            } else {
+                resolve_scrub_row(doc.row_count(), frac)
+            };
             apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
         })
         .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
@@ -198,12 +209,54 @@ fn norm_frac(y: f32, h: f32) -> f32 {
     }
 }
 
+/// Bucketed layout height shared by marker painting and pointer hit-testing so resizing within a
+/// [`RAIL_H_BUCKET`] keeps painted bands/ticks and click targets aligned (while the viewport thumb
+/// and scrubbing still use exact `rail_h`).
+#[inline]
+fn marker_layout_height(rail_h: f32) -> f32 {
+    if rail_h.is_finite() && rail_h > 1.0 {
+        ((rail_h / RAIL_H_BUCKET).floor() * RAIL_H_BUCKET).max(RAIL_H_BUCKET)
+    } else {
+        0.0
+    }
+}
+
+/// Bucketed marker height for pointer hit-testing derived from the last recorded layout height
+/// `known_h` (matching the currently painted markers even when `on_layout_tx` suppresses a
+/// `<= 0.5 pt` bucket-crossing resize), falling back to `live_h` only when `known_h <= 0.0`.
+#[inline]
+fn painted_marker_height(known_h: f32, live_h: f32) -> f32 {
+    marker_layout_height(if known_h > 0.0 { known_h } else { live_h })
+}
+
+#[inline]
+fn fmt_marker_key<'a>(prefix: &str, mut n: usize, buf: &'a mut [u8; 24]) -> &'a str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let pb = prefix.as_bytes();
+    let Some(start) = i.checked_sub(pb.len()) else {
+        return "";
+    };
+    buf[start..i].copy_from_slice(pb);
+    std::str::from_utf8(&buf[start..]).unwrap_or("")
+}
+
 fn build_markers(p: &Pal, idx: &OverviewIndex, rail_h: f32, active: bool) -> El {
     let mut layer = el().key("markers").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
     if rail_h <= 1.0 {
         return layer;
     }
-    let rect = |key: String, x, y, w, h, r, fill| el().key(key).absolute(x, y).size(w, h).radius(r).fill(fill);
+    let rect = |prefix: &str, n: usize, x, y, w, h, r, fill| {
+        let mut buf = [0u8; 24];
+        el().key(fmt_marker_key(prefix, n, &mut buf)).absolute(x, y).size(w, h).radius(r).fill(fill)
+    };
     let band_alpha = if active { 0.94 } else { 0.78 };
     let (add_c, del_c) = (p.diff.add_bar.alpha(band_alpha), p.diff.del_bar.alpha(band_alpha));
     let b_scale = rail_h / BUCKETS as f32;
@@ -216,13 +269,13 @@ fn build_markers(p: &Pal, idx: &OverviewIndex, rail_h: f32, active: bool) -> El 
             continue;
         }
         match band.kind {
-            BandKind::Added => layer = layer.child(rect(format!("b{i}"), 4.0, top, 6.0, h, 1.0, add_c)),
-            BandKind::Removed => layer = layer.child(rect(format!("b{i}"), 4.0, top, 6.0, h, 1.0, del_c)),
+            BandKind::Added => layer = layer.child(rect("b", i, 4.0, top, 6.0, h, 1.0, add_c)),
+            BandKind::Removed => layer = layer.child(rect("b", i, 4.0, top, 6.0, h, 1.0, del_c)),
             BandKind::Mixed => {
                 // Split side-by-side (3pt removed | 3pt added) so mixed hunks stay crisp in both themes.
                 layer = layer
-                    .child(rect(format!("bd{i}"), 4.0, top, 3.0, h, 0.5, del_c))
-                    .child(rect(format!("ba{i}"), 7.0, top, 3.0, h, 0.5, add_c));
+                    .child(rect("bd", i, 4.0, top, 3.0, h, 0.5, del_c))
+                    .child(rect("ba", i, 7.0, top, 3.0, h, 0.5, add_c));
             }
         }
     }
@@ -230,11 +283,11 @@ fn build_markers(p: &Pal, idx: &OverviewIndex, rail_h: f32, active: bool) -> El 
     let t_scale = (rail_h - 2.0).max(0.0) / (MAX_TICKS.saturating_sub(1).max(1)) as f32;
     let tick_y = |bucket: u8, h: f32| (f32::from(bucket) * t_scale).round().clamp(0.0, (rail_h - h).max(0.0));
     for (i, tick) in idx.comments.iter().enumerate() {
-        layer = layer.child(rect(format!("c{i}"), 2.0, tick_y(tick.bucket, 2.0), 10.0, 2.0, 1.0, p.interactive));
+        layer = layer.child(rect("c", i, 2.0, tick_y(tick.bucket, 2.0), 10.0, 2.0, 1.0, p.interactive));
     }
     for (i, tick) in idx.finds.iter().enumerate() {
         let (h, color) = if tick.active { (3.0, p.warning) } else { (2.0, p.warning.alpha(0.82)) };
-        layer = layer.child(rect(format!("f{i}"), 1.0, tick_y(tick.bucket, h), 12.0, h, 0.5, color));
+        layer = layer.child(rect("f", i, 1.0, tick_y(tick.bucket, h), 12.0, h, 0.5, color));
     }
     layer
 }
@@ -246,14 +299,16 @@ fn build_tooltip(
     rail_h: f32,
     top_offset: f32,
 ) -> Option<El> {
-    let (frac, row_idx) = match mode {
-        RailMode::Hovering { frac, row } => (frac, row),
-        RailMode::Scrubbing { frac, last_row } => (frac, last_row),
-        RailMode::Idle => return None,
-    };
     if rail_h <= 1.0 {
         return None;
     }
+    let (frac, marker_frac, row_idx) = match mode {
+        RailMode::Hovering { frac, row } => {
+            (frac, norm_frac(frac * rail_h, marker_layout_height(rail_h)), row)
+        }
+        RailMode::Scrubbing { frac, last_row } => (frac, frac, last_row),
+        RailMode::Idle => return None,
+    };
     let meta = doc.row_meta(row_idx)?;
     let files = doc.files();
     let file = files.get(meta.file)?;
@@ -264,8 +319,8 @@ fn build_tooltip(
     let (adds, dels, has_comment, has_find) = {
         let borrow = doc.overview.cache.borrow();
         if let Some(idx) = borrow.as_ref() {
-            let b = frac_to_bucket(frac);
-            let tb = frac_to_tick_bucket(frac);
+            let b = frac_to_bucket(marker_frac);
+            let tb = frac_to_tick_bucket(marker_frac);
             let band = nearest_band(&idx.bands, b);
             (
                 band.map_or(0, |x| x.adds),
@@ -398,12 +453,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
         0.0
     };
     let rail_h = match d.phase {
-        Phase::Down => {
-            if fallback_h > 1.0 && (fallback_h - known_h).abs() >= 0.5 {
-                doc.overview.viewport.rail_h.set(fallback_h);
-            }
-            fallback_h
-        }
+        Phase::Down => fallback_h,
         Phase::Move => match doc.overview.scrub {
             Some(s) if known_h.is_finite() && known_h > 1.0 && (known_h - s.rail_h).abs() >= 0.5 => {
                 known_h
@@ -425,6 +475,9 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
                 doc.overview.scrub = None;
                 tx.live_only();
                 return;
+            }
+            if (rail_h - known_h).abs() >= 0.5 {
+                doc.overview.viewport.rail_h.set(rail_h);
             }
             let travel = (rail_h - thumb_h).max(0.0);
             let y = d.y.clamp(0.0, rail_h);
@@ -449,8 +502,11 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
             }
 
             let grab = thumb_h * 0.5;
-            let marker_frac = norm_frac(y, rail_h);
-            if let Some(anchor_row) = doc.overview.resolve_marker_row(doc, marker_frac) {
+            let marker_h = painted_marker_height(known_h, rail_h);
+            if marker_h > 0.0
+                && let Some(anchor_row) =
+                    doc.overview.resolve_marker_row(doc, norm_frac(y, marker_h))
+            {
                 let total = doc.row_count();
                 let row_frac = if total > 1 {
                     (anchor_row as f32 / (total - 1) as f32).clamp(0.0, 1.0)

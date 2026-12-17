@@ -1,23 +1,14 @@
-//! Settings › Experimental (`settings/experimental/experimental.tsx`): Organize vertical sidebar,
-//! New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
+//! Settings › Experimental (`settings/experimental/experimental.tsx`): New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
-use rune::{El, Tx, col};
+use rune::{El, col};
 
 use super::{header, page};
 use crate::host::SettingsHost;
-use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::{Choice as _, Organize, Settings, change_settings, list};
-
-fn legacy_sidebar(st: &Settings, _: &dyn SettingsHost) -> bool {
-    !st.new_navigation_enabled()
-}
-
-fn new_navigation_available(_: &Settings, _: &dyn SettingsHost) -> bool {
-    crate::new_navigation::available()
-}
+use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
+use crate::{Settings, list};
 
 /// The one list is a way to show the preset menu, so its switch shows with Model favorites on.
 fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
@@ -26,32 +17,6 @@ fn model_presets_list_visible(st: &Settings, _: &dyn SettingsHost) -> bool {
 
 fn question_composer_visible(_: &Settings, _: &dyn SettingsHost) -> bool {
     crate::question_composer_available()
-}
-
-/// Handwritten one-time migration and seeding for the New navigation experiment (`opencode#67793`).
-fn set_new_navigation(s: &mut dyn SettingsHost, enable: bool, tx: &mut Tx) {
-    if enable && !s.settings().new_navigation.seeded {
-        s.migrate_new_navigation();
-    }
-    change_settings(s, |x| {
-        if enable && !x.new_navigation.seeded {
-            x.new_navigation = crate::new_navigation::seed(
-                x.tab_layout,
-                x.sidebar_organize,
-                x.navigation,
-                x.tab_grouping,
-                &x.new_navigation,
-            );
-        } else {
-            x.new_navigation.enabled = enable;
-        }
-    });
-    s.sync_tab_layout(tx);
-}
-
-fn pick_organize(s: &mut dyn SettingsHost, id: &str, tx: &mut Tx) {
-    change_settings(s, |x| x.sidebar_organize = Organize::parse(Some(id)));
-    s.sync_tab_layout(tx);
 }
 
 const fn exp_switch(
@@ -68,31 +33,6 @@ const fn exp_switch(
 
 /// Static descriptors shared between the Experimental page and Settings search (`search::index`).
 pub const PREFERENCES: &[PreferenceRow] = &[
-    PreferenceRow::switch_host_tx(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-new-navigation", "new-navigation-switch"),
-        key!("navigation.experiment.title"),
-        key!("navigation.experiment.description"),
-        |s| s.new_navigation.enabled,
-        set_new_navigation,
-    )
-    .keywords("new navigation sidebar tabs sessions experiment")
-    .visible(new_navigation_available),
-    exp_switch("settings-tab-groups", "tab-groups-switch", key!("settings.experimental.row.tabGroups.title"), key!("settings.experimental.row.tabGroups.description"), Settings::tab_groups, |x, on| x.tab_groups = Some(on), "tab groups server project colors drag organize search sessions")
-        .visible(legacy_sidebar),
-    exp_switch("settings-sidebar-sections", "sidebar-sections-switch", key!("rune.settings.experimental.row.sidebarSections.title"), key!("rune.settings.experimental.row.sidebarSections.description"), Settings::sidebar_sections, |x, on| x.sidebar_sections = Some(on), "sections select multiple batch group headers collapse side tabs")
-        .visible(legacy_sidebar),
-    PreferenceRow::select(
-        PreferencePage::Experimental,
-        PreferenceKey::new("settings-sidebar-organize", "settings-sidebar-organize-select"),
-        key!("settings.experimental.row.sidebarOrganize.title"),
-        RowDescription::Static(key!("settings.experimental.row.sidebarOrganize.description")),
-        |_| map_options(Organize::options(), Organize::name, Organize::label),
-        ChoiceCurrent::Static(|s| s.sidebar_organize.effective().name()),
-        ChoiceWrite::Host(pick_organize),
-    )
-    .keywords("vertical side tabs projects recents organize sidebar")
-    .visible(legacy_sidebar),
     exp_switch("settings-question-composer", "question-composer-switch", key!("settings.experimental.row.questionComposer.title"), key!("settings.experimental.row.questionComposer.description"), Settings::question_composer, |x, on| x.question_composer = Some(on), "question answers composer dock redesign")
         .visible(question_composer_visible),
     exp_switch("settings-new-code-mode-timeline", "new-code-mode-timeline-switch", key!("settings.experimental.row.newCodeModeTimeline.title"), key!("settings.experimental.row.newCodeModeTimeline.description"), Settings::new_code_mode_timeline, |x, on| x.new_code_mode_timeline = Some(on), "new code mode timeline flatten execute scripts tools"),

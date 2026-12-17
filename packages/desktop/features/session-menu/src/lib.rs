@@ -142,6 +142,16 @@ impl Menus {
         self.generating.has(server, session)
     }
 
+    /// Whether any in-flight delete on `server` references a session in `gone`.
+    pub fn has_sent_delete(&self, server: &ServerKey, gone: &[String]) -> bool {
+        self.sent.has_match(server, gone)
+    }
+
+    /// Drops matching `(server, gone)` sessions from in-flight deletes.
+    pub fn prune_sent_deletes(&mut self, server: &ServerKey, gone: &[String]) {
+        self.sent.prune(server, gone);
+    }
+
     /// Whether `t`'s title is being edited.
     pub fn renames(&self, t: &Target) -> bool {
         matches!(&self.rename, rename::Edit::Arming { target, .. } | rename::Edit::Editing { target, .. } if target == t)
@@ -212,6 +222,16 @@ fn mute_line(server: &ServerKey, id: &str) -> Line {
         if muted { opencode_i18n::t!("sidebar.recent.unmute") } else { opencode_i18n::t!("sidebar.recent.mute") },
         true,
     )
+}
+
+/// Mute or Unmute session audio, once one of the session's browser pages made sound.
+fn audio_line(host: &dyn SessionMenuHost, server: &ServerKey, id: &str) -> Option<Line> {
+    let muted = host.browser_audio(server, id)?;
+    Some(item(
+        "audio-toggle",
+        if muted { opencode_i18n::t!("rune.browser.audio.unmuteSession") } else { opencode_i18n::t!("rune.browser.audio.muteSession") },
+        true,
+    ))
 }
 
 /// A word with Desktop's trailing ellipsis for an item that asks first ("Delete…").
@@ -295,6 +315,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .chain(extra)
             .chain(read_item)
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
+            .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([item("export", asks(opencode_i18n::t!("common.export")), known && !exporting(host, &t.server, &t.id))])
@@ -330,6 +351,7 @@ pub fn lines(host: &dyn SessionMenuHost, t: &Target) -> Vec<Line> {
             .into_iter()
             .chain(read_item)
             .chain((!t.id.is_empty()).then(|| mute_line(&t.server, &t.id)))
+            .chain(audio_line(host, &t.server, &t.id))
             .chain([Line::Sep])
             .chain(copy_sub)
             .chain([
@@ -393,25 +415,6 @@ fn open_with(host: &mut dyn SessionMenuHost, t: Target, at: PopupAnchor, dialog:
     let mut items = lines(host, &t);
     if !items.is_empty() {
         items.splice(0..0, lead);
-    }
-    let is_draft = t.tab(host).is_some_and(|x| x.is_draft);
-    if !items.is_empty() && !is_draft && (dialog || t.spot == Spot::Tab) {
-        if host.navigation_prototype() {
-            let mut lead = host.pin_menu_extra(&t.server, &t.id);
-            if !lead.is_empty() {
-                lead.push(Line::Sep);
-                items.splice(0..0, lead);
-            }
-        } else if host.project_navigation() {
-            let pinned = host.is_session_pinned(&t.server, &t.id);
-            items.splice(
-                0..0,
-                [
-                    item("pin-toggle", if pinned { opencode_i18n::t!("sidebar.recent.unpin") } else { opencode_i18n::t!("sidebar.recent.pin") }, true),
-                    Line::Sep,
-                ],
-            );
-        }
     }
     if items.is_empty() {
         return;
@@ -479,7 +482,11 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
     match id {
         "open" => host.open_session(&t.server, &t.id, tx),
         "open-background" => host.open_session_in_background(&t.server, &t.id),
-        "pin-toggle" => host.toggle_session_pin(&t.server, &t.id),
+        "audio-toggle" => {
+            if let Some(muted) = host.browser_audio(&t.server, &t.id) {
+                host.set_browser_muted(&t.server, &t.id, !muted);
+            }
+        }
         "mute-toggle" => preferences::update(host, preferences::Kind::Muted, &t.server, &t.id, !preferences::muted(&t.server, &t.id)),
         "rename" => begin_rename(host, t),
         "regenerate-title" => generate_title::regenerate(host, &t.server, &t.id),

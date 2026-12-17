@@ -36,7 +36,7 @@ pub(crate) fn pe_module_base() -> *const u8 {
 }
 pub use boot::{Accepted, FIRST_PATIENCE, First, GRACE, Ready, defer, deferred, initial_server, window_title};
 #[cfg(not(target_arch = "wasm32"))]
-pub use boot::{apply_app_icon, attach_console, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
+pub use boot::{apply_app_icon, head_start, instance_id, print_version_if_asked, product, unwind_check_if_asked, write_profile};
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -414,7 +414,7 @@ pub fn browser_waker(handle: rune::AppHandle<App>) -> rune::Waker {
 
 /// `on_ready`, after the first frame: starts the probe, Beta tab read and first server reads once.
 pub fn ready(s: &mut App, tx: &mut Tx) -> bool {
-    s.hydrate_deferred_launch(tx);
+    s.hydrate_deferred_launch();
     crate::view::splash::on_ready(s, tx);
     if s.live() {
         s.launch.network_change = (*s.waker).clone().and_then(network::subscribe);

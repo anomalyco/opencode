@@ -263,8 +263,10 @@ pub struct McpCallContext {
     pub session_id: String,
     /// That session's workspace folder.
     pub directory: String,
+    /// The open or routed session in the window handling the call (an ancestor or sibling session when a subagent is not itself open).
+    pub target_session_id: String,
 }
-impl_record!(McpCallContext, ["sessionId", "directory"], [], []);
+impl_record!(McpCallContext, ["sessionId", "directory", "targetSessionId"], [], []);
 
 /// A window tab (session or draft).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

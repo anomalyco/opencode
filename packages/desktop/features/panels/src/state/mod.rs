@@ -24,7 +24,7 @@ use crate::tabs::{ClosedSideTab, SessionTabState, SessionTabs, session_pane_tab,
 use crate::{Launch, PanelLauncherDesc, PanelRegistration, PanelTabDesc, SessionPane};
 
 pub use actions::{
-    adopt_child_strip, begin_keeping_keyboard, close_side_tab, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
+    adopt_child_strip, begin_keeping_keyboard, close_side_tab, close_side_tab_for_session, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
     hide_side_tab, keeping_keyboard, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
     press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
@@ -378,6 +378,7 @@ impl SideState {
         let prev_adding = self.adding.len();
         self.adding.retain(|n| n.session_id != sid);
         changed |= self.adding.len() != prev_adding;
+        changed |= self.prune_chosen_new_tab();
         if self.closing.session() == Some(sid) {
             self.closing = closing::State::Idle;
             changed = true;
@@ -413,8 +414,16 @@ impl SideState {
         self.shared_mounted.retain(|id| kept(id));
         self.adding.retain(|n| kept(&n.session_id));
         changed |= self.shared_mounted.len() != prev_m || self.adding.len() != prev_a;
+        changed |= self.prune_chosen_new_tab();
         self.shrink_transient_maps();
         changed
+    }
+
+    pub(crate) fn prune_chosen_new_tab(&mut self) -> bool {
+        let prev = self.chosen_new_tab.len();
+        let adding = &self.adding;
+        self.chosen_new_tab.retain(|_, id| adding.iter().any(|n| n.id == *id));
+        self.chosen_new_tab.len() != prev
     }
 
     fn shrink_transient_maps(&mut self) {
@@ -640,13 +649,29 @@ pub fn live_new_tabs<'a>(
 /// Where tab `key` is in `session`: 0 not in the strip, 1 listed, 2 its pane's shown tab
 /// with the pane hidden, 3 on screen (Desktop's `layout.state`).
 pub fn tab_state(host: &dyn PanelsHost, session: &str, key: &str) -> u64 {
-    let Some(st) = host.side().sessions.get(host.panel_root(session)) else { return 0 };
+    if !host.side_tab_on_active_server(key) {
+        return 0;
+    }
+    let root = host.panel_root(session);
+    let Some(st) = host.side().sessions.get(root) else { return 0 };
     let tabs = &st.tab_state.tabs;
     if !tabs.all.iter().any(|k| k == key) {
         return 0;
     }
     let pane = session_tab_pane(tabs, key);
-    if session_pane_tab(tabs, pane) != Some(key) {
+    let shown_tab = session_pane_tab(tabs, pane);
+    let is_shown = if shown_tab.is_some_and(|k| !host.side_tab_on_active_server(k))
+        && host.panel_session_id() == Some(root)
+    {
+        peek_resolved_side_region(host.side())
+            .filter(|r| r.session_id == root)
+            .and_then(|r| r.pane_active(pane, tabs))
+            .as_deref()
+            == Some(key)
+    } else {
+        shown_tab == Some(key)
+    };
+    if !is_shown {
         return 1;
     }
     let shown = match pane {
@@ -666,6 +691,9 @@ pub fn pane_shown_tab(host: &dyn PanelsHost, pane: SessionPane) -> Option<String
 
 /// Whether `key` is its pane's shown tab and that pane is on screen (Desktop's `"visible"`).
 pub fn side_tab_visible(host: &dyn PanelsHost, key: &str) -> bool {
+    if !host.side_tab_on_active_server(key) {
+        return false;
+    }
     let Some(sid) = host.panel_session_id() else { return false };
     let Some(st) = host.side().sessions.get(sid) else { return false };
     let pane = session_tab_pane(&st.tab_state.tabs, key);

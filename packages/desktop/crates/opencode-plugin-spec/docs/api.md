@@ -4552,6 +4552,7 @@ Where an MCP tool call comes from.
 |---|---|---|
 | `sessionId` | `string` | The session whose agent called it. |
 | `directory` | `string` | That session's workspace folder. |
+| `targetSessionId` | `string` | The open or routed session in the window handling the call (an ancestor or sibling session when a subagent is not itself open). Since 1.21. |
 
 ### TabInfo
 

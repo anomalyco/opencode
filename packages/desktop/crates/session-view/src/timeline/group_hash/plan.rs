@@ -13,6 +13,17 @@ use crate::TimelineHost;
 use crate::timeline::{GroupLocs, stamp_cache};
 use crate::turns::{Loc, Step, plan::GroupPlan};
 
+const MCP_THRESHOLD_CAP: usize = 16;
+
+enum McpWidths {
+    Exact(Box<[f32]>),
+    ExactClamped,
+}
+
+impl Default for McpWidths {
+    fn default() -> Self { Self::Exact(Box::default()) }
+}
+
 /// Shared between the settled stamp and its plan. Only these host reads can
 /// invalidate a mounted body; a closed header has no body dependencies.
 #[derive(Default)]
@@ -21,17 +32,18 @@ pub(crate) struct Dependencies {
     exact: Box<[Box<str>]>,
     shells: Box<[Box<str>]>,
     sessions: Box<[Box<str>]>,
+    mcp_widths: McpWidths,
     pub(crate) math: bool,
     pub(crate) diagram: bool,
     pub(crate) fallback: bool,
     markdown: bool,
     ui: bool,
     fence: bool,
-    column_width: bool,
+    exact_width: bool,
+    table_width: bool,
     links: bool,
     videos: bool,
     images: bool,
-    width_sensitive: bool,
 }
 
 impl Dependencies {
@@ -44,11 +56,15 @@ impl Dependencies {
         let mut exact = Vec::new();
         let mut shells = Vec::new();
         let mut sessions: Vec<Box<str>> = Vec::new();
+        let (mut mcp, mut mcp_overflow) = (Vec::new(), false);
         for st in steps {
             match st {
                 Step::Thought { msg, index, body, .. } => {
                     exact.push(format!("r-{msg}-{index}").into_boxed_str());
                     deps.math |= body.may_have_math();
+                    if !deps.math && body.may_have_fence() {
+                        deps.math = super::may_display_math(&body.as_cow(), true);
+                    }
                     deps.diagram |= body.may_have_mermaid();
                 }
                 Step::Notice(n) => exact.push(format!("ev-{}", n.id).into_boxed_str()),
@@ -63,15 +79,23 @@ impl Dependencies {
                     deps.links |= body.may_have_tick();
                     deps.markdown |= body.may_have_image() || url;
                     deps.videos |= url;
-                    deps.column_width |= math;
-                    if fence || ses || !deps.column_width || !deps.videos {
+                    let need_exact = !deps.exact_width && (math || fence);
+                    let need_math_fence = !deps.math && fence;
+                    let need_table = !deps.exact_width && !deps.table_width;
+                    if (fence && !deps.ui) || ses || need_exact || need_math_fence || need_table || !deps.videos {
                         body.with_str(|b| {
-                            if fence {
-                                deps.ui |= crate::genui::may_have_ui(b, false);
-                                deps.column_width |= super::has_indented_fence(b);
+                            if fence && !deps.ui {
+                                deps.ui = crate::genui::may_have_ui(b, false);
                             }
-                            if !deps.column_width {
-                                deps.column_width |= super::may_have_table(b);
+                            if need_exact || need_math_fence {
+                                let display_math = super::may_display_math(b, fence);
+                                deps.math |= display_math;
+                                if !deps.exact_width && (display_math || (fence && super::has_indented_fence(b))) {
+                                    deps.exact_width = true;
+                                }
+                            }
+                            if !deps.exact_width && !deps.table_width {
+                                deps.table_width = super::may_have_table(b);
                             }
                             if !deps.videos {
                                 deps.videos |= b.contains('[') && opencode_kit::path::mentions_video(b);
@@ -89,7 +113,12 @@ impl Dependencies {
                 _ => {
                     let Some(t) = st.tool_ref() else { continue };
                     deps.images |= !t.files.is_empty();
-                    deps.width_sensitive |= crate::turns::codemode::split_tool_namespace(t.name).is_some();
+                    if !mcp_overflow && crate::turns::codemode::split_tool_namespace(t.name).is_some()
+                        && let Some(need) = crate::tools::codemode::mcp_min_width(t.summary(), t.name, t.summary().repeat_count())
+                        && need.is_finite() && need > 0.0 && !mcp.contains(&need)
+                    {
+                        if mcp.len() == MCP_THRESHOLD_CAP { mcp_overflow = true; mcp.clear(); } else { mcp.push(need); }
+                    }
                     if matches!(t.name, "shell" | "bash") {
                         let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
                         if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
@@ -102,11 +131,14 @@ impl Dependencies {
         deps.exact = exact.into_boxed_slice();
         deps.shells = shells.into_boxed_slice();
         deps.sessions = sessions.into_boxed_slice();
+        mcp.sort_by(f32::total_cmp);
+        deps.mcp_widths = if mcp_overflow { McpWidths::ExactClamped } else { McpWidths::Exact(mcp.into_boxed_slice()) };
         deps
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        size_of::<Self>() + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
+        let mcp = match &self.mcp_widths { McpWidths::Exact(ts) => size_of_val(ts.as_ref()), McpWidths::ExactClamped => 0 };
+        size_of::<Self>() + mcp + [&self.ids, &self.exact, &self.shells, &self.sessions].iter()
             .map(|ids| size_of_val(ids.as_ref()) + ids.iter().map(|id| id.len()).sum::<usize>()).sum::<usize>()
     }
 
@@ -138,22 +170,23 @@ impl Dependencies {
         Some(h.finish())
     }
 
-    pub(crate) fn text_stamp<S: TimelineHost>(&self, s: &S) -> Option<u64> {
-        if !self.ui && self.sessions.is_empty() && !self.fence && !self.column_width {
+    pub(crate) fn text_stamp<S: TimelineHost>(&self, s: &S, session: &str) -> Option<u64> {
+        if !self.ui && self.sessions.is_empty() && !self.fence && !self.exact_width && !self.table_width {
             return None;
         }
         let mut h = DefaultHasher::new();
         let ui_on = self.ui && s.code_block_lang("ui");
         ui_on.hash(&mut h);
-        if ui_on || self.column_width {
-            let width = if ui_on || self.math || self.fence { crate::genui::width(s) } else { super::block_width(s) };
-            width.to_bits().hash(&mut h);
+        if ui_on || self.exact_width {
+            crate::genui::width_for(s, Some(session)).to_bits().hash(&mut h);
+        } else if self.table_width {
+            crate::genui::block_width_for(s, Some(session)).to_bits().hash(&mut h);
         }
         if ui_on {
-            s.active_session_id().hash(&mut h);
+            session.hash(&mut h);
         }
         if self.fence {
-            (crate::copied::stamp(s), s.wrap_code_blocks(), s.timeline_frame().or_else(|| s.active_session_id())).hash(&mut h);
+            (crate::copied::stamp(s), s.wrap_code_blocks(), s.timeline_frame().unwrap_or(session)).hash(&mut h);
         }
         if !self.sessions.is_empty() {
             let mut any = false;
@@ -173,7 +206,20 @@ impl Dependencies {
         let mut h = DefaultHasher::new();
         ids_disclosure_stamp(s.expanded(), session, Some(key), &self.ids, &self.exact).hash(&mut h);
         self.fallback.then(|| s.script_file_version(session)).hash(&mut h);
-        self.width_sensitive.then(|| crate::tools::column_min(s, session, crate::style::content_w()).to_bits()).hash(&mut h);
+        let mcp_stamp = match &self.mcp_widths {
+            McpWidths::Exact(ts) if ts.is_empty() => 0u32,
+            McpWidths::Exact(ts) => {
+                let (len, mut buf) = (ts.len(), [0.0f32; MCP_THRESHOLD_CAP]);
+                buf[..len].copy_from_slice(ts);
+                let count = move |w: f32| buf[..len].partition_point(|&t| t <= w) as u32;
+                let (max_w, hit) = crate::tools::column_layout(s, session, count);
+                hit.unwrap_or_else(|| count(max_w))
+            }
+            McpWidths::ExactClamped => {
+                crate::tools::column_min(s, session, crate::style::content_w()).to_bits()
+            }
+        };
+        mcp_stamp.hash(&mut h);
         if !self.shells.is_empty() {
             s.shell_output_version().hash(&mut h);
             for id in &self.shells {
@@ -189,9 +235,9 @@ impl Dependencies {
             s.copied_state().session_stamp(session), s.session_directory(session),
             self.links.then(|| s.code_links_version(session)),
             self.math.then(crate::timeline::math_version_tracked),
-            self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width(s).to_bits())),
+            self.diagram.then(|| (s.diagrams().open_id(), crate::diagram::shown_id(), rune_kit::mermaid::web_ready_generation(), crate::genui::diagram_width_for(s, Some(session)).to_bits())),
             self.media_stamp(s, session),
-            self.text_stamp(s),
+            self.text_stamp(s, session),
             super::code_wrap_stamp(s.code_wrap_overrides(), key),
         ).hash(&mut h);
         h.finish()

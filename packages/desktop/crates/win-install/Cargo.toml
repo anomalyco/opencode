@@ -10,7 +10,7 @@ default = ["runtime"]
 # Full Windows runtime install/uninstall, shortcuts, URL scheme registration, and Electron
 # migration. Disable (`default-features = false, features = ["resources"]`) in build scripts so
 # host `build.rs` compiles only `winresource` without `windows`, `windows-registry`, or `serde_json`.
-runtime = ["dep:windows", "dep:windows-registry", "rune-update/win-install"]
+runtime = ["dep:windows", "dep:windows-registry", "rune-update/win-install", "rune-update/local-tx"]
 # For build scripts: the exe's icon, version and manifest resources (`resources::embed`).
 resources = ["rune-update/win-resources"]
 

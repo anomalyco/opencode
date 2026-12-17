@@ -74,7 +74,7 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
     let is_status = matches!(
         h,
         crate::events::Heard::Message(m)
-            if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
+            if matches!(**m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_))
     );
     if is_status {
         *need_heard_check = true;
@@ -85,12 +85,6 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
     changed |= match h {
         crate::events::Heard::Event(e) => {
             if motion_wanted { s.diag.motion_events.note(&e.ty); }
-            // Snapshot pre-removal inbox order before `react_live` mutates `sessions`, then
-            // let Inbox layout open the successor on server-pushed `session.deleted` / `session.archived`
-            // (`packages/app/src/shell/tabs/tabs.tsx:739-810`, `opencode#66558`).
-            if matches!(e.ty.as_ref(), "session.deleted" | "session.archived") {
-                s.record_inbox_shown();
-            }
             let deleted = (e.ty == "session.deleted")
                 .then(|| e.data["sessionID"].as_str().filter(|sid| !sid.is_empty()))
                 .flatten()
@@ -101,13 +95,14 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 });
             let gone = deleted.as_ref().is_some_and(|(_, _, _, gone)| *gone);
             let reacted = s.react_live(e, tx);
-            let mut moved = false;
-            let mut marked_missing = false;
+            let (mut moved, mut pruned, mut marked_missing) = (false, false, false);
             if let Some((id, server, ids, _)) = deleted {
                 if let Some(archive) = s.sidebar_inbox.archives.get_mut(&server) {
                     archive.list.retain(|a| !ids.iter().any(|d| d == a.id));
                 }
-                s.close_browser_tabs_for_session(id);
+                for del in &ids {
+                    s.close_browser_tabs_for_session(&server, del);
+                }
                 crate::session_menu::unread::set(s, &server, id, false);
                 crate::notifications::seen(s, id);
                 crate::session_menu::preferences::forget(s, &server, id);
@@ -116,63 +111,57 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                     crate::panels::width::forget_session_compact(s, del);
                 }
                 s.forget_session_queues(&ids);
-                crate::tabs::snooze::forget(s, &server, &ids);
-                moved = s.on_server_inbox_removed(&server, id, &ids, false, tx);
-                let closed_before = s.gestures.closed.entries().count();
-                s.gestures.closed.remove_on(&server, |cid| ids.iter().any(|d| d == cid));
-                if s.gestures.closed.entries().count() != closed_before {
-                    s.save_tabs();
-                }
-                if !moved {
-                    let open_here = match &*s.route {
-                        Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
-                        _ => None,
-                    };
-                    let open_deleted = open_here.as_deref().is_some_and(|open| ids.iter().any(|d| d == open));
-                    let open_chain: Vec<String> = match open_here.as_deref() {
-                        Some(open) if open_deleted => s.ancestors(open).filter(|a| ids.iter().any(|d| d == a)).map(str::to_owned).collect(),
-                        _ => Vec::new(),
-                    };
-                    let surviving_parent = surviving_parent_for(s, id, &ids, e.done.deleted_parent.as_deref(), open_here.as_deref().filter(|_| open_deleted));
-                    let mark_root = open_deleted
+                let open_here = match &*s.route {
+                    Route::Session { id: open, server: on } if *on == server => Some(open.clone()),
+                    _ => None,
+                };
+                let open_deleted = open_here.as_deref().is_some_and(|open| ids.iter().any(|d| d == open));
+                let open_chain: Vec<String> = match open_here.as_deref() {
+                    Some(open) if open_deleted => s.ancestors(open).filter(|a| ids.iter().any(|d| d == a)).map(str::to_owned).collect(),
+                    _ => Vec::new(),
+                };
+                let surviving_parent = surviving_parent_for(s, id, &ids, e.done.deleted_parent.as_deref(), open_here.as_deref().filter(|_| open_deleted));
+                let keep_child = open_deleted && surviving_parent.is_some() && !open_here.as_deref().is_some_and(|open| has_session_tab(s, &server, open));
+                let starts = Tracked::untracked(&s.queue.starts);
+                let to_prune: Vec<String> = ids
+                    .iter()
+                    .filter(|d| !starts.has_rollback(d) && (!keep_child || open_here.as_deref() != Some(d.as_str())))
+                    .cloned()
+                    .collect();
+                pruned = s.prune_deleted_session_tabs(&server, &to_prune, tx);
+                moved = pruned && open_deleted && !keep_child;
+                let mark_missing = !pruned || keep_child;
+                let mark_root = mark_missing
+                    && (open_deleted
                         || ids.iter().any(|d| {
                             has_session_tab(s, &server, d)
                                 || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), d)
-                        });
-                    for del in &ids {
-                        let should_mark = (del == id && mark_root)
-                            || open_chain.iter().any(|a| a == del)
-                            || has_session_tab(s, &server, del)
-                            || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)
-                            || Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str()));
-                        if should_mark {
-                            let parent_hint = if del == id {
-                                surviving_parent.as_deref()
-                            } else {
-                                surviving_parent.as_deref().or(Some(id))
-                            };
-                            marked_missing |= crate::session_state::missing_on_server(
-                                s,
-                                &server,
-                                del,
-                                parent_hint,
-                                gone.then_some(&mut *tx),
-                            );
-                        }
+                        }));
+                for del in &ids {
+                    let is_fork = Tracked::untracked(&s.sessions).iter().any(|x| x.fork_source() == Some(del.as_str()));
+                    let should_mark = is_fork
+                        || (mark_missing
+                            && ((del == id && mark_root)
+                                || open_chain.iter().any(|a| a == del)
+                                || has_session_tab(s, &server, del)
+                                || Tracked::untracked(&s.services.session_states).has_or_is_parent(server.as_str(), del)));
+                    if should_mark {
+                        let parent_hint = if del == id { surviving_parent.as_deref() } else { surviving_parent.as_deref().or(Some(id)) };
+                        marked_missing |= crate::session_state::missing_on_server(s, &server, del, parent_hint, gone.then_some(&mut *tx));
                     }
                 }
             } else if e.ty == "session.archived" && let Some(id) = e.data["sessionID"].as_str() {
                 let server = crate::servers::runtime::active(s).clone();
-                moved = s.on_server_inbox_removed(&server, id, &[], true, tx);
+                (moved, pruned) = s.close_archived_session_tabs(&server, id, tx);
             }
-            if moved { *need_heard_check = true; }
+            if moved || pruned { *need_heard_check = true; }
             // A session deleted or archived elsewhere leaves the sidebar on its springs, as an
             // archive here does (`tabs::strip_motion`), unless its page was showing: that
             // page changes, and lands at once.
             if matches!(e.ty.as_ref(), "session.deleted" | "session.archived") && !gone && !moved {
                 tx.animated();
             }
-            reacted | gone | moved | marked_missing
+            reacted | gone | moved | pruned | marked_missing
         }
         crate::events::Heard::Message(m) => { *need_heard_check = true; message(s, (**m).clone(), tx) }
     };
@@ -207,7 +196,8 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.sidebar_inbox.branches.reconnected(&active_server);
             // Re-fetch slash commands and mention catalogs after reconnect (`packages/client/src/solid/data.ts:2541-2544`).
             s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&active_server, None);
-            s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&active_server, None);
+            crate::automations::source::invalidate_commands(s, &active_server, None, true);
+            s.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&active_server, None, crate::servers::runtime::same_peer_key);
             reconnect::back(s);
             crate::plugin_host::bridge::servers::on_stream_up(s, &active_server);
             // Terminals that failed under the old connection attach again (`server.connected`).
@@ -294,7 +284,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
 
 /// One reply to this window's own reads and writes.
 pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
-    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
+    let link_changed = !matches!(m, Incoming::Status(_) | Incoming::Failed(_) | Incoming::Inbox { result: Err(_), .. } | Incoming::ProjectOpenFailed { .. } | Incoming::WorktreesFailed { .. } | Incoming::ActiveFailed(_) | Incoming::StreamDown(_) | Incoming::Unanswered(_) | Incoming::SendFailed { .. })
         && reconnect::heard(s);
     match m {
         Incoming::Sessions { sessions: list, epoch } => {
@@ -354,7 +344,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                     let cost_changed = old.cost.to_bits() != info.cost.to_bits();
                     let any = meta || cost_changed || !crate::session_cost::session_info_eq(old, &info);
                     if any {
-                        let same_lineage = old.parent == info.parent && old.directory == info.directory;
+                        let same_lineage = old.parent == info.parent && old.directory == info.directory && old.project == info.project;
                         let old_cost = old.cost;
                         let new_cost = info.cost;
                         let same_cost = !cost_changed;
@@ -433,7 +423,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             };
             let tab_after = s.tab_status(&root);
             let shown_here = matches!(&*s.route, crate::Route::Home)
-                || s.tab_layout() == crate::layout_state::TabLayout::Inbox
                 || s.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
                 || matches!(&*s.route, crate::Route::Session { id, .. } if s.root_of(id) == root);
             return link_changed
@@ -499,12 +488,34 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if s.start_lookup_missing(&id, tx) {
                 return true;
             }
+            let starts = Tracked::untracked(&s.queue.starts);
+            if starts.has(&id) || starts.has_rollback(&id) {
+                return false;
+            }
+            let here = crate::servers::runtime::active(s).clone();
+            let owns_tab = has_session_tab(s, &here, &id);
+            let is_routed = s.route == Route::here(id.clone());
+            let has_parent = is_routed && !owns_tab && surviving_parent_for(s, &id, std::slice::from_ref(&id), None, Some(&id)).is_some();
+            let in_closed = !owns_tab && Tracked::untracked(&s.gestures.closed).entries().any(|e| !e.tab.is_draft() && e.tab.server == here && e.tab.id == id);
+            let mut pruned = false;
+            if owns_tab || (in_closed && !has_parent) {
+                if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
+                    s.launch.cold_transcripts.remove(&id);
+                }
+                pruned = s.prune_deleted_session_tabs(&here, std::slice::from_ref(&id), tx);
+                if owns_tab {
+                    return pruned;
+                }
+            } else if in_closed {
+                s.gestures.closed.remove_on(&here, |cid| cid == id);
+                s.save_tabs();
+                pruned = true;
+            }
             // A restored or `--session` route verified via `Request::Lookup` returned 404: fall back
-            // to Home only when no open tab owns `id` or its parent family.
-            let here = crate::servers::runtime::active(s);
-            let root = crate::session_state::tab_root_of(s, here, &id);
-            let has_tab = s.tabs.iter().any(|t| !t.is_draft() && t.server == *here && t.id == *root);
-            if s.route == Route::here(id.clone()) && !has_tab {
+            // to Home only when no open tab owns `id` or its parent family and no surviving parent exists.
+            let root = crate::session_state::tab_root_of(s, &here, &id);
+            let has_tab = s.tabs.iter().any(|t| !t.is_draft() && t.server == here && t.id == *root);
+            if is_routed && !has_tab && !has_parent {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
@@ -514,19 +525,29 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             let is_fork_source = Tracked::untracked(&s.sessions)
                 .iter()
                 .any(|x| x.fork_source() == Some(id.as_str()));
-            if has_tab || is_fork_source || s.services.session_states.get(here.as_str(), &id).is_some() {
+            if has_tab || has_parent || is_fork_source || s.services.session_states.get(here.as_str(), &id).is_some() {
                 if Tracked::untracked(&s.launch).cold_transcripts.contains_key(&id) {
                     s.launch.cold_transcripts.remove(&id);
                 }
-                return crate::session_state::missing(s, &id, tx);
+                return crate::session_state::missing(s, &id, tx) || pruned;
             }
-            return false;
+            return pruned;
         }
         Incoming::Inbox { session, since, result } => match result {
             Ok(items) => return s.settle_inbox_read(&session, since, Some(&items), tx) || link_changed,
             Err(e) => { s.settle_inbox_read(&session, since, None, tx); failed(s, e, tx); }
         },
-        Incoming::Worktrees { project, directories, managed } => s.worktrees_listed(project, directories, managed),
+        Incoming::Worktrees { project, directories, managed } => {
+            if s.worktrees_listed(project, directories, managed) {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+        }
+        Incoming::WorktreesFailed { project, error } => {
+            if crate::projects::home::note_worktrees_listed(s, &project, false) {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+            failed(s, error, tx);
+        }
         Incoming::Branches { directory, search, generation, result } => return s.branches_listed(&directory, &search, generation, result.ok()),
         Incoming::InterruptAcknowledged { session, attempt, interrupted } => {
             stop::acknowledged(s, &session, attempt, interrupted);

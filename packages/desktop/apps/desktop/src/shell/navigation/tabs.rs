@@ -36,29 +36,37 @@ pub fn visible_uids(s: &App) -> Vec<String> {
         .collect();
     let group_ids: FxHashSet<&str> = doc.groups.iter().map(|g| g.id.as_str()).collect();
     let gids = member_gids(doc, unpinned.iter().copied());
-    for g in &doc.groups {
-        let sec_id = format!("tabgroup:{}", g.id);
-        if nav.collapsed.contains(&sec_id) {
-            continue;
-        }
-        for (t, gid) in unpinned.iter().zip(&gids) {
-            if *gid == Some(g.id.as_str()) {
-                let uid = t.uid();
-                if !out.contains(&uid) {
-                    out.push(uid);
+    let extra: Vec<&str> = {
+        let mut seen: FxHashSet<&str> = out.iter().map(String::as_str).collect();
+        seen.reserve(unpinned.len());
+        let mut added: Vec<&str> = Vec::with_capacity(unpinned.len());
+        for g in &doc.groups {
+            let sec_id = format!("tabgroup:{}", g.id);
+            if nav.collapsed.contains(&sec_id) {
+                continue;
+            }
+            for (t, gid) in unpinned.iter().zip(&gids) {
+                if *gid == Some(g.id.as_str()) {
+                    let uid = t.uid_str();
+                    if seen.insert(uid) {
+                        added.push(uid);
+                    }
                 }
             }
         }
-    }
-    for (t, gid) in unpinned.iter().zip(&gids) {
-        let grouped = gid.is_some_and(|gid| group_ids.contains(gid));
-        if !grouped {
-            let uid = t.uid();
-            if !out.contains(&uid) {
-                out.push(uid);
+        for (t, gid) in unpinned.iter().zip(&gids) {
+            let grouped = gid.is_some_and(|gid| group_ids.contains(gid));
+            if !grouped {
+                let uid = t.uid_str();
+                if seen.insert(uid) {
+                    added.push(uid);
+                }
             }
         }
-    }
+        added
+    };
+    out.reserve(extra.len());
+    out.extend(extra.into_iter().map(str::to_owned));
     out
 }
 
@@ -220,7 +228,7 @@ fn sized_strip(s: &App, p: &Pal, key: &str, indices: &[usize]) -> El {
     for (pos, &idx) in indices.iter().enumerate() {
         if let Some(tab) = s.tabs.get(idx) {
             box_el = box_el.child(
-                el().key(format!("nav-tab-anchor-{}", tab.uid()))
+                el().key(["nav-tab-anchor-", tab.uid_str()].concat())
                     .pin(Some(0.0), Some(pos as f32 * pitch), None, None)
                     .size(0.0, row_h)
                     .a11y_hidden(),

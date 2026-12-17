@@ -3,7 +3,6 @@ import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
-import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -18,7 +17,7 @@ import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Model } from "@opencode/schema/model"
-import { Effect, Layer } from "effect"
+import { Effect } from "effect"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -32,9 +31,7 @@ const ref = Location.Ref.make({
 })
 
 const it = testEffect(
-  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]).pipe(
-    Layer.provide(Layer.succeed(Flag.Overrides, "session_tools")),
-  ),
+  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]),
 )
 
 const setup = Effect.gen(function* () {
@@ -91,7 +88,7 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("prompt delivers to the caller itself but refuses a subagent", () =>
+  it.effect("prompt delivers to the caller itself and to a subagent", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const db = (yield* Database.Service).db
@@ -103,11 +100,11 @@ describe("cross-session tools", () => {
       expect(yield* SessionInbox.list(db, caller.id)).toMatchObject([
         { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
       ])
-      expect(yield* prompt(subagent.id)).toContain(`Session ${subagent.id} is a subagent.`)
+      expect(JSON.parse(yield* prompt(subagent.id))).toEqual({ delivered: true })
     }),
   )
 
-  it.effect("prompt refuses a subagent's parent but reaches another top-level session", () =>
+  it.effect("prompt from a subagent reaches its parent and another top-level session", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const parent = yield* root()
@@ -115,9 +112,8 @@ describe("cross-session tools", () => {
       const subagent = yield* child(parent.id)
       const prompt = (to: Session.ID) =>
         run(subagent.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
-      expect(yield* prompt(parent.id)).toContain(
-        `Session ${parent.id} started this subagent. Put the result in your final response instead.`,
-      )
+      // An automation's subagent run reports to no one, so prompting its parent is how it sends results back.
+      expect(JSON.parse(yield* prompt(parent.id))).toEqual({ delivered: true })
       expect(JSON.parse(yield* prompt(other.id))).toEqual({ delivered: true })
     }),
   )

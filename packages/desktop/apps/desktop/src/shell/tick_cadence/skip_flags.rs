@@ -97,7 +97,7 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
         | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
-        | "automations.poll" | "auto_tab_groups.poll" | "snooze-tabs.poll"
+        | "automations.poll" | "snooze-tabs.poll"
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
         }
@@ -118,10 +118,12 @@ pub(crate) fn system_skip_flags(name: &'static str) -> u64 {
         | "composer_input.suggestions" | "composer_input.uploads" | "composer_input.attach"
         | "reconnect.poll" | "session_state.poll" | "status_toast.poll"
         | "plugin_host.pill_attention" | "narrow.poll" | "strip-motion.poll"
-        | "settings.themes_catalog" => SKIP_QUIET,
+        | "settings.themes_catalog" | "chip_preview.poll" | "servers.connect_screen" => SKIP_QUIET,
         "working.sync" | "timeline.dock_morph" | "disclosure.poll" | "timeline.projection"
         | "timeline.images" | "subagents.shells"
         | "timeline_extras.todos" | "timeline_extras.agent_rows" | "splash.poll" => SKIP_TIMELINE_QUIET,
+        "session_media.poll" => SKIP_TIMELINE_QUIET | SKIP_DRAG,
+        "context_window.poll" => SKIP_SAME_FRAME | SKIP_DRAG,
         "line_reveal.poll" => SKIP_LINE_REVEAL_QUIET,
         "panels.poll" => SKIP_PANELS_QUIET,
         "terminal.poll" => SKIP_TERMINAL_QUIET,

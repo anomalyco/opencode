@@ -16,7 +16,6 @@ use opencode_kit::model::{Pending, SessionInfo};
 use rune::Tx;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::layout_state::TabLayout;
 use crate::{App, Route, Source};
 
 mod reads;
@@ -44,6 +43,7 @@ pub(crate) struct MarksSnapshot<'a> {
     active_server: &'a opencode_kit::servers::ServerKey,
     requests_by_root: FxHashMap<&'a str, (Option<&'a str>, Option<&'a str>)>,
     busy_roots: FxHashSet<&'a str>,
+    working_jobs: FxHashMap<&'a str, Option<i64>>,
     queued_by_root: FxHashMap<&'a str, usize>,
 }
 
@@ -56,6 +56,11 @@ impl<'a> MarksSnapshot<'a> {
         self.busy_roots.contains(root)
     }
 
+    /// A running job can have no recorded start (`Some(None)`).
+    pub(crate) fn working_job(&self, root: &str) -> Option<Option<i64>> {
+        self.working_jobs.get(root).copied()
+    }
+
     pub(crate) fn family_queued(&self, root: &str) -> usize {
         self.queued_by_root.get(root).copied().unwrap_or(0)
     }
@@ -64,7 +69,7 @@ impl<'a> MarksSnapshot<'a> {
     pub(crate) fn marks_for_root(&self, root_id: &str) -> Marks {
         let (permission, form) = self.family_requests(root_id);
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && self.family_busy(root_id);
+        let busy = !attention && (self.family_busy(root_id) || self.working_job(root_id).is_some());
         Marks {
             attention,
             busy,
@@ -74,6 +79,28 @@ impl<'a> MarksSnapshot<'a> {
         }
     }
 
+}
+
+/// Missing starts arrive as zero. Keep the earliest known start across all matching jobs.
+fn record_start(start: &mut Option<i64>, started: i64) {
+    if started > 0 {
+        *start = Some(start.map_or(started, |prev| prev.min(started)));
+    }
+}
+
+/// Index each job once for its own row and its family's root.
+pub(crate) fn working_starts<'a>(
+    jobs: impl Iterator<Item = &'a opencode_kit::model::JobInfo>,
+    root_of: impl Fn(&'a str) -> &'a str,
+) -> FxHashMap<&'a str, Option<i64>> {
+    let mut starts = FxHashMap::default();
+    for job in jobs {
+        let owner = job.session_id.as_str();
+        for id in [owner, root_of(owner)] {
+            record_start(starts.entry(id).or_insert(None), job.time.started);
+        }
+    }
+    starts
 }
 
 fn apply_effects(s: &mut App, effects: Vec<ReadEffect>, mut tx: Option<&mut Tx>) {
@@ -145,7 +172,26 @@ impl App {
                 self.keep_oldest_request(slot, id.as_str());
             }
         }
-        MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, queued_by_root }
+        let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+        let working_jobs = working_starts(self.working_jobs_on(active_server), |id| self.root_of(id));
+        MarksSnapshot { app: self, active_server, requests_by_root, busy_roots, working_jobs, queued_by_root }
+    }
+
+    /// List marks include detached work. Keep family_busy and session_busy about execution:
+    /// MCP, browser lifetime and the composer rely on those semantics.
+    pub(crate) fn working_job(&self, root: &str) -> Option<Option<i64>> {
+        self.working_job_scoped(root, true)
+    }
+
+    fn working_job_scoped(&self, id: &str, family: bool) -> Option<Option<i64>> {
+        let _ = self.kernel.slots.get(&crate::subagents::WORKING_JOBS);
+        let mut found = None;
+        for job in self.working_jobs_on(self.checkout.active_untracked()) {
+            if job.session_id == id || (family && self.root_of(&job.session_id) == id) {
+                record_start(found.get_or_insert(None), job.time.started);
+            }
+        }
+        found
     }
 
     /// `id`'s marks, across its family.
@@ -159,7 +205,8 @@ impl App {
     pub fn marks_scoped(&self, id: &str, root: bool) -> Marks {
         let (permission, form) = if root { self.family_requests(id) } else { self.subtree_requests(id) };
         let attention = permission.is_some() || form.is_some();
-        let busy = !attention && if root { self.family_busy(id) } else { self.own_busy(id) };
+        let active = || if root { self.family_busy(id) } else { self.own_busy(id) };
+        let busy = !attention && (active() || self.working_job_scoped(id, root).is_some());
         Marks {
             attention,
             busy,
@@ -235,7 +282,12 @@ impl App {
             },
         };
         if !form {
-            let perm_sent = sent.get_or_insert_with(|| self.kernel.slots.get(&crate::permission::PERMISSION_SENT));
+            let perm_sent = sent.get_or_insert_with(|| {
+                self.kernel
+                    .slots
+                    .get(&crate::permission::PERMISSION_SENT)
+                    .for_server(self.checkout.active_untracked())
+            });
             if perm_sent.busy(id) || (self.auto_accepts(session) && !required) {
                 return None;
             }
@@ -271,8 +323,8 @@ impl App {
         found
     }
 
-    /// Every session id that may currently hold a pending permission or form: running sessions
-    /// plus sessions with cached permissions/forms (so reconnect clears requests answered while
+    /// Every session id that may currently hold a pending permission or form: running sessions,
+    /// working job owners and sessions with cached permissions/forms (so reconnect clears requests answered while
     /// offline without booting cold idle subagent locations; `UP-115` `#65120`).
     fn request_candidates(&self) -> impl Iterator<Item = &str> {
         self.running
@@ -280,6 +332,7 @@ impl App {
             .map(String::as_str)
             .chain(self.requests.iter().map(|(s, _)| s.as_str()))
             .chain(self.pending.iter().map(Pending::session))
+            .chain(self.working_jobs_on(self.checkout.active_untracked()).map(|job| job.session_id.as_str()))
     }
 
     /// Unique session ids in `ancestor`'s subtree that may hold a permission or form (plus
@@ -382,11 +435,8 @@ impl App {
     }
 }
 
-fn needs_inbox_requests(s: &App, layout: TabLayout) -> bool {
-    let settings = rune::Tracked::untracked(&s.settings);
-    layout == TabLayout::Inbox
-        || (settings.new_navigation_enabled()
-            && settings.new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions)
+fn needs_inbox_requests(s: &App) -> bool {
+    rune::Tracked::untracked(&s.settings).new_navigation.mode == opencode_feature_settings::new_navigation::NavMode::Sessions
 }
 
 fn active_tab_settled(s: &App, open_id: Option<&str>) -> bool {
@@ -418,15 +468,15 @@ pub(crate) fn parked_readiness(
         return ParkedReadiness::Idle;
     }
     let settled = crate::reconnect::link_of(s, key.as_str()) == opencode_kit::servers::link::Link::Online && cells.synced;
-    let layout = s.tab_layout();
     let (sessions_id, sessions_ver) =
         crate::session_cost::sessions_lineage_version_for(s, cells.sessions.0, cells.sessions.1);
-    let flags = u8::from(needs_inbox_requests(s, layout)) | (u8::from(settled) << 1);
+    let flags = u8::from(needs_inbox_requests(s)) | (u8::from(settled) << 1);
     let stamp: StatusPollStamp = (
         [
             sessions_ver, cells.running.1, cells.requests.1, cells.pending.1,
             rune::Tracked::version(&s.tabs), rune::Tracked::version(&s.route),
             source_cell.1, rr_cell.1, rune::Tracked::version(&s.queue.starts), cells.stops.1,
+            s.working_jobs_version(key),
         ],
         [
             sessions_id, cells.running.0, cells.requests.0, cells.pending.0,
@@ -451,7 +501,6 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         rune::Tracked::untracked(&s.request_reads).sync_wake(now, None, tx);
         return false;
     }
-    let layout = s.tab_layout();
     let (deferring, settled) = {
         let active_srv = crate::servers::runtime::active(s);
         let active_open = match &*s.route {
@@ -466,7 +515,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     };
     let stamp_of = |s: &App, settled: bool| -> StatusPollStamp {
         let (sessions_id, sessions_ver) = crate::session_cost::sessions_lineage_version(s);
-        let flags = u8::from(needs_inbox_requests(s, layout))
+        let flags = u8::from(needs_inbox_requests(s))
             | (u8::from(settled) << 1)
             | (u8::from(deferring) << 2);
         (
@@ -481,6 +530,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 rune::Tracked::version(&s.request_reads),
                 rune::Tracked::version(&s.queue.starts),
                 rune::Tracked::version(&s.stops),
+                s.working_jobs_version(s.checkout.active_untracked()),
             ],
             [
                 sessions_id,
@@ -531,7 +581,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 keys.push(key);
             }
         };
-        if layout != TabLayout::Inbox {
+        {
             let rr = rune::Tracked::untracked(&s.request_reads);
             // Bucket each unread candidate under every ancestor within `descends`'s 32-hop depth
             // bound so both root tabs and non-root child tabs match `family_request_ids` exactly.
@@ -555,7 +605,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
-        if needs_inbox_requests(s, layout) || s.settings_open() {
+        if needs_inbox_requests(s) || s.settings_open() {
             let rr = rune::Tracked::untracked(&s.request_reads);
             for sid in s.inbox_request_ids() {
                 if !rr.is_read_or_active(&sid) {

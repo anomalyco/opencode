@@ -2192,7 +2192,8 @@
     ] },
     { "name": "McpCallContext", "kind": "record", "rust": true, "doc": "Where an MCP tool call comes from.", "fields": [
       { "name": "sessionId", "type": "string", "doc": "The session whose agent called it." },
-      { "name": "directory", "type": "string", "doc": "That session's workspace folder." }
+      { "name": "directory", "type": "string", "doc": "That session's workspace folder." },
+      { "name": "targetSessionId", "type": "string", "since": "1.21", "doc": "The open or routed session in the window handling the call (an ancestor or sibling session when a subagent is not itself open)." }
     ] },
     { "name": "TabInfo", "kind": "record", "rust": true, "doc": "A window tab (session or draft).", "fields": [
       { "name": "id", "type": "string", "since": "1.14", "doc": "The tab's unique id in this window." },

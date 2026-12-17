@@ -107,6 +107,7 @@ const STATIC_ASSET_FILES = new Set([
   "mermaid.wasm",
   "spell.wasm",
   "sw.js",
+  "terminal.wasm",
   "themes.json",
   "warm.js",
 ])

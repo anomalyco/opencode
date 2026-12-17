@@ -141,11 +141,12 @@ impl SpanBuilder {
     }
 
     /// Where a turn's tail goes: above the dividers, diffs and compactions that close the turn.
-    /// A turn nothing has answered yet (`unanswered`) keeps its switches above the tail: they were
-    /// made before its prompt ran, so the reply under them is the switched model's.
-    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool) -> usize {
+    /// A turn nothing has answered yet (`unanswered`) keeps its switches and compactions above the
+    /// tail, and a running turn (`busy`) keeps compactions above `Working`.
+    fn tail_at(&self, t: &Transcript, first: usize, unanswered: bool, busy: bool) -> usize {
         let spacer = |r: &RowSpec| match &r.content {
-            RowContent::TurnDiff { .. } | RowContent::Compaction { .. } => true,
+            RowContent::TurnDiff { .. } => true,
+            RowContent::Compaction { .. } => !unanswered && !busy,
             RowContent::Notice { message, .. } => {
                 !unanswered
                     && matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n))
@@ -624,8 +625,7 @@ impl<'a> Inputs<'a> {
             .flatten();
         let working_idle = run.is_running()
             && revert.is_none()
-            && s.working_label_for(&t.session).is_none()
-            && s.subagents_awaited(&t.session) == 0;
+            && s.working_label_for(&t.session).is_none();
         let hint_turn = s
             .turn_tail_extra_version(&t.session)
             .filter(|(turn, _)| s.working_state().needs_hint_footer(&t.session, turn))
@@ -754,8 +754,7 @@ pub(super) fn project<S: TimelineHost>(
         && inp.queued.is_none()
         && !inp.executing()
         && (s.session_waiting(&t.session).is_some()
-            || s.working_label_for(&t.session).is_some()
-            || s.subagents_awaited(&t.session) > 0);
+            || s.working_label_for(&t.session).is_some());
     let inbox = (last && inp.revert.is_none())
         .then(|| s.inbox_for(&t.session))
         .flatten();

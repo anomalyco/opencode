@@ -178,7 +178,7 @@ fn build_section_rows<H: SwitcherHost + 'static>(s: &H, p: &Pal, target_group: &
                 let lit = lit_key.as_deref() == Some(e.key.as_str());
                 let visible = lit || (scan_top < window.end && scan_top + h > window.start);
                 if visible
-                    && let Action::Session(id) | Action::RemoteSession { id, .. } = &e.action
+                    && let Action::Session(id) = &e.action
                 {
                     visible_sessions.push(id.as_str());
                 }

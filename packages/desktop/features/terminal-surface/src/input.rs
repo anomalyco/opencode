@@ -19,12 +19,14 @@ pub enum KeyOutcome {
     Paste,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImeOutcome {
     Ignored,
     Consumed,
     /// Committed soft-keyboard character dispatched with the mobile touch-bar `Ctrl` latch applied.
     ConsumedCtrlLatch,
+    /// Committed multi-line text or control sequence to route through the paste guard.
+    Paste(String),
 }
 
 /// How terminal key dispatch treats app/chrome shortcuts relative to the PTY.
@@ -345,8 +347,8 @@ pub struct Preedit {
 }
 
 /// The input method's events for the terminal that has the keyboard: a composition shows at the
-/// cursor; committed text goes to the shell, a multi-line commit (dictation, clipboard history)
-/// as a paste so a shell that asked for bracketed paste doesn't run it line by line.
+/// cursor; committed text goes to the shell, while multi-line commits and control sequences
+/// (dictation, clipboard history) return [`ImeOutcome::Paste`] for the paste guard.
 pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> ImeOutcome {
     match ime {
         Ime::Preedit(text, cursor, ..) => {
@@ -370,11 +372,13 @@ pub fn dispatch_ime(tab: &mut TerminalTab, ime: &Ime, ctrl_latched: bool) -> Ime
                     return ImeOutcome::ConsumedCtrlLatch;
                 }
             }
-            if text.contains(['\n', '\r']) {
-                session.paste(text.clone());
-            } else {
-                session.write_bytes(text.as_bytes().to_vec());
+            if text.contains(['\n', '\r'])
+                || text.contains("\x1b[201~")
+                || text.chars().any(|c| c.is_control() && c != '\t')
+            {
+                return ImeOutcome::Paste(text.clone());
             }
+            session.write_bytes(text.as_bytes().to_vec());
             if let Some(st) = tab.backend.fixture_stream() {
                 st.feed(text.as_bytes());
             }

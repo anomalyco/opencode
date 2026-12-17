@@ -20,7 +20,34 @@ pub struct ServerDirectories {
     refreshed_empty: FxHashSet<ServerKey>,
 }
 
+impl ServerDirectories {
+    pub(crate) fn has_server(&self, server: &ServerKey) -> bool {
+        let same = crate::servers::runtime::same_peer_key;
+        self.dirs.keys().any(|k| same(k, server))
+            || self.refreshed_empty.iter().any(|k| same(k, server))
+    }
+
+    pub(crate) fn forget_server(&mut self, server: &ServerKey) {
+        let same = crate::servers::runtime::same_peer_key;
+        self.dirs.retain(|k, _| !same(k, server));
+        self.refreshed_empty.retain(|k| !same(k, server));
+        if self.dirs.is_empty() && self.dirs.capacity() > 0 {
+            self.dirs.shrink_to_fit();
+        }
+        if self.refreshed_empty.is_empty() && self.refreshed_empty.capacity() > 0 {
+            self.refreshed_empty.shrink_to_fit();
+        }
+    }
+}
+
 pub(crate) static SERVER_DIRECTORIES: opencode_kernel::Slot<ServerDirectories> = opencode_kernel::Slot::new();
+
+/// Drops the cached default directory and one-shot empty-catalog refresh flag for `server`.
+pub(crate) fn forget_server(app: &mut App, server: &ServerKey) {
+    if app.kernel.slots.try_untracked(&SERVER_DIRECTORIES).is_some_and(|d| d.has_server(server)) {
+        app.kernel.slots.get_mut(&SERVER_DIRECTORIES).forget_server(server);
+    }
+}
 
 /// Asks the server the turn works against for its default directory.
 pub(crate) fn ask(s: &App) {
@@ -34,10 +61,12 @@ pub(crate) fn answered(s: &mut App, directory: String) {
         return;
     }
     let server = crate::servers::runtime::current();
-    let prev = s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone());
+    let unchanged = s.kernel.slots.untracked(&SERVER_DIRECTORIES).dirs.get(&server) == Some(&directory);
+    let is_first = !unchanged
+        && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).dirs.insert(server.clone(), directory.clone()).is_none();
     // Web has no local home. Its first draft can open without a directory before the
     // server replies, even when that server already lists projects.
-    if prev.is_none() && crate::arg("--directory").is_none() {
+    if is_first && crate::arg("--directory").is_none() {
         let home = (*s.home).clone();
         let fallback = s.projects.is_empty();
         let pending = |dir: &str| dir.is_empty() || (fallback && dir == home);
@@ -58,8 +87,9 @@ pub(crate) fn answered(s: &mut App, directory: String) {
     // Retry empty model catalogs at most once per server on initial `DefaultDirectory` so a server
     // with zero configured models does not fire four catalog GETs on every reconnect.
     if s.composer_ext.pickers.catalog.models.is_empty()
-        && s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server)
+        && !s.kernel.slots.untracked(&SERVER_DIRECTORIES).refreshed_empty.contains(&server)
     {
+        s.kernel.slots.get_mut(&SERVER_DIRECTORIES).refreshed_empty.insert(server);
         crate::connect::picker_reads::refresh(s);
     }
 }
@@ -69,23 +99,48 @@ pub(crate) fn server_directory(s: &App) -> Option<&str> {
     s.kernel.slots.get(&SERVER_DIRECTORIES).dirs.get(&crate::servers::runtime::current()).map(String::as_str)
 }
 
+/// Input folder for [`resolve`]: an explicit checkout selected on Home stays intact under
+/// [`Worktree::Default`], whereas the current session or draft directory collapses to its
+/// project's main checkout.
+pub(crate) enum Here {
+    Page(String),
+    Selected(String),
+}
+
+impl Here {
+    pub(crate) fn as_str(&self) -> &str {
+        match self {
+            Self::Page(dir) | Self::Selected(dir) => dir,
+        }
+    }
+
+    fn into_string(self) -> String {
+        match self {
+            Self::Page(dir) | Self::Selected(dir) => dir,
+        }
+    }
+}
+
 /// The folder a new draft opens in, given the one the page is on (`here`): the server's default
 /// directory, or the page's project in its main checkout unless the draft goes to a new or last
-/// used worktree (`App::apply_default_destination`). Before the server has said where it
-/// started, Default directory falls back to the page's folder and asks.
-pub(crate) fn resolve(s: &App, here: Option<String>) -> Option<String> {
+/// used worktree (`App::apply_default_destination`) or `here` is an explicitly selected checkout.
+/// Before the server has said where it started, Default directory falls back to `here` and asks.
+pub(crate) fn resolve(s: &App, here: Option<Here>) -> Option<String> {
     match s.settings.start_in {
         StartIn::Directory => match server_directory(s) {
             Some(dir) => Some(dir.to_owned()),
             None => {
                 ask(s);
-                here
+                here.map(Here::into_string)
             }
         },
         StartIn::Project => {
             let picked = match s.settings.worktree {
-                Worktree::Default => here.map(|dir| s.project_at(&dir).map_or(dir, |p| p.directory.clone())),
-                Worktree::New | Worktree::LastUsed => here,
+                Worktree::Default => here.map(|h| match h {
+                    Here::Selected(dir) => dir,
+                    Here::Page(dir) => s.project_at(&dir).map_or(dir, |p| p.directory.clone()),
+                }),
+                Worktree::New | Worktree::LastUsed => here.map(Here::into_string),
             };
             picked.or_else(|| match server_directory(s) {
                 Some(dir) => Some(dir.to_owned()),

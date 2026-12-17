@@ -6,7 +6,7 @@ use opencode_feature_settings::row_layout::{FormItem, ItemForm, RowItem, RowLayo
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
-use rune::{Color, El, Tx, col, el, icon, row, text};
+use rune::{Color, El, GrowthSpec, Transition, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::row_actions::{ArchiveAction, ROW_END_PAD, actions_clear, inline_actions, open_session_menu, visible_action_count};
@@ -45,23 +45,32 @@ pub(super) fn render_row(
     under_server: bool,
     actions: &[RowAction],
 ) -> El {
-    match r {
-        Row::Draft(d) => render_draft_row(p, d, pos, size),
+    let el = match r {
+        Row::Draft(d) => render_draft_row(s, p, d, pos, size),
         Row::Session(sr) => {
             let row_el = render_session_row(s, p, sr, next_depth, pos, size, layout, servers, under_project, under_server, actions);
             if sr.more.is_empty() {
-                return row_el;
+                row_el
+            } else {
+                let nesting = nesting_of(layout, under_project);
+                let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
+                // push_node appends these as it returns from each subtree, deepest first.
+                for (i, more) in sr.more.iter().enumerate() {
+                    let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
+                    stack = stack.child(render_subagent_more(p, nesting, more, next));
+                }
+                stack
             }
-            let nesting = nesting_of(layout, under_project);
-            let mut stack = col().w_full().gap(ROW_GAP).child(row_el);
-            // push_node appends these as it returns from each subtree, deepest first.
-            for (i, more) in sr.more.iter().enumerate() {
-                let next = sr.more.get(i + 1).map(|m| m.depth).or(next_depth).unwrap_or(0);
-                stack = stack.child(render_subagent_more(p, nesting, more, next));
-            }
-            stack
         }
-    }
+    };
+    // A row that changes status section, or crosses between the pinned block and the list,
+    // mounts under a new key: it flies from where it was drawn on the list's growth spring
+    // rather than fading out and in. A row new to the list slides down into its slot as the
+    // slot grows open. Reduce Motion turns both into Rune's short fade in place.
+    el.matched(["nav-fly-", r.uid()].concat())
+        .matched_crop()
+        .matched_motion(GrowthSpec::default().spring)
+        .transition(Transition::offset(0.0, -6.0).combined(Transition::opacity()))
 }
 
 pub(super) fn render_section_rows(
@@ -75,7 +84,7 @@ pub(super) fn render_section_rows(
     let under_project = matches!(sec.heading, Some(SectionHeading::Project { .. }));
     let under_server = matches!(sec.heading, Some(SectionHeading::Server { .. }));
     let size = sec.rows.len();
-    let mut list = col().w_full().gap(ROW_GAP);
+    let mut list = col().w_full().gap(ROW_GAP).growth(GrowthSpec::default());
     for (idx, r) in sec.rows.iter().enumerate() {
         let next_depth = sec.rows.get(idx + 1).and_then(|n| match n {
             Row::Session(sr) => Some(sr.depth),
@@ -86,8 +95,28 @@ pub(super) fn render_section_rows(
     list
 }
 
-fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
-    let draft_key = format!("nav-draft-{}", d.draft.id);
+fn render_draft_row(s: &App, p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
+    // Keep the fixed-height wrapper on both selected and inactive rows so `nav-draft-{id}` keeps one path.
+    let wrap = col().key(format!("nav-draft-wrap-{}", d.draft.id)).w_full().h(28.0);
+    if d.selected
+        && !s.settings_open()
+        && let Some(slot) = s.kernel.slots.try_untracked(&crate::view::COMPOSER_EDITOR_REGION)
+    {
+        let uid = d.uid.as_str().to_owned();
+        let id = d.draft.id.as_ref().to_owned();
+        return wrap.retained(&slot.sidebar_draft_region, move |s: &App, cx: &mut rune::Cx<App>| {
+            let p = &crate::view::WindowPalette::sync_retained(s, cx);
+            let title = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &id));
+            crate::view::note_draft_title_rendered(s, &id);
+            render_draft_row_inner(p, &uid, &id, title, true, pos, size)
+        });
+    }
+    let title = crate::tabs::draft_title(Some(&d.draft.preview));
+    wrap.child(render_draft_row_inner(p, d.uid.as_str(), d.draft.id.as_ref(), title, d.selected, pos, size))
+}
+
+fn render_draft_row_inner(p: &Pal, uid: &str, id: &str, title: String, selected: bool, pos: usize, size: usize) -> El {
+    let draft_key = format!("nav-draft-{id}");
     let ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -95,19 +124,18 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(),
             session_view::scroller::device_scale().to_bits(),
-            (d.uid.as_str(), d.draft.id.as_ref(), d.draft.preview.as_ref(), d.selected, pos, size),
+            (uid, id, title.as_str(), selected, pos, size),
         )
             .hash(&mut h);
         h.finish()
     };
     rune::memo(draft_key.as_str(), ver, || {
-        let uid = d.uid.clone();
-        let title = crate::tabs::draft_title(Some(&d.draft.preview));
+        let uid = uid.to_owned();
         row()
             .key(draft_key.clone())
             .role("button")
             .label(title.clone())
-            .focus_selected(d.selected)
+            .focus_selected(selected)
             .position_in_set(pos, size)
             .w_full()
             .h(28.0)
@@ -116,14 +144,14 @@ fn render_draft_row(p: &Pal, d: &DraftRow, pos: usize, size: usize) -> El {
             .center_y()
             .radius(6.0)
             .clip_x()
-            .fill(if d.selected { p.pressed } else { Color::TRANSPARENT })
-            .hover(if d.selected { p.pressed } else { p.hover })
+            .fill(if selected { p.pressed } else { Color::TRANSPARENT })
+            .hover(if selected { p.pressed } else { p.hover })
             .focus_inset(p)
             .on_press(move |s: &mut App, tx: &mut Tx| s.select_tab(&uid, tx))
             .child(icon(&ic::EDIT, 14.0).color(p.icon_muted))
             .child(
                 text(title)
-                    .font(if d.selected { UI_MED } else { UI })
+                    .font(if selected { UI_MED } else { UI })
                     .color(p.text)
                     .grow(1.0)
                     .shrink()
@@ -269,6 +297,16 @@ fn render_session_row(
         .map(|pr| (pr.id.as_str(), pr.name.as_str(), pr.directory.as_str(), pr.icon.source(&pr.id), pr.icon.color.as_str()));
     let server_label = (detailed && !under_server && servers_multi)
         .then(|| items::server_name(s, servers, &info.server));
+    // Compact rows' second line: "project · server", each part as the sidebar's menu turns it on.
+    let subtitle = (!detailed).then(|| {
+        let nav = &s.settings.new_navigation;
+        let project = (nav.show_project && !under_project && !info.project_name.is_empty()).then(|| info.project_name.to_string());
+        let server = (nav.show_server && servers_multi && !under_server).then(|| items::server_name(s, servers, &info.server));
+        match (project, server) {
+            (Some(p), Some(sv)) => Some(format!("{p} · {sv}")),
+            (p, sv) => p.or(sv),
+        }
+    }).flatten();
     // Read `PIN_DRAG` outside the row's `rune::memo` so the sidebar region subscribes to it; the
     // row's drag offset and lifted flag join `row_ver` so only rows whose place changes rebuild.
     let draggable = sr.pinned && sr.depth == 0 && !sr.archived;
@@ -279,6 +317,7 @@ fn render_session_row(
         (0.0, false)
     };
     let row_key = format!("nav-row-{}", sr.uid());
+    let heard = s.session_browser_heard(&info.server, &info.id);
     let row_ver = {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
@@ -296,8 +335,8 @@ fn render_session_row(
             (info.running_children, info.status, info.activity, info.archived, info.hidden),
             (sr.status, sr.depth, sr.subagents, sr.pinned, sr.selected, sr.archived, sr.hidden_until_reply, ArchiveAction::for_row(sr)),
             (drag_offset.to_bits(), drag_lifted),
-            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected),
-            (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref()),
+            (pos, size, under_project, under_server, marked, muted, has_draft, multi_selected, heard),
+            (layout_key, actions, servers_multi, server_label.as_deref(), age_label.as_deref(), subtitle.as_deref()),
         )
             .hash(&mut h);
         h.finish()
@@ -324,10 +363,12 @@ fn render_session_row(
         let always_show_actions = act_count > 0 && (marked || hover_none);
         let hover_actions = act_count > 0 && !always_show_actions;
         let inline = inline_actions(p, sr, actions, always_show_actions, end_pad);
+        // Like the old sidebar: the title is in the text colour while current, faint otherwise.
+        let highlighted = sr.selected || multi_selected;
         let make_title = || {
             text(title.clone())
                 .font(if sr.selected { UI_MED } else { UI })
-                .color(if sr.archived { p.faint } else { p.text })
+                .color(if highlighted && !sr.archived { p.text } else { p.faint })
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -340,6 +381,7 @@ fn render_session_row(
                 s, p, sr, title: &title, layout: base_layout, servers, under_project, under_server,
                 named_project: !under_project && base_layout.form(FormItem::ProjectName) != ItemForm::Text,
                 age: age_label.as_deref(),
+                highlighted,
             };
             let mut lines: Vec<Vec<RowItem>> = base_layout.visible_lines().into_iter()
                 .map(|lane| lane.iter().copied().filter(|&item| item_shows(sr, &ctx, item)).collect())
@@ -399,31 +441,28 @@ fn render_session_row(
                 (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
                 (false, e) => e,
             };
-            if under_project || sr.depth > 0 {
-                let show_muted = muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
-                let mark = status_mark(p, sr.status).map(|mark| el().size(16.0, 16.0).center().child(mark));
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(mark).child(slot)
-            } else {
-                // Match `packages/app/src/shell/navigation/row.tsx` (`NavigationSessionRow` compact
-                // `TabNavItem`): 16 pt project avatar (activity ring while working, unread cutout when
-                // unread), with trailing dot for attention/failure.
+            // Status sits at the right end of the row: the activity ring while working, a dot when
+            // unread (blue), waiting on you (yellow) or failed (red). The project icon stays put.
+            let status = status_mark(p, sr.status).map(|m| el().key("nav-row-status").size(16.0, 16.0).center().child(m));
+            let show_muted = status.is_none() && muted;
+            let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
+            let leading = (!(under_project || sr.depth > 0)).then(|| {
                 let project = session_project(s, sr);
-                let leading = match sr.status {
-                    Status::Working => el().key("avatar").size(16.0, 16.0).center().child(session_view::style::activity_ring_sized(p, 12.0)),
-                    Status::Unread => crate::icons::session_avatar(s, p, project.as_deref(), &info.project_name, false, true).key("avatar"),
-                    _ => el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name)),
-                };
-                let has_trailing = matches!(sr.status, Status::Approval | Status::Question | Status::Failed);
-                let show_muted = !has_trailing && muted && sr.status != Status::Working;
-                let slot = trailing_for(&|| {
-                    let extra = if has_trailing { status_mark(p, sr.status) } else if show_muted { Some(crate::view::sidebar::pins::muted_mark(p)) } else { None };
-                    with_draft(extra)
-                });
-                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(leading).child(slot)
-            }
+                el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name))
+            });
+            let body = match &subtitle {
+                Some(sub) => col()
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0)
+                    .child(slot)
+                    .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).truncate().dir(rune::Direction::Auto)),
+                None => slot,
+            };
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(leading).child(body).children(status)
         };
 
+        // A subtitle row grows to fit its two lines instead of fixing a height they can outgrow.
         let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
@@ -438,7 +477,7 @@ fn render_session_row(
             .min_h(h)
             .pl(row_start(nesting, sr.depth))
             .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
-            .py(if detailed { 6.0 } else { 0.0 })
+            .py(if detailed { 6.0 } else if subtitle.is_some() { 5.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
             .focus_inset(p)
@@ -470,6 +509,7 @@ fn render_session_row(
                 open_session_menu(s, &srv_menu, &id_menu, &uid_menu, act_menu, pinned, archived, archive_action, press, tx);
             })
             .child(body)
+            .children(heard.map(|tab| crate::view::sidebar::pins::speaker_mark(p, tab)))
             .children(sr.subagents.map(|view| subagent_toggle(p, sr, view)))
             .children(inline);
         let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };

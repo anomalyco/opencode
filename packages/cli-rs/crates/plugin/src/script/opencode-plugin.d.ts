@@ -1472,6 +1472,7 @@ declare module "opencode:plugin" {
     experimental?: {
       portable_shell_scanner?: boolean
       codemode_vm?: boolean
+      session_tools?: boolean
       all_flags?: boolean
       todo?: boolean
       media_blob?: boolean
@@ -1492,7 +1493,6 @@ declare module "opencode:plugin" {
       opencode_api?: boolean
       idle_compaction?: boolean
       compaction_jobs?: boolean
-      session_tools?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
@@ -1611,6 +1611,9 @@ declare module "opencode:plugin" {
     options?: Record<string, unknown>
   }
 
+  /** How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`. */
+  export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
+
   export type ConfigProviderEncoded = {
     canonical?: ProviderID
     name?: string
@@ -1621,6 +1624,10 @@ declare module "opencode:plugin" {
     headers?: Record<string, string>
     body?: Record<string, unknown>
     identity?: string
+    discovery?: {
+      format: ConfigProviderDiscoveryFormat
+      path?: string
+    }
     models?: Record<string, ConfigModelEncoded>
   }
 
@@ -2195,9 +2202,17 @@ declare module "opencode:plugin" {
     text: string
     language?: string
     duration?: number
+    segments?: GenerateTranscriptionTiming[]
+    words?: GenerateTranscriptionTiming[]
     cost?: MoneyUSD
     tokens?: GenerateUsage
     native?: GenerateNative
+  }
+
+  export type GenerateTranscriptionTiming = {
+    text: string
+    startSeconds: number
+    endSeconds: number
   }
 
   /** Token counts, when the provider reports them */
@@ -2746,6 +2761,7 @@ declare module "opencode:plugin" {
     experimental?: {
       speed?: ModelSpeed
       promotion?: ModelPromotion
+      defaultVariant?: string
     }
     time: {
       released: number
@@ -5178,6 +5194,7 @@ declare module "opencode:plugin" {
           audio: GenerateFile
           language?: string
           prompt?: string
+          timestamps?: "segment" | "word"
         }) => Promise<GenerateTranscriptionResult>
         video: {
           create: (input: {

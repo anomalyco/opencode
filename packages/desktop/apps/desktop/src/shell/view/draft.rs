@@ -1,8 +1,34 @@
 use super::*;
 
+/// Whether the new-session Easter egg is live and requires mounting the composer inline outside
+/// `RetainedRegion`.
+pub(super) fn egg_live(s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.kernel.slots.untracked(&crate::egg::EGG).live.is_some()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        false
+    }
+}
+
 /// Untracked inputs shared between `draft` and its nested `draft-composer` region.
 pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
+    let missing = crate::location_missing::replaces_composer(s);
+    let slot = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION);
+    let retained = !missing && !egg_live(s) && slot.is_some();
+    // Refresh during every `Route::Draft` full view pass (including `draft_region` cache hits)
+    // so `composer_on_change` re-arms `retained_only` once the sidebar has rendered the new title.
+    if let Some(slot) = slot {
+        slot.last_draft_title_hash
+            .set(retained.then(|| super::composer::draft_title_hash(s)));
+    }
+    // When falling back to a plain inline composer (egg active or region slot absent), keep
+    // stamping raw `s.composer` version because `composer_edit` reads it untracked.
+    let fallback_edit_ver = (!missing && !retained).then(|| rune::Tracked::version(&s.composer));
     let mut h = std::hash::DefaultHasher::new();
     (
         super::shell_region_stamp(p),
@@ -18,14 +44,17 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
         (
             s.kernel.slots.version(&crate::egg::EGG),
             s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            s.kernel.slots.version(&crate::location_missing::LOCATION_MISSING),
+            missing,
+            retained,
             super::draft_location::used_state(),
             s.draft_project().is_some_and(|proj| opencode_kit::model::project_git(&proj.id)),
         ),
         super::composer::selected_model_badge(s),
-        // Stamp `s.composer` via O(1) `(Tracked::id, Tracked::version)` (matching `composer.rs:141`).
         (
-            rune::Tracked::id(&s.composer),
-            rune::Tracked::version(&s.composer),
+            super::composer::composer_chrome_stamp_hash(s),
+            super::composer::composer_draft_body_hash(s, p),
+            fallback_edit_ver,
             super::composer::composer_launch_token(s),
         ),
     )
@@ -66,6 +95,10 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         && let Some(tab) = s.tab(id)
         && let Some(cover) = super::server_unavailable::cover(&tab.server)
     {
+        if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
+            slot.last_draft_chrome_stamp.set(None);
+            slot.last_draft_title_hash.set(None);
+        }
         return col()
             .key("draft")
             .transition(rune::Transition::none())
@@ -84,13 +117,43 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
     // `egg::view::wordmark` with exact `width` (preserving `#3720` splash alignment and egg
     // pointer geometry) while reusing the entire composer + location subtree untouched.
     let show_folder = width > 560.0;
+    let missing = crate::location_missing::replaces_composer(s);
+    let egg = egg_live(s);
+    if let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION) {
+        slot.last_draft_chrome_stamp
+            .set((!missing && !egg).then(|| super::composer::composer_chrome_stamp_hash(s)));
+    }
     let wrap = rune::region_with("draft-composer", (composer_stamp(s, p), show_folder), || {
+        let primary = if missing {
+            crate::location_missing::panel(s, p).max_w(880.0)
+        } else if !egg
+            && let Some(slot) = s.kernel.slots.try_untracked(&super::composer::COMPOSER_EDITOR_REGION)
+        {
+            composer_retained(s, p, &slot.draft_region).max_w(880.0)
+        } else {
+            composer(s, p).max_w(880.0)
+        };
+        let location_inputs = (
+            super::shell_region_stamp(p),
+            super::project_servers_stamp(),
+            s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            super::draft_location::used_state(),
+            s.draft_project().is_some_and(|proj| opencode_kit::model::project_git(&proj.id)),
+            show_folder,
+        );
+        // Sibling region keeps `has_retained` from propagating onto the location bar; the inner
+        // wrapper preserves `"location"` as the row's layout key for `draft_location::folder`.
+        let location = rune::region_with("draft-location", location_inputs, || {
+            col()
+                .transition(rune::Transition::none())
+                .w_full()
+                .child(super::draft_location::location(s, p, show_folder))
+        });
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let egg = s.kernel.slots.untracked(&crate::egg::EGG).live.is_some();
-            let composer = crate::egg::view::composer_part(s, composer(s, p).max_w(880.0));
+            let composer = crate::egg::view::composer_part(s, primary);
             let composer = if egg { composer.paint_order(1) } else { composer };
-            let tray = crate::egg::view::composer_part(s, super::draft_location::location(s, p, show_folder));
+            let tray = crate::egg::view::composer_part(s, location);
             let wrap = col()
                 .key("draft-composer")
                 .w_full()
@@ -107,8 +170,8 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .w_full()
             .mt(32.0)
             .gap(4.0)
-            .child(composer(s, p).max_w(880.0))
-            .child(super::draft_location::location(s, p, show_folder))
+            .child(primary)
+            .child(location)
     });
     let after = crate::plugin_host::draft_composer_after_slots(s, p);
     let content = col()

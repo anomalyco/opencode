@@ -30,30 +30,6 @@ impl crate::App {
         }
         true
     }
-
-    /// Desktop's `shell/project-navigation.ts` (#64727): Customize's side tabs, with retired
-    /// Projects gone. All navigation entry points use the same
-    /// predicate, including when the vertical sidebar is collapsed.
-    pub(crate) fn project_navigation(&self) -> bool {
-        let width = self.layout.narrow.width();
-        !cfg!(target_arch = "wasm32")
-            && !self.narrow()
-            && (width == 0.0 || width >= 768.0)
-            && self.tab_layout() == crate::layout_state::TabLayout::Vertical
-            && self.settings.sidebar_organize.effective() == crate::settings::Organize::Customize
-    }
-
-    pub(crate) fn restore_project_tab(&self) -> Option<&crate::tabs::Tab> {
-        if *self.route == Route::Home
-            && !self.settings_open()
-            && self.kernel.slots.get(&crate::connect::CONNECT).take_skip_home_restore()
-        {
-            return None;
-        }
-        self.current_tab().and_then(|id| self.tab(&id))
-            .or_else(|| self.gestures.home_return_tab.as_ref().and_then(|id| self.tab(id)))
-            .or_else(|| self.tabs.last())
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]

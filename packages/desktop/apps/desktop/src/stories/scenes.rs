@@ -30,25 +30,18 @@ pub(crate) fn busy_scene(s: &mut App) {
     }
 }
 
-/// Shows the scene in side tabs rather than Desktop's default top tabs.
+/// Shows the scene in Tabs at the side rather than Desktop's default top tabs.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn side_tabs(s: &mut App) {
-    s.settings.tab_layout = crate::layout_state::TabLayout::Vertical;
-    *s.layout = crate::layout_state::Shell::at_rest(s.settings.tab_layout);
+    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
+    s.settings.new_navigation.tab_position = crate::settings::new_navigation::TabPosition::Side;
+    *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn open_side_tabs(s: &mut App) {
     open_settled(s);
     side_tabs(s);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open_consolidated_list(s: &mut App) {
-    open_settled(s);
-    s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-    s.settings.navigation = crate::settings::Navigation::List;
-    *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
 }
 
 /// Ensures each `(id, title, created, updated)` child session exists under `parent` (inheriting
@@ -163,31 +156,25 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("no-project", |s| {
         side_tabs(s);
         s.fixture_run.fixture["scratch"] = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6".into();
-        s.settings.new_navigation.enabled = true;
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
         crate::session::meta::flags::set_fixture(s, None, "no_project", true);
     }),
-    // New Navigation with the open session's turn running: its row's radar and the Running shelf.
+    // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {
         busy_scene(s);
         side_tabs(s);
-        s.settings.new_navigation.enabled = true;
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
-        s.settings.new_navigation.running_at_bottom = true;
+        let srv = crate::servers::runtime::active(s).clone();
+        for id in ["ses_fx0003aaaaaaaaaaaaaaaaaa", "ses_fx0006aaaaaaaaaaaaaaaaaa"] {
+            crate::tabs::pins::update(s, |d| d.pin(crate::tabs::pins::PinRef::new(srv.clone(), id)));
+        }
     }),
     // Running turn with two active subagents so Working sits above the floating subagents pill.
     ("busy-subagents", |s| {
         busy_scene(s);
         let (parent, now) = (crate::stories::sid(s), *s.now_ms);
         seed_subagents(s, &parent, "", &[("ses_busy_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_busy_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
-    }),
-    // The open session's own turn over and two subagents still running under it: its status
-    // line says it waits for them, over their capsule.
-    ("waiting-subagents", |s| {
-        open_settled(s);
-        let (parent, now) = (crate::stories::sid(s), *s.now_ms);
-        seed_subagents(s, &parent, "", &[("ses_waiting_sub_1", "Audit timeline motion", 0, now - 1000), ("ses_waiting_sub_2", "Check scroll anchoring", 0, now - 2000)], true);
     }),
     // Busy, then the server takes the steer at 5.6 s and the queued prompts at 6.6 and
     // 7.6 s: with `apps/desktop/scripts/steer-dock.json`, a steer and two queued prompts delivered.
@@ -202,48 +189,12 @@ rune_register::register!(SCENE_LIST: Scene = [
     // The storybook (⌘⇧D)'s stories are scenes too, under their paths ("Timeline/Send"):
     // `--playground PATH [--variant NAME]` opens one with its motion playing (`stories/mod.rs`).
     ("sidebar-closed", |s| { open_side_tabs(s); *s.sidebar_open = false; }),
-    // Settings › Interface layout: Side tabs, with the session open.
+    // Settings › Layout: Tabs at the side, with the session open.
     ("layout-side-tabs", open_side_tabs),
-    // Consolidated List: pinned area + grouped/sorted Recent in the sidebar (forces vertical).
-    ("sidebar-consolidated-list", open_consolidated_list),
-    // Consolidated List grouped by status with metadata on.
-    ("sidebar-consolidated-list-grouped", |s| {
-        open_consolidated_list(s);
-        crate::view::sidebar::recent_view::update(s, |v| {
-            v.group_by = crate::view::sidebar::recent_view::GroupBy::Status;
-            v.metadata = true;
-        });
-    }),
-    // Consolidated Home with compact project scope picker and ProviderTip.
-    ("home-consolidated", |s| {
-        s.settings.sidebar_organize = crate::settings::Organize::Consolidated;
-        s.settings.navigation = crate::settings::Navigation::Tabs;
-        s.settings.tab_layout = crate::layout_state::TabLayout::Vertical;
-        *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
+    // Home with Tabs at the side, its compact project scope picker and ProviderTip.
+    ("home-tabs", |s| {
+        side_tabs(s);
         *s.route = crate::Route::Home;
-    }),
-    // Settings > Experimental > Organize vertical sidebar: One list.
-    ("sidebar-list", |s| { open_side_tabs(s); s.settings.sidebar_organize = crate::settings::Organize::List; }),
-    // Settings > Experimental > Organize vertical sidebar: Customize, grouped by project.
-    ("sidebar-customized", |s| { open_side_tabs(s); s.settings.sidebar_organize = crate::settings::Organize::Customize; }),
-    // Customize in one list, by last update, subagents shown.
-    ("sidebar-customized-list", |s| {
-        open_side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::Customize;
-        let c = &mut s.project_state.customize;
-        c.grouping = crate::view::sidebar::grouping::Grouping::None;
-        c.ordering = crate::view::sidebar::grouping::Ordering::Updated;
-        c.show.subagents = true;
-    }),
-    // Settings > Experimental > Organize vertical sidebar: Recent, two sessions pinned.
-    ("sidebar-recent", |s| {
-        open_side_tabs(s);
-        s.settings.sidebar_organize = crate::settings::Organize::Recent;
-        let server = crate::servers::runtime::active(s).as_str().to_owned();
-        let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).skip(2).take(2).map(|i| i.id.to_string()).collect();
-        for id in ids {
-            s.project_state.recent.pin(crate::view::sidebar::state::key(&server, &id));
-        }
     }),
     // Top tabs past what the titlebar holds: they shrink to icons, then scroll.
     ("tab-overflow", |s| {

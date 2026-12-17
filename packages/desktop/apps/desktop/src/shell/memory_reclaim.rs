@@ -251,7 +251,6 @@ pub(crate) fn rest_all(s: &mut App, tx: &mut rune::Tx) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     let mode = SweepMode::FullRest;
     sweep_all(s, mode, tx.clock(), false);
-    crate::view::sidebar::recent::rest_trim();
     trim_view_tls_and_web_fetch(s);
     opencode_storage::trim_cold();
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "windows", target_os = "macos"))))]
@@ -490,6 +489,14 @@ pub(crate) fn on_tab_closed(
         if Tracked::untracked(&s.services.session_states).get(server.as_str(), &id).is_some() {
             s.services.session_states.forget(server.as_str(), &id);
         }
+        let same = crate::servers::runtime::same_peer_key;
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_session(server, &id, same))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, &id, same);
+        }
     }
     // Drop server-agnostic per-window slots only for sessions not open under another server key.
     let other_all_shown = if !other_unreported && !dropped_ids.is_empty() {
@@ -499,6 +506,14 @@ pub(crate) fn on_tab_closed(
     };
     let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
+        let same = crate::servers::runtime::same_peer_key;
+        if s.kernel
+            .slots
+            .try_untracked(&crate::line_comments::LINE_COMMENTS)
+            .is_some_and(|lc| lc.has_prunable_session(server, sid, same))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, sid, same);
+        }
         let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
             || matches!(s.opening.as_ref().map(|o| &o.from), Some(Route::Session { id: rid, .. }) if rid == sid);
@@ -522,13 +537,6 @@ pub(crate) fn on_tab_closed(
             .is_some_and(|cw| cw.has_prunable_sessions(|id| id != sid.as_str()))
         {
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
-        }
-        if s.kernel
-            .slots
-            .try_untracked(&crate::line_comments::LINE_COMMENTS)
-            .is_some_and(|lc| lc.has_prunable_sessions(|id| id != sid.as_str()))
-        {
-            let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(sid);
         }
         let parent_open = s.ancestors(sid).skip(1).any(|anc| {
             s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
@@ -630,7 +638,7 @@ fn sweep_all(s: &mut App, mode: SweepMode, now: f64, input_waiting: bool) {
     let candidates = (!full_keep).then(|| collect_active_candidates(s));
     let mut acc = SweepAccum { keep_servers: keys.clone(), ..Default::default() };
     if full_keep {
-        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.live_flag_dirs);
+        soak::seed_window_kept(s, &win_id, &mut acc.keep_servers, &mut acc.kept_ids, &mut acc.kept_scoped, &mut acc.live_flag_dirs);
     }
     for key in &keys {
         let is_initial = *key == initial_active;

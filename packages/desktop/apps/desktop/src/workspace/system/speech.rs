@@ -568,8 +568,11 @@ pub fn terminal_key(app: &mut App, wk: &str, id: &str) {
 /// The request the open page's dock shows: its id, what a reader hears, and the key of what
 /// takes focus.
 fn dock_request(app: &App) -> Option<(String, String, String)> {
-    if let Some(Pending::Permission { id, session, action, resources, .. }) = session_view::dock::permission::asked(app) {
-        let base = permission_words(&action, resources.first().map(String::as_str));
+    if let Some(Pending::Permission { id, session, action, resources, automation, .. }) = session_view::dock::permission::asked(app) {
+        let base = match automation {
+            Some(job) => format!("{}: {}", job.name, session_view::dock::permission::automation_question(&action)),
+            None => permission_words(&action, resources.first().map(String::as_str)),
+        };
         let words = match session_view::dock::permission::origin(app, &session) {
             Some(who) => format!("{who}: {base}"),
             None => base,

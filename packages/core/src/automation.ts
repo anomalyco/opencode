@@ -112,8 +112,9 @@ export interface Interface {
     invocation?: Invocation,
   ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
   /**
-   * Changes an automation in place, keeping its id, owning session, run count and state, and authorizes the result
-   * as create does. A run already in progress finishes, and is recorded against the automation as edited.
+   * Changes an automation in place, keeping its id, owning session, run count and state. Changing its action or
+   * trigger authorizes the result as create does; other updates validate without reauthorizing. A run already in
+   * progress finishes, and is recorded against the automation as edited.
    */
   readonly update: (
     input: UpdateInput,
@@ -220,6 +221,54 @@ type PrepareInput = Omit<CreateInput, "expires" | "timeout"> & {
 
 const optionalTime = (value: number | undefined) => (value === undefined ? undefined : DateTime.makeUnsafe(value))
 
+const defaultTarget = (to: Target | undefined, owner?: SessionSchema.Info) =>
+  to ?? (owner === undefined ? undefined : { session: owner.id })
+
+/**
+ * Whether an update supplies the same action as the stored definition, after defaults are applied. Must compare every
+ * stored field: when true the stored action is kept, so an ignored field would be silently discarded.
+ */
+const sameAction = (next: ActionInput, previous: Action, owner?: SessionSchema.Info) => {
+  if (next === previous) return true
+  switch (next.type) {
+    case "code":
+      return previous.type === "code" && next.code === previous.code && isDeepStrictEqual(next.args, previous.args)
+    case "shell":
+      return previous.type === "shell" && next.command === previous.command
+    case "prompt": {
+      if (previous.type !== "prompt" || next.prompt !== previous.prompt) return false
+      const to = defaultTarget(next.to, owner)
+      if (to === undefined) return false
+      return (
+        to.session === previous.to.session && to.subagent === previous.to.subagent && to.model === previous.to.model
+      )
+    }
+  }
+}
+
+/**
+ * Whether an update supplies the same trigger as the stored schedule. Must compare every stored field: when true the
+ * stored trigger is kept, so an ignored field would be silently discarded.
+ */
+const sameTrigger = (next: Trigger, previous: Trigger) => {
+  if (next === previous) return true
+  switch (next.type) {
+    case "at":
+      return previous.type === "at" && next.at === previous.at && next.tz === previous.tz
+    case "every":
+      return previous.type === "every" && next.every === previous.every && next.tz === previous.tz
+    case "cron":
+      return previous.type === "cron" && next.cron === previous.cron && next.tz === previous.tz
+    case "event":
+      return (
+        previous.type === "event" &&
+        next.server === previous.server &&
+        next.event === previous.event &&
+        isDeepStrictEqual(next.args, previous.args)
+      )
+  }
+}
+
 const deliverySummary = (sessionID: SessionSchema.ID, subagent?: Agent.ID) =>
   `${subagent === undefined ? "Prompted" : "Started subagent"} ${sessionID}`
 
@@ -288,7 +337,13 @@ const layer = Layer.effect(
      * authorized when the automation was created do not grant permission to start a child. A `model` the target
      * names is resolved here too, in the same Location as the agent.
      */
-    const subagent = (owner: SessionSchema.Info, id: Agent.ID, invocation?: Invocation, model?: string) =>
+    const subagent = (
+      owner: SessionSchema.Info,
+      id: Agent.ID,
+      invocation?: Invocation,
+      model?: string,
+      authorize = true,
+    ) =>
       Effect.gen(function* () {
         yield* Plugin.awaitActivation
         const location = yield* Location.Service
@@ -316,21 +371,23 @@ const layer = Layer.effect(
             : yield* Model.resolveRef(models, model).pipe(
                 Effect.mapError((error) => new InvalidError({ reason: error.reason })),
               )
-        const permission = yield* Permission.Service
-        yield* permission
-          .assert({
-            action: "subagent",
-            resources: [agent.id],
-            ...(invocation ?? { sessionID: owner.id, agent: creator.id }),
-          })
-          .pipe(
-            // Only consulted for an ask. Never borrow an ambient grant, even if a hook turned a config allow into an ask.
-            Effect.provideService(Permission.Unattended, [{ action: "subagent", resource: "*", effect: "deny" }]),
-            Effect.catchTag(
-              "Permission.BlockedError",
-              (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
-            ),
-          )
+        if (authorize) {
+          const permission = yield* Permission.Service
+          yield* permission
+            .assert({
+              action: "subagent",
+              resources: [agent.id],
+              ...(invocation ?? { sessionID: owner.id, agent: creator.id }),
+            })
+            .pipe(
+              // Only consulted for an ask. Never borrow an ambient grant, even if a hook turned a config allow into an ask.
+              Effect.provideService(Permission.Unattended, [{ action: "subagent", resource: "*", effect: "deny" }]),
+              Effect.catchTag(
+                "Permission.BlockedError",
+                (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
+              ),
+            )
+        }
         return { agent, model: resolved }
       }).pipe(instances.provide(owner))
 
@@ -1304,7 +1361,7 @@ const layer = Layer.effect(
       }
     })
 
-    /** Resolves a prompt target or authorizes an unattended action. */
+    /** Resolves an action to its stored form, validating and authorizing it unless `retained` is unchanged. */
     const resolveAction = Effect.fnUntraced(function* (
       input: PrepareInput,
       owner: SessionSchema.Info | undefined,
@@ -1312,11 +1369,12 @@ const layer = Layer.effect(
       directory: string,
       projectID: ProjectID,
       invocation?: Invocation,
+      retained?: Action,
     ) {
-      const action = input.action
+      const action = retained ?? input.action
       switch (action.type) {
         case "prompt": {
-          const to = action.to ?? (owner === undefined ? undefined : { session: owner.id })
+          const to = defaultTarget(action.to, owner)
           if (to === undefined)
             return yield* new InvalidError({ reason: "A prompt action needs `to` when there is no session" })
           // Another project's Session is out of reach, as it is for the automation tools.
@@ -1326,21 +1384,24 @@ const layer = Layer.effect(
             // The child of each run hangs off the creating Session.
             if (owner === undefined)
               return yield* new InvalidError({ reason: "A prompt to a subagent needs a session to be its parent" })
-            yield* subagent(owner, to.subagent, invocation, to.model)
+            yield* subagent(owner, to.subagent, invocation, to.model, retained === undefined)
           }
           return { type: "prompt" as const, prompt: action.prompt, to }
         }
         case "shell": {
           if (!owner) return yield* new InvalidError({ reason: "A shell action needs a session" })
-          yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
-            instances.provide(owner),
-            Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
-          )
+          if (retained === undefined) {
+            yield* AutomationShell.authorize(owner, input.name, trigger, action, invocation).pipe(
+              instances.provide(owner),
+              Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+            )
+          }
           return action
         }
         case "code": {
           // Tool permissions are asked in, and checked against, the creating Session.
           if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
+          if (retained !== undefined) return action
           const code = { type: "code" as const, code: action.code, args: action.args }
           yield* AutomationCode.authorize(owner, input.name, trigger, code, invocation).pipe(
             inDirectory(directory),
@@ -1367,10 +1428,22 @@ const layer = Layer.effect(
         () => Effect.sync(() => manual.delete(id)).pipe(Effect.andThen(doorbell.open)),
       )
 
+    const assertAuthor = Effect.fnUntraced(function* (
+      owner: SessionSchema.Info,
+      invocation: Invocation,
+      reason: string,
+    ) {
+      yield* Plugin.awaitActivation
+      const agents = yield* Agent.Service
+      const agent = yield* agents.select(owner.agent)
+      if (!matchesAuthor(owner, agent.info, invocation)) return yield* new InvalidError({ reason })
+    })
+
     /**
-     * Validates and authorizes an automation's definition as create runs it. An update passes its `previous` record,
-     * whose directory, project and, while the trigger is unchanged, zone it keeps. The schedule is left to
-     * AutomationLifecycle, which applies the definition to the automation as it is when it's written.
+     * Validates an automation's definition and authorizes it when it changed as create runs it. An update passes its
+     * `previous` record, whose directory, project and, while the trigger and action are unchanged, zone and approval
+     * it keeps. The schedule is left to AutomationLifecycle, which applies the definition to the automation as it is
+     * when it's written.
      */
     const prepare = Effect.fnUntraced(function* (input: PrepareInput, invocation?: Invocation, previous?: Record) {
       const owner = input.sessionID === undefined ? undefined : yield* sessions.get(input.sessionID)
@@ -1388,8 +1461,17 @@ const layer = Layer.effect(
         Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
       )
       if (!config.enabled) return yield* new DisabledError()
-      const trigger = input.trigger
-      const kept = previous !== undefined && isDeepStrictEqual(previous.schedule.trigger, trigger)
+      const kept = previous !== undefined && sameTrigger(input.trigger, previous.schedule.trigger)
+      const trigger = kept ? previous.schedule.trigger : input.trigger
+      const unchanged = kept && sameAction(input.action, previous.action, owner)
+      // A kept approval still requires a tool call to come from the session's current agent. Subagent prompts check
+      // this in `subagent`; session prompts never did.
+      if (unchanged && owner && invocation && (trigger.type === "event" || previous.action.type !== "prompt"))
+        yield* assertAuthor(
+          owner,
+          invocation,
+          `Use the session's current agent for the ${trigger.type === "event" ? "watch" : "automation"}`,
+        ).pipe(instances.provide(owner), Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
       const zone = yield* resolveZone(
         kept ? previous.tz : ((trigger.type === "event" ? undefined : trigger.tz) ?? config.timezone),
       )
@@ -1420,7 +1502,9 @@ const layer = Layer.effect(
       })
       const plan =
         trigger.type === "event"
-          ? yield* authorizeWatch(trigger)
+          ? unchanged && previous.schedule._tag === "Watch"
+            ? AutomationLifecycle.WatchPlan.make({ trigger, agent: previous.schedule.agent })
+            : yield* authorizeWatch(trigger)
           : // A kept `at` may already be past, so only an interval or cron is checked again.
             kept && previous.schedule._tag === "Timer" && previous.schedule.trigger.type === "at"
             ? AutomationLifecycle.TimerPlan.make({ trigger: previous.schedule.trigger })
@@ -1462,11 +1546,18 @@ const layer = Layer.effect(
       }
       const projectID =
         previous?.projectID ?? owner?.projectID ?? (yield* projects.resolve(AbsolutePath.make(directory))).id
-      const action = yield* resolveAction(input, owner, plan.trigger, directory, projectID, invocation).pipe(
-        Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory),
-      )
+      const action = yield* resolveAction(
+        input,
+        owner,
+        plan.trigger,
+        directory,
+        projectID,
+        invocation,
+        unchanged ? previous.action : undefined,
+      ).pipe(Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
+      const sessionID = previous?.sessionID ?? owner?.id
       const definition: AutomationLifecycle.Definition = {
-        ...(owner !== undefined && { sessionID: owner.id }),
+        ...(sessionID !== undefined && { sessionID }),
         name: input.name,
         tz: DateTime.zoneToString(zone),
         action,

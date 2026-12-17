@@ -377,6 +377,11 @@ impl App {
         if ty == "session.moved" && let Some(directory) = data["location"]["directory"].as_str() && let Some(idx) = self.session_index(sid) {
             let cur = &rune::Tracked::untracked(&self.sessions)[idx];
             let (dir_diff, proj) = (cur.directory != directory, data["projectID"].as_str().filter(|p| !p.is_empty() && *p != cur.project));
+            let workspace = data["location"]["workspaceID"].as_str();
+            if cur.workspace_id() != workspace {
+                self.sessions[idx].set_workspace_id(workspace.map(Box::from));
+                done.info = true;
+            }
             if dir_diff { self.sessions[idx].directory = opencode_kit::model::intern_directory(directory); done.info = true; }
             if let Some(project) = proj { self.sessions[idx].project = opencode_kit::model::intern_project(project); done.info = true; }
         }

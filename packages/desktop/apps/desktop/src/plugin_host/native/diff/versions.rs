@@ -81,10 +81,12 @@ pub fn version(app: &App, session: &str) -> DiffVersion {
 pub fn view_version(app: &App, session: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     version(app, session).hash(&mut h);
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
     app.kernel
         .slots
         .get(&crate::line_comments::LINE_COMMENTS)
-        .surface_version(session, crate::line_comments::Surface::Review)
+        .surface_version_matching(&server, session, crate::line_comments::Surface::Review, crate::servers::runtime::same_peer_key)
         .hash(&mut h);
     h.finish()
 }
@@ -101,10 +103,12 @@ pub fn narrow_version(app: &App, session: &str) -> u64 {
             (path, doc.keys_rev(), doc.rev()).hash(&mut h);
         }
     }
+    let server = app.comment_server_for_session(session);
+    server.hash(&mut h);
     app.kernel
         .slots
         .get(&crate::line_comments::LINE_COMMENTS)
-        .surface_version(session, crate::line_comments::Surface::Narrow)
+        .surface_version_matching(&server, session, crate::line_comments::Surface::Narrow, crate::servers::runtime::same_peer_key)
         .hash(&mut h);
     h.finish()
 }

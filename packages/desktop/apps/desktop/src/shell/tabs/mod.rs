@@ -8,19 +8,14 @@
 //! process) so the two show the same tabs; without Desktop it starts with none.
 
 pub mod actions;
-pub mod auto_groups;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod badges;
-pub mod groups;
 pub mod hints;
 pub(crate) mod navigation;
-pub mod navigation_switch;
 pub mod pins;
 pub mod recently_closed;
-pub mod sections;
 pub mod snooze;
 pub mod strip_motion;
-pub(crate) mod undo_history;
 
 use std::sync::Arc;
 
@@ -318,14 +313,6 @@ pub fn draft_id() -> String {
 /// How many closed tabs Desktop keeps for reopening (`CLOSED_TAB_LIMIT`).
 pub const CLOSED_LIMIT: usize = 100;
 
-/// Sidebar section or manual tab group a tab belonged to when closed, so ⇧⌘T puts it back
-/// in its group (even recreating a 1-tab group that dissolved when its last tab closed).
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum ClosedGroup {
-    Section { id: String, name: String, member_index: usize, collapsed: bool },
-    ManualGroup { id: String, name: String, color: &'static str, member_index: usize },
-}
-
 /// A closed session tab and the place it had (`TabStorage.ClosedTab`). `prompted`: its session
 /// had a prompt, so "Recently closed" lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -333,7 +320,6 @@ pub struct ClosedTab {
     pub tab: Tab,
     pub index: usize,
     pub prompted: bool,
-    pub group: Option<ClosedGroup>,
 }
 
 /// Closed tabs, oldest first, as Desktop's `tabs.closed`: a session appears once, at its latest
@@ -369,11 +355,11 @@ impl Closed {
         self.0.iter()
     }
 
-    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, folder, place, when.
+    /// The closed drafts as the window keeps them (`rune.closedDrafts`): id, server, folder, place, when.
     pub fn drafts_json(&self) -> serde_json::Value {
         self.1.iter().filter_map(|(id, at)| {
             let e = self.0.iter().find(|e| e.tab.is_draft() && e.tab.id == *id)?;
-            Some(serde_json::json!({ "draftID": id, "directory": e.tab.directory, "index": e.index, "closedAt": at }))
+            Some(serde_json::json!({ "draftID": id, "server": e.tab.server.as_str(), "directory": e.tab.directory, "index": e.index, "closedAt": at }))
         }).collect()
     }
 
@@ -387,8 +373,11 @@ impl Closed {
                 expired.push(id.to_owned());
                 continue;
             }
-            let tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
-            let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false, group: None };
+            let mut tab = Tab::draft(id, d["directory"].as_str().unwrap_or_default());
+            if let Some(srv) = d["server"].as_str().filter(|s| !s.is_empty()) {
+                tab.set_server(ServerKey::new(srv));
+            }
+            let entry = ClosedTab { tab, index: d["index"].as_u64().unwrap_or(0) as usize, prompted: false };
             self.push_draft(entry, at);
         }
         expired
@@ -418,9 +407,14 @@ impl Closed {
 
     fn take_entry(&mut self, open: &[Tab], target: Option<&str>, skip: impl Fn(&ClosedTab) -> bool) -> Option<ClosedTab> {
         let is_open = |e: &ClosedTab| open.iter().any(|t| t.kind == e.tab.kind && t.is(&e.tab.server, &e.tab.id));
-        if let Some(id) = target {
-            let at = self.0.iter().rposition(|e| e.tab.id == id)?;
-            return (!is_open(&self.0[at])).then(|| self.0.remove(at));
+        if let Some(key) = target {
+            if let Some(at) = self.0.iter().rposition(|e| e.tab.uid_eq(key)) {
+                return (!skip(&self.0[at]) && !is_open(&self.0[at])).then(|| self.0.remove(at));
+            }
+            let mut matched = self.0.iter().enumerate().filter(|(_, e)| e.tab.id == key);
+            let (at, entry) = matched.next()?;
+            let blocked = matched.next().is_some() || skip(entry) || is_open(entry);
+            return (!blocked).then(|| self.0.remove(at));
         }
         let mut i = self.0.len();
         while i > 0 {
@@ -470,7 +464,7 @@ impl Closed {
         let mut closed = Closed::default();
         for c in list {
             let tab = Tab::from_doc(&doc::Tab::Session(c.tab.clone()), c.info.as_ref());
-            closed.push(ClosedTab { tab, index: c.index as usize, prompted: c.info.as_ref().and_then(|i| i.prompted).unwrap_or(false), group: None });
+            closed.push(ClosedTab { tab, index: c.index as usize, prompted: c.info.as_ref().and_then(|i| i.prompted).unwrap_or(false) });
         }
         closed
     }

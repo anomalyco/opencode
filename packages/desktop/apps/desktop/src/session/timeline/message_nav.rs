@@ -40,7 +40,14 @@ impl MessageNavHost for App {
     }
 
     fn is_session_open(&self, session: &str) -> bool {
-        *self.route == Route::here(session.to_owned())
+        let Route::Session { server, id } = rune::Tracked::untracked(&self.route) else {
+            return false;
+        };
+        if id.as_str() != session {
+            return false;
+        }
+        !matches!(rune::Tracked::untracked(&self.source), Source::Live { .. })
+            || crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
     }
 
     fn transcript(&self, session: &str) -> Option<&Transcript> {

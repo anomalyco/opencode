@@ -244,8 +244,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
     };
     // A server's own rows are indexed only for the server its pages show, while they can load
     // (`canIndexServerSettings`).
-    let new_nav = s.settings().new_navigation_enabled();
-    let proto = !new_nav && s.settings().navigation_prototype();
     // Single-source switch and choice rows share titles, descriptions, keywords, and visibility
     // predicates with their page renderers (`crate::preferences`).
     for row in crate::preferences::all() {
@@ -257,9 +255,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
     }
     for (page, target, title, section, description, keywords) in CUSTOM_ROWS {
         if matches!(page, Page::Servers) && !selected.availability.can_index() {
-            continue;
-        }
-        if (proto || new_nav) && *target == "settings-tab-layout" {
             continue;
         }
         add(page.clone(), target, *title, *section, *description, keywords);
@@ -297,23 +292,9 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs) -> Vec<Entry> 
             "title name thread regenerate ai model automatic small",
         );
     }
-    if new_nav {
-        add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar");
-        if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
-            add(Page::General, "settings-navigation-row-details", key!("navigation.setting.rowDetails.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowDetails.description")), "compact detailed custom row details layout");
-            add(Page::General, "settings-navigation-show", key!("navigation.setting.show.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.show.description")), "show sessions window day week month custom days all");
-            add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
-        }
-    }
-    if proto {
-        add(
-            Page::General,
-            "settings-navigation",
-            key!("settings.general.row.navigation.title"),
-            None,
-            Some(key!("settings.general.row.navigation.description")),
-            "tabs list navigation sidebar mode layout vertical horizontal",
-        );
+    add(Page::General, "settings-navigation-mode", key!("navigation.setting.mode.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.mode.description")), "tabs sessions navigation sidebar layout top side vertical horizontal");
+    if s.settings().new_navigation.mode != crate::new_navigation::NavMode::Tabs {
+        add(Page::General, "settings-navigation-row-actions", key!("navigation.setting.rowActions.title"), Some(key!("navigation.page.title")), Some(key!("navigation.setting.rowActions.description")), "hover actions archive pin read hide");
     }
     if cfg!(windows) {
         add(Page::General, "terminal-marks-pwsh", key!("rune.settings.general.row.terminalMarks.search"), None, None, "terminal shell integration prompt marks osc 133 powershell pwsh cmd git bash wsl");
@@ -434,7 +415,6 @@ type Row = (Page, &'static str, opencode_i18n::Key, Option<opencode_i18n::Key>, 
 const TIMELINE: Option<opencode_i18n::Key> = Some(key!("settings.timeline.title"));
 
 const CUSTOM_ROWS: &[Row] = &[
-    (Page::General, "settings-tab-layout", key!("settings.general.row.interfaceMode.title"), None, None, "top side tabs inbox sidebar mode layout vertical horizontal focus pro"),
     (Page::General, "settings-timeline-detail", key!("settings.timeline.detail"), TIMELINE, None, "thinking reasoning tools timeline summary detailed"),
     (Page::Appearance, "settings-theme", key!("settings.general.row.theme.title"), None, None, ""),
     (Page::Appearance, "settings-ui-font", key!("settings.general.row.uiFont.title"), None, None, "interface typeface"),

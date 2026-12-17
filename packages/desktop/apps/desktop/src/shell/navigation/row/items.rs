@@ -62,6 +62,7 @@ pub(super) struct LayoutCtx<'a> {
     pub(super) under_server: bool,
     pub(super) named_project: bool,
     pub(super) age: Option<&'a str>,
+    pub(super) highlighted: bool,
 }
 
 /// Resolves a session's server display label from the collected `NavServer` list, falling back to
@@ -134,7 +135,7 @@ impl LayoutCtx<'_> {
         let info = &sr.session;
         match item {
             RowItem::Title => out.push(
-                text(self.title.to_owned()).font(if sr.selected { UI_MED } else { UI }).color(if sr.archived { p.faint } else { p.text })
+                text(self.title.to_owned()).font(if sr.selected { UI_MED } else { UI }).color(if self.highlighted && !sr.archived { p.text } else { p.faint })
                     .grow(1.0).shrink().min_w(0.0).truncate().dir(rune::Direction::Auto),
             ),
             RowItem::Time => {

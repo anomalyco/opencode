@@ -203,15 +203,13 @@ fn is_local_project_key(key: &str) -> bool {
     }
 }
 
-/// Structured allowlisted settings view with all 12 `Option<bool>` effective defaults populated
+/// Structured allowlisted settings view with all 10 `Option<bool>` effective defaults populated
 /// and non-`"local"` `<ServerScope>\0<projectID>` keys redacted from `permissions.projects` and
 /// `workspaces.lastUsed`.
 fn public_settings_json(st: &Settings) -> Value {
     let mut v = st.to_json();
     if let Some(m) = v.as_object_mut() {
-        m.insert("tabGroups".into(), json!(st.tab_groups()));
         m.insert("questionComposer".into(), json!(st.question_composer()));
-        m.insert("sidebarSections".into(), json!(st.sidebar_sections()));
         m.insert("smoothTimelineV2".into(), json!(st.smooth_timeline()));
         m.insert("readability".into(), json!(st.readability()));
         m.insert("styledMenus".into(), json!(st.styled_menus()));
@@ -342,19 +340,6 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
     // polluted onto disk.
     let mut merged = app.settings.to_json();
     let merged_obj = merged.as_object_mut().ok_or("The live settings aren't an object.")?;
-    let enabling_unseeded_nav = !app.settings.new_navigation.seeded
-        && patch.get("newNavigation").and_then(|v| v.get("enabled")).and_then(Value::as_bool) == Some(true)
-        && patch.get("newNavigation").and_then(|v| v.get("seeded")).and_then(Value::as_bool) != Some(false);
-    if enabling_unseeded_nav {
-        let seeded = crate::settings::new_navigation::seed(
-            app.settings.tab_layout,
-            app.settings.sidebar_organize,
-            app.settings.navigation,
-            app.settings.tab_grouping,
-            &app.settings.new_navigation,
-        );
-        merged_obj.insert("newNavigation".to_owned(), seeded.to_json());
-    }
     let mut leaves: Vec<(String, Option<Value>)> = Vec::new();
     merge(merged_obj, patch, "", &mut leaves)?;
 
@@ -381,9 +366,6 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
     }
     let updated: Vec<String> = leaves.iter().map(|(path, _)| label(path)).collect();
     let prev = (*app.settings).clone();
-    if !prev.new_navigation.seeded && settings.new_navigation.enabled {
-        crate::shell::navigation::migrate::run(app);
-    }
     app.change_settings(|live| *live = settings);
     app.apply_settings_diff(&prev, tx);
     Ok(json!({ "updated": updated, "settings": after }))

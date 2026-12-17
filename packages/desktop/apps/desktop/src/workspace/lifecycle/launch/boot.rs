@@ -15,23 +15,6 @@ use crate::{App, Route, Source, session_pages};
 
 static DEFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Windows: a release build is a windowed program (see `build.rs`), which Windows starts without
-/// a console. Started from a terminal, it writes to that terminal's console (`--version`, logs);
-/// output redirected to a file or a pipe already has somewhere to go.
-#[cfg(target_os = "windows")]
-#[allow(unsafe_code)]
-pub fn attach_console() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE};
-    // SAFETY: reads this process's standard error handle, and attaches to its parent's console
-    // when it has none; both fail harmlessly.
-    unsafe {
-        if GetStdHandle(STD_ERROR_HANDLE).is_null() { AttachConsole(ATTACH_PARENT_PROCESS); }
-    }
-}
-
-#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
-pub fn attach_console() {}
-
 /// In a build that records the profile-guided optimisation profile (`apps/desktop/scripts/pgo.ps1`), the counts:
 /// LLVM's runtime writes them when the process ends normally, and the fast exit ends it with
 /// `TerminateProcess`, which runs no exit handler.
@@ -743,6 +726,9 @@ pub(super) fn connect(s: &mut App, tx: &mut Tx) {
         crate::windows::peer::join(s, Some(inbox_wake.clone()));
         // A window that started in its opener's copy was woken plainly until now.
         crate::windows::peer::set_waker(s, inbox_wake);
+        // apply_first can run before Source::Live. Subscribe first so updates during
+        // the server-wide read are buffered, including on Home and parked servers.
+        crate::subagents::jobs::list_all(s);
         evict::on_live_connected(s, &active_srv, missing_tabs, missing, tx);
     }
 

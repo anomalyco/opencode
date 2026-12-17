@@ -67,6 +67,9 @@ pub trait DockHost: ComposerHost {
     fn dock_question_submit(&self) -> question::SubmitKey {
         question::SubmitKey::Enter
     }
+    /// Anchor the host's approval menu to the split button for this request.
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El;
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String;
     /// Answers permission `id` with `decision` (`once`, `always`, `reject`).
     fn dock_reply_permission(&mut self, id: &str, decision: &str);
     /// Sends form `id`'s answer (`Dock::answer`).

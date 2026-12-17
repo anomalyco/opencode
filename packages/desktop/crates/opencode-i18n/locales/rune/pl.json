@@ -182,6 +182,8 @@
   "rune.session.untitled": "Sesja bez tytułu",
   "rune.settings.experimental.row.smoothTimeline.description": "Płynnie wsuwaj oczekujące i zakolejkowane wiadomości na miejsce, gdy docierają.",
   "rune.settings.experimental.row.smoothTimeline.title": "Płynna oś czasu",
+  "rune.settings.general.row.closeToTray.description": "Przy zamykaniu ostatniego okna ukryj je w zasobniku. Kliknij ikonę, aby przywrócić okno, lub kliknij ją prawym przyciskiem, aby zakończyć OpenCode.",
+  "rune.settings.general.row.closeToTray.title": "Chowaj do zasobnika systemowego",
   "rune.settings.general.row.terminalMarks.description": "Uruchamia {{shell}} ze skryptem, który oznacza każde polecenie, jego wynik i folder, aby można było między nimi przeskakiwać. Twój profil nie jest zmieniany.",
   "rune.settings.general.row.terminalMarks.descriptionBash": "Uruchamia {{shell}} ze skryptem, który oznacza każde polecenie, jego wynik i folder, aby można było między nimi przeskakiwać. Twoje pliki startowe nie są zmieniane. Tylko dla serwera na tym komputerze.",
   "rune.settings.general.row.terminalMarks.descriptionCmd": "Uruchamia cmd z monitem, który oznacza każde polecenie i jego folder, aby można było między nimi przeskakiwać. cmd nie potrafi podać, jak zakończyło się polecenie. Twój monit zostaje zachowany.",

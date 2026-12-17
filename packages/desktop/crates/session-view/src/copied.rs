@@ -201,6 +201,19 @@ impl Copied {
         }
     }
 
+    /// Earliest expiry deadline across active copy ticks, if any (`NaN` if an entry has a `NaN`
+    /// deadline so callers evict it immediately instead of waiting past it).
+    pub fn next_due(&self) -> Option<f64> {
+        let mut earliest: Option<f64> = None;
+        for Feedback::Copied { until } in self.ticks.values() {
+            if until.is_nan() {
+                return Some(f64::NAN);
+            }
+            earliest = Some(earliest.map_or(*until, |cur| cur.min(*until)));
+        }
+        earliest
+    }
+
     /// Whether copy button `key` currently shows its tick.
     #[inline]
     pub fn contains(&self, key: &str) -> bool {
@@ -396,7 +409,11 @@ pub(crate) fn icon_button<S: TimelineHost>(
 
 /// Drops the ticks whose time is up, and wakes for the next.
 pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
-    if s.copied_state().ticks.is_empty() {
+    let Some(due) = s.copied_state().next_due() else {
+        return false;
+    };
+    if due.is_finite() && now + 1e-9 < due {
+        tx.wake_at(due);
         return false;
     }
     let before = s.copied_state().ticks.len();

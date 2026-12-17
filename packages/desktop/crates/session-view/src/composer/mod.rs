@@ -7,7 +7,7 @@ mod field_menu;
 mod view;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
-pub use view::{composer, composer_in, request_dock};
+pub use view::{composer, composer_in, composer_with_region, request_dock};
 
 use opencode_kit::client::PathAttachment;
 use opencode_kit::model::Attachment;
@@ -45,6 +45,116 @@ pub fn launch_queued(from: &str, target: String, landed: rune::Live<f32>, tx: &m
     } else {
         tx.launch_gated(from, target, landed);
     }
+}
+
+fn plain_line(text: &str) -> bool {
+    text.len() <= 54 && !text.trim().is_empty() && !text.contains(['\r', '\n'])
+        && !crate::user_markdown::scan_str(text).is_active()
+        && opencode_kit::mention::session_tokens(text).is_empty()
+        && opencode_kit::mention::plain_session_ids(text).is_empty()
+}
+
+// Virtual rows may be unmounted, including a steer that has just moved into
+// the transcript. Measure plain words directly. A badge can display a title
+// of any width, so only trust the actual laid-out bubble for rich content.
+fn prior_width<S: TimelineHost>(s: &S, session: &str, local: &str, tx: &mut Tx) -> std::rc::Rc<std::cell::Cell<f32>> {
+    use opencode_kit::model::{Message, NoticeKind};
+    let widest = std::rc::Rc::new(std::cell::Cell::new(0.0_f32));
+    let mut include = |id: &str, text: Option<&str>| {
+        if id == local || !widest.get().is_finite() { return; }
+        if crate::timeline::attachments::any(id) || !opencode_kit::model::user_comments(id).is_empty() {
+            widest.set(f32::INFINITY);
+            return;
+        }
+        if let Some(text) = text.filter(|v| plain_line(v))
+            && opencode_kit::mention::user_mentions(id).is_empty()
+        {
+            let w = crate::fold::one_line_bubble(text, crate::style::bubble_max() - 24.0);
+            widest.set(widest.get().max(w.unwrap_or(f32::INFINITY)));
+            return;
+        }
+        let width = widest.clone();
+        tx.read_layout(format!("u-{id}/bubble"), move |_: &mut S, rect, tx| {
+            tx.live_only();
+            let one_line = crate::style::bubble_font(true).line_px() + 16.5;
+            let w = rect.filter(|r| r[2] > 0.0 && r[3] > 0.0 && r[3] <= one_line)
+                .map_or(f32::INFINITY, |r| r[2]);
+            width.set(width.get().max(w));
+        });
+    };
+    if let Some(inbox) = s.inbox_for(session) {
+        for item in inbox.steering() {
+            if !item.files.is_empty() { widest.set(f32::INFINITY); break; }
+            include(&item.id, Some(&item.text));
+        }
+    }
+    let _ = s.with_transcript(session, |t| {
+        for msg in t.messages[..t.visible_len(s.session_revert(session))].iter().rev() {
+            // A job report can fold into the turn between two delivered
+            // prompts. Keep looking through it, without inflating cold text.
+            match msg {
+                Message::User { id, text } => include(id, text.as_live_str()),
+                Message::Notice(n) if n.kind != NoticeKind::Idle => continue,
+                _ => break,
+            }
+        }
+    });
+    widest
+}
+
+/// Read the source and the actual Jump button (including localized pill styles)
+/// before the commit clears the editor. Both use window coordinates.
+pub fn land_steer<S: TimelineHost>(s: &mut S, session: &str, local: &str, text: &str, tx: &mut Tx) {
+    if s.ends().at_end(session) || !s.smooth_timeline() || !s.smooth_scroll() || s.reduced_motion()
+        || s.ends().recall.marks(session).has_activity_lane()
+        || !plain_line(text)
+    {
+        return land(s, session, local, "prompt", tx);
+    }
+    tx.animated();
+    tx.motion(opencode_ui::roll::SLIDE);
+    tx.follow_edge();
+    let scroll = format!("scroll-{session}");
+    let prior = prior_width(s, session, local, tx);
+    let words = text.to_owned();
+    let (session, local) = (session.to_owned(), local.to_owned());
+    let left = std::rc::Rc::new(std::cell::Cell::new(None));
+    let start = left.clone();
+    tx.read_presented("prompt", move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        // Align the editor's 16 pt text inset with the bubble's 12 pt inset.
+        start.set(drawn.map(|(r, _)| r[0] + 4.0));
+    });
+    let edge = std::rc::Rc::new(std::cell::Cell::new(None));
+    let jump = edge.clone();
+    tx.read_presented("jump-latest", move |_: &mut S, drawn, tx| {
+        tx.live_only();
+        jump.set(drawn.filter(|(_, alpha)| *alpha > 0.0).map(|(r, _)| r[0]));
+    });
+    tx.read_layout(scroll.clone(), move |s: &mut S, rect, tx| {
+        let Some((r, w)) = rect.and_then(|r| {
+            let w = crate::fold::one_line_bubble(&words, crate::fold::text_width(r[2], false))?;
+            Some((r, w))
+        }) else {
+            return tx.scroll_to(scroll, 0.0, f32::MAX);
+        };
+        tx.scroll_to_glide(scroll, 0.0, f32::MAX, rune::ScrollGlide::new()
+            .spring(Spring::new(0.225, 0.0)).pre_jump(false));
+        let Some(x) = left.get() else { return };
+        // The launch bends toward the right. Keep its initial turn clear of Jump.
+        if opencode_i18n::direction() == opencode_i18n::Direction::Rtl
+            || rune::Direction::of(&words) == Some(rune::Direction::Rtl) { return; }
+        if let Some(button) = edge.get() {
+            if x + w + 8.0 > button { return; }
+        } else if s.ends().is_far_untracked(&session) { return; }
+        let row = crate::fold::row_width(r[2]);
+        let right = r[0] + (r[2] + row) * 0.5;
+        // A wider bubble even two rows back can cross the bend.
+        let travel = row.min(right - x) - w;
+        if travel > 0.0 && prior.get() <= travel * 0.72 {
+            tx.launch_rising("prompt", format!("u-{local}/bubble"), 106.0);
+        }
+    });
 }
 
 /// Follow the timeline to its end (packages/app/src/session/timeline/virtualizer.tsx).

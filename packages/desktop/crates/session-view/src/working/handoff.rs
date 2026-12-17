@@ -62,8 +62,7 @@ fn busy_inputs<S: TimelineHost>(s: &S, session: &str, revert: Option<&str>) -> B
     let run = s.run_state(session);
     let base = run.is_running()
         && revert.is_none()
-        && s.working_label_for(session).is_none()
-        && s.subagents_awaited(session) == 0;
+        && s.working_label_for(session).is_none();
     let blocked = matches!(run.activity(), Some(LiveActivity::WaitingUser(_) | LiveActivity::Retrying));
     (base, blocked, s.is_session_executing(session), run.stopped())
 }

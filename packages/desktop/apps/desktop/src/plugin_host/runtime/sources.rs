@@ -25,7 +25,7 @@ fn log_rejected_icons(plugin: &str, rejected: Vec<(String, String)>) {
     }
 }
 
-#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+#[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -160,6 +160,57 @@ mod disk {
 }
 
 
+#[cfg(all(debug_assertions, not(disk_builtins), not(target_arch = "wasm32")))]
+fn repo_root() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins"))
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(disk_builtins, debug_assertions)))]
+fn read_dir_builtin(root: &Path, id: &str) -> Option<Found> {
+    if id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\']) {
+        return None;
+    }
+    opencode_plugin_runtime::sources::read(Tier::Bundled, &root.join(id)).filter(|f| f.manifest.id == id)
+}
+
+#[cfg(not(disk_builtins))]
+struct EmbeddedBuiltin {
+    manifest: opencode_plugin_spec::Manifest,
+    files: &'static [(&'static str, &'static str)],
+    psbc: &'static [(&'static str, &'static [u8])],
+    catalogs: &'static [u8],
+    error: Option<String>,
+}
+
+#[cfg(not(disk_builtins))]
+impl EmbeddedBuiltin {
+    fn to_found(&self) -> Found {
+        Found {
+            manifest: self.manifest.clone(),
+            origin: Origin::Embedded { files: self.files, psbc: self.psbc, catalogs: self.catalogs },
+            tier: Tier::Bundled,
+            error: self.error.clone(),
+            hash: None,
+            options: None,
+            provenance: None,
+        }
+    }
+}
+
+#[cfg(not(disk_builtins))]
+fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
+    static CACHE: std::sync::OnceLock<Box<[EmbeddedBuiltin]>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        embedded::BUILTINS
+            .iter()
+            .filter_map(|&(_, files, psbc, catalogs)| {
+                let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
+                Some(EmbeddedBuiltin { manifest: found.manifest, files, psbc, catalogs, error: found.error })
+            })
+            .collect()
+    })
+}
+
 /// The built-ins: the copies built into the binary, after (in a debug build) the repository's
 /// folders, so saving one reloads it. A release build reads no file here.
 pub fn builtins() -> Vec<Found> {
@@ -169,14 +220,45 @@ pub fn builtins() -> Vec<Found> {
     }
     #[cfg(not(disk_builtins))]
     {
-        let embedded = embedded::BUILTINS
-            .iter()
-            .filter_map(|(_, files, psbc, catalogs)| opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs));
         #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-        let repo = opencode_plugin_runtime::sources::scan(Tier::Bundled, Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugins")));
+        {
+            let mut out = opencode_plugin_runtime::sources::scan(Tier::Bundled, repo_root());
+            let embedded: Vec<Found> = {
+                let repo_ids: rustc_hash::FxHashSet<&str> = out.iter().map(|f| f.manifest.id.as_str()).collect();
+                embedded_builtins()
+                    .iter()
+                    .filter(|b| !repo_ids.contains(b.manifest.id.as_str()))
+                    .map(EmbeddedBuiltin::to_found)
+                    .collect()
+            };
+            out.extend(embedded);
+            out
+        }
         #[cfg(any(not(debug_assertions), target_arch = "wasm32"))]
-        let repo = Vec::new();
-        repo.into_iter().chain(embedded).collect()
+        {
+            embedded_builtins().iter().map(EmbeddedBuiltin::to_found).collect()
+        }
+    }
+}
+
+/// Looks up a single built-in plugin by manifest `id`, preferring the repository folder in debug
+/// builds and cloning only the matched cached embedded manifest otherwise.
+pub fn builtin_by_id(id: &str) -> Option<Found> {
+    #[cfg(disk_builtins)]
+    {
+        read_dir_builtin(disk::root(), id).or_else(|| {
+            opencode_plugin_runtime::sources::scan(Tier::Bundled, disk::root())
+                .into_iter()
+                .find(|f| f.manifest.id == id)
+        })
+    }
+    #[cfg(not(disk_builtins))]
+    {
+        #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
+        if let Some(found) = read_dir_builtin(repo_root(), id) {
+            return Some(found);
+        }
+        embedded_builtins().iter().find(|b| b.manifest.id == id).map(EmbeddedBuiltin::to_found)
     }
 }
 

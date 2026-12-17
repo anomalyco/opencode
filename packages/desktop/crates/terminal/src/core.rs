@@ -463,46 +463,8 @@ impl VtCore {
     pub fn mode_enabled(&self, mode: GhosttyMode) -> bool {
         self.term.mode_enabled(mode)
     }
-}
 
-impl crate::TerminalSession {
-    /// Approximate retained heap bytes for this session's `Arc<SharedState>`, published snapshot,
-    /// off-screen worker row cache, queued events, and selection/status strings (strictly
-    /// non-blocking via `try_lock`).
-    pub fn estimated_bytes(&self) -> usize {
-        use std::sync::atomic::Ordering;
-        let snap = self
-            .shared
-            .snapshot
-            .try_lock()
-            .map(|guard| Arc::clone(&*guard))
-            .map_or(0, |s| s.estimated_bytes());
-        let worker = self.shared.worker_cache_bytes.load(Ordering::Relaxed);
-        let selected = self
-            .shared
-            .selected_text
-            .try_lock()
-            .map_or(0, |g| g.as_ref().map_or(0, String::capacity));
-        let status = self.shared.status.try_lock().map_or(0, |g| match &*g {
-            crate::SessionStatus::Failed(msg) => msg.capacity(),
-            _ => 0,
-        });
-        let events = self.shared.events.try_lock().map_or(0, |evs| {
-            let items = evs.capacity().saturating_mul(std::mem::size_of::<VtEvent>());
-            let strings = evs
-                .iter()
-                .map(|e| match e {
-                    VtEvent::TitleChanged(s) | VtEvent::PwdChanged(s) => s.capacity(),
-                    VtEvent::Bell | VtEvent::RenderHold(_) => 0,
-                })
-                .fold(0usize, usize::saturating_add);
-            items.saturating_add(strings)
-        });
-        std::mem::size_of::<crate::pty::SharedState>()
-            .saturating_add(snap)
-            .saturating_add(worker)
-            .saturating_add(selected)
-            .saturating_add(status)
-            .saturating_add(events)
+    pub(crate) fn reset_mouse(&mut self) {
+        self.mouse.reset();
     }
 }

@@ -2,6 +2,7 @@
 //! the child rows themselves: the server supplies those on open or disclosure.
 
 use opencode_kit::servers::ServerKey;
+use serde::Deserialize;
 
 use super::groups::nav_key;
 use super::model::SubagentView;
@@ -15,7 +16,7 @@ const WARM: usize = 8;
 pub(crate) fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
     let Some(value) = crate::storage::json(&ns, KEY) else { return };
-    let Ok(mut rows) = serde_json::from_value::<Vec<(String, SubagentView)>>(value) else { return };
+    let Ok(mut rows) = Vec::<(String, SubagentView)>::deserialize(&value) else { return };
     rows.truncate(LIMIT);
     state_mut(s).subagents = rows;
 }
@@ -45,8 +46,7 @@ fn remember(s: &mut App, key: String, view: SubagentView) -> bool {
 
 pub(crate) fn enabled(s: &App) -> bool {
     let settings = rune::Tracked::untracked(&s.settings);
-    settings.new_navigation_enabled()
-        && settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
+    settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions
         && settings.new_navigation.subagents
 }
 

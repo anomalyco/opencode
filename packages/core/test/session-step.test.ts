@@ -12,6 +12,7 @@ import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
+import type { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStep } from "@opencode/core/session/runner/step"
@@ -20,6 +21,7 @@ import { SessionHistory } from "@opencode/core/session/history"
 import { Snapshot } from "@opencode/core/snapshot"
 import { Tool } from "@opencode/core/tool"
 import { Permission } from "@opencode/core/permission"
+import { QuestionTool } from "@opencode/core/tool/plugin/question"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -640,8 +642,7 @@ for (const reason of ["shutdown", undefined] as const)
       }),
   )
 
-// A decline the step raises on its own, with nothing interrupting it, must settle as the user's stop rather than teardown.
-const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedError | Tool.Error }) =>
+const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.ExecuteError[]) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -679,13 +680,14 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
     yield* llm.push(
       TestLLM.complete(
         { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
-        StreamEvent.toolCall({ id: "call-declined", name: "test", input: {} }),
+        ...errors.map((_, index) => StreamEvent.toolCall({ id: String(index), name: "test", input: {} })),
       ),
     )
     const stops: string[] = []
+    const ready = yield* Deferred.make<void>()
     const exit = yield* steps
       .attempt({
-        isLocationClosed: () => how.locationClosed,
+        isLocationClosed: () => locationClosed,
         interruption: () => undefined,
         stopReason: (reason) => Effect.sync(() => void stops.push(reason)),
         sessionID,
@@ -696,7 +698,15 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
           retry: () => Effect.void,
           request: ai.request({ model: model.model, prompt: "Run a tool" }),
           options: {},
-          executeTool: () => Effect.fail(how.error),
+          // Both decisions have been made by the time either tool can interrupt its sibling.
+          executeTool: ({ call }) =>
+            Effect.uninterruptible(
+              Effect.gen(function* () {
+                const index = Number(call.id)
+                yield* index === errors.length - 1 ? Deferred.succeed(ready, undefined) : Deferred.await(ready)
+                return yield* Effect.fail(errors[index])
+              }),
+            ),
         },
         retry: () => Effect.succeed({ retry: false }),
         recoverContinuation: true,
@@ -704,22 +714,18 @@ const failOneTool = (how: { locationClosed: boolean; error: Permission.DeclinedE
         recoverSignature: Effect.succeed(false),
       })
       .pipe(Effect.exit)
-    return { exit, stops, assistantMessageID }
-  })
-
-it.live("cuts a failed tool's message to the tool output limits", () =>
-  Effect.gen(function* () {
-    const db = (yield* Database.Service).db
-    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { assistantMessageID } = yield* failOneTool({
-      locationClosed: false,
-      error: new Tool.Error({ message: lines.join("\n") }),
-    })
     const [message] = yield* SessionHistory.withParts(
       db,
       yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, assistantMessageID)).all(),
     )
-    expect(message?.data).toMatchObject({
+    return { exit, stops, data: message?.data }
+  })
+
+it.live("cuts a failed tool's message to the tool output limits", () =>
+  Effect.gen(function* () {
+    const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
+    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    expect(data).toMatchObject({
       content: [
         {
           type: "tool",
@@ -733,19 +739,53 @@ it.live("cuts a failed tool's message to the tool output limits", () =>
   }),
 )
 
-it.live("records a decline as the user's stop before interrupting the step", () =>
+for (const closed of [false, true]) {
+  it.live(`records a permission decline as a user stop (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new Permission.DeclinedError())
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(stops).toEqual(["user"])
+      expect(data).toMatchObject({ content: [{ state: { error: { message: "The user declined this tool call" } } }] })
+    }),
+  )
+
+  it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops } = yield* failTools(closed, new Permission.CancelledError())
+      expect(stops).toEqual([])
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Completed", needsContinuation: true } })
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+    }),
+  )
+
+  it.live(`distinguishes question dismissal from reload (location closed: ${closed})`, () =>
+    Effect.gen(function* () {
+      const { exit, stops, data } = yield* failTools(closed, new QuestionTool.CancelledError())
+      expect(stops).toEqual(closed ? [] : ["user"])
+      expect(Exit.hasInterrupts(exit)).toBe(!closed)
+      const message = closed
+        ? "Interaction cancelled because the location shut down"
+        : "The user dismissed this question"
+      expect(data).toMatchObject({ content: [{ state: { error: { message } } }] })
+    }),
+  )
+}
+
+it.live("a user rejection takes precedence over a sibling cancelled by reload", () =>
   Effect.gen(function* () {
-    const { exit, stops } = yield* failOneTool({ locationClosed: false, error: new Permission.DeclinedError() })
+    const { exit, stops, data } = yield* failTools(
+      true,
+      new Permission.CancelledError(),
+      new Permission.DeclinedError(),
+    )
     expect(Exit.hasInterrupts(exit)).toBe(true)
     expect(stops).toEqual(["user"])
-  }),
-)
-
-it.live("does not record a user stop for a decline caused by a Location shutting down", () =>
-  Effect.gen(function* () {
-    const { exit, stops } = yield* failOneTool({ locationClosed: true, error: new Permission.DeclinedError() })
-    expect(Exit.isSuccess(exit)).toBe(true)
-    expect(stops).toEqual([])
+    expect(data).toMatchObject({
+      content: [
+        { state: { error: { message: expect.stringContaining("location shut down") } } },
+        { state: { error: { message: "The user declined this tool call" } } },
+      ],
+    })
   }),
 )
 

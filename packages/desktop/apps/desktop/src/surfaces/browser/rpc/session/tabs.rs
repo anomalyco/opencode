@@ -19,8 +19,7 @@ impl SessionAttachment {
         let host_ids: Vec<u64> = app
             .workspace_panes
             .browser
-            .session_tabs
-            .get(&self.session_id)
+            .tabs_for(&self.server_key, &self.session_id)
             .map(|ids| {
                 ids.iter()
                     .copied()
@@ -164,7 +163,7 @@ impl SessionAttachment {
         }
 
         let active_wire = app
-            .active_browser_tab_for_session(&self.session_id)
+            .active_browser_tab_for_session_on(&self.server_key, &self.session_id)
             .and_then(|hid| self.host_to_wire.get(&hid).cloned());
         let focused_tab_id = self
             .agent_tab_id
@@ -196,7 +195,7 @@ impl SessionAttachment {
                     .into(),
             );
         };
-        if app.browser_tab_session(host_id) != Some(self.session_id.as_str()) {
+        if app.browser_tab_owner(host_id) != Some((&self.server_key, self.session_id.as_str())) {
             return Err(
                 "Browser tab belongs to another session. Call browser.tabs.list({}) and use a tabID owned by this session."
                     .into(),

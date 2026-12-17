@@ -190,7 +190,7 @@ pub(super) fn for_each_tracked_session(app: &App, mut f: impl FnMut(&str)) {
 #[inline]
 pub(super) fn is_session_live(app: &App, session: &str) -> bool {
     let _paused = rune::tracked::Paused::new();
-    app.subtree_busy(session)
+    app.timeline_live(session)
 }
 
 #[inline]
@@ -212,7 +212,7 @@ pub(super) fn is_session_stopped(app: &App, session: &str) -> bool {
 pub(super) fn run_state(app: &App, session: &str) -> session_view::run_state::SessionRunState {
     use session_view::run_state::{SessionRunState, derive};
     let _paused = rune::tracked::Paused::new();
-    // Liveness and stops each have one owner here (`App::subtree_busy`, `Stops`);
+    // Liveness and stops each have one owner here (`App::timeline_live`, `Stops`);
     // this is where the tail reads them together.
     match derive(app, session) {
         SessionRunState::Interrupted if rune::Tracked::untracked(&app.stops).pending(session) => {
@@ -238,12 +238,6 @@ pub(super) fn session_waiting(app: &App, session: &str) -> Option<session_view::
         return Some(session_view::working::Waiting::Answer);
     }
     None
-}
-
-pub(super) fn subagents_awaited(app: &App, session: &str) -> usize {
-    let _paused = rune::tracked::Paused::new();
-    // The capsule's count (`subagents::capsule`), once the session's own run is over.
-    if app.session_busy(session) { 0 } else { app.running_subagents(session).len() }
 }
 
 #[inline]
@@ -341,8 +335,11 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
 }
 
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
+    use opencode_feature_subagents::SubagentsHost;
+    let _paused = rune::tracked::Paused::new();
     let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
-    shells.running().iter().any(|sh| sh.id == shell)
+    let scope = SubagentsHost::server_scope(app);
+    shells.running_in(scope, |a, b| SubagentsHost::same_server_scope(app, a, b)).any(|sh| sh.id == shell)
         || session_view::TimelineHost::shell_job_running(app, shell)
 }
 

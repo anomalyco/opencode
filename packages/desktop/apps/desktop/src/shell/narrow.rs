@@ -3,18 +3,42 @@
 pub use opencode_feature_narrow::*;
 
 use opencode_kernel::{Feature, KernelBuilder};
+use opencode_kit::servers::ServerKey;
 use opencode_plugin_spec::PanelMobileKind;
 use rune::{El, PointerPress, Tx};
 use session_view::palette::Pal;
 
-use crate::App;
+use crate::servers::runtime::{active, same_peer_key};
+use crate::{App, Route};
+
+fn draft_or_tab_status(s: &App, t: &crate::tabs::Tab) -> Option<NarrowTabStatus> {
+    if t.is_draft() {
+        if same_peer_key(&t.server, active(s)) {
+            s.tab_status(&t.id)
+        } else {
+            s.checkout.snap(&t.server, &t.id)
+        }
+    } else {
+        s.tab_status_of(t)
+    }
+}
 
 fn make_narrow_tab(s: &App, t: &crate::tabs::Tab, current: Option<&str>) -> NarrowTab {
     let title = crate::view::tab_strip::face(s, t).title;
-    let mark = if t.is_draft() { s.tab_status(&t.id) } else { s.tab_status_of(t) };
+    let mark = draft_or_tab_status(s, t);
     let active = current == Some(t.uid_str());
     let has_draft = !t.is_draft() && crate::view::sidebar::pins::session_has_draft(s, &t.server, &t.id, active);
     NarrowTab { uid: t.uid(), title, is_draft: t.is_draft(), has_draft, status: mark }
+}
+
+/// Collapses `wasm32` aliases of the sidecar peer onto [`ServerKey::SIDECAR`] so `route_key`
+/// stays identical across equivalent sidecar aliases without closing drawers.
+fn canonical_route_server(key: &ServerKey) -> &str {
+    #[cfg(target_arch = "wasm32")]
+    if !key.is_sidecar() && same_peer_key(key, &ServerKey::sidecar()) {
+        return ServerKey::SIDECAR;
+    }
+    key.as_str()
 }
 
 impl NarrowHost for App {
@@ -36,6 +60,27 @@ impl NarrowHost for App {
 
     fn settings_open(&self) -> bool {
         App::settings_open(self)
+    }
+
+    fn active_server_key(&self) -> String {
+        active(self).as_str().to_owned()
+    }
+
+    fn same_server_key(&self, a: &str, b: &str) -> bool {
+        a == b || same_peer_key(&ServerKey::new(a), &ServerKey::new(b))
+    }
+
+    fn route_key(&self) -> String {
+        let srv = canonical_route_server(self.checkout.active_untracked());
+        match rune::Tracked::untracked(&self.route) {
+            Route::Home => format!("{}:{}:h", srv.len(), srv),
+            Route::Automations => format!("{}:{}:a", srv.len(), srv),
+            Route::Draft(id) => format!("{}:{}:d:{id}", srv.len(), srv),
+            Route::Session { server, id } => {
+                let rsrv = canonical_route_server(server);
+                format!("{}:{}:s:{}:{}:{id}", srv.len(), srv, rsrv.len(), rsrv)
+            }
+        }
     }
 
     fn chrome(&self) -> NarrowChrome {
@@ -70,7 +115,7 @@ impl NarrowHost for App {
     fn narrow_tab_with_avatar(&self, p: &Pal, uid: &str) -> Option<(NarrowTab, Option<El>)> {
         let t = self.tab(uid)?;
         let face = crate::view::tab_strip::face(self, t);
-        let mark = if t.is_draft() { self.tab_status(&t.id) } else { self.tab_status_of(t) };
+        let mark = draft_or_tab_status(self, t);
         let avatar = (!t.is_draft()).then(|| {
             crate::icons::badge(self, p, face.project, &crate::view::project_or_dir(face.project, face.dir))
         });
@@ -114,6 +159,7 @@ impl NarrowHost for App {
         let _ = self.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
         let popup_open = self.popup.open_at(crate::view::location::TRIGGER);
         let mut h = DefaultHasher::new();
+        active(self).hash(&mut h);
         (
             session_id,
             crate::session_cost::sessions_structural_version(self),

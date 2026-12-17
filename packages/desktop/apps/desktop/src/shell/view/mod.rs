@@ -26,7 +26,6 @@ pub(crate) mod home;
 pub(crate) mod location;
 pub(crate) mod location_card;
 pub(crate) mod move_recovery;
-pub(crate) mod inbox;
 mod narrow;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod narrow_story;
@@ -268,7 +267,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             if !matches!(ev.key, rune::Key::Modifier { .. }) && !crate::keymap::Bind::TabClose.matches_tx(ev, tx) {
                 changed |= crate::panels::disarm_close_guard(s);
             }
-            s.inbox_focus.note_key(ev);
             crate::shell::navigation::note_key_preview(s, ev, tx);
             if !changed { tx.live_only(); }
             false
@@ -277,7 +275,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
                 | crate::key_sequence::disarm_leader(s, tx);
-            s.inbox_focus.note_pointer();
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
             s.preview_pointer_pressed(tx);
             if !changed { tx.live_only(); }
@@ -309,7 +306,6 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
-                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }
@@ -435,17 +431,20 @@ fn shell(s: &App, cx: &mut Cx<App>, zoom: f32) -> El {
     let bottom_candidate = !s.settings_open() && s.bottom_has_candidate();
     let cover = (!s.settings_open()).then(|| crate::plugin_host::server_cover(s, p)).flatten();
     let covered = cover.is_some();
-    // Measure against `window-main` (fallback `zoom`) so side_region, bottom_dock, side_toggle,
-    // and resize_handle automatically subtract any open `window.right` slot width. Keep `narrow`
-    // in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
-    let measured_w = if s.side_mounted() || bottom_candidate || covered || sidebar_dragging || window_slots::has_right_edge(s) {
-        cx.layout_size("window-main")
-            .or_else(|| cx.layout_size("zoom"))
-            .map_or(0.0, |[w, _]| w)
+    // Measure only width against `window-main` (fallback `zoom`) so vertical resizes never
+    // rebuild `shell()`, and skip the read for a closed, settled bottom dock outside sidebar
+    // flight/drag while keeping `bottom_candidate` intact so hidden bottom terminals stay mounted
+    // at h = 0. `bottom_dock_active` covers open, open/close spring flight, and active resize drag.
+    // Keep `narrow` in `app()` on `zoom` so opening `window.right` near the breakpoint never oscillates.
+    let bottom_needs_w = bottom_candidate && (crate::panels::view::bottom_dock_active(s) || sidebar::docked_flight(s));
+    let measured_w = if s.side_mounted() || bottom_needs_w || covered || sidebar_dragging || window_slots::has_right_edge(s) {
+        cx.layout_with("window-main", |r| r[2])
+            .or_else(|| cx.layout_with("zoom", |r| r[2]))
+            .unwrap_or(0.0)
     } else {
         0.0
     };
-    if measured_w > 0.0 {
+    if measured_w.is_finite() && measured_w > 0.0 {
         s.kernel.slots.get(&crate::panels::SIDE).laid_w.set(measured_w);
     }
     let win_w = if s.side_mounted() { measured_w } else { 0.0 };

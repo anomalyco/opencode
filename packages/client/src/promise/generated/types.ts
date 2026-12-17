@@ -273,6 +273,8 @@ export type GenerateUsage = { input?: number; output?: number }
 
 export type GenerateNative = { [x: string]: JsonValue }
 
+export type GenerateTranscriptionTiming = { text: string; startSeconds: number; endSeconds: number }
+
 export type GenerateVideoID = string
 
 export type BlobMetadata = { [x: string]: JsonValue }
@@ -532,6 +534,8 @@ export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
+
+export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
 
 export type ConfigModelReasoning =
   | { supported: false }
@@ -960,6 +964,8 @@ export type GenerateTranscriptionResult = {
   text: string
   language?: string
   duration?: number
+  segments?: Array<GenerateTranscriptionTiming>
+  words?: Array<GenerateTranscriptionTiming>
   cost?: MoneyUSD
   tokens?: GenerateUsage
   native?: GenerateNative
@@ -2892,7 +2898,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion }
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3104,6 +3110,7 @@ export type ConfigEntry =
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
             identity?: string
+            discovery?: { format: ConfigProviderDiscoveryFormat; path?: string }
             models?: {
               [x: string]: {
                 modelID?: string
@@ -3161,6 +3168,7 @@ export type ConfigEntry =
         experimental?: {
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
+          session_tools?: boolean
           all_flags?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -3181,7 +3189,6 @@ export type ConfigEntry =
           opencode_api?: boolean
           idle_compaction?: boolean
           compaction_jobs?: boolean
-          session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
@@ -4775,6 +4782,7 @@ export type ExperimentalGenerateTranscriptionInput = {
   readonly audio: { readonly data: string; readonly mime: string; readonly name?: string }
   readonly language?: string | undefined
   readonly prompt?: string | undefined
+  readonly timestamps?: "segment" | "word" | undefined
 }
 
 export type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResponse["data"]

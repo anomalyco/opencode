@@ -46,6 +46,7 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);
+    services::composer_state::refresh_composer_text_observers(app);
 }
 
 /// [`LifeEffect::Start`]: plugin `i`'s stores, catalogs, app half and window half; then
@@ -268,6 +269,7 @@ pub fn dispose_window(app: &mut App, reason: opencode_plugin_spec::DisposeReason
         services::browser_contract::revoke_half(&half.token, None);
         half.clear_stopped_vm();
     }
+    services::composer_state::refresh_composer_text_observers(app);
     #[cfg(not(target_arch = "wasm32"))]
     opencode_plugin_runtime::process::flush_detached(std::time::Duration::from_millis(300));
 }

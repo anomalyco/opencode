@@ -4,6 +4,7 @@ pub use opencode_feature_connect::*;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::Integration;
+use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::Value;
 
@@ -22,10 +23,23 @@ pub(crate) fn catalogs_estimated_bytes(app: &App) -> usize {
 
 fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: String, variant: String) {
     crate::model_prefs::ensure_loaded(s);
-    let mut selection = s.selection();
+    let session = s.session(&scope);
+    let draft = session.is_none();
+    let mut selection = if crate::pickers::PickerHost::picker_scope(s) == scope {
+        s.selection()
+    } else if let Some(pick) = s.composer_ext.pickers.selections.get(&scope).cloned() {
+        s.with_inherited(pick)
+    } else {
+        let agent = s.composer_ext.pickers.effective_agent(session.map_or("", |i| i.agent.as_str()), s.settings.show_agent).to_owned();
+        let effort = if session.and_then(|i| i.model.as_deref()).is_some_and(|m| !m.id.is_empty()) {
+            session_view::pickers::Effort::Chosen
+        } else {
+            session_view::pickers::Effort::Inherited
+        };
+        session_view::pickers::Selection { model: opencode_kit::model::ModelRef::default(), agent, effort }
+    };
     selection.model = opencode_kit::model::ModelRef { id, provider, variant };
     s.composer_ext.pickers.prefs.picked(key);
-    let draft = s.session(&scope).is_none();
     s.composer_ext.pickers.pick(scope.clone(), selection, draft);
     crate::pickers::saved::save(s, &scope);
 }
@@ -33,11 +47,14 @@ fn pick_model(s: &mut App, scope: String, key: &str, provider: String, id: Strin
 /// Resolves the start directory for a new session on the currently checked-out server before
 /// `close_settings()` returns to the window's underlying route (preserving remote-server context).
 fn connected_start_dir(s: &App) -> Option<String> {
-    let here = s
-        .home_selected()
-        .or_else(|| s.last_used_project())
-        .or_else(|| s.projects.first())
-        .map(|p| p.directory.clone());
+    let here = crate::projects::home::selected_directory(s)
+        .map(crate::start_location::Here::Selected)
+        .or_else(|| {
+            s.home_selected()
+                .or_else(|| s.last_used_project())
+                .or_else(|| s.projects.first())
+                .map(|p| crate::start_location::Here::Page(p.directory.clone()))
+        });
     crate::start_location::resolve(s, here)
         .filter(|d| !d.is_empty())
         .or_else(|| crate::start_location::server_directory(s).filter(|d| !d.is_empty()).map(str::to_owned))
@@ -46,7 +63,6 @@ fn connected_start_dir(s: &App) -> Option<String> {
 fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: opencode_kit::model::ModelRef, tx: &mut Tx) {
     let dir = dir.or_else(|| connected_start_dir(s)).filter(|d| !d.is_empty());
     let server = crate::servers::runtime::active(s).clone();
-    let was_away = *s.route != crate::Route::Home || s.settings_open();
     s.close_settings();
     if let Some(dir) = dir {
         s.sidebar_inbox.branches.enqueue(&server, [dir.clone()]);
@@ -75,9 +91,6 @@ fn open_connected_draft(s: &mut App, dir: Option<String>, key: &str, model: open
         if s.kernel.slots.get(&crate::projects::HOME_STATE).last_project.as_ref().is_some_and(|(k, _)| *k != server) {
             s.kernel.slots.get_mut(&crate::projects::HOME_STATE).last_project = None;
         }
-        if was_away && s.project_navigation() {
-            s.kernel.slots.get(&crate::connect::CONNECT).skip_next_home_restore();
-        }
         crate::projects::home::focus(s, &server);
         s.go_home(tx);
     }
@@ -91,6 +104,13 @@ impl ConnectHost for App {
     crate::kernel::impl_app_field_methods!(jobs.server.picker_reads => get: picker_reads, mut: picker_reads_mut -> crate::connect::PickerReads);
     crate::kernel::delegate_app_host_methods!(window_id, can_write, models);
 
+    fn models_for(&self, server: &ServerKey) -> &[opencode_kit::model::Model] {
+        if crate::servers::runtime::same_peer_key(crate::servers::runtime::active(self), server) {
+            return &self.composer_ext.pickers.catalog.models;
+        }
+        self.checkout.parked_models(server).unwrap_or(&[])
+    }
+
     fn console_desktop_return(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -102,7 +122,8 @@ impl ConnectHost for App {
         }
     }
 
-    fn server_key(&self) -> opencode_kit::servers::ServerKey { crate::servers::runtime::active(self).clone() }
+    fn server_key(&self) -> ServerKey { crate::servers::runtime::active(self).clone() }
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { crate::servers::runtime::same_peer_key(a, b) }
 
     fn active_directory(&self) -> String {
         match &*self.route {
@@ -113,20 +134,21 @@ impl ConnectHost for App {
 
     fn agent_directory_ref(&self) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
+        use crate::servers::runtime::same_peer_key;
         if self.settings_open() { return None; }
         let active = crate::servers::runtime::active(self);
         match &*self.route {
-            crate::Route::Session { id, server } if server == active => self
+            crate::Route::Session { id, server } if same_peer_key(server, active) => self
                 .session(id)
                 .map(|s| s.directory.as_str())
                 .filter(|d| !d.is_empty())
                 .or_else(|| {
-                    self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && t.server == *server)
+                    self.tabs.iter().find(|t| !t.is_draft() && t.id == *id && same_peer_key(&t.server, server))
                         .map(|t| t.directory.as_str()).filter(|d| !d.is_empty())
                 })
                 .map(Cow::Borrowed),
             crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
-                Some(t) if t.server == *active && !t.directory.is_empty() => Some(Cow::Borrowed(t.directory.as_str())),
+                Some(t) if same_peer_key(&t.server, active) && !t.directory.is_empty() => Some(Cow::Borrowed(t.directory.as_str())),
                 Some(_) => None,
                 None if active.is_sidecar() => {
                     let d = self.draft_dir();
@@ -244,30 +266,40 @@ impl ConnectHost for App {
     }
 
     fn apply_connected_model(&mut self, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
-        let Some(m) = self.composer_ext.pickers.catalog.models.iter().find(|m| m.key.as_ref() == key).cloned() else { return };
-        let model = opencode_kit::model::ModelRef {
+        let server = crate::servers::runtime::active(self).clone();
+        self.apply_connected_model_on(&server, key, variant, scope, tx);
+    }
+
+    fn apply_connected_model_on(&mut self, server: &ServerKey, key: &str, variant: Option<&str>, scope: Option<&str>, tx: &mut Tx) {
+        let Some(target) = self.checkout.resolve_server(server) else { return };
+        let Some(model) = self.models_for(&target).iter().find(|m| m.key.as_ref() == key).map(|m| opencode_kit::model::ModelRef {
             id: m.id().to_owned(),
             provider: m.provider().to_owned(),
             variant: variant.unwrap_or_default().to_owned(),
+        }) else {
+            return;
         };
         if let Some(scope) = scope {
-            pick_model(self, scope.to_owned(), key, model.provider, model.id, model.variant);
+            crate::servers::runtime::with_server(self, &target, |s| {
+                pick_model(s, scope.to_owned(), key, model.provider, model.id, model.variant);
+            });
             return;
         }
-        let dir = connected_start_dir(self);
         #[cfg(not(target_arch = "wasm32"))]
         if self.window.is_settings() {
-            let server = crate::servers::runtime::active(self).clone();
+            let dir = crate::servers::runtime::with_server_no_snap(self, &target, |s| connected_start_dir(s)).flatten();
             let key = key.to_owned();
             if let Some((_, handle, app)) = crate::windows::focused_main() {
                 handle.focus();
                 app.update(move |win, tx| {
-                    crate::servers::runtime::switch(win, &server);
+                    crate::servers::runtime::switch(win, &target);
                     open_connected_draft(win, dir, &key, model, tx);
                 });
             }
             return;
         }
+        crate::servers::runtime::switch(self, &target);
+        let dir = connected_start_dir(self);
         open_connected_draft(self, dir, key, model, tx);
     }
 
@@ -284,15 +316,41 @@ impl ConnectHost for App {
     fn open_external(&mut self, url: &str, tx: &mut Tx) -> bool { crate::open_in::open_external(tx, url) }
 
     fn spawn_job(&mut self, job: ConnectJob) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.spawn_job_on(&server, job);
+    }
+
+    fn spawn_job_on(&mut self, server: &ServerKey, job: ConnectJob) {
+        let Some(target) = self.checkout.resolve_server(server) else { return };
         match job {
-            ConnectJob::Server { delay, request } => self.job_after(delay, move |srv| {
-                let reply = execute_request(srv, request);
-                Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-            }),
-            ConnectJob::Timer { delay, reply } => self.job_after(delay, move |_| {
-                Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
-            }),
-            ConnectJob::Defer { reply } => self.later(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply),
+            ConnectJob::Server { delay, request } => {
+                let key = target.clone();
+                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
+                    s.job_after(delay, move |srv| {
+                        let reply = execute_request(srv, request);
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
+                });
+            }
+            ConnectJob::Timer { delay, reply } => {
+                let key = target.clone();
+                crate::servers::runtime::with_server_no_snap(self, &key, |s| {
+                    s.job_after(delay, move |_| {
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
+                });
+            }
+            ConnectJob::Defer { reply } => {
+                let Some(token) = crate::servers::runtime::with_server_no_snap(self, &target, |s| s.server_jobs_token()) else {
+                    return;
+                };
+                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    if token.strong_count() == 0 {
+                        return;
+                    }
+                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
+                }) as Apply);
+            }
         }
     }
 }
@@ -322,15 +380,112 @@ impl App {
     /// Reads `dir`'s integrations, providers, and model list again.
     pub(crate) fn sync_catalogs(&mut self, dir: Option<String>) { sync_catalogs(self, dir); }
 
-    /// Drops server-scoped caches (catalogs, slash commands, mentions, terminal shell, flags)
-    /// when `key`'s connection is removed or replaced in `servers::runtime::refit`.
-    pub(crate) fn forget_server_caches(&mut self, key: &opencode_kit::servers::ServerKey, old_base: &str) {
-        self.kernel.slots.get_mut(&CATALOGS).invalidate(key, None);
-        self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
-        self.kernel.slots.get_mut(&crate::mentions::MENTIONS).forget_server(key);
+    /// Drops server-scoped caches (catalogs, slash commands, mentions, MCP, terminal shell, flags,
+    /// limit panels, missing-location checks, and start directory) when `key`'s connection is
+    /// replaced in `servers::runtime::refit`. Preserves viewed state, unsent composer secrets,
+    /// turn diffs, and context windows while resetting interrupted secret saves and in-flight
+    /// turn-diff loads so the server's tabs and open reading stay intact without stalling.
+    pub(crate) fn forget_server_caches(&mut self, key: &ServerKey, old_base: &str) {
+        self.forget_server_state(key, old_base, false, &mut Tx::default());
+    }
+
+    /// Unified server cache teardown shared by connection replacement (`refit`) and permanent
+    /// removal (`remove_server_tabs`). Open MCP sheets resync only when `!permanent`; viewed state
+    /// (`VIEWING` and `REPORTS`), composer secrets, turn diffs, and context windows are cleared
+    /// only when `permanent` so `refit` (`peer::keep_reading`) keeps unsent secret chips, retry
+    /// state, and still-open session views intact. When `!permanent`, interrupted composer secret
+    /// saves (`busy`) and `TurnDiffs` `Loading` entries are still reset because `refit` drops the
+    /// old server's job queue.
+    pub(crate) fn forget_server_state(&mut self, key: &ServerKey, old_base: &str, permanent: bool, tx: &mut Tx) {
+        if let Some(catalogs) = self.kernel.slots.try_get_mut(&CATALOGS) {
+            catalogs.invalidate(key, None);
+        }
+        if self
+            .kernel
+            .slots
+            .try_untracked(&CONNECT)
+            .and_then(Connect::dialog)
+            .is_some_and(|o| crate::servers::runtime::same_peer_key(&o.server, key))
+        {
+            close_detached(self, tx);
+        }
+        if self
+            .kernel
+            .slots
+            .try_untracked(&crate::add_menu::ADD_MENU)
+            .is_some_and(|m| m.slash.has_server(key))
+        {
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.forget_server(key);
+        }
+        crate::mentions::forget_server(self, key);
+        let (dropped_mcp, resync_mcp) = self.kernel.slots.try_get_mut(&crate::mcp::MCP).map_or_else(
+            || (Vec::new(), None),
+            |mcp| {
+                let dropped = mcp.forget_server(key);
+                let resync = (!permanent)
+                    .then(|| mcp.open.as_ref().filter(|o| o.server == *key).map(|o| o.dir.clone()))
+                    .flatten();
+                (dropped, resync)
+            },
+        );
+        if !dropped_mcp.is_empty() || resync_mcp.is_some() {
+            let target = key.clone();
+            self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                crate::servers::runtime::with_server(s, &target, |s| {
+                    for (dir, attempt) in dropped_mcp {
+                        s.start_mcp_settled(&dir, attempt, false, tx);
+                    }
+                    if let Some(dir) = resync_mcp
+                        && s.kernel.slots.get(&crate::mcp::MCP).open.as_ref().is_some_and(|o| o.server == target && o.dir == dir)
+                        && !matches!(s.launch.phase(target.as_str()), Some(crate::launch::Phase::Unlisted))
+                        && crate::servers::runtime::listed().iter().any(|l| l.key == target && !l.signed_out)
+                    {
+                        crate::mcp::sync_on(s, &target, &dir);
+                    }
+                });
+            }) as Apply);
+        }
+        crate::mcp::close_for_server(self, key, permanent, tx);
+        crate::session::media::forget_server(self, key, permanent);
+        crate::automations::source::forget_server(self, key, permanent);
         self.forget_server_queues(key);
-        if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
-        crate::session::meta::flags::connection_replaced(self, key);
+        self.forget_server_jobs(key);
+        self.forget_server_permission_sent(key);
+        crate::notifications::forget_server(self, key);
+        crate::free_limit::forget_server(self, key);
+        crate::go_limit::forget_server(self, key);
+        crate::location_missing::forget_server(self, key);
+        crate::start_location::forget_server(self, key);
+        crate::line_comments::forget_server(self, key, permanent, tx);
+        if permanent {
+            crate::session_viewed::forget_server(self, key);
+            crate::session::composer::secrets::forget_server(self, key);
+            if rune::Tracked::untracked(&self.turn_diffs).has_server(key) {
+                self.turn_diffs.forget_server(key);
+            }
+            if rune::Tracked::untracked(&self.context_windows).has_server(key) {
+                self.context_windows.forget_server(key);
+            }
+        } else {
+            crate::session::composer::secrets::cancel_pending_saves(self, key);
+            if rune::Tracked::untracked(&self.turn_diffs).has_loading(key) {
+                self.turn_diffs.cancel_loading(key);
+            }
+        }
+        if !old_base.is_empty() {
+            crate::terminal::invalidate_terminal_shell(self, Some(old_base));
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::files::FILES)
+                .is_some_and(|f| f.has_pending_searches_for(old_base))
+            {
+                self.kernel.slots.get_mut(&crate::files::FILES).forget_server_searches(old_base);
+            }
+        }
+        if self.kernel.slots.try_untracked(&crate::session::meta::flags::FLAGS).is_some() {
+            crate::session::meta::flags::connection_replaced(self, key);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::surfaces::browser::rpc::on_server_replaced(self, key, old_base);
     }

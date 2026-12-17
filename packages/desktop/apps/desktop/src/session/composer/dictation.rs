@@ -255,7 +255,7 @@ impl DictationHost for App {
             SubmitKind::QueueFirst => crate::send::SubmitMode::QueueFirst,
             SubmitKind::InPlace => crate::send::SubmitMode::InPlace,
         };
-        self.submit_mode_from(mode, launch_from, tx);
+        self.submit_mode_from(mode, crate::send::PromptOrigin::Dictation(launch_from), tx);
     }
 }
 

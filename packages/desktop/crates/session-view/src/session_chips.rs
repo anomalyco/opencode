@@ -5,7 +5,11 @@
 
 use std::hash::{Hash, Hasher};
 
-pub use opencode_kit::mention::{SessionRef, find_session_ids as find, plain_session_ids as plain_ids};
+pub mod preview;
+
+pub use opencode_kit::mention::{
+    SessionRef, find_session_ids as find, plain_session_ids as plain_ids, short_session_label,
+};
 use rune::{LinkPaint, Span};
 
 use crate::TimelineHost;
@@ -149,10 +153,10 @@ fn write_chips<'a, S: TimelineHost>(
         let before = out.len();
         match info {
             Some(info) => {
-                let label = info.label(id);
-                note_label_flags(label, &mut added);
+                let label = info.short_label(id);
+                note_label_flags(&label, &mut added);
                 out.push_str("[@");
-                escape_into(&mut out, label);
+                escape_into(&mut out, &label);
                 out.push_str("](session:");
                 out.push_str(id);
                 out.push(')');
@@ -200,7 +204,7 @@ pub(crate) fn rewrite_tracked(
         match known(id) {
             Some(info) => {
                 out.push_str("[@");
-                escape_into(&mut out, info.label(id));
+                escape_into(&mut out, &info.short_label(id));
                 out.push_str("](session:");
                 out.push_str(id);
                 out.push(')');
@@ -360,7 +364,7 @@ pub fn tips<S: TimelineHost>(s: &S, src: &str) -> Vec<(String, String)> {
 
 /// "5m ago"-style age from milliseconds, in the interface's language, as Desktop's short
 /// relative times (`common.time.*.short`).
-fn ago(now: i64, then: i64) -> String {
+pub(super) fn ago(now: i64, then: i64) -> String {
     let s = ((now - then) / 1000).max(0);
     match s {
         0..60 => opencode_i18n::t!("common.time.justNow").to_owned(),

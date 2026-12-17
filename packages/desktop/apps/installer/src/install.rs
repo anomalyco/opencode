@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use win_install::{EXE, InstallLocation, Product};
+use win_install::{DLL, EXE, InstallLocation, Product};
 
 mod prestage;
 
@@ -361,54 +361,119 @@ fn swap(root: &Path, mut source: Source<'_>, replaces_electron: bool, log: &dyn 
         log(&format!("ignoring preloaded update: {e}"));
         return Ok(false);
     }
+    // Share `.{root_name}.install.lock` with `rune-update`'s `--apply-update` supervisor across
+    // the entire swap, receipt check, and rollback critical section.
+    let _install_lock = win_install::acquire_install_lock(root, true)
+        .map_err(|e| format!("couldn't lock {} for installation: {e}", root.display()))?;
+    // Use the exact canonical `.{folder}.old-<pid>` path expected by `rune-update`'s startup
+    // crash recovery (`repair_interrupted`) and sweep logic.
     let old = beside(root, &format!("old-{}", std::process::id()));
-    let replaced = rename_if_present(root, &old).map_err(|e| format!("couldn't move the installed version aside: {e}"))?;
-    let placed = match &mut source {
-        Source::Unpacked(app) => rename(app, root).map_err(|e| path_error(app, &e)),
-        Source::Preloaded(stage) => stage.publish(root),
+    prepare_old_dir(root, &old)?;
+    let (replaced, in_place) = match rename_if_present(root, &old) {
+        Ok(replaced) => {
+            let placed = match &mut source {
+                Source::Unpacked(app) => rename(app, root).map_err(|e| path_error(app, &e)),
+                Source::Preloaded(stage) => stage.publish(root),
+            };
+            if let Err(e) = placed {
+                if replaced {
+                    rename(&old, root).map_err(|why| format!("{e}; couldn't restore {}: {why}", root.display()))?;
+                }
+                if matches!(source, Source::Preloaded(_)) {
+                    log(&format!("couldn't use the preloaded update: {e}; unpacking the embedded archive"));
+                    return Ok(false);
+                }
+                return Err(format!("couldn't put the app in {}: {e}", root.display()));
+            }
+            (replaced, false)
+        }
+        Err(e) if win_install::is_dir_hold_error(&e) && root.is_dir() => {
+            // An open directory handle (Explorer, Defender, or a watcher) pins `root` against
+            // whole-directory rename; swap child entries in place instead.
+            let staged = match &mut source {
+                Source::Unpacked(app) => *app,
+                Source::Preloaded(stage) => {
+                    stage.release_pins();
+                    stage.path.as_path()
+                }
+            };
+            let created_old_here = matches!(
+                std::fs::symlink_metadata(&old),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            );
+            if let Err((diag, restored)) = win_install::replace_root_dir(root, staged, &old, EXE, Some(DLL)) {
+                if restored {
+                    // Only remove an empty `.old-<pid>` shell created by this attempt; never
+                    // delete a pre-existing or non-empty backup directory.
+                    if created_old_here {
+                        std::fs::remove_dir(&old).ok();
+                    }
+                    if matches!(source, Source::Preloaded(_)) {
+                        log(&format!("couldn't use the preloaded update: {diag}; unpacking the embedded archive"));
+                        return Ok(false);
+                    }
+                }
+                return Err(format!("couldn't put the app in {}: {diag}", root.display()));
+            }
+            (true, true)
+        }
+        Err(e) => return Err(format!("couldn't move the installed version aside: {e}")),
     };
-    if let Err(e) = placed {
-        if replaced {
-            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {}: {why}", root.display()))?;
-        }
-        if matches!(source, Source::Preloaded(_)) {
-            log(&format!("couldn't use the preloaded update: {e}; unpacking the embedded archive"));
-            return Ok(false);
-        }
-        return Err(format!("couldn't put the app in {}: {e}", root.display()));
-    }
     // Keep Electron's files (including its registered uninstaller) until the new install
     // has a receipt. A failed receipt can then be retried from the same NSIS invocation.
     if replaces_electron && let Err(e) = win_install::write_receipt(root) {
-        let app = match &source {
-            Source::Unpacked(app) => *app,
-            Source::Preloaded(stage) => stage.path.as_path(),
-        };
-        rename(root, app).map_err(|why| format!("{e}; couldn't move the new app back to staging: {why}"))?;
-        if replaced {
-            rename(&old, root).map_err(|why| format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()))?;
+        if in_place {
+            let discard = beside(root, &format!("revert-{}", std::process::id()));
+            let created_discard_here = matches!(
+                std::fs::symlink_metadata(&discard),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound
+            );
+            if let Err((why, restored)) = win_install::replace_root_dir(root, &old, &discard, EXE, Some(DLL)) {
+                if restored && created_discard_here {
+                    std::fs::remove_dir(&discard).ok();
+                }
+                return Err(format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()));
+            }
+            win_install::remove_dir(&discard);
+        } else {
+            let app = match &source {
+                Source::Unpacked(app) => *app,
+                Source::Preloaded(stage) => stage.path.as_path(),
+            };
+            rename(root, app).map_err(|why| format!("{e}; couldn't move the new app back to staging: {why}"))?;
+            if replaced {
+                rename(&old, root).map_err(|why| format!("{e}; couldn't restore {} from {}: {why}", root.display(), old.display()))?;
+            }
         }
         return Err(e);
     }
     if replaced {
-        log("replaced the installed version");
+        log(if in_place { "replaced the installed version in place" } else { "replaced the installed version" });
         win_install::remove_dir(&old);
     }
     Ok(true)
 }
 
 /// Like [`rename`], returning `Ok(false)` immediately when `from` does not exist.
+/// Retries for 10 s total (50 × 10 ms = 500 ms fast polling for quick exits, then 38 × 250 ms =
+/// 9.5 s for slower exit or Defender holds) so normal transient holds still take the whole-folder
+/// rename path and only persistent open directory handles fall back to in-place replacement.
 fn rename_if_present(from: &Path, to: &Path) -> std::io::Result<bool> {
-    let mut last = None;
-    for _ in 0..40 {
+    const FAST_SLEEPS: usize = 50;
+    const SLOW_SLEEPS: usize = 38;
+    const TOTAL_SLEEPS: usize = FAST_SLEEPS + SLOW_SLEEPS;
+    for attempt in 0..=TOTAL_SLEEPS {
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => last = Some(e),
+            Err(e) if attempt == TOTAL_SLEEPS => return Err(e),
+            Err(_) => {
+                let delay = if attempt < FAST_SLEEPS { 10 } else { 250 };
+                std::thread::sleep(Duration::from_millis(delay));
+            }
         }
-        std::thread::sleep(Duration::from_millis(250));
     }
-    Err(last.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    Err(std::io::Error::other("rename failed"))
 }
 
 fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -457,6 +522,49 @@ fn sweep_superseded_updater_bundles(root: &Path, installed_version: &str) {
             win_install::remove_dir(&path);
         }
     }
+}
+
+/// Ensures the canonical `.{folder}.old-<pid>` slot is vacant before swapping `root`, while
+/// holding the shared `InstallLock`.
+///
+/// If a prior crashed process happened to share this PID:
+/// - Only removes `old` when `root` is intact (`<root>\<EXE>` exists) AND `old` is an empty,
+///   plain (non-reparse) directory via non-recursive `std::fs::remove_dir`.
+/// - Fails closed with an actionable error if `old` is non-empty, not a plain directory, or
+///   `root` is not intact so a pre-existing backup is never deleted before publication succeeds
+///   and startup crash recovery (`repair_interrupted`) can still restore from `.old-<pid>`.
+fn prepare_old_dir(root: &Path, old: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt as _;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let meta = match std::fs::symlink_metadata(old) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(meta) => meta,
+        Err(e) => return Err(path_error(old, &e)),
+    };
+    if !root.join(EXE).is_file() {
+        return Err(format!(
+            "previous backup {} already exists while {} is missing; launch the app or inspect the backup before retrying setup",
+            old.display(),
+            root.join(EXE).display(),
+        ));
+    }
+    if meta.file_type().is_symlink()
+        || !meta.is_dir()
+        || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err(format!(
+            "backup path {} already exists and is not a plain directory",
+            old.display(),
+        ));
+    }
+    if let Err(e) = std::fs::remove_dir(old) {
+        return Err(format!(
+            "previous backup {} already exists and is not empty ({e}); move or inspect it before retrying setup",
+            old.display(),
+        ));
+    }
+    Ok(())
 }
 
 /// `<parent>\.<folder>.<what>`, beside the install as the updater keeps its folders.
@@ -525,7 +633,15 @@ fn warm_image(exe: &Path) -> std::io::Result<()> {
 pub fn launch(root: &Path, args: &Args) -> i32 {
     let exe = root.join(EXE);
     let home = std::env::var_os("USERPROFILE").map_or_else(|| root.to_path_buf(), PathBuf::from);
-    match Command::new(&exe).current_dir(home).env_remove("__COMPAT_LAYER").creation_flags(DETACHED_PROCESS).spawn() {
+    match Command::new(&exe)
+        .current_dir(home)
+        .env_remove("__COMPAT_LAYER")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+    {
         Ok(child) => {
             args.log(&format!("started {} (pid {})", exe.display(), child.id()));
             0

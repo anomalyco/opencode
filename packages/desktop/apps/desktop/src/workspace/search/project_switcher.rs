@@ -64,7 +64,10 @@ impl ProjectSwitcherHost for App {
     }
 
     fn auto_focus_composer(&mut self, tx: &mut Tx) {
-        if self.fixture_run.stage.is_none() && crate::auto_focus_composer(tx) {
+        if self.fixture_run.stage.is_none()
+            && !crate::location_missing::replaces_composer(self)
+            && crate::auto_focus_composer(tx)
+        {
             self.composer.focused = true;
         }
     }
@@ -260,7 +263,11 @@ impl ProjectSwitcherHost for App {
     }
 
     fn after_project_switcher_close(&mut self, restore_composer: bool) {
-        if restore_composer && self.has_composer() && self.fixture_run.stage.is_none() {
+        if restore_composer
+            && self.has_composer()
+            && !crate::location_missing::replaces_composer(self)
+            && self.fixture_run.stage.is_none()
+        {
             self.composer.focused = true;
         }
     }

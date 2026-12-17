@@ -87,6 +87,7 @@ pub enum FilesJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolvedCodeLink {
     File(String),
+    Directory(String),
     Picker(String),
 }
 
@@ -128,6 +129,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Active session ID only when the routed session belongs to the currently checked-out server
+    /// (outside live mode, equivalent to [`opencode_kernel::AppEnv::active_session_id`]).
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
+    /// Live `(server_base, directory)` for session `sid`, checking the checked-out server first
+    /// and then unambiguous parked server halves (`None` when absent, empty, or ambiguous).
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let base = self.live_server()?.base.clone();
+        let dir = self.session_directory(sid).filter(|d| !d.is_empty())?;
+        Some((base, dir.to_owned()))
+    }
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter
     /// for local servers so symlinked/junction-aliased workspaces work without re-resolving
     /// aliases later). On remote servers, returns the remote directory unchanged.
@@ -234,10 +247,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         harness_log::open_url(tx, url);
     }
     /// Routes a web or app-scheme link clicked in chat or a rendered file through browser URL
-    /// policy and `Settings > Browser` (`Open links in`).
+    /// policy.
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
         let _ = (sid, from_file);
         self.open_external(url, tx);
+    }
+
+    /// Opens the link menu for web link `url` right-clicked in a rendered file; false, with no
+    /// menu, when the host has none for it.
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        let _ = (url, press, tx);
+        false
     }
 
     /// Whether opening files in external local apps is available on this host.
@@ -467,11 +487,6 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     }
     /// A clicked absolute HTML link. Fall back to Files if no isolated pane is available.
     fn try_open_outside_html(&mut self, _sid: &str, _path: &str, _tx: &mut Tx) -> bool {
-        false
-    }
-    /// Opens `href` as an isolated `artifact://` preview tab if it targets an artifact on the active server.
-    fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool {
-        let _ = (sid, href);
         false
     }
 

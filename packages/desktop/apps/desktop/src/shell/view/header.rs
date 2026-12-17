@@ -35,6 +35,8 @@ struct FitEntry {
     project_w: f32,
     worktree_w: Option<f32>,
     fit: HeaderFit,
+    info_stamp_deps: u64,
+    info_hash: u64,
 }
 
 impl FitEntry {
@@ -46,6 +48,8 @@ impl FitEntry {
         project_w: 0.0,
         worktree_w: None,
         fit: HeaderFit::Full,
+        info_stamp_deps: 0,
+        info_hash: 0,
     };
 }
 
@@ -149,14 +153,53 @@ pub(super) fn hash_ancestors(s: &App, info: &SessionInfo, h: &mut impl std::hash
 /// excluding `cost`, `usage`, and `updated` (scoped separately via `plugins::context_snapshot`).
 fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
     use std::hash::{Hash, Hasher};
+    let server = s.checkout.active_untracked();
+    let listed_row = s.session_untracked(&i.id);
+    let cache_slot = listed_row
+        .is_some_and(|row| std::ptr::eq(row, i))
+        .then(|| s.kernel.slots.try_untracked(&HEADER_FIT))
+        .flatten();
+    let (session_key, deps) = if cache_slot.is_some() {
+        let mut dh = std::hash::DefaultHasher::new();
+        (
+            crate::session_cost::sessions_structural_version(s),
+            (rune::Tracked::id(&s.projects), rune::Tracked::version(&s.projects)),
+            i.parent.is_some().then(|| (rune::Tracked::id(&s.running), rune::Tracked::version(&s.running))),
+            (rune::Tracked::id(&s.queue.starts), rune::Tracked::version(&s.queue.starts)),
+            (
+                s.kernel.slots.cell_id(&crate::session_menu::MENUS),
+                s.kernel.slots.version(&crate::session_menu::MENUS),
+            ),
+            (
+                s.kernel.slots.cell_id(&crate::new_worktree::NEW_WORKTREE),
+                s.kernel.slots.version(&crate::new_worktree::NEW_WORKTREE),
+            ),
+            opencode_kit::model::project_sandboxes_version(),
+        )
+            .hash(&mut dh);
+        (FitLru::key_of(server.as_str(), &i.id), dh.finish().max(1))
+    } else {
+        (0, 0)
+    };
+    if let Some(cell) = cache_slot
+        && let Some(entry) = cell.get().find(session_key)
+        && entry.info_stamp_deps == deps
+    {
+        // Preserve Tracked subscriptions on hits so Rune still wakes `session-header-overlay`
+        // when projects, subagent execution, pending starts, title generation, or worktrees flip.
+        let _ = &*s.projects;
+        if i.parent.is_some() {
+            let _ = &*s.running;
+        }
+        let _ = &*s.queue.starts;
+        let _ = s.kernel.slots.get(&crate::session_menu::MENUS);
+        let _ = s.kernel.slots.get(&crate::new_worktree::NEW_WORKTREE);
+        return entry.info_hash;
+    }
     let mut h = std::hash::DefaultHasher::new();
     let dir = s.queue.starts.directory(&i.id).unwrap_or(&i.directory);
-    let generating = s
-        .kernel
-        .slots
-        .get(&crate::session_menu::MENUS)
-        .generating(s.checkout.active_untracked(), &i.id);
-    let listed = s.session_untracked(&i.id).is_some();
+    let generating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, &i.id);
+    let listed = listed_row.is_some();
     let proj_id = crate::plugin_host::services::session::session_project_id(s, i);
     let subagent_running = i.parent.is_some() && s.subtree_running(&i.id);
     (
@@ -172,7 +215,16 @@ fn header_info_hash(s: &App, i: &SessionInfo) -> u64 {
     )
         .hash(&mut h);
     hash_ancestors(s, i, &mut h);
-    h.finish()
+    let hash = h.finish();
+    if let Some(cell) = cache_slot {
+        let mut lru = cell.get();
+        let mut entry = lru.find(session_key).unwrap_or(FitEntry { key: session_key, ..FitEntry::EMPTY });
+        entry.info_stamp_deps = deps;
+        entry.info_hash = hash;
+        lru.upsert(entry);
+        cell.set(lru);
+    }
+    hash
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -262,8 +314,17 @@ fn header_in_with_toggle(
     let fit = fit(s, info, proj.as_deref().unwrap_or_default(), worktree.as_deref(), actions_ctx, scope);
     let compact = fit.compact();
 
-    let mut location = row().key(session_scoped(scope, info, "header-location")).gap(0.0).center_y();
-    let mut title_box = row().key(session_scoped(scope, info, "header-title")).gap(TITLE_GAP).center_y().grow(1.0).min_w(0.0);
+    let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
+    let mut location = row()
+        .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-location-", "header-location"))
+        .gap(0.0)
+        .center_y();
+    let mut title_box = row()
+        .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-title-", "header-title"))
+        .gap(TITLE_GAP)
+        .center_y()
+        .grow(1.0)
+        .min_w(0.0);
     if let Some(info) = info {
         let slash_beat = if proj.is_none() { 0 } else { 2 + usize::from(worktree.is_some()) };
         let trigger = super::location::trigger(s, p, project, proj.as_deref(), worktree.as_deref(), fit.collapse(), launch);
@@ -322,7 +383,7 @@ fn header_in_with_toggle(
         None => Vec::new(),
     };
     let actions = row()
-        .key(session_scoped(scope, info, "header-actions"))
+        .key(session_scoped(&mut key_buf, &mut key_owned, scope, info, "header-actions-", "header-actions"))
         .ml(6.0)
         .gap(8.0)
         .center_y()
@@ -395,6 +456,25 @@ fn keep_rect(key: &str) {
     let _ = rune::memo::layout_with(key, |_| ());
 }
 
+/// Rejects non-finite and negative layout widths and normalizes `-0.0` to `0.0` so invalid rects
+/// never defeat equality-based memo projection or produce invalid fit widths.
+#[inline]
+fn sanitize_width(w: f32) -> Option<f32> {
+    if !w.is_finite() || w < 0.0 {
+        None
+    } else {
+        Some(if w == 0.0 { 0.0 } else { w })
+    }
+}
+
+/// Reads `key`'s width rounded to integer points inside the memo predicate so subpixel drags never
+/// invalidate `session-header-{id}`. Returns `0.0` for missing, non-finite, or negative rects.
+fn quantized_width(key: &str) -> f32 {
+    rune::memo::layout_with(key, |r| sanitize_width(r[2]).map(|w| w.round() as i32))
+        .flatten()
+        .map_or(0.0, |w| w as f32)
+}
+
 fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: bool, has_find: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let c = super::chrome::chrome();
@@ -414,13 +494,24 @@ fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: b
         crate::plugin_host::header_surfaces_version(s),
     )
         .hash(&mut h);
-    h.finish()
+    h.finish().max(1)
 }
 
-fn session_scoped(scope: &str, info: Option<&SessionInfo>, key: &str) -> String {
-    match (scope.is_empty(), info) {
-        (true, Some(i)) => format!("{key}-{}", i.id),
-        _ => scoped(scope, key),
+fn session_scoped<'a>(
+    buf: &'a mut [u8; 160],
+    overflow: &'a mut String,
+    scope: &str,
+    info: Option<&SessionInfo>,
+    prefix: &'static str,
+    key: &'static str,
+) -> &'a str {
+    if !scope.is_empty() {
+        *overflow = scoped(scope, key);
+        overflow.as_str()
+    } else if let Some(i) = info {
+        super::session::stack_region_key(buf, overflow, prefix, &i.id)
+    } else {
+        key
     }
 }
 
@@ -465,13 +556,15 @@ fn fit(
             (title_width(info, subagent_running), if proj.is_empty() { 0.0 } else { text_w(proj, label) + gap }, worktree.map(|w| text_w(w, label) + gap))
         }
     };
-    let actions_key = session_scoped(scope, Some(info), "header-actions");
-    let title_key = session_scoped(scope, Some(info), "header-title");
+    let (mut actions_buf, mut actions_owned) = ([0u8; 160], String::new());
+    let actions_key = session_scoped(&mut actions_buf, &mut actions_owned, scope, Some(info), "header-actions-", "header-actions");
+    let (mut title_buf, mut title_owned) = ([0u8; 160], String::new());
+    let title_key = session_scoped(&mut title_buf, &mut title_owned, scope, Some(info), "header-title-", "header-title");
     let settling = matches!(prev, HeaderFit::Compact { expanded: Some(_), .. });
     let actions = if settling || is_subagent {
-        rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0)
+        quantized_width(actions_key)
     } else {
-        keep_rect(&actions_key);
+        keep_rect(actions_key);
         0.0
     };
     let state = prev.settled(actions);
@@ -486,8 +579,11 @@ fn fit(
     };
     // Keep the fit predicate subscribed even on a warm session. The title box already
     // excludes the location, so its width alone decides every uncapped candidate.
-    let mut next = rune::memo::layout_with(&title_key, move |r| state.measured(Measured { title_box: r[2], ..base }))
-        .unwrap_or(HeaderFit::Full);
+    let mut next = rune::memo::layout_with(title_key, move |r| {
+        Some(state.measured(Measured { title_box: sanitize_width(r[2])?, ..base }))
+    })
+    .flatten()
+    .unwrap_or(HeaderFit::Full);
     if is_subagent {
         // packages/app/src/session/header/fit.ts: min(candidate, limit) fits iff
         // the candidate fits OR the limit fits. The latter restores Full regardless
@@ -499,17 +595,32 @@ fn fit(
         let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
         let saved = match state { HeaderFit::Compact { saved, .. } => saved, _ => 0.0 };
         let reserved = 10.0 + inset_end + toggle + 6.0 + actions + title_w + saved;
-        if rune::memo::layout_with(&hdr_key, move |r| (r[2] - 22.0) * 0.6 <= r[2] - reserved).unwrap_or(false) {
+        if rune::memo::layout_with(&hdr_key, move |r| {
+            sanitize_width(r[2]).is_some_and(|w| (w - 22.0) * 0.6 <= w - reserved)
+        })
+        .unwrap_or(false)
+        {
             next = HeaderFit::Full;
         }
     }
     if !is_subagent && matches!(next, HeaderFit::Compact { expanded: Some(_), .. }) {
-        let expanded = rune::memo::layout_with(&actions_key, |r| r[2]).unwrap_or(0.0);
+        let expanded = quantized_width(actions_key);
         next = HeaderFit::Compact { expanded: Some(expanded), saved: 0.0 };
     }
     if let Some(cell) = slot {
         let mut lru = cell.get();
-        lru.upsert(FitEntry { key: session_key, actions_ctx, widths_key, title_w, project_w, worktree_w, fit: next });
+        let prev_entry = lru.find(session_key);
+        lru.upsert(FitEntry {
+            key: session_key,
+            actions_ctx,
+            widths_key,
+            title_w,
+            project_w,
+            worktree_w,
+            fit: next,
+            info_stamp_deps: prev_entry.map_or(0, |e| e.info_stamp_deps),
+            info_hash: prev_entry.map_or(0, |e| e.info_hash),
+        });
         cell.set(lru);
     }
     next
@@ -570,7 +681,9 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(s.checkout.active_untracked(), &info.id) {
                 session_view::working::shimmer(s, p, &title_of(info), CRUMB).key("title-generating")
             } else {
-                crate::title_change::title(&s.diag.knobs, &format!("title-{}", info.id), title_of(info), CRUMB, p.text)
+                let (mut key_buf, mut key_owned) = ([0u8; 160], String::new());
+                let key = super::session::stack_region_key(&mut key_buf, &mut key_owned, "title-", &info.id);
+                crate::title_change::title(&s.diag.knobs, key, title_of(info), CRUMB, p.text)
             };
             // Only later renames get the blur crossfade. The initial title enters with its layer.
             let words = if launch { words.transition(rune::Transition::none()) } else { words };

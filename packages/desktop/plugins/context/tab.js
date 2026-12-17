@@ -104,10 +104,12 @@ function readyImageInfo(env, slot, info) {
 function getDerived(state, snap) {
     if (state._derived && state._derived.snap === snap) return state._derived;
     const smallSet = computeSmallSet(snap);
-    const denom = snap.measured > 0 ? snap.measured : Math.max(1, snap.estTotal);
+    const activeTok = snap.measured > 0 ? snap.measured : snap.estTotal;
+    const isEst = !(snap.measured > 0) && snap.estTotal > 0;
+    const denom = Math.max(1, activeTok);
     const suppressed = snap.reconcile.kind === "mismatch";
     const useDisp = snap.measured > 0 && !suppressed;
-    const railDenom = snap.limit && snap.limit > 0 ? Math.max(snap.limit, snap.measured) : Math.max(1, snap.measured);
+    const railDenom = snap.limit && snap.limit > 0 ? Math.max(snap.limit, activeTok) : Math.max(1, activeTok);
     const safeD = Math.max(1, railDenom);
 
     const railSegs = [];
@@ -144,13 +146,15 @@ function getDerived(state, snap) {
     const notchRatio = hasNotch ? snap.compactionTrigger / safeD : 0;
     const hasOtherRow = snap.reconcile.kind === "under" && snap.unattributedTok >= Math.max(400, denom * 0.015);
     const hasMediaRow = snap.media.count > 0 && !hasMediaBucket;
-    const hasUnattrTile = snap.unattributedTok > 0 && snap.unattributedTok / Math.max(1, snap.measured) >= 0.015;
+    const hasUnattrTile = snap.unattributedTok > 0 && snap.unattributedTok / denom >= 0.015;
     const showCache = snap.measured > 0 && (snap.cacheStepCount > 1 || snap.cacheRead > 0);
     const cacheLow = snap.cacheStepCount >= 3 && snap.sessCachePct < 50;
 
     const d = {
         snap,
         smallSet,
+        activeTok,
+        isEst,
         denom,
         suppressed,
         useDisp,
@@ -244,7 +248,7 @@ function panel(env, view, props) {
 
     // Resolve shared SVG sprites ONCE per render (2–3 bridge calls instead of 30+ per tile).
     const showContent = snap.source !== "loading" && snap.source !== "error" && !(snap.reconcile.kind === "no_request" && snap.baseEstTok <= 0);
-    const showMap = showContent && !derived.suppressed && snap.measured > 0;
+    const showMap = showContent && !derived.suppressed && derived.activeTok > 0;
     const showSteps = showContent && snap.steps.length > 0;
     const needHatch = showContent && ((showMap && derived.hasUnattrTile) || derived.hasOtherRow);
     const sheenImg = showMap ? readyImageInfo(env, "shared-sheen", sprites.sheenState(env.Images, env.state.cache, pal)) : null;
@@ -270,24 +274,27 @@ function panel(env, view, props) {
             "ctx-head-top",
             `${snap.rev}:${sid ? 1 : 0}:${pal.key}:${localeId}:${narrowTok ? 1 : 0}:${inlineCache ? 1 : 0}:${cacheActive ? 1 : 0}:${rawOpen ? 1 : 0}:${rawOpening ? 1 : 0}:${exporting ? 1 : 0}`,
             () => {
-                const pctNum = snap.usagePct != null ? snap.usagePct : 0;
+                const { activeTok, isEst } = derived;
+                const prefix = isEst ? "~" : "";
+                const activePct = snap.usagePct != null ? snap.usagePct : snap.estPct;
+                const pctNum = activePct != null ? activePct : 0;
                 const tokCount = snap.limit
-                    ? `${fmtNum(env, snap.measured)} / ${fmtNum(env, snap.limit)}`
-                    : fmtNum(env, snap.measured);
+                    ? `${prefix}${fmtNum(env, activeTok)} / ${fmtNum(env, snap.limit)}`
+                    : `${prefix}${fmtNum(env, activeTok)}`;
                 const tokensLine = `${env.I18n.T("usage.tokens")}: ${tokCount}`;
-                const heroHelp = snap.usagePct != null
-                    ? `${env.I18n.T("usage.contextUsed")}: ${snap.usagePct}%\n${tokensLine}`
+                const heroHelp = activePct != null
+                    ? `${env.I18n.T("usage.contextUsed")}: ${prefix}${activePct}%\n${tokensLine}`
                     : tokensLine;
                 const warnTag = snap.overflow ? ui.text("Over limit", { ...MICRO, color: "status-danger-strong", noWrap: true }) : null;
                 const hGap = (w) => ui.box({ w, h: 1, shrink: false });
                 const tokLabel = snap.limit
-                    ? (narrowTok ? analyze.fmtTok(snap.measured) : `${analyze.fmtTok(snap.measured)} / ${analyze.fmtTok(snap.limit)}`)
+                    ? (narrowTok ? `${prefix}${analyze.fmtTok(activeTok)}` : `${prefix}${analyze.fmtTok(activeTok)} / ${analyze.fmtTok(snap.limit)}`)
                     : "";
                 return ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
                     ui.row({ align: "center", gap: 0, help: heroHelp, shrink: true, minW: 0 }, compact([
                         ui.progressCircle({ appearance: "indicator", size: 16, strokeWidth: 2, percentage: pctNum, overlay: "surface-press" }),
                         hGap(7),
-                        ui.text(snap.usagePct != null ? `${snap.usagePct}%` : analyze.fmtTok(snap.measured), {
+                        ui.text(activePct != null ? `${prefix}${activePct}%` : `${prefix}${analyze.fmtTok(activeTok)}`, {
                             size: 16,
                             weight: "medium",
                             lineHeight: 20,
@@ -345,7 +352,7 @@ function panel(env, view, props) {
         );
 
         let railNode;
-        if (!derived.suppressed && snap.measured > 0) {
+        if (!derived.suppressed && derived.activeTok > 0) {
             const segs = derived.railSegs;
             let railHiMask = 0;
             if (focusKey != null) {
@@ -404,11 +411,12 @@ function panel(env, view, props) {
             })
             : null;
 
+        const hasPct = snap.usagePct != null || snap.estPct != null;
         const mobileHdr = isMobile
-            ? view.Memo("ctx-mobile-hdr", `${pal.key}:${localeId}:${showMap ? 1 : 0}:${snap.usagePct != null ? 1 : 0}`, () =>
+            ? view.Memo("ctx-mobile-hdr", `${pal.key}:${localeId}:${showMap ? 1 : 0}:${hasPct ? 1 : 0}`, () =>
                 ui.row({ w: "full", align: "center" }, [
                     ui.text(
-                        !showMap && snap.usagePct != null ? env.I18n.T("usage.contextUsed") : env.I18n.T("tab.title"),
+                        !showMap && hasPct ? env.I18n.T("usage.contextUsed") : env.I18n.T("tab.title"),
                         { ...SUB, color: "text-muted", noWrap: true }
                     ),
                 ])
@@ -486,7 +494,7 @@ function panel(env, view, props) {
                 const secHdr = view.Memo(`ctx-lhdr-${key}`, `${snap.rev}:${pal.key}`, () =>
                     ui.row({ w: "full", h: 20, align: "center", justify: "between" }, [
                         ui.text(title, { ...SUB, color: "text-muted" }),
-                        ui.text(analyze.fmtTok(sum), { ...MICRO, tabular: true, color: "text-faint" }),
+                        ui.text(`${derived.isEst ? "~" : ""}${analyze.fmtTok(sum)}`, { ...MICRO, tabular: true, color: "text-faint" }),
                     ])
                 );
                 body.push(

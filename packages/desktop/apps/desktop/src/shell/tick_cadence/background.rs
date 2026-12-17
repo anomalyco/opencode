@@ -28,7 +28,11 @@ impl ParkedReadiness {
     #[inline]
     pub(crate) fn from_clock_due(due_secs: f64, now_secs: f64, now_inst: rune::time::Instant) -> Self {
         let rem = due_secs - now_secs;
-        if !rem.is_finite() || rem <= 1e-6 { Self::ReadyNow } else { Self::DueAt(now_inst + std::time::Duration::from_secs_f64(rem)) }
+        if !rem.is_finite() || rem <= 1e-6 {
+            return Self::ReadyNow;
+        }
+        let dur = std::time::Duration::try_from_secs_f64(rem).unwrap_or(std::time::Duration::MAX);
+        now_inst.checked_add(dur).map_or(Self::Idle, Self::DueAt)
     }
     #[inline]
     pub(crate) fn from_ms_due(due_ms: i64, now_ms: i64, now_inst: rune::time::Instant) -> Self {

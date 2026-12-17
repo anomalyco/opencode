@@ -51,7 +51,7 @@ pub enum Edit {
 pub struct Renames {
     seq: Seq,
     edit: Edit,
-    saving: FxHashMap<String, (Attempt, (String, bool))>,
+    saving: FxHashMap<(String, String), (Attempt, (String, bool))>,
 }
 
 enum Event {
@@ -86,7 +86,8 @@ impl Renames {
     }
 
     pub(crate) fn is_renaming_tab(&self, ws: &str, id: &str) -> bool {
-        self.field().is_some_and(|f| f.ws == ws && f.id == id) || self.saving.contains_key(id)
+        self.field().is_some_and(|f| f.ws == ws && f.id == id)
+            || self.saving.keys().any(|(w, i)| w.as_str() == ws && i.as_str() == id)
     }
 
     pub(crate) fn on_typed_field_mut(&mut self) -> Option<&mut TextEdit> {
@@ -177,12 +178,22 @@ pub fn menu(host: &mut dyn TerminalSurfaceHost, id: &str, press: PointerPress, t
 /// the server and the tab leaves as an exited terminal's does, so the panel stays open on a New
 /// tab when it was the last, where closing the panel's tab would shut the panel.
 fn close(host: &mut dyn TerminalSurfaceHost, id: &str, tx: &mut Tx) {
-    let ws = host
-        .terminal()
-        .workspaces
-        .iter()
-        .find(|(_, w)| w.tabs.iter().any(|t| t.id == id))
-        .map(|(k, _)| k.clone());
+    let active_ws = ops::active_terminal_workspace_key(host);
+    let ws = {
+        let srv = ops::server_id_str(host);
+        let workspaces = &host.terminal().workspaces;
+        active_ws
+            .filter(|k| workspaces.get(k).is_some_and(|w| w.tabs.iter().any(|t| t.id == id)))
+            .or_else(|| {
+                workspaces
+                    .iter()
+                    .find(|(k, w)| {
+                        k.split_once('\0').is_some_and(|(s, _)| s == srv)
+                            && w.tabs.iter().any(|t| t.id == id)
+                    })
+                    .map(|(k, _)| k.clone())
+            })
+    };
     match ws {
         Some(ws) => ops::close_terminal_tab(host, &ws, id, tx),
         None => host.close_side_tab(&panel_key(id), tx),
@@ -213,7 +224,11 @@ fn on_key(host: &mut dyn TerminalSurfaceHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 
 /// The field over tab `id`'s title while it's renamed: from past the glyph to the label's end.
 pub fn field<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, id: &str) -> Option<El> {
-    let r = s.terminal().renaming.field().filter(|r| r.id == id)?;
+    let r = s
+        .terminal()
+        .renaming
+        .field()
+        .filter(|r| r.id == id && ops::active_terminal_workspace_key(s).as_deref() == Some(r.ws.as_str()))?;
     Some(
         field_shell(p, &r.field, s.spellcheck())
             .on_edit(|s: &mut H| s.terminal_mut().rename_field_on_edit())
@@ -280,6 +295,9 @@ fn run(host: &mut dyn TerminalSurfaceHost, effects: Effects<Effect>, tx: &mut Tx
 /// terminal settles it.
 fn save(host: &mut dyn TerminalSurfaceHost, r: Field, tx: &mut Tx) {
     tx.instant();
+    if r.ws.split_once('\0').is_none_or(|(s, _)| s != ops::server_id_str(host)) {
+        return;
+    }
     let typed = r.field.text.trim().to_owned();
     let title = (!typed.is_empty()).then_some(typed);
     let before = {
@@ -288,9 +306,14 @@ fn save(host: &mut dyn TerminalSurfaceHost, r: Field, tx: &mut Tx) {
             return;
         }
         let before = (tab.title.clone(), tab.custom_title);
-        if let Some(t) = &title {
-            tab.title.clone_from(t);
-            tab.custom_title = true;
+        match &title {
+            Some(t) => {
+                tab.title.clone_from(t);
+                tab.custom_title = true;
+            }
+            None => {
+                tab.custom_title = false;
+            }
         }
         before
     };
@@ -300,9 +323,10 @@ fn save(host: &mut dyn TerminalSurfaceHost, r: Field, tx: &mut Tx) {
     let attempt = {
         let renaming = &mut host.terminal_mut().renaming;
         let attempt = renaming.seq.next();
+        let key = (r.ws.clone(), r.id.clone());
         // A rename already in flight keeps the title it replaced, to put back if this one fails.
-        let before = renaming.saving.get(&r.id).map_or(before, |(_, b)| b.clone());
-        renaming.saving.insert(r.id.clone(), (attempt, before));
+        let before = renaming.saving.get(&key).map_or(before, |(_, b)| b.clone());
+        renaming.saving.insert(key, (attempt, before));
         attempt
     };
     host.spawn_job(TerminalJob::Rename { ws: r.ws, pty_id: r.id, title, attempt });
@@ -316,10 +340,11 @@ pub(crate) fn apply_rename_reply(
     answer: Result<PersistentPtyInfo, String>,
     tx: &mut Tx,
 ) {
-    if host.terminal().renaming.saving.get(id).is_none_or(|(a, _)| *a != attempt) {
+    let key = (ws.to_owned(), id.to_owned());
+    if host.terminal().renaming.saving.get(&key).is_none_or(|(a, _)| *a != attempt) {
         return;
     }
-    let Some((_, before)) = host.terminal_mut().renaming.saving.remove(id) else { return };
+    let Some((_, before)) = host.terminal_mut().renaming.saving.remove(&key) else { return };
     tx.instant();
     let failed = {
         let Some(tab) = ops::terminal_tab_mut(host, ws, id) else { return };

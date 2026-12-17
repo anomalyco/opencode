@@ -33,7 +33,7 @@ fn menu_surface_key(id: &str) -> String {
 /// The account is a company identity's sign-in, shared with other providers and MCP servers.
 fn shared_identity(host: &dyn ConnectHost, id: &str) -> bool {
     let pid = provider_id(host);
-    catalog::integration_of(host, crate::connect_dir(host), &pid)
+    catalog::dialog_integration_of(host, &pid)
         .and_then(|i| i.connections.iter().find(|c| c.id == id))
         .is_some_and(|c| c.identity.as_deref().is_some_and(|name| !name.is_empty()))
 }
@@ -58,11 +58,13 @@ fn focused_menu_index(tx: &Tx, keys: &[&str]) -> Option<usize> {
 
 /// Saves the account's new name (`AccountNameInput`), then leaves the field.
 fn rename_account(host: &mut dyn ConnectHost, credential: &str, tx: &mut Tx) {
-    let label = host
+    let Some((server, dir, label)) = host
         .connect()
         .dialog()
-        .map(|o| o.rename.text.trim().to_owned())
-        .unwrap_or_default();
+        .map(|o| (o.server.clone(), o.dir.clone(), o.rename.text.trim().to_owned()))
+    else {
+        return;
+    };
     crate::connect_event(host, Event::RenameClosed, tx);
     if label.is_empty() {
         return;
@@ -74,15 +76,17 @@ fn rename_account(host: &mut dyn ConnectHost, credential: &str, tx: &mut Tx) {
         );
         return;
     }
-    let dir = crate::connect_dir(host).map(str::to_owned);
-    host.spawn_job(ConnectJob::Server {
-        delay: Duration::ZERO,
-        request: ConnectRequest::AccountRename {
-            dir,
-            credential: credential.to_owned(),
-            label,
+    host.spawn_job_on(
+        &server,
+        ConnectJob::Server {
+            delay: Duration::ZERO,
+            request: ConnectRequest::AccountRename {
+                dir,
+                credential: credential.to_owned(),
+                label,
+            },
         },
-    });
+    );
 }
 
 fn rename_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -259,7 +263,7 @@ fn start_rename(host: &mut dyn ConnectHost, id: &str, tx: &mut Tx) {
         return;
     }
     let pid = provider_id(host);
-    let label = catalog::integration_of(host, crate::connect_dir(host), &pid)
+    let label = catalog::dialog_integration_of(host, &pid)
         .and_then(|i| {
             i.connections
                 .iter()
@@ -341,7 +345,7 @@ fn view_inner(
             .as_ref()
             .and_then(|p| p.accounts.active.clone()),
     };
-    let mut list: Vec<Connection> = catalog::integration_of(s, crate::connect_dir(s), &id)
+    let mut list: Vec<Connection> = catalog::dialog_integration_of(s, &id)
         .map(|i| i.accounts().into_iter().cloned().collect())
         .unwrap_or_default();
     list.sort_by(|a, b| rune::text::compare_names(&a.label, &b.label).then(a.id.cmp(&b.id)));

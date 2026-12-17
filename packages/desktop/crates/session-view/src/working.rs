@@ -116,10 +116,7 @@ pub enum Waiting {
 
 /// The status line's words under a working turn (`timeline-next/status.ts`'s `timelineStatus`,
 /// [`LiveActivity::words`]): the host's while it starts the session, then the storybook's label
-/// (its L), then the activity's as [`Steady`] holds it. The subagent wait is this app's own:
-/// official's status line goes with its session's own run, and here a session whose subagents
-/// still run stays live under it (`TimelineHost::is_session_live`), where Working read as the
-/// model thinking while nothing in the session itself ran.
+/// (its L), then the activity's as [`Steady`] holds it.
 pub fn status<S: TimelineHost>(s: &S, run: SessionRunState) -> &'static str {
     match run.activity() {
         Some(LiveActivity::Preparing(words)) => words,
@@ -138,7 +135,7 @@ pub fn thinking<S: TimelineHost>(s: &S, session: &str) -> bool {
     if detail.placement(crate::detail::Category::Thinking) == crate::detail::Placement::Hidden {
         return false;
     }
-    if s.session_revert(session).is_some() || s.subagents_awaited(session) > 0 {
+    if s.session_revert(session).is_some() {
         return false;
     }
     let executing = s.is_session_executing(session);

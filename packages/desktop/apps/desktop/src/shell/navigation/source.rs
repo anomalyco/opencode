@@ -245,7 +245,9 @@ fn collect_server<'a>(
         Route::Session { server, id } if server == snap.server => Some(id.as_str()),
         _ => None,
     };
-    let need_index = !snap.running.is_empty()
+    let mut working_jobs = s.working_jobs_on(snap.server).peekable();
+    let need_index = working_jobs.peek().is_some()
+        || !snap.running.is_empty()
         || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
@@ -267,6 +269,8 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
+    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
         busy_ids.insert(rid.as_str());
         busy_ids.insert(index.root_of(rid));
@@ -294,7 +298,11 @@ fn collect_server<'a>(
     let mut requests_by_id: FxHashMap<&str, (bool, bool)> = FxHashMap::default();
     let mut family_attention_ids: FxHashSet<&str> = FxHashSet::default();
     if !snap.requests.is_empty() {
-        let sent = s.kernel.slots.untracked(&crate::permission::PERMISSION_SENT);
+        let sent = s
+            .kernel
+            .slots
+            .untracked(&crate::permission::PERMISSION_SENT)
+            .for_server(snap.server);
         for (session, req_id) in snap.requests {
             let (form, required) = match snap.pending.iter().find(|p| p.id() == req_id) {
                 Some(Pending::Form { .. }) => (true, false),
@@ -386,7 +394,11 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        let run_since = (st == Status::Working).then_some(info.updated);
+        let run_since = (st == Status::Working).then(|| {
+            crate::inbox_model::working_since(info)
+                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+                .unwrap_or(info.updated)
+        });
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
         let hidden = crate::session_menu::preferences::hidden(snap.server, &info.id);
@@ -696,13 +708,13 @@ pub fn collect_input(s: &App) -> ViewInput {
     };
     drop(cache);
 
-    let drafts: Vec<NavDraft> = crate::view::inbox::draft_ids(s)
+    let drafts: Vec<NavDraft> = super::drafts::draft_ids(s)
         .into_iter()
         .filter_map(|id| {
             let t = s.tabs.iter().find(|t| t.is_draft() && t.id == id)?;
             if !server_included(&t.server) { return None; }
             // Single-line draft preview (`packages/app/src/shell/navigation/source.ts:146`).
-            let preview = crate::tabs::draft_title(s.draft_text(&t.id).as_deref());
+            let preview = crate::tabs::draft_title(super::drafts::draft_text_untracked(s, &t.id));
             Some(NavDraft {
                 key: format!("draft:{}", t.id).into_boxed_str(),
                 uid: t.uid().into_boxed_str(),
@@ -742,7 +754,6 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
-        expanded: nav_state.expanded.share(),
         subagents,
     }
 }

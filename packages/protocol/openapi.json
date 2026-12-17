@@ -21870,6 +21870,9 @@
               "codemode_vm": {
                 "type": "boolean"
               },
+              "session_tools": {
+                "type": "boolean"
+              },
               "all_flags": {
                 "type": "boolean"
               },
@@ -21928,9 +21931,6 @@
                 "type": "boolean"
               },
               "compaction_jobs": {
-                "type": "boolean"
-              },
-              "session_tools": {
                 "type": "boolean"
               },
               "sqlite_fts": {
@@ -22516,6 +22516,11 @@
         "required": ["package"],
         "additionalProperties": false
       },
+      "Config.Provider.DiscoveryFormat": {
+        "type": "string",
+        "enum": ["openai", "openrouter", "litellm"],
+        "description": "How to read the gateway's model list: `openai` reads model IDs, `openrouter` also limits, modalities, tool and reasoning support and prices, `litellm` reads LiteLLM's `/v1/model/info`."
+      },
       "Config.Provider.Settings": {
         "type": "object",
         "properties": {
@@ -22617,6 +22622,21 @@
           },
           "identity": {
             "type": "string"
+          },
+          "discovery": {
+            "type": "object",
+            "properties": {
+              "format": {
+                "$ref": "#/components/schemas/Config.Provider.DiscoveryFormat"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^\\/(?![/\\\\])[^\\\\\\s]*$",
+                "description": "The model list's URL path on the host of `settings.baseURL`, such as `/v1/models`. It isn't appended to the base URL's path. Defaults to the base URL's path plus `/models`, or for `litellm` that path without a trailing `/v1` plus `/v1/model/info`."
+              }
+            },
+            "required": ["format"],
+            "additionalProperties": false
           },
           "models": {
             "type": "object",
@@ -24700,6 +24720,10 @@
           },
           "prompt": {
             "type": "string"
+          },
+          "timestamps": {
+            "type": "string",
+            "enum": ["segment", "word"]
           }
         },
         "required": ["model", "audio"],
@@ -24717,6 +24741,18 @@
           "duration": {
             "type": "number"
           },
+          "segments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Generate.TranscriptionTiming"
+            }
+          },
           "cost": {
             "$ref": "#/components/schemas/Money.USD"
           },
@@ -24728,6 +24764,22 @@
           }
         },
         "required": ["text"],
+        "additionalProperties": false
+      },
+      "Generate.TranscriptionTiming": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "startSeconds": {
+            "type": "number"
+          },
+          "endSeconds": {
+            "type": "number"
+          }
+        },
+        "required": ["text", "startSeconds", "endSeconds"],
         "additionalProperties": false
       },
       "Generate.Usage": {
@@ -27009,6 +27061,9 @@
               },
               "promotion": {
                 "$ref": "#/components/schemas/Model.Promotion"
+              },
+              "defaultVariant": {
+                "type": "string"
               }
             },
             "additionalProperties": false

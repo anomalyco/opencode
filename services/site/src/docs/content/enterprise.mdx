@@ -368,7 +368,8 @@ Use the app's client ID as `client_id` and `openid profile email offline_access`
 Send OpenCode through your company's AI gateway, and let each developer reach it with their own sign-in. OpenCode
 supports [LiteLLM](/providers#litellm) and [Kong AI Gateway](/providers#kong-ai-gateway) directly, with limits and
 capabilities for their models; LiteLLM also lists the models each person may use. Other OpenAI-compatible gateways
-work as [custom providers](/providers#gateways) that name an identity.
+work as [custom providers](/providers#gateways) that name an identity, and can
+[read their models from the gateway](/providers#gateway-model-discovery).
 
 ### LiteLLM
 
@@ -660,5 +661,6 @@ The Console rule that limits members to approved MCP servers covers only the ser
 | [Company sign-in](#company-sign-in) with `identities`                                                                     | Next release |
 | [LiteLLM](#litellm) and [Kong AI Gateway](#kong-ai-gateway)                                                               | Next release |
 | [Portkey](/providers#portkey) and [Bifrost](/providers#bifrost), behind `experimental.portkey` and `experimental.bifrost` | Next release |
+| [Gateway model discovery](/providers#gateway-model-discovery) with `discovery`                                          | Next release |
 
 Older clients ignore these statements and settings.

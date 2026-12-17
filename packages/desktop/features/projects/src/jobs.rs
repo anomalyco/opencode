@@ -1,6 +1,8 @@
 //! Off-thread server jobs scheduled by `opencode-feature-projects` (`ProjectsJob`,
 //! `RemoteRequest`, `ProjectsReply`) and applied back on the UI thread via [`apply_reply`].
 
+use std::sync::Arc;
+
 use opencode_kit::client::Server;
 use opencode_kit::model::{SessionInfo, parse_session};
 use opencode_kit::wire_error::WireError;
@@ -16,9 +18,12 @@ use crate::remote_picker::{self, Dir};
 #[derive(Clone, Debug)]
 pub enum ProjectsJob {
     /// `POST /api/experimental/session/import` against the window's active live server.
+    /// `token` stays alive through the worker and queued reply until [`apply_reply`] completes,
+    /// so [`crate::import::poll`] detects dropped jobs, failed spawns, and worker panics.
     ImportSession {
         attempt: Attempt,
         payload: Map<String, Value>,
+        token: Arc<()>,
     },
     /// Request against an explicit [`Server`] connection (the remote folder picker may browse
     /// a server other than the window's checked-out one).
@@ -50,6 +55,7 @@ pub enum ProjectsReply {
     SessionImported {
         attempt: Attempt,
         result: Box<Result<SessionInfo, WireError>>,
+        token: Arc<()>,
     },
     RemoteLocated {
         attempt: Attempt,
@@ -63,12 +69,13 @@ pub enum ProjectsReply {
     },
 }
 
-/// Executes a session-import upload off the UI thread against `srv`.
-pub fn execute_import(srv: &Server, attempt: Attempt, payload: Map<String, Value>) -> ProjectsReply {
+/// Executes a session-import upload off the UI thread against `srv`, carrying `token` into the
+/// returned reply so [`crate::import::poll`] treats the import as live until [`apply_reply`] runs.
+pub fn execute_import(srv: &Server, attempt: Attempt, payload: Map<String, Value>, token: Arc<()>) -> ProjectsReply {
     let result = srv
         .write("POST", "/api/experimental/session/import", Some(Value::Object(payload)))
         .map(|v| parse_session(v.get("data").unwrap_or(&v)));
-    ProjectsReply::SessionImported { attempt, result: Box::new(result) }
+    ProjectsReply::SessionImported { attempt, result: Box::new(result), token }
 }
 
 /// Executes a remote directory picker request off the UI thread against `srv`.
@@ -113,7 +120,7 @@ pub fn execute_local(home: String, start: String, request: RemoteRequest) -> Pro
 /// live server handle.
 pub fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<ProjectsReply> {
     match job {
-        ProjectsJob::ImportSession { attempt, payload } => Some(execute_import(active_server?, attempt, payload)),
+        ProjectsJob::ImportSession { attempt, payload, token } => Some(execute_import(active_server?, attempt, payload, token)),
         ProjectsJob::Remote { server, request } => Some(execute_remote(&server, request)),
         ProjectsJob::Local { home, start, request } => Some(execute_local(home, start, request)),
     }
@@ -122,7 +129,10 @@ pub fn execute_job(active_server: Option<&Server>, job: ProjectsJob) -> Option<P
 /// Applies a completed [`ProjectsReply`] back onto `host` on the UI thread.
 pub fn apply_reply(host: &mut dyn ProjectsHost, reply: ProjectsReply, tx: &mut Tx) {
     match reply {
-        ProjectsReply::SessionImported { attempt, result } => import::apply_uploaded(host, attempt, *result, tx),
+        ProjectsReply::SessionImported { attempt, result, token } => {
+            import::apply_uploaded(host, attempt, *result, tx);
+            drop(token);
+        }
         ProjectsReply::RemoteLocated { attempt, home, location } => remote_picker::apply_located(host, attempt, home, location, tx),
         ProjectsReply::RemoteDirsListed { dir, attempt, dirs } => remote_picker::apply_listed(host, dir, attempt, dirs, tx),
     }

@@ -6,10 +6,10 @@ use opencode_kit::client::Server;
 use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace};
+use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
 use crate::{
-    DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect, TreeRefreshEvent,
-    code_paths, delimited, html, narrow, path_index, video, watch,
+    DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
+    TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
 };
 
 /// Executes a [`FilesJob`] off the UI thread against the live [`Server`].
@@ -459,6 +459,9 @@ pub fn start_read(host: &mut dyn FilesHost, sid: &str, path: &str, attempt: u64)
     let image_cache = need_image_cache.then(|| pane.image_cache());
     pane.reads
         .start(&server, &directory, sid, path, attempt, find, prior, image_cache, local_pdf);
+    if pane.reads.running(sid, path) {
+        pane.read_servers.insert(attempt, server.base);
+    }
 }
 
 /// Opens workspace-relative `path` (local or remote) as an isolated `oc-preview://` tab.
@@ -733,19 +736,20 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
     if q.is_empty() {
         return;
     }
-    let Some(srv) = host.live_server().cloned() else { return };
-    let asked = {
-        let ws = host.files_mut().sessions.entry(sid.clone()).or_default();
-        ws.search.ask(&q)
-    };
-    if !asked {
+    let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
+    let server_base = watch::normalize_server_base(&srv.base).to_owned();
+    if server_base.is_empty() {
         return;
     }
-    let directory = host.session_directory(&sid).unwrap_or_default().to_owned();
-    host.files_mut()
-        .find_fetch
-        .request((sid, directory, q), move |(sid, dir, q)| {
-            let found = fetch_live_find(&srv, &dir, &q, 100);
-            (sid, q, found)
-        });
+    let pane = host.files_mut();
+    let seq = {
+        let ws = pane.sessions.entry(sid.clone()).or_default();
+        if !ws.search.ask(&q) {
+            return;
+        }
+        pane.find_seq = pane.find_seq.wrapping_add(1).max(1);
+        ws.search_seq = pane.find_seq;
+        pane.find_seq
+    };
+    crate::data::submit_file_search(pane, sid, server_base, srv, directory, seq, q);
 }

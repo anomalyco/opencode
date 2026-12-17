@@ -106,6 +106,8 @@ pub(crate) enum Body {
     Image { len: usize, image: Option<rune::Image> },
     /// A PDF document's size and bounded bytes (`None` when larger than `pdf::MAX_PDF_BYTES`).
     Pdf { len: usize, data: Option<Arc<[u8]>> },
+    /// The requested path resolved to a directory rather than a file.
+    Directory,
     Missing,
     Failed(opencode_kit::wire_error::WireError),
 }
@@ -147,14 +149,15 @@ impl Body {
                 Body::Pdf { len, data }
             }
             FilePayload::PdfTooLarge(len) => Body::Pdf { len, data: None },
+            FilePayload::Directory => Body::Directory,
             FilePayload::Missing => Body::Missing,
             FilePayload::Failed(e) => Body::Failed(e),
         }
     }
 
-    /// The file's own content (text, binary or a picture), not a missing file or a failure.
+    /// The file's own content (text, binary or a picture), not a directory, missing file or a failure.
     pub(crate) fn content(&self) -> bool {
-        !matches!(self, Body::Missing | Body::Failed(_))
+        !matches!(self, Body::Directory | Body::Missing | Body::Failed(_))
     }
 }
 
@@ -332,7 +335,7 @@ impl Reads {
             guard.finish(body, [started, fetched, Instant::now()]);
         });
         if let Err(e) = spawned {
-            eprintln!("file read didn't start: {e}");
+            opencode_kernel::diag_eprintln!("file read didn't start: {e}");
             self.states.remove(&key);
         }
     }

@@ -149,7 +149,7 @@ fn open<S: TimelineHost>(s: &mut S, f: &Attachment, tx: &mut Tx) {
         if let Ok(Some(path)) = answer
             && let Err(e) = std::fs::write(&path, &bytes)
         {
-            eprintln!("save attachment: {e}");
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save attachment: {e}\n")).ok();
         }
     });
 }

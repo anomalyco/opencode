@@ -166,6 +166,23 @@ impl AttachMut<'_> {
     }
 }
 
+impl<C> AttachQueue<C> {
+    /// Non-inline upload cards currently in flight for `(server, draft)`.
+    pub fn upload_cards_for<'a>(
+        &'a self,
+        server: &'a ServerKey,
+        draft: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a uploads::Upload> + 'a {
+        self.uploads.list().iter().filter(move |u| {
+            self.runner.runs.get(&u.attempt).is_some_and(|r| {
+                !matches!(&*r.source, transfer::UploadSource::Inline(_))
+                    && r.server == *server
+                    && r.draft.as_deref() == draft
+            })
+        })
+    }
+}
+
 impl<C> Attach<C> {
     /// An inline recording being staged already has a chip. The upload toast tracks its progress.
     pub fn upload_cards(&self) -> impl Iterator<Item = &uploads::Upload> {

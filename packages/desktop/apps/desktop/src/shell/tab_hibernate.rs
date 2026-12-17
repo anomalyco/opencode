@@ -397,12 +397,7 @@ impl Fingerprint {
 }
 
 fn active_pins(s: &App) -> Option<&Tracked<crate::tabs::pins::PinsState>> {
-    let settings = Tracked::untracked(&s.settings);
-    if settings.navigation_prototype() || settings.new_navigation_enabled() {
-        s.kernel.slots.try_tracked(&crate::tabs::pins::PINS)
-    } else {
-        None
-    }
+    s.kernel.slots.try_tracked(&crate::tabs::pins::PINS)
 }
 
 #[derive(Default)]

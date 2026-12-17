@@ -4,6 +4,7 @@ pub use opencode_feature_history::rewind::*;
 
 use opencode_kit::client::Write;
 use opencode_kit::model::{Inbox, SessionInfo, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::Menu;
 use rune::Tx;
@@ -54,10 +55,20 @@ impl RewindHost for App {
         crate::servers::runtime::active(self).as_str()
     }
 
+    fn with_rewind_server(&mut self, server: &str, f: &mut dyn FnMut(&mut dyn RewindHost)) -> bool {
+        let key = ServerKey::new(server);
+        crate::servers::runtime::with_server(self, &key, |s| f(s)).is_some()
+    }
+
+    fn owns_draft(&self, session: &str) -> bool {
+        self.owns_session_draft(session)
+    }
+
     fn clear_draft_revision(&self, session: &str) -> Option<u64> {
         use std::hash::{DefaultHasher, Hash, Hasher};
         if !matches!(&*self.route, crate::Route::Session { id, server } if id == session && server.as_str() == self.rewind_server())
             || !self.composer_holds(session)
+            || !self.owns_session_draft(session)
             || self.active_queue_edit_stash(session).is_some()
             || self.composer.is_composing()
             || self.kernel.slots.get(&crate::add_menu::ADD_MENU).shell()
@@ -117,6 +128,9 @@ impl RewindHost for App {
     }
 
     fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
+        if !self.owns_session_draft(session) {
+            return;
+        }
         // Leave any open queue edit first so `Queue` doesn't stay `Editing` over the rewound
         // prompt (which would also make `capture_draft` read `edit.stash` on rollback), without
         // letting a stashed shell mode undo `exit_shell`.
@@ -129,7 +143,7 @@ impl RewindHost for App {
         {
             edit.stash.shell = false;
         }
-        self.leave_session_queue_edit(session);
+        self.leave_session_queue_edit_local(session);
         App::apply_draft(self, session, draft);
     }
 
@@ -142,8 +156,7 @@ impl RewindHost for App {
     }
 
     fn resolve_skill_id(&self, name_or_id: &str) -> Option<&str> {
-        let server = crate::servers::runtime::active(self);
-        self.kernel.slots.get(&crate::mentions::MENTIONS).skills(server).iter().find(|sk| sk.id == name_or_id || sk.name == name_or_id).map(|sk| sk.id.as_str())
+        crate::mentions::resolve_skill_id(self, name_or_id)
     }
 
     fn stop_running_family(&mut self, session: &str) -> Vec<String> {
@@ -194,8 +207,13 @@ impl RewindHost for App {
     }
 
     fn dismiss_rewound_toast(&mut self, session: &str) {
+        let server = self.rewind_server();
         if let Some(e) = self.toast.current()
-            && matches!(&e.action, Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u))) if u.session == session)
+            && matches!(
+                &e.action,
+                Some(crate::status_toast::ToastAction::Custom(crate::status_toast::DesktopToastAction::UndoRewind(u)))
+                    if u.server == server && u.session == session
+            )
         {
             crate::status_toast::dismiss(self);
         }
@@ -246,8 +264,45 @@ impl RewindHost for App {
 }
 
 impl App {
+    /// Whether `session`'s window-wide composer or parked draft slot belongs to the currently
+    /// checked-out server, so same-ID sessions on another server cannot read or overwrite it.
+    fn owns_session_draft(&self, session: &str) -> bool {
+        use crate::servers::runtime::same_peer_key;
+        if session.starts_with("draft_") {
+            return true;
+        }
+        let active = crate::servers::runtime::active(self);
+        let r = self.kernel.slots.get(&crate::restore::RESTORE);
+        if self.composer_holds(session) {
+            let shown_server = if r.shown.is_some() { r.shown_server() } else { None };
+            return match shown_server {
+                Some(sv) => same_peer_key(sv, active),
+                None => matches!(
+                    &*self.route,
+                    crate::Route::Session { server, id } if id == session && same_peer_key(server, active)
+                ),
+            };
+        }
+        match r.draft_owner(session) {
+            Some(owner) => same_peer_key(owner, active),
+            None => {
+                !r.drafts.contains_key(session)
+                    && !r.parked.get(session).is_some_and(|p| !p.is_empty())
+                    && !r.has_any_draft_blobs(session)
+                    && !self.tabs.iter().any(|t| !t.is_draft() && t.id == session && !same_peer_key(&t.server, active))
+                    && !matches!(
+                        &*self.route,
+                        crate::Route::Session { server, id } if id == session && !same_peer_key(server, active)
+                    )
+            }
+        }
+    }
+
     /// Captures `session`'s current composer draft, attachments and quotes.
     pub fn capture_draft(&self, session: &str) -> SavedDraft {
+        if !self.owns_session_draft(session) {
+            return SavedDraft::default();
+        }
         if let Some((stash, context, _)) = self.active_queue_edit_stash(session) {
             let dehydrated = self.kernel.slots.get(&crate::restore::RESTORE).draft_stub_files(session);
             return SavedDraft {
@@ -294,6 +349,9 @@ impl App {
 
     /// Replaces `session`'s composer draft, attachments and quotes (now if open, or for when it opens).
     pub fn apply_draft(&mut self, session: &str, draft: SavedDraft) {
+        if !self.owns_session_draft(session) {
+            return;
+        }
         if self.composer_holds(session) {
             return self.write_composer_draft(session, draft);
         }
@@ -307,6 +365,13 @@ impl App {
             draft.context,
             draft.quotes,
         );
+        if !session.starts_with("draft_") {
+            let server = crate::servers::runtime::active(self).clone();
+            let r = self.kernel.slots.get_mut(&crate::restore::RESTORE);
+            if r.draft_owner(session).is_none() {
+                r.set_draft_owner(session.to_owned(), server);
+            }
+        }
         self.park_draft(session.to_owned(), draft.entry.text, parked);
     }
 

@@ -430,7 +430,11 @@ module.exports = plugin.defineApp((ctx) => {
             failure: null,
         };
         sidecars[attempt] = side;
-        const [out, err] = await wsl(runtime.sh(runtime.DISCOVER_SCRIPT, distro), runtime.TIMEOUT);
+        const marker = System.RandomId();
+        const [[out, err], [cfg]] = await Promise.all([
+            wsl(runtime.sh(runtime.DISCOVER_SCRIPT, distro), runtime.TIMEOUT),
+            wsl(runtime.sh(runtime.serviceConfigScript(packaged, marker), distro), runtime.TIMEOUT),
+        ]);
         // A stop that came before the process had started: it's gone now.
         if (side.stops.length > 0) {
             delete sidecars[attempt];
@@ -451,12 +455,13 @@ module.exports = plugin.defineApp((ctx) => {
             failStart(attempt, I18n.T("error.failedPort"));
             return;
         }
+        const serviceEnv = cfg && cfg.ok ? runtime.parseServiceEnv(cfg.stdout, marker) : null;
         side.password = System.RandomId();
         side.url = `http://127.0.0.1:${port}`;
         const process = Process.Spawn({
             program,
             args: runtime.inDistro(["bash", "-se"], distro),
-            stdin: runtime.sidecarScript(path, side.password, port, packaged),
+            stdin: runtime.sidecarScript(path, side.password, port, packaged, serviceEnv),
             env: { WSL_UTF8: "1" },
         });
         side.process = process;

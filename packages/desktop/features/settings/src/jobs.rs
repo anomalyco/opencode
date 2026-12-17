@@ -57,17 +57,21 @@ pub enum SettingsRequest {
         target: String,
     },
     LoadProjectExtensions {
+        server: ServerKey,
         dir: String,
     },
     CheckProjectLocation {
+        server: ServerKey,
         dir: String,
     },
     PatchProject {
+        server: ServerKey,
         id: String,
         field: ProjectField,
         body: Value,
     },
     RenameProject {
+        server: ServerKey,
         id: String,
         name: String,
     },
@@ -198,6 +202,7 @@ pub enum SettingsReply {
         result: PluginUpdateResult,
     },
     ProjectExtensionsLoaded {
+        server: ServerKey,
         dir: String,
         plugins: Result<(Vec<String>, Vec<String>), ()>,
         skills: Option<SkillPairs>,
@@ -205,11 +210,14 @@ pub enum SettingsReply {
         lsps: Result<(bool, Vec<Lsp>), ()>,
     },
     ProjectLocationChecked {
+        server: ServerKey,
         dir: String,
         /// `Some(true)` only on server-reported `LocationNotFoundError`; `None` leaves prior state intact.
         missing: Option<bool>,
     },
     ProjectPatched {
+        server: ServerKey,
+        id: String,
         field: ProjectField,
         updated: Option<Project>,
     },
@@ -356,7 +364,7 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
             };
             SettingsReply::PluginUpdateSettled { server, id, result }
         }
-        SettingsRequest::LoadProjectExtensions { dir } => {
+        SettingsRequest::LoadProjectExtensions { server, dir } => {
             let plugins = match (load_plugins(srv, None), load_plugins(srv, Some(&dir))) {
                 (Ok(global), Ok(project)) => Ok((plugin_labels(&global), plugin_labels(&project))),
                 _ => Err(()),
@@ -369,9 +377,9 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 (Ok(Some(entries)), Ok(active)) => Ok(console_mcps(&entries, active.as_deref())),
                 _ => Err(()),
             };
-            SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps }
+            SettingsReply::ProjectExtensionsLoaded { server, dir, plugins, skills, sources, lsps }
         }
-        SettingsRequest::CheckProjectLocation { dir } => {
+        SettingsRequest::CheckProjectLocation { server, dir } => {
             let path = format!("/api/location{}", location_query(Some(&dir)));
             let missing = match srv.get_json_with(&path, |bytes| {
                 opencode_kit::json::from_slice::<opencode_kit::json::lenient::StrictIgnored>(bytes)
@@ -383,12 +391,13 @@ pub fn execute_request(srv: &Server, request: SettingsRequest) -> SettingsReply 
                 // Generic errors / timeouts / offline do not prove the folder is missing (`location-machine.ts:86`).
                 Err(_) => None,
             };
-            SettingsReply::ProjectLocationChecked { dir, missing }
+            SettingsReply::ProjectLocationChecked { server, dir, missing }
         }
-        SettingsRequest::PatchProject { id, field, body } => {
-            SettingsReply::ProjectPatched { field, updated: patch_project(srv, &id, body).ok().flatten() }
+        SettingsRequest::PatchProject { server, id, field, body } => {
+            let updated = patch_project(srv, &id, body).ok().flatten();
+            SettingsReply::ProjectPatched { server, id, field, updated }
         }
-        SettingsRequest::RenameProject { id, name } => {
+        SettingsRequest::RenameProject { server: _, id, name } => {
             SettingsReply::ProjectRenamed { result: patch_project(srv, &id, json!({ "name": name })) }
         }
         SettingsRequest::DisconnectProvider { server, id, name } => {
@@ -562,17 +571,17 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
             };
             extensions::dispatch_update(host, event, tx);
         }
-        SettingsReply::ProjectExtensionsLoaded { dir, plugins, skills, sources, lsps } => {
-            tx.instant();
-            let st = &mut host.settings_pages_mut().project.extensions;
-            if st.dir != dir {
+        SettingsReply::ProjectExtensionsLoaded { server, dir, plugins, skills, sources, lsps } => {
+            let st = &host.settings_pages().project.extensions;
+            if st.server.as_ref() != Some(&server) || st.dir != dir {
                 return;
             }
-            st.apply_loaded(plugins, skills, sources, lsps);
+            tx.instant();
+            host.settings_pages_mut().project.extensions.apply_loaded(plugins, skills, sources, lsps);
         }
-        SettingsReply::ProjectLocationChecked { dir, missing } => {
+        SettingsReply::ProjectLocationChecked { server, dir, missing } => {
             let st = &host.settings_pages().project;
-            if st.server.as_ref() != Some(&host.active_server_key()) || st.dir != dir {
+            if st.server.as_ref() != Some(&server) || st.dir != dir {
                 return;
             }
             if let Some(missing) = missing {
@@ -580,12 +589,15 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 host.settings_pages_mut().project.missing = missing;
             }
         }
-        SettingsReply::ProjectPatched { field, updated } => {
+        SettingsReply::ProjectPatched { server, id, field, updated } => {
             tx.instant();
             match updated {
                 Some(project) => host.apply_project(project),
                 None => {
-                    host.settings_pages_mut().project.failed.push(field);
+                    let st = &host.settings_pages().project;
+                    if st.server.as_ref() == Some(&server) && st.project_id == id && !st.failed.contains(&field) {
+                        host.settings_pages_mut().project.failed.push(field);
+                    }
                     host.toast_say(t!("common.requestFailed").into(), t!("rune.settings.project.saveFailed").into());
                 }
             }
@@ -675,7 +687,11 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
         }
         SettingsReply::WorktreeDeleted { attempt, target, result } => {
             tx.instant();
+            let server = target.server.clone();
             let key = target.key.clone();
+            if result.is_ok() {
+                host.list_worktrees(&target.project);
+            }
             worktrees::dispatch(
                 host,
                 match result {
@@ -684,7 +700,7 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 },
             );
             // The deleted row closes up on its own curve (`.settings-workspaces-row-motion`).
-            if host.settings_pages().worktrees.delete.row(&key).1 {
+            if host.settings_pages().worktrees.delete.row(&server, &key).1 {
                 tx.animated();
                 tx.motion_curve(worktrees::COLLAPSE);
             }

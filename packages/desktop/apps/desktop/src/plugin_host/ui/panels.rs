@@ -66,11 +66,10 @@ pub(crate) fn answer(app: &App, i: usize, key: &str, f: &JsFn, args: &[Data]) ->
     }
     let v = base(&deps);
     let mut answers = plugins.panel_answers.borrow_mut();
-    if let Some(slot) = answers.get_mut(lookup) {
-        *slot = (v, out.clone(), deps);
-    } else {
-        answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps));
-    }
+    if let Some(slot) = answers.get_mut(lookup) { *slot = (v, out.clone(), deps); }
+    else { answers.insert(AnswerKey { plugin: Rc::clone(&p.half.id), key: key.to_owned() }, (v, out.clone(), deps)); }
+    drop(answers);
+    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     out
 }
 
@@ -253,17 +252,14 @@ fn listed(app: &App, owner: &Plugin, list: &JsFn, plugin: &str, panel: &str, ses
     if let Some(t0) = t0 {
         crate::files::trace::plugin(plugin, "list", &format!("{panel}:{session}"), &format!("{open:?}"), t0.elapsed().as_micros() as u64);
     }
-    let tabs: Rc<[PanelTab]> = answer.and_then(|d| d.decode::<Vec<PanelTab>>().ok()).unwrap_or_default().into();
+    let tabs: Rc<[PanelTab]> = answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<Vec<PanelTab>>(&d).ok()).unwrap_or_default().into();
     let read = stamp_surface_deps(app, plugins, &reads);
     let mut map = plugins.panel_listed.borrow_mut();
-    if let Some(slot) = map.get_mut(lookup) {
-        *slot = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
-    } else {
-        map.insert(
-            ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() },
-            Listed { asked, reads, read, tabs: Rc::clone(&tabs) },
-        );
-    }
+    let entry = Listed { asked, reads, read, tabs: Rc::clone(&tabs) };
+    if let Some(slot) = map.get_mut(lookup) { *slot = entry; }
+    else { map.insert(ListedKey { plugin: plugin.to_owned(), panel: panel.to_owned(), session: session.to_owned() }, entry); }
+    drop(map);
+    crate::plugin_host::services::composer_state::refresh_composer_text_observers(app);
     Some(tabs)
 }
 
@@ -496,12 +492,10 @@ pub fn render(app: &App, p: &Pal, ctx: &PanelViewCtx) -> El {
         hash_json(nd, &mut ph);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let track_surface = (ctx.visible && !ctx.mobile).then(|| {
-        (
-            plugins.renders.get(),
-            crate::surfaces::browser::poll::begin_panel_surface_render(),
-        )
-    });
+    let _panel_slot = crate::surfaces::browser::view::begin_panel_render(ctx.pane, ctx.mobile);
+    #[cfg(not(target_arch = "wasm32"))]
+    let track_surface = (ctx.visible && !ctx.mobile)
+        .then(|| (plugins.renders.get(), crate::surfaces::browser::poll::begin_panel_surface_render()));
     let body = render_lazy(app, p, i, &surface, &f, ph.finish(), || {
         let inst_val = if is_instance { Data::String(ctx.tab.id.clone()) } else { Data::Nil };
         let mut data = map([
@@ -699,7 +693,7 @@ pub fn closed_info(app: &App, plugin: &str, session: &str, tab: &PanelTabDesc) -
         Some(f) => {
             let props = props(app, &all[k], session, &tab.id, false, "side", (0.0, 0.0));
             let answer = rune::Tracked::untracked(&app.plugins).list[i].adopted_script().and_then(|s| cx::enter(app, || s.eval_fn(f, &[props]).ok()));
-            match answer.and_then(|d| d.decode::<opencode_plugin_spec::ClosedTab>().ok()) {
+            match answer.and_then(|d| opencode_plugin_runtime::js::decode_data::<opencode_plugin_spec::ClosedTab>(&d).ok()) {
                 Some(c) => c,
                 None => return ClosedTabInfo::Deny,
             }

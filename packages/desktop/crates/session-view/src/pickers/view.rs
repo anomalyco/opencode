@@ -513,8 +513,51 @@ pub fn effort_trigger<S: PickerHost>(s: &S, p: &Pal, variant: &str, chevron: boo
     effort_trigger_wrap(button, shown)
 }
 
+/// Invalidation key for `picker_menu_width`. Pinned `rune` does not publicly expose
+/// `TextSystem::text_epoch` on `Cx` or `rune::text`, so `font_epoch()` is paired with locale,
+/// the system-fonts toggle, sanitized display scale, and readability stamp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PickerWidthKey {
+    kind: u8,
+    len: usize,
+    labels_hash: u64,
+    locale: &'static str,
+    font_epoch: u64,
+    system_fonts: bool,
+    scale_bits: u32,
+    readability: u16,
+}
+
 #[inline(never)]
 fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
+    if kind == Kind::Project {
+        return 240.0;
+    }
+    use std::cell::Cell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    thread_local! {
+        static CACHE: Cell<Option<(PickerWidthKey, f32)>> = const { Cell::new(None) };
+    }
+    let mut h = DefaultHasher::new();
+    for item in items {
+        item.label.hash(&mut h);
+    }
+    let scale = crate::scroller::device_scale();
+    let key = PickerWidthKey {
+        kind: kind as u8,
+        len: items.len(),
+        labels_hash: h.finish(),
+        locale: opencode_i18n::locale().id(),
+        font_epoch: rune::text::font_epoch(),
+        system_fonts: rune::text::system_fonts_enabled(),
+        scale_bits: if scale.is_finite() && scale > 0.0 { scale.to_bits() } else { 0 },
+        readability: opencode_ui::readability::stamp(),
+    };
+    if let Some((cached_key, width)) = CACHE.get()
+        && cached_key == key
+    {
+        return width;
+    }
     // The widest option with `gap` before its check, the row's padding and the surface's inset.
     let hug = |gap: f32| {
         let label = items
@@ -523,14 +566,16 @@ fn picker_menu_width(kind: Kind, items: &[Item]) -> f32 {
             .fold(0.0, f32::max);
         label + gap + pop::SLOT + MENU.pad_l + MENU.pad_r + 2.0 * MENU.inset
     };
-    match kind {
+    let width = match kind {
         Kind::Project => 240.0,
         // `fitMenuToOptions` (`packages/app/src/composer/editor/editor.tsx`, opencode#60026): the
         // agent menu is as wide as its longest option, with 24 pt before the check.
         Kind::Agent => hug(24.0),
         // `min-width: 160px` (`packages/ui/src/navigation/menu/menu.css`), wider for a longer option.
         Kind::Effort | Kind::Speed | Kind::Model => hug(MENU.gap).max(160.0),
-    }
+    };
+    CACHE.set(Some((key, width)));
+    width
 }
 
 #[inline(never)]

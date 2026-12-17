@@ -8,6 +8,7 @@ pub(super) use visibility::active_non_file_tab_listed;
 pub(crate) use visibility::visibility_stamp;
 
 use crate::App;
+use crate::surfaces::browser::links::{LinkOpen, LinkSource};
 use crate::files::code_paths::{MediaProbe, reply_media_found};
 use crate::files::{FilesHost, Link, links, video};
 use crate::popup::{self, Item, Menu};
@@ -126,7 +127,7 @@ fn web_url(href: &str) -> bool {
     destination_origin(href).is_some()
 }
 
-fn is_remote_session(app: &App, session: Option<&str>) -> bool {
+pub(crate) fn is_remote_session(app: &App, session: Option<&str>) -> bool {
     let non_local = app.live_server().is_some_and(|s| !s.is_local());
     #[cfg(not(target_arch = "wasm32"))]
     let non_sidecar = !crate::servers::runtime::is_local_sidecar(&app.browser_server_for_session(resolve_session(app, session)));
@@ -520,18 +521,10 @@ pub(crate) fn load_media(
 }
 
 pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) -> bool {
-    let menu = Menu::new(t!("ui.message.moreActions")).min_width(160.0);
-    if web_url(href) {
-        let url = href.to_owned();
-        let menu = menu.item(Item::new("external", t!("rune.browser.menu.external")))
-            .item(Item::new("copy", t!("rune.browser.menu.copyLink")));
-        popup::open(app, menu, press, tx, move |app, id, tx| match id {
-            Some("external") => app.route_web_or_app_link(None, &url, crate::surfaces::browser::links::LinkSource::Chat, crate::surfaces::browser::links::LinkOpen::External, tx),
-            Some("copy") => tx.copy(url),
-            _ => {}
-        });
+    if web_menu(app, href, LinkSource::Chat, press, tx) {
         return true;
     }
+    let menu = Menu::new(t!("ui.message.moreActions")).min_width(160.0);
     if !app.can_reveal_outside() { return false; }
     let Some(resolved) = target(app, None, href, TargetMode::StrictMenu) else { return false };
     let dir = resolved.dir;
@@ -572,6 +565,30 @@ pub(crate) fn menu(app: &mut App, href: &str, press: PointerPress, tx: &mut Tx) 
         Some("open") => app.open_reply_link(&open_href, tx),
         Some("manager") if is_plain_dir && app.can_open_in() => app.open_in_at(crate::open_in::FINDER, &reveal_path),
         Some("manager") => crate::open_in::reveal_abs(app, reveal_path),
+        _ => {}
+    });
+    true
+}
+
+/// The menu for a right-clicked web link from `source` in the open session: Open link (the
+/// default browser, as a click), Open in OpenCode's browser where the pane can take it, and
+/// Copy link. False, with no menu, for anything but an `http(s)` address.
+pub(crate) fn web_menu(app: &mut App, href: &str, source: LinkSource, press: PointerPress, tx: &mut Tx) -> bool {
+    if !web_url(href) {
+        return false;
+    }
+    let sid = app.active_session_id().map(str::to_owned);
+    let mut menu = Menu::new(t!("ui.message.moreActions")).min_width(160.0)
+        .item(Item::new("external", t!("rune.link.menu.open")));
+    if app.links_open_in_pane(sid.as_deref()) {
+        menu = menu.item(Item::new("pane", t!("rune.link.menu.openInBrowser")));
+    }
+    let menu = menu.item(Item::new("copy", t!("rune.link.menu.copy")));
+    let url = href.to_owned();
+    popup::open(app, menu, press, tx, move |app, id, tx| match id {
+        Some("external") => app.route_web_or_app_link(sid.as_deref(), &url, source, LinkOpen::External, tx),
+        Some("pane") => app.route_web_or_app_link(sid.as_deref(), &url, source, LinkOpen::Pane, tx),
+        Some("copy") => tx.copy(url),
         _ => {}
     });
     true

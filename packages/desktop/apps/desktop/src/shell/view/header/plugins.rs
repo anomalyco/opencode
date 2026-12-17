@@ -37,11 +37,13 @@ struct HeaderPluginsEntry {
     plugins_id: u64,
     plugins_ver: u64,
     contrib_epoch: u64,
+    keymap_ver: u64,
+    locale_id: &'static str,
     context_on: bool,
     details_on: bool,
     details_bind_found: bool,
     details_bind_hash: u64,
-    details_bind: Option<String>,
+    details_keycaps: Vec<String>,
 }
 
 fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
@@ -59,9 +61,10 @@ fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) ->
     plugins.plugin_available(id)
 }
 
-/// Caches `context` / `details` eligibility and the `"details.toggle"` command bind lookup by
-/// `(Tracked::id(&s.plugins), Tracked::version(&s.plugins), plugin_host::contrib::epoch())` so
-/// `session.usage.updated` ticks never linearly scan `plugins.list` or each plugin's `commands`.
+/// Caches `context` / `details` eligibility, the `"details.toggle"` command bind digest, and its
+/// precomputed localized keycaps by
+/// `(Tracked::id(&s.plugins), Tracked::version(&s.plugins), plugin_host::contrib::epoch(), keymap_ver, locale_id)`
+/// so builds never linearly scan `plugins.list` or re-parse `Keybind`s on every header render.
 fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> R {
     const CAP: usize = 4;
     thread_local! {
@@ -71,41 +74,51 @@ fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> 
     let plugins_id = rune::Tracked::id(&s.plugins);
     let plugins_ver = rune::Tracked::version(&s.plugins);
     let contrib_epoch = crate::plugin_host::contrib::epoch();
+    let keymap_ver = crate::keymap::overrides::version();
+    let locale_id = opencode_i18n::locale().id();
     CACHE.with_borrow_mut(|entries| {
-        if let Some(pos) = entries
-            .iter()
-            .position(|e| e.plugins_id == plugins_id && e.plugins_ver == plugins_ver && e.contrib_epoch == contrib_epoch)
-        {
+        if let Some(pos) = entries.iter().position(|e| {
+            e.plugins_id == plugins_id
+                && e.plugins_ver == plugins_ver
+                && e.contrib_epoch == contrib_epoch
+                && e.keymap_ver == keymap_ver
+                && e.locale_id == locale_id
+        }) {
             return f(&entries[pos]);
         }
         let plugins = rune::Tracked::untracked(&s.plugins);
         let context_on = compute_native_enabled(plugins, "context");
         let details_on = compute_native_enabled(plugins, "details");
         let mut details_bind_found = false;
-        let mut details_bind: Option<String> = None;
         let mut details_bind_hash = 0u64;
+        let mut details_keycaps = Vec::new();
         if details_on {
             for (_, p) in plugins.listed() {
                 let c = p.half.contribs.borrow();
                 if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
                     details_bind_found = true;
-                    details_bind = cmd.spec.bind.clone();
                     let mut bh = std::hash::DefaultHasher::new();
                     cmd.spec.bind.as_deref().hash(&mut bh);
                     details_bind_hash = bh.finish();
+                    details_keycaps = compute_details_keycaps(cmd.spec.bind.as_deref());
                     break;
                 }
+            }
+            if !details_bind_found {
+                details_keycaps = compute_details_keycaps(None);
             }
         }
         let next = HeaderPluginsEntry {
             plugins_id,
             plugins_ver,
             contrib_epoch,
+            keymap_ver,
+            locale_id,
             context_on,
             details_on,
             details_bind_found,
             details_bind_hash,
-            details_bind,
+            details_keycaps,
         };
         let idx = if let Some(pos) = entries.iter().position(|e| e.plugins_id == plugins_id) {
             entries[pos] = next;
@@ -274,9 +287,7 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
     Some(btn)
 }
 
-/// Active shortcut keycaps for `details.toggle` (matching `Commands.Keybind("details.toggle")`),
-/// working even while `details` is dormant or still queued in deferred boot; empty when unbound.
-fn details_keycaps(s: &App) -> Vec<String> {
+fn compute_details_keycaps(recorded_bind: Option<&str>) -> Vec<String> {
     const ID: &str = "details.toggle";
     if let Some(strokes) = crate::keymap::sequence::first(ID) {
         return crate::keymap::sequence::caps(&strokes);
@@ -284,17 +295,20 @@ fn details_keycaps(s: &App) -> Vec<String> {
     if let Some(override_kb) = crate::keymap::overrides::command(ID) {
         return override_kb.chords().first().copied().map(crate::keymap::caps).unwrap_or_default();
     }
-    let recorded = with_header_plugins(s, |e| {
-        e.details_bind
-            .as_deref()
-            .and_then(|b| b.parse::<rune::Keybind>().ok())
-            .and_then(|k| k.chords().first().copied())
-    });
-    let chord = recorded.or_else(|| {
-        DETAILS_DEFAULT_BIND
-            .parse::<rune::Keybind>()
-            .ok()
-            .and_then(|k| k.chords().first().copied())
-    });
+    let chord = recorded_bind
+        .and_then(|b| b.parse::<rune::Keybind>().ok())
+        .and_then(|k| k.chords().first().copied())
+        .or_else(|| {
+            DETAILS_DEFAULT_BIND
+                .parse::<rune::Keybind>()
+                .ok()
+                .and_then(|k| k.chords().first().copied())
+        });
     chord.map(crate::keymap::caps).unwrap_or_default()
+}
+
+/// Active shortcut keycaps for `details.toggle` (matching `Commands.Keybind("details.toggle")`),
+/// served from `HeaderPluginsEntry` so builds avoid parsing `Keybind`s; empty when unbound.
+fn details_keycaps(s: &App) -> Vec<String> {
+    with_header_plugins(s, |e| e.details_keycaps.clone())
 }
