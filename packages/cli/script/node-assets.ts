@@ -23,7 +23,8 @@ export async function collectNodeAssets(target: NodeTarget) {
   const opencodePty = await resolveOpencodePty({
     platform: target.platform,
     arch: target.arch,
-    ...(target.platform === "linux" ? { libc: "glibc" as const } : {}),
+    // The musl helper is statically linked, so Linux glibc builds embed it too (gnu requires GLIBC_2.29 and an FHS loader).
+    ...(target.platform === "linux" ? { libc: "musl" as const } : {}),
   })
   const ripgrep = await resolveRipgrep({ os: target.platform, arch: target.arch })
   const ptyEntry = fileURLToPath(import.meta.resolve(target.nodePtyPackage))

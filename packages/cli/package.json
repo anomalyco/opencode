@@ -54,6 +54,8 @@
   "devDependencies": {
     "@opencode/script": "workspace:*",
     "@opencode/protocol": "workspace:*",
+    "@opencode/pty-linux-arm64-musl": "0.6.1",
+    "@opencode/pty-linux-x64-musl": "0.6.1",
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@typescript/native": "catalog:",
