@@ -173,7 +173,7 @@ fn build_turn_unmemoized_inner(
                 };
                 let row_streaming = live && paced_allowed && streaming_meta.is_some();
                 let release_floor = streaming_meta.is_some_and(|m| m.release_floor);
-                let adaptive = streaming_meta.is_some_and(|m| m.trim > 0.0) && !release_floor;
+                let adaptive = streaming_meta.is_some_and(|m| m.trim.is_some_and(|t| t > 0.0)) && !release_floor;
                 return (hooks.build_thought)(
                     &steps,
                     &stream_meta,
