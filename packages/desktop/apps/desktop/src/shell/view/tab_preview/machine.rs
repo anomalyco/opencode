@@ -5,11 +5,11 @@
 
 use std::sync::Arc;
 
-use opencode_ui::palette::Pal;
+use opencode_ui::palette::{Elevate as _, Pal};
 use rune::popup::PopupPlacement;
-use rune::{Cx, Direction, El};
+use rune::{Cx, Direction, El, col};
 
-use super::card::{CardContent, card_body};
+use super::card::{CardContent, NATIVE_ELEVATION_PAD, card_body};
 
 mod floating_state;
 mod geometry;
@@ -48,16 +48,21 @@ impl PopupCardState {
 pub(super) fn popup_card_view(state: &PopupCardState, cx: &mut Cx<PopupCardState>) -> El {
     cx.zoom(state.zoom);
     cx.foreground(state.pal.text);
-    // The native popup panel clips outer shadows, so the ring sits inset on `bg_base` with no
-    // drops under it while AppKit's panel shadow/rim outlines the card right outside it. At full
-    // token alpha that reads far stronger than the in-window card's outer ring in both modes.
-    let ring = state.pal.floating[2].color;
-    let ring = ring.alpha(ring.a * 0.5);
-    card_body(&state.content, &state.pal)
-        .dir(state.dir)
+    // Match the in-window fallback (`.elevate(p.floating)`). The native panel clips outer
+    // shadows, so a transparent pad gives those drops room inside the surface instead of the
+    // old inset-ring recipe that stacked with AppKit's panel rim into a hard dark outline.
+    col()
+        .key("tab-preview-native-chrome")
         .w_full()
         .h_full()
-        .box_shadow(Pal::ring_in(ring))
+        .padding(NATIVE_ELEVATION_PAD)
+        .child(
+            card_body(&state.content, &state.pal)
+                .dir(state.dir)
+                .w_full()
+                .h_full()
+                .elevate(state.pal.floating),
+        )
 }
 
 #[derive(Clone)]
