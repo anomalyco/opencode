@@ -140,6 +140,10 @@ impl PendingQueues {
         (generation, abandoned)
     }
 
+    pub(super) fn generation_of(&self, id: &str) -> Option<u64> {
+        self.queues.get(id).map(|q| q.generation)
+    }
+
     pub(super) fn matches_generation(&self, id: &str, generation: u64) -> bool {
         self.queues.get(id).is_some_and(|q| q.generation == generation)
     }

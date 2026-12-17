@@ -370,6 +370,10 @@ pub fn sidebar_footer_slots(app: &App, p: &Pal) -> Vec<El> {
 
 /// Plugins' `window.overlay` full-window overlays drawn in `overlays::layer::PLUGIN_TOP`.
 pub fn window_overlay_slots(app: &App, p: &Pal) -> Vec<El> {
+    crate::plugin_host::runtime::engine::ready(app).map_or_else(Vec::new, |e| (e.window_overlay_slots)(app, p))
+}
+
+pub(in crate::plugin_host) fn window_overlay_slots_impl(app: &App, p: &Pal) -> Vec<El> {
     let Some(found) = some_slots(app, SlotName::WindowOverlay.as_str()) else { return Vec::new() };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let (server, dir) = active_context(app);

@@ -11,7 +11,6 @@ use std::sync::Arc;
 use opencode_plugin_runtime::dormant::{Record, parse_records};
 use opencode_plugin_spec::Manifest;
 use rune::Tx;
-use rune_psychoscript::Sources;
 
 use crate::App;
 use opencode_plugin_runtime::hot;
@@ -117,23 +116,63 @@ pub(super) fn prepare_reload(origin: &Origin, manifest: &Manifest) -> Result<hot
     })
 }
 
-/// Transitions `Life::Loading` plugin `i` into `Life::Errored` when its `.psbcpack` fetch fails.
-fn fail_pack_load(app: &mut App, i: usize, id: &str, err: String) {
-    let half = app.plugins.list[i].half.clone();
-    let script = rune_psychoscript::Script::with_options(id, Sources::new(), super::vm::options(half));
-    drive(app, i, LifeEvent::StartFailed(script, err));
+/// Transitions `Life::Loading` plugin `i` into `Life::Errored` when its `.psbcpack` or
+/// `psychoscript` chunk load fails (without constructing an empty VM in `main.wasm`).
+fn fail_pack_load(app: &mut App, i: usize, err: String) {
+    drive(app, i, LifeEvent::StartFailed(None, err));
 }
 
-/// Handles completion of either `stores::load` or `ensure_loaded` for `(id, activation_gen)`,
-/// ignoring stale callbacks and starting the VM once both store namespaces and `.psbcpack`
-/// bytecode are available.
+/// Re-checks every `Life::Loading` plugin once the lazy `psychoscript` Wasm chunk finishes loading.
+pub(super) fn on_engine_ready(app: &mut App, tx: &mut Tx) {
+    let loading: Vec<(String, u64)> = app
+        .plugins
+        .list
+        .iter()
+        .filter(|p| matches!(p.life, Life::Loading))
+        .filter_map(|p| {
+            app.plugins
+                .pending_wakes
+                .generation_of(&p.manifest.id)
+                .map(|g| (p.manifest.id.clone(), g))
+        })
+        .collect();
+    for (id, activation_gen) in loading {
+        on_async_ready(app, &id, activation_gen, None, tx);
+    }
+}
+
+/// Fails every `Life::Loading` plugin when the lazy `psychoscript` Wasm chunk fails permanently
+/// (or is stale), replying to queued MCP calls and restoring queued slash inputs.
+pub(super) fn on_engine_failed(app: &mut App, err: &str, tx: &mut Tx) {
+    let loading: Vec<String> = app
+        .plugins
+        .list
+        .iter()
+        .filter(|p| matches!(p.life, Life::Loading))
+        .map(|p| p.manifest.id.clone())
+        .collect();
+    if loading.is_empty() {
+        return;
+    }
+    let reason = format!("plugin failed to load: {err}");
+    for id in loading {
+        cancel_loading(app, &id, &reason);
+        if let Some(i) = app.plugins.find(&id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) {
+            fail_pack_load(app, i, err.to_owned());
+        }
+    }
+    rune::Tracked::touch(&app.plugins);
+    tx.instant();
+}
+
+/// Handles completion of `stores::load`, `ensure_loaded`, or the lazy `psychoscript` engine chunk
+/// for `(id, activation_gen)`, ignoring stale callbacks and starting the VM once all three are ready.
 pub(super) fn on_async_ready(
     app: &mut App,
     id: &str,
     activation_gen: u64,
     pack_err: Option<String>,
     tx: &mut Tx,
-    start_loaded: impl FnOnce(&mut App, usize),
 ) {
     if !app.plugins.pending_wakes.matches_generation(id, activation_gen) {
         return;
@@ -156,14 +195,17 @@ pub(super) fn on_async_ready(
         super::poll_state::mark_dirty(app);
     } else if let Some(err) = pack_err {
         cancel_loading(app, id, &format!("plugin failed to load: {err}"));
-        fail_pack_load(app, i, id, err);
+        fail_pack_load(app, i, err);
     } else {
         let waiting_store =
             !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(id);
         if waiting_store || needs_pack(app, i) {
             return;
         }
-        start_loaded(app, i);
+        let Some(engine) = super::engine::ready(app) else {
+            return;
+        };
+        (engine.start_loaded)(app, i);
         let Some(cur) = app.plugins.find(id) else {
             cancel_loading(app, id, "plugin removed while loading");
             rune::Tracked::touch(&app.plugins);

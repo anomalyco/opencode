@@ -59,6 +59,15 @@ pub fn carry_out_bounded(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
     if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
         return;
     }
+    if let Some(eng) = crate::plugin_host::runtime::engine::ready(app) {
+        (eng.carry_out_requests)(app, tx, limit);
+    }
+}
+
+pub(in crate::plugin_host) fn carry_out_bounded_impl(app: &mut App, tx: &mut Tx, limit: Option<usize>) {
+    if DRAINING.get() || app.plugins.pending_requests.borrow().is_empty() {
+        return;
+    }
     DRAINING.set(true);
     let _guard = DrainGuard;
     let max_rounds = if limit.is_some() { 1 } else { MAX_UNBOUNDED_ROUNDS };

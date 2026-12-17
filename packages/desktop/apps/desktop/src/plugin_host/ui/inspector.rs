@@ -14,11 +14,12 @@ use opencode_ui::style::UI_SMALL;
 use opencode_ui::widgets::{BODY, DIALOG_CLOSE, Fit, button, dialog_window, sized_modal, status_dot};
 use rune::{Cx, El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, spacer, text};
 use rune_kit::{ButtonVariant, TextInput};
-use rune_psychoscript::{LogLevel, Script};
+use rune_psychoscript::LogLevel;
 
 use crate::App;
 use crate::plugin_host::{
-    Life, Plugin, boot_builtin, bump, console, dormant, ensure_plugin_running, reload, requests,
+    Life, LiveVm, Plugin, boot_builtin, bump, console, dormant, ensure_plugin_running,
+    reload_plugin, requests, runtime::engine,
 };
 use crate::view::UI_MED;
 
@@ -172,6 +173,7 @@ fn dispatch(app: &mut App, event: InspectorEvent, tx: Option<&mut Tx>) {
 
 /// Opens the Plugin Inspector modal for `plugin_id`.
 pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
+    engine::request_load(app, Some(tx));
     requests::close_popover(app, tx);
     let return_focus = tx.focused().map(str::to_owned);
     let focus_repl = app.plugins.find(&plugin_id).is_some_and(|i| can_eval(&app.plugins.list[i]));
@@ -184,18 +186,33 @@ pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
 
 /// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button).
 pub fn dismiss(app: &mut App, tx: &mut Tx) {
+    if let Some(e) = engine::ready(app) { (e.inspector_dismiss)(app, tx); }
+}
+
+pub(in crate::plugin_host) fn dismiss_impl(app: &mut App, tx: &mut Tx) {
     dispatch(app, InspectorEvent::Close, Some(tx));
 }
 
 /// Runs once after `plugin_host::setup` finishes so `--scene plugin-inspector` evaluates live in
 /// the booted plugin VM.
 pub fn on_setup(app: &mut App, _waker: rune::Waker) {
+    if !matches!(app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state), Some(InspectorState::Open(_))) {
+        return;
+    }
+    if let Some(e) = engine::ensure_ready(app, None) { (e.inspector_on_setup)(app); }
+}
+
+pub(in crate::plugin_host) fn on_setup_impl(app: &mut App) {
     dispatch(app, InspectorEvent::TakeSceneEval, None);
 }
 
 /// Live redraw poll (active only while the Inspector is open) so async plugin logs such as
 /// `setTimeout(() => console.log(...))` repaint immediately.
-pub fn poll(app: &mut App, _now: f64, tx: &mut Tx) -> bool {
+pub fn poll(app: &mut App, now: f64, tx: &mut Tx) -> bool {
+    engine::ready(app).is_some_and(|e| (e.inspector_poll)(app, now, tx))
+}
+
+pub(in crate::plugin_host) fn poll_impl(app: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let InspectorState::Open(session) = &app.kernel.slots.get(&PLUGIN_INSPECTOR).state else { return false };
     let ver = console::version();
     if session.last_console_version == ver {
@@ -302,6 +319,10 @@ fn eval_into_console(app: &mut App, plugin_id: &str, source: &str, tx: Option<&m
 
 /// Key handler registered with `OverlayDispatcher` (Escape closes; REPL Enter goes via `on_submit`).
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    engine::ready(app).is_some_and(|e| (e.inspector_key)(app, ev, tx))
+}
+
+pub(in crate::plugin_host) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !matches!(app.kernel.slots.get(&PLUGIN_INSPECTOR).state, InspectorState::Open(_))
         || app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID)
     {
@@ -316,6 +337,10 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Renders the Plugin Inspector modal using `DialogSize::Large`.
 pub fn view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
+    engine::ready(s).map_or_else(Vec::new, |e| (e.inspector_view)(s, p, cx))
+}
+
+pub(in crate::plugin_host) fn view_impl(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let InspectorState::Open(session) = &s.kernel.slots.get(&PLUGIN_INSPECTOR).state else {
         return Vec::new();
     };
@@ -412,7 +437,7 @@ fn header(p: &Pal, lp: &Plugin) -> El {
                     return;
                 }
                 if let Some(i) = app.plugins.find(&id) {
-                    reload(app, i, None);
+                    reload_plugin(app, i);
                 }
             })
             .build(k)
@@ -459,7 +484,7 @@ fn status_meta(p: &Pal, life: &Life) -> (&'static str, &'static str, rune::Color
 fn metrics_strip(p: &Pal, lp: &Plugin) -> El {
     let (win_bytes, app_bytes) = lp.memory_bytes_split();
     let heap_text = format_heap_split(win_bytes, app_bytes, win_bytes + app_bytes);
-    let m = lp.script().map(Script::metrics).unwrap_or_default();
+    let m = lp.script().map(LiveVm::metrics).unwrap_or_default();
     let vm_ms = format!("{:.2} ms", m.vm_time.as_secs_f64() * 1e3);
     let items = [
         ("heap", t!("rune.plugins.inspector.metrics.heap"), heap_text, if app_bytes > 0 { 1.9 } else { 1.1 }),
@@ -513,7 +538,7 @@ fn format_heap_split(win_bytes: usize, app_bytes: usize, total_bytes: usize) -> 
 }
 
 fn last_error_text(lp: &Plugin) -> Option<String> {
-    lp.life.why().map(str::to_owned).or_else(|| lp.script().and_then(Script::error).map(|e| e.message.clone()))
+    lp.life.why().map(str::to_owned).or_else(|| lp.script().and_then(LiveVm::error).map(|e| e.message.clone()))
 }
 
 fn error_banner(p: &Pal, err: &str) -> El {

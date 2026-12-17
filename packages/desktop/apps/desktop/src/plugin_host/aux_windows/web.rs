@@ -87,11 +87,6 @@ pub fn has_open(_app: &App) -> bool {
 }
 
 #[inline]
-pub fn sync_renders(_app: &mut App, _tx: &mut Tx) -> bool {
-    false
-}
-
-#[inline]
 pub fn hide_all(_app: &App) {}
 
 #[inline]

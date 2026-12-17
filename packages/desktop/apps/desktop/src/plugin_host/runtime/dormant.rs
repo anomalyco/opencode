@@ -163,7 +163,7 @@ pub fn note_started(app: &mut App, i: usize) {
     let Some(hash) = super::sources::files_hash(&p.manifest.id, &p.origin, p.tier) else { return };
     let id = p.manifest.id.clone();
     let app_half = super::app_half::each(|a| (*a.half.id == *id).then(|| record_kinds(&a.half.contribs.borrow(), &["menubar_items", "mcp_tools"]))).into_iter().next().unwrap_or_default();
-    let vm = p.script().and_then(rune_psychoscript::Script::vm_id);
+    let vm = p.script().and_then(opencode_plugin_runtime::machines::LiveVm::vm_id);
     let mut signals: Vec<String> = vm
         .and_then(|v| {
             p.half.signals.borrow().get(&v).map(|m| {

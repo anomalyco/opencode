@@ -568,7 +568,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         .hash(&mut h);
     let mut mask = 0u32;
     for p in &plugins.list {
-        if let Some(vm) = p.script().and_then(rune_psychoscript::Script::vm_id) {
+        if let Some(vm) = p.script().and_then(crate::plugin_host::LiveVm::vm_id) {
             let signals = p.half.signals.borrow();
             if let Some(vm_signals) = signals.get(&vm) {
                 for name in vm_signals.keys() {
