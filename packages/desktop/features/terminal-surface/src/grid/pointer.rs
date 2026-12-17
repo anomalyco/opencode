@@ -644,9 +644,11 @@ pub(super) fn render_scrollbar<H: TerminalSurfaceHost + 'static>(
     sb: &ScrollbarSnapshot,
     track_h: f32,
 ) -> El {
+    let track_h = if track_h.is_finite() { track_h.max(0.0) } else { 0.0 };
     let total = (sb.total as f32).max(1.0);
-    let len = (sb.len as f32).min(total);
-    let thumb_h = ((len / total) * track_h).clamp(20.0, track_h);
+    let len = (sb.len as f32).clamp(0.0, total);
+    let ratio = if total.is_finite() && total > 0.0 { len / total } else { 0.0 };
+    let thumb_h = (ratio * track_h).clamp(20.0_f32.min(track_h), track_h);
     let max_offset = sb.total.saturating_sub(sb.len).max(1) as f32;
     let travel = (track_h - thumb_h).max(0.0);
     let thumb_y = ((sb.offset as f32 / max_offset) * travel).clamp(0.0, travel);
