@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { Effect } from "effect"
+import { Clock, Effect } from "effect"
+import { TestClock } from "effect/testing"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { ToolOutput } from "@opencode/core/tool-output"
@@ -8,6 +9,7 @@ import type { Tool } from "@opencode/core/tool"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { withTempDir } from "./fixture/tmpdir"
+import { drain, trackSleeps } from "./lib/clock"
 import { it } from "./lib/effect"
 
 const withStore = <A, E, R>(
@@ -328,6 +330,53 @@ describe("ToolOutput", () => {
         yield* output.cleanup()
         expect(yield* fs.exists(old)).toBe(false)
         expect(yield* fs.exists(recent)).toBe(true)
+      }),
+    ),
+  )
+
+  it.effect("only keeps the hourly cleanup timer armed while retained files exist", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const sleeps = yield* trackSleeps
+        const layer = AppNodeBuilder.build(LayerNode.group([ToolOutput.node, FSUtil.node]), [
+          Global.node.replace(Global.layerWith({ data: tmp.path })),
+        ])
+        yield* Effect.gen(function* () {
+          const output = yield* ToolOutput.Service
+          const fs = yield* FSUtil.Service
+          const waitUntil = Effect.fnUntraced(function* <E>(predicate: Effect.Effect<boolean, E>) {
+            const deadline = Date.now() + 10_000
+            while (Date.now() < deadline) {
+              if (yield* predicate) return
+              yield* TestClock.withLive(Effect.sleep("1 millis"))
+              yield* Effect.yieldNow
+            }
+            if (!(yield* predicate)) return yield* Effect.die(new Error("timed out waiting for tool-output sweeper"))
+          })
+
+          // Drain the initial empty-directory startup sweep and verify no timer was armed.
+          yield* drain
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(0)
+
+          // Saving a file wakes the hourly cleanup timer.
+          const file = yield* output.save(new TextEncoder().encode("hello"), ".txt")
+          yield* waitUntil(Effect.sync(() => sleeps.pending() === 1))
+          expect(sleeps.pending()).toBe(1)
+
+          // Backdate past the 7-day retention and advance 1 hour so the sweeper deletes it and parks again.
+          yield* fs.utimes(file, new Date(), new Date(Date.now() - 8 * 24 * 60 * 60 * 1_000))
+          yield* TestClock.adjust("1 hour")
+          yield* waitUntil(fs.exists(file).pipe(Effect.map((exists) => !exists && sleeps.pending() === 0)))
+          expect(yield* fs.exists(file)).toBe(false)
+          expect(sleeps.pending()).toBe(0)
+
+          const before = sleeps.total()
+          yield* TestClock.adjust("3 hours")
+          yield* drain
+          expect(sleeps.pending()).toBe(0)
+          expect(sleeps.total()).toBe(before)
+        }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
       }),
     ),
   )

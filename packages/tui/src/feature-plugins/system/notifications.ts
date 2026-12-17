@@ -84,7 +84,7 @@ export default Plugin.define({
           return
         }
         errored.add(sessionID)
-        if (event.data.error.type !== "provider.free-limit" && event.data.error.type !== "provider.go-limit") {
+        if (!["provider.free-limit", "provider.go-limit", "provider.go-access"].includes(event.data.error.type)) {
           notify(context, sessionID, event.data.error.message, "error")
           context.ui.toast.show({
             sessionID,

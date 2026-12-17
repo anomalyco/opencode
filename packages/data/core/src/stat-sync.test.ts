@@ -15,13 +15,20 @@ const { CatalogUnavailableError, deterministicFailureAsResult, planDataSync, syn
   await import("./stat-sync")
 const { DatabaseError } = await import("./database")
 
-const catalog: CatalogSnapshot = { offerings: [["opencode/model-a", "lab"]], models: [["model-a", "lab"]] }
+const catalog: CatalogSnapshot = {
+  offerings: [["opencode/model-a", "lab"]],
+  models: [["model-a", "lab"]],
+  zen: ["model-b"],
+}
 const loadCatalog = () =>
   Promise.resolve({
-    catalog: catalogIdentity({
-      models: { "lab/model-a": {} },
-      providers: { opencode: { models: { "model-a": { canonical_model_id: "lab/model-a" } } } },
-    }),
+    catalog: {
+      ...catalogIdentity({
+        models: { "lab/model-a": {} },
+        providers: { opencode: { models: { "model-a": { canonical_model_id: "lab/model-a" } } } },
+      }),
+      zen: ["model-b"],
+    },
     stale: false,
   })
 
@@ -37,6 +44,18 @@ describe("data sync plan", () => {
     expect(error).toBeInstanceOf(CatalogUnavailableError)
   })
 
+  test("drops hidden models from every period, including weeks no run recomputes", async () => {
+    const events: string[] = []
+
+    await Effect.runPromise(
+      planDataSync(new Date("2026-10-23T19:05:00.000Z"), { history: false, loadCatalog }).pipe(
+        Effect.provide(services({ events })),
+      ),
+    )
+
+    expect(events.toSorted()).toEqual(["deleteModels geo zen secret-model", "deleteModels model zen secret-model"])
+  })
+
   test("plans the current week for hourly runs and the rest of the window for history runs", async () => {
     const startedAt = new Date("2026-10-23T19:05:00.000Z")
     const plan = (history: boolean) =>
@@ -45,7 +64,7 @@ describe("data sync plan", () => {
       )
 
     const hourly = await plan(false)
-    expect(hourly.catalog).toEqual({ offerings: [["opencode/model-a", "lab"]], models: [["model-a", "lab"]] })
+    expect(hourly.catalog).toEqual(catalog)
     expect(hourly.periods.map((period) => `${period.grain} ${period.key}`)).toEqual([
       "week 2026-W43",
       "day 2026-10-19",
@@ -60,14 +79,7 @@ describe("data sync plan", () => {
       start: "2026-10-23T00:00:00.000Z",
       end: "2026-10-23T19:00:00.000Z",
     })
-    expect(hourly.retentionPeriods).toEqual([
-      {
-        start: "2026-10-05T00:00:00.000Z",
-        end: "2026-10-12T00:00:00.000Z",
-        returnStart: "2026-10-12T00:00:00.000Z",
-        returnEnd: "2026-10-19T00:00:00.000Z",
-      },
-    ])
+    expect(hourly.retentionPeriods).toEqual([])
 
     const history = await plan(true)
     expect(history.periods.filter((period) => period.grain === "week").map((period) => period.key)).toEqual([
@@ -89,6 +101,7 @@ describe("data sync plan", () => {
       "2026-09-14",
       "2026-09-21",
       "2026-09-28",
+      "2026-10-05",
     ])
   })
 })
@@ -112,32 +125,32 @@ describe("data sync steps", () => {
     ])
   })
 
-  test("replaces a retention cohort only after its query returns", async () => {
+  test("replaces all retention tiers together after the query returns, even when a tier has no rows", async () => {
     const events: string[] = []
-
+    const row = {
+      cohort_date: "2026-10-05",
+      dataset: "zen",
+      provider: "lab",
+      model: "model-a",
+      eligible_users: "10",
+      retained_users: "4",
+    }
     const result = await Effect.runPromise(
       syncRetentionCohort(retentionPeriod, catalog).pipe(
         Effect.provide(
           services({
             events,
             rows: [
-              {
-                cohort_date: "2026-10-05",
-                dataset: "zen",
-                tier: "Go",
-                provider: "lab",
-                model: "model-a",
-                eligible_users: "10",
-                retained_users: "4",
-              },
+              { ...row, tier: "Go" },
+              { ...row, tier: "all", retained_users: "7" },
             ],
           }),
         ),
       ),
     )
 
-    expect(result).toEqual({ cohortDate: "2026-10-05", rows: 1 })
-    expect(events).toEqual(["query", 'replace ["2026-10-05"] zen Go model-a:10:4'])
+    expect(result).toEqual({ cohortDate: "2026-10-05", rows: 2 })
+    expect(events).toEqual(["query", 'replace ["2026-10-05"] zen Go,Zen,all Go:model-a:10:4,all:model-a:10:7'])
   })
 
   test("keeps the existing cohort when its query fails", async () => {
@@ -198,6 +211,10 @@ const retentionPeriod = {
 
 function services(input: { events: string[]; rows?: R2SqlData[]; failure?: InstanceType<typeof R2SqlQueryError> }) {
   const unused = () => Effect.die("unused")
+  const deleteModels = (table: string) => (dataset: string, models: readonly string[]) =>
+    Effect.sync(() => {
+      input.events.push(`deleteModels ${table} ${dataset} ${models.join(",")}`)
+    })
   const retired = (table: string) => (scope: StatPeriodScope, hidden?: readonly string[]) =>
     Effect.sync(() => {
       input.events.push(`deleteRetired ${table} ${JSON.stringify(scope)}${hidden ? ` ${hidden.join(",")}` : ""}`)
@@ -220,6 +237,7 @@ function services(input: { events: string[]; rows?: R2SqlData[]; failure?: Insta
         upsert: () => Effect.void,
         deleteRetiredDimensions: retired("model"),
         deleteUnknownDimensions: () => Effect.void,
+        deleteModels: deleteModels("model"),
       }),
     ),
     Layer.succeed(
@@ -239,6 +257,7 @@ function services(input: { events: string[]; rows?: R2SqlData[]; failure?: Insta
         upsert: () => Effect.void,
         deleteRetiredDimensions: retired("geo"),
         deleteUnknownDimensions: () => Effect.void,
+        deleteModels: deleteModels("geo"),
       }),
     ),
     Layer.succeed(
@@ -248,8 +267,8 @@ function services(input: { events: string[]; rows?: R2SqlData[]; failure?: Insta
         replace: (rows, scope) =>
           Effect.sync(() => {
             input.events.push(
-              `replace ${JSON.stringify(scope.cohortDates)} ${scope.dataset} ${scope.tier} ${rows
-                .map((row) => `${row.model}:${row.eligible_users}:${row.retained_users}`)
+              `replace ${JSON.stringify(scope.cohortDates)} ${scope.dataset} ${scope.tiers.join(",")} ${rows
+                .map((row) => `${row.tier}:${row.model}:${row.eligible_users}:${row.retained_users}`)
                 .join(",")}`,
             )
           }),

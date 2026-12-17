@@ -1,4 +1,5 @@
 /** @jsxImportSource @opentui/solid */
+import { InputRenderable } from "@opentui/core"
 import { expect, test } from "bun:test"
 import { testRender } from "@opentui/solid"
 import { onMount } from "solid-js"
@@ -9,7 +10,7 @@ import { ClientProvider } from "../../../src/context/client"
 import { DataProvider, useData } from "../../../src/context/data"
 import { Keymap } from "../../../src/context/keymap"
 import { LocalProvider } from "../../../src/context/local"
-import { LocationProvider } from "../../../src/context/location"
+import { LocationProvider, useLocation } from "../../../src/context/location"
 import { PermissionProvider } from "../../../src/context/permission"
 import { RouteProvider, useRoute } from "../../../src/context/route"
 import { TuiAppProvider } from "../../../src/context/runtime"
@@ -122,6 +123,104 @@ test("scopes sessions to the active session location", async () => {
     const frame = await app.waitForFrame((value) => value.includes("Project B session"))
     expect(frame).not.toContain("Project A session")
     expect(requestedProjects.at(-1)).toBe("proj_b")
+  } finally {
+    app.renderer.destroy()
+    await storage.flush()
+    await temporary[Symbol.asyncDispose]()
+  }
+})
+
+test("finds and opens a session by exact ID", async () => {
+  const sessionID = "ses_dc99b02a4ffewLjRLvd2CpSsmr"
+  const remote = { directory: "/tmp/opencode/remote", workspaceID: "ws_remote" }
+  const events = createEventStream()
+  const calls = createFetch((url) => {
+    if (url.pathname === "/api/location") {
+      const directory = url.searchParams.get("location[directory]") ?? process.cwd()
+      return json({ directory, project: { id: "proj_a", directory, canonical: directory } })
+    }
+    if (url.pathname === "/api/session") return json({ data: [], cursor: {} })
+    if (url.pathname === `/api/session/${sessionID}`) {
+      return json({
+        data: {
+          id: sessionID,
+          projectID: "proj_remote",
+          cost: 0,
+          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+          time: { created: 1, updated: 2 },
+          title: "Direct ID session",
+          location: remote,
+        },
+      })
+    }
+    return undefined
+  }, events)
+  const temporary = await tmpdir()
+  let storage!: ReturnType<typeof useStorage>
+  let route!: ReturnType<typeof useRoute>
+  let location!: ReturnType<typeof useLocation>
+
+  function Probe() {
+    const dialog = useDialog()
+    route = useRoute()
+    location = useLocation()
+    storage = useStorage()
+    onMount(() => {
+      dialog.replace(() => <DialogSessionList />)
+    })
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts paths={{ state: temporary.path }}>
+        <TuiAppProvider value={{ name: "test", version: "test", channel: "test" }}>
+          <StorageProvider>
+            <ArgsProvider>
+              <ConfigProvider config={createTuiResolvedConfig()}>
+                <Keymap.Provider>
+                  <ToastProvider>
+                    <RouteProvider>
+                      <ClientProvider api={createApi(calls.fetch)}>
+                        <PermissionProvider>
+                          <DataProvider directory={process.cwd()}>
+                            <LocationProvider>
+                              <SessionTabsProvider>
+                                <ThemeProvider mode="dark" source={emptyThemeSource}>
+                                  <LocalProvider>
+                                    <DialogProvider>
+                                      <Probe />
+                                    </DialogProvider>
+                                  </LocalProvider>
+                                </ThemeProvider>
+                              </SessionTabsProvider>
+                            </LocationProvider>
+                          </DataProvider>
+                        </PermissionProvider>
+                      </ClientProvider>
+                    </RouteProvider>
+                  </ToastProvider>
+                </Keymap.Provider>
+              </ConfigProvider>
+            </ArgsProvider>
+          </StorageProvider>
+        </TuiAppProvider>
+      </TestTuiContexts>
+    ),
+    { width: 100, height: 30, kittyKeyboard: true },
+  )
+  app.renderer.start()
+
+  try {
+    await app.waitFor(() => app.renderer.currentFocusedRenderable instanceof InputRenderable)
+    await app.mockInput.typeText(sessionID)
+    await app.waitForFrame((value) => value.includes("Direct ID session"))
+
+    app.mockInput.pressEnter()
+    await app.waitFor(() => route.data.type === "session")
+
+    expect(route.data).toEqual({ type: "session", sessionID })
+    expect(location.ref).toEqual(remote)
   } finally {
     app.renderer.destroy()
     await storage.flush()

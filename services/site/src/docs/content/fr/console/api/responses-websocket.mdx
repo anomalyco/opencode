@@ -1,0 +1,261 @@
+---
+title: "Responses WebSocket"
+description: "Exécutez des tours OpenAI Responses sur une seule WebSocket avec OpenCode Models ou Go, poursuivez avec previous_response_id et interrompez une réponse en cours."
+---
+
+Responses WebSocket garde une seule connexion ouverte pour une conversation au lieu d’envoyer une nouvelle requête HTTP
+à chaque tour. Chaque tour est une requête Responses ordinaire, donc le routage des modèles, la traduction de protocole,
+la facturation et l’utilisation fonctionnent comme sur l’endpoint
+[OpenAI Responses](/console/api/inference#openai-responses). Le contexte de la conversation n’est pas conservé après la
+fermeture de la connexion.
+
+Utilisez-la avec un modèle payant d’[OpenCode Models](/console/models) ou un abonnement [Go](/console/go) depuis votre
+propre client. Les modèles de chat gratuits ne sont disponibles que dans OpenCode.
+
+## Endpoints
+
+| Modèles         | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+Les deux endpoints acceptent les mêmes trames et en-têtes. Utilisez un modèle Go sur l’URL Go. Voir
+[Endpoints Go](/console/go#endpoints) pour les ID de modèle Go.
+
+Une trame complète omet `previous_response_id` ou le définit à `null`, et démarre un nouveau contexte. La première trame
+d’une connexion doit être une trame complète, et une trame complète a besoin d’un `model`. Un delta inclut
+`previous_response_id` et poursuit la dernière réponse terminée sur la connexion. Les deux sont des trames
+`response.create`.
+
+## Authentification
+
+Envoyez une [clé d’API personnelle](/console/api#personal-api-keys) ou une
+[clé de compte de service](/console/api#service-accounts) comme token Bearer, plus un ID de session stable pour la
+conversation.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+La passerelle utilise l’ID de session pour garder le routage et l’affinité de cache de prompt stables pour la
+conversation. Ce n’est pas le contexte de la conversation. Une nouvelle connexion démarre sans point de contrôle, même si
+vous réutilisez l’ID de session. Pour conserver la conversation, reconnectez-vous et envoyez une trame complète qui
+inclut l’entrée précédente.
+
+Le handshake vérifie que les deux en-têtes sont présents. Une clé manquante renvoie HTTP `401`, une session manquante
+`400`, et une absence de capacité `503`. Une clé présente mais invalide passe le handshake, puis son premier tour renvoie
+un événement `error` avec le statut `401` et ferme.
+
+## Se connecter et envoyer un tour
+
+Installez `ws`, enregistrez l’exemple sous `example.mjs` et exécutez-le avec votre clé d’API. C’est un exemple à usage
+unique qui envoie un tour et ferme le socket à la fin de ce tour.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+Pour continuer sur la même connexion, utilisez la section suivante.
+
+<Callout>
+  Un `WebSocket` de navigateur ne peut pas définir `Authorization` ni `x-opencode-session`. Utilisez Node avec `ws`, Bun
+  ou un autre client capable de définir les en-têtes de handshake.
+</Callout>
+
+Un tour de modèle est une trame `response.create`. Incluez les champs de requête Responses à côté de `type`, comme
+`model`, `input`, `instructions` et `tools`. `response.interrupt` est l’unique autre type de trame.
+
+Chaque message Responses est un événement JSON du flux. `response.created` porte l’ID de réponse,
+`response.output_text.delta` porte le texte, et `response.completed` porte la réponse finale avec l’utilisation et le
+coût. Un tour se termine par un événement terminal, et `[DONE]` n’est pas envoyé.
+
+Le socket diffuse toujours et ne stocke pas la conversation, donc `stream`, `store`, `background` et `stream_options` ne
+changent pas son comportement.
+
+L’`usage` de `response.completed` a les mêmes champs de coût qu’une réponse HTTP. Voir
+[Coût](/console/api/inference#cost).
+
+## Poursuivre une conversation
+
+Envoyez un delta après la fin de la réponse précédente. Son entrée est ajoutée au point de contrôle de la connexion, qui
+contient l’entrée précédente et la sortie de la réponse terminée. Dans le gestionnaire `response.completed` de l’exemple
+ci-dessus, supprimez `socket.close()` et envoyez le tour suivant avec l’ID que vous venez de recevoir.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` doit désigner la dernière réponse terminée sur cette connexion. L’ID est la `response.id` de
+`response.created` ou de `response.completed`, par exemple `resp_ws_...`.
+
+- Une trame complète sans `previous_response_id` démarre un nouveau contexte. Le point de contrôle précédent reste
+  disponible si le tour complet échoue.
+- Un delta ne peut pas changer le modèle. Il renvoie `previous_response_not_found` avec `param` défini à `model` et
+  laisse la connexion ouverte.
+- Les autres champs héritent du point de contrôle. `client_metadata` est propre à chaque tour et n’est jamais hérité.
+  N’envoyez que ce qui change. Les objets imbriqués comme `text` ou `reasoning` remplacent l’objet entier, envoyez donc
+  l’objet complet. Pour vider les outils, envoyez `"tools": []`.
+- Un ID obsolète, un ID d’une autre connexion ou un ID d’une autre réponse renvoie `previous_response_not_found` et
+  laisse la connexion ouverte. Envoyez une trame complète pour repartir de zéro.
+- Un nouveau socket n’accepte jamais `previous_response_id`. Démarrez-le avec une trame complète.
+- Seule une réponse terminée devient le point de contrôle suivant. Les tours échoués et interrompus laissent le point de
+  contrôle précédent en place.
+
+## Interrompre une réponse
+
+Envoyez une trame `response.interrupt` pendant qu’une réponse est en cours. Utilisez la `response.id` de
+`response.created`.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+La première interruption d’une réponse qui a émis `response.created` et n’a pas atteint d’événement terminal reçoit
+`response.interrupt.accepted`, puis `response.incomplete` avec `incomplete_details.reason` défini à `interrupted`. Les
+interruptions répétées et celles qui suivent un événement terminal ne reçoivent que `response.interrupt.accepted`. Avant
+`response.created`, l’événement accepté peut porter `"response_id": null`.
+
+L’interruption arrête la livraison et règle le tour, mais elle ne promet pas une annulation immédiate en amont.
+
+Si `response_id` est omis, la trame cible la réponse en cours. Avec un tour en cours, un `response_id` différent renvoie
+`previous_response_not_found` et garde la connexion ouverte. Sans tour en cours, la trame est acceptée sans en démarrer
+un.
+
+## Garder la connexion active
+
+Le serveur envoie `{"type":"keepalive"}` après 25 secondes sans autre événement pendant un tour. Ignorez-le. Il n’a pas de
+`sequence_number` et ne change ni la réponse ni son utilisation.
+
+Attendez `response.completed`, `response.failed` ou `response.incomplete` avant d’envoyer le tour suivant. Avant cet
+événement terminal, une trame reçoit un événement `error` avec le code `response_in_progress` et n’est pas mise en file.
+
+| Limite                                       | Valeur      |
+| -------------------------------------------- | ----------- |
+| Première trame                               | 30 secondes |
+| Connexion inactive                           | 3 minutes   |
+| Keepalive                                    | 25 secondes |
+| Contexte par connexion                       | 32 MiB      |
+| Sortie par tour                              | 8 MiB       |
+| Plus grande trame entrante                   | 32 MiB      |
+| Trame en attente après un événement terminal | 256 KiB     |
+
+Après un événement terminal, la passerelle peut encore terminer ce tour. La trame suivante attend dans un seul emplacement
+et doit faire au plus 256 KiB. Une trame au-dessus de 256 KiB et jusqu’à 32 MiB reçoit
+`websocket_connection_limit_reached` et n’est pas mise en file. Attendez un instant et renvoyez-la, ou reconnectez-vous
+avec une trame complète. Une trame au-dessus de 32 MiB ferme avec le code `1009`. La limite entrante de 32 MiB s’applique
+toujours quand aucun tour n’est en cours de finition.
+
+Une connexion inactive ferme avec le code `1000`. Fermer le socket jette son contexte. Il n’existe pas de route
+`GET /responses/{id}` ni de conversation stockée à reprendre.
+
+## Erreurs
+
+Les erreurs de niveau connexion sont un événement `error` avec `code`, `message`, `param`, `status`, et un objet `error`
+imbriqué portant les mêmes `code`, `message` et `param`. Par exemple, une trame envoyée pendant qu’une réponse est en
+cours renvoie cet événement.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+Un échec du fournisseur après le début du flux est `response.failed`.
+
+| Ce qui s’est passé                           | Ce que vous recevez                                                              |
+| -------------------------------------------- | -------------------------------------------------------------------------------- |
+| Clé manquante à la connexion                 | HTTP `401`                                                                       |
+| Session manquante à la connexion             | HTTP `400`                                                                       |
+| Pas de capacité à la connexion               | HTTP `503`                                                                       |
+| Clé invalide                                 | événement `error` avec le statut `401`, puis fermeture                           |
+| Le fournisseur renvoie `401` ou `403`        | événement `error` avec ce statut, puis fermeture                                 |
+| Trame avant un événement terminal            | `error` avec le code `response_in_progress`                                      |
+| `previous_response_id` obsolète ou incorrect | `error` avec le code `previous_response_not_found`                               |
+| Modèle changé dans un delta                  | `previous_response_not_found` avec `param` défini à `model`                      |
+| JSON ou type de trame invalide               | `error`, puis fermeture `1008`                                                   |
+| Aucune première trame en 30 secondes         | `error` avec le code `websocket_connection_limit_reached`, puis fermeture `1008` |
+| Trame au-dessus de 32 MiB                    | fermeture `1009`                                                                 |
+| Contexte ou sortie au-delà du budget         | fermeture `1009`                                                                 |
+| Capacité partagée épuisée                    | fermeture `1009`                                                                 |
+| Inactivité de 3 minutes                      | fermeture `1000`                                                                 |
+| Échec du fournisseur en cours de flux        | `response.failed`                                                                |
+
+Les connexions partagent la capacité de la passerelle d’inférence. Un `503` à la connexion ou un `1009` en cours de tour
+peut venir de cette capacité partagée même quand cette connexion reste sous ses propres limites.
+
+Les autres refus avant le flux conservent la connexion et son point de contrôle précédent. Un tour échoué ou interrompu ne
+valide aucune sortie.

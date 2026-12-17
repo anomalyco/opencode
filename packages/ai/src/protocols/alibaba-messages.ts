@@ -15,35 +15,29 @@ const Options = Schema.Struct({
   ),
 })
 export type OptionsInput = typeof Options.Type & Pick<AnthropicMessages.OptionsInput, "outputConfig">
-export const protocol = Protocol.make({
+export const protocol = Protocol.extend(AnthropicMessages.protocol, {
   id: "alibaba-messages",
-  body: {
-    schema: Schema.Struct({
-      ...AnthropicMessages.AnthropicMessagesBody.fields,
-      thinking: Schema.optional(Schema.Struct({ type: Schema.String, budget_tokens: Schema.optional(Schema.Int) })),
-    }),
-    from: Effect.fn("AlibabaMessages.fromRequest")(function* (req) {
-      const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.providerOptions ?? {})
-      // Model Studio accepts enabled thinking without Anthropic's mandatory token budget.
-      const body = yield* AnthropicMessages.protocol.body.from({
-        ...req,
-        providerOptions: { ...req.providerOptions, thinking: undefined },
-      })
-      const budget = opts.thinking?.budgetTokens ?? opts.thinking?.budget_tokens
-      return {
-        ...body,
-        thinking:
-          opts.thinking === undefined
-            ? undefined
-            : {
-                type: opts.thinking.type,
-                budget_tokens:
-                  budget === undefined ? undefined : ProviderShared.fitThinkingBudget(budget, body.max_tokens),
-              },
-      }
-    }),
-  },
-  stream: AnthropicMessages.protocol.stream,
+  nativeKeys: Object.keys(Options.fields),
+  from: Effect.fn("AlibabaMessages.fromRequest")(function* (req, base) {
+    const opts = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(req.native ?? {})
+    // Model Studio accepts enabled thinking without Anthropic's mandatory token budget.
+    const body = yield* base({ ...req, native: { ...req.native, thinking: undefined } })
+    const budget = opts.thinking?.budgetTokens ?? opts.thinking?.budget_tokens
+    return {
+      ...body,
+      thinking:
+        opts.thinking === undefined
+          ? undefined
+          : {
+              type: opts.thinking.type,
+              budget_tokens:
+                budget === undefined ? undefined : ProviderShared.fitThinkingBudget(budget, body.max_tokens),
+            },
+    }
+  }),
 })
+
+/** Anthropic Messages with Model Studio's thinking options. */
+export const api = AnthropicMessages.compatibleApi({ protocol })
 
 export * as AlibabaMessages from "./alibaba-messages.js"

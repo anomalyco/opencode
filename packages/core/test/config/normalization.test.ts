@@ -321,6 +321,16 @@ describe("ConfigNormalize", () => {
     ])
   })
 
+  test("maps the media tools' old experimental names in native rules", () => {
+    const rule = { action: "experimental_image_generate", resource: "*", effect: "deny" }
+    const result = normalized({
+      permissions: [rule],
+      agents: { build: { permissions: [{ ...rule, action: "experimental_video_generate" }] } },
+    }).encoded
+    expect(result.permissions).toEqual([{ ...rule, action: "generate_image" }])
+    expect(result.agents).toMatchObject({ build: { permissions: [{ ...rule, action: "generate_video" }] } })
+  })
+
   test.each(["agent", "mode"])("preserves legacy %s permission source order", (key) => {
     const build = {
       tools: { write: false, read: true },
@@ -453,6 +463,29 @@ describe("ConfigNormalize", () => {
     const result = normalized({ mcp: { example: server } })
     expect(result.diagnostics).toEqual([])
     expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
+  })
+
+  test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {
+    const oauth = (value: Record<string, unknown>) =>
+      Schema.decodeUnknownSync(Info)(
+        normalized({ mcp: { example: { type: "remote", url: "https://example.com/mcp", oauth: value } } }).encoded,
+      ).mcp?.servers?.example
+    expect(
+      oauth({
+        client_id: "client",
+        client_secret: "secret",
+        callback_port: 19876,
+        redirect_uri: "http://127.0.0.1/cb",
+      }),
+    ).toMatchObject({
+      oauth: {
+        client_id: "client",
+        client_secret: "secret",
+        callback_port: 19876,
+        redirect_uri: "http://127.0.0.1/cb",
+      },
+    })
+    expect(oauth({ clientId: "camel", client_id: "snake" })).toMatchObject({ oauth: { client_id: "camel" } })
   })
 
   test("expands numeric MCP timeouts to every phase", () => {
@@ -800,6 +833,34 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["proxy", "settings", "setCacheKey"])
     expect(result.encoded.providers).not.toHaveProperty(["openai", "settings", "setCacheKey"])
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
+  })
+
+  test("drops V1 Copilot enterpriseUrl and variant disabled flags, which aren't provider options", () => {
+    const result = normalized({
+      provider: {
+        "github-copilot": {
+          options: { enterpriseUrl: "github.example.com" },
+          models: {
+            "gpt-5": { variants: { high: { disabled: true }, low: { disabled: false, reasoningEffort: "low" } } },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      "github-copilot": {
+        settings: {},
+        models: {
+          "gpt-5": {
+            variants: [
+              { id: "high", settings: {} },
+              { id: "low", settings: { reasoningEffort: "low" } },
+            ],
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).not.toHaveProperty(["github-copilot", "settings", "enterpriseUrl"])
+    expect(JSON.stringify(result.encoded.providers)).not.toContain("disabled")
   })
 
   test("invalid legacy provider overlays skip only that provider", () => {

@@ -9,8 +9,6 @@ export * as EditTool from "./edit.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Flag } from "../../flag.js"
 import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
@@ -97,8 +95,16 @@ const findLineOccurrences = (content: string, search: string) => {
   }, [])
 }
 
+const hasBareLf = (text: string) => {
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    if (index === 0 || text.charCodeAt(index - 1) !== 13) return true
+  }
+  return false
+}
+
 /** The dominant line ending in text, or fallback when there is none. */
 const lineEnding = (text: string, fallback: string) => {
+  if (!text.includes(crlf)) return text.includes("\n") ? "\n" : fallback
   const crlfCount = text.split(crlf).length - 1
   const lfCount = text.split("\n").length - 1 - crlfCount
   if (crlfCount === lfCount) return fallback
@@ -112,6 +118,10 @@ const lineEnding = (text: string, fallback: string) => {
  * `fallback`. Unchanged context inside a match therefore keeps its bytes even in a mixed-ending file.
  */
 const withRegionEndings = (region: string, replacement: string, fallback: string) => {
+  if (!replacement.includes("\n")) return replacement
+  if (!region.includes("\n")) return fallback === "\n" ? replacement : replacement.replaceAll("\n", fallback)
+  if (fallback === "\n" && !region.includes(crlf)) return replacement
+  if (fallback === crlf && !hasBareLf(region)) return replacement.replaceAll("\n", crlf)
   const before = region.split(/\r?\n/)
   const endings = [...region.matchAll(/\r?\n/g)].map((match) => match[0])
   const after = replacement.split("\n")
@@ -164,17 +174,25 @@ const alignLines = (before: string[], after: string[]) => {
  * endings neither block matches nor leak into untouched regions.
  */
 const matchView = (source: string, oldString: string, newString: string) => {
-  const view = source.replaceAll(crlf, "\n")
-  const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
-  const fileEnding = lineEnding(source, "\n")
+  const hasCr = source.includes("\r")
+  const view = hasCr ? source.replaceAll(crlf, "\n") : source
   const search = oldString.replaceAll(crlf, "\n")
   const replacement = newString.replaceAll(crlf, "\n")
   const exact = findOccurrences(view, search)
   // These one-to-one mappings preserve offsets into the LF view.
   const unicode = exact.length > 0 ? [] : findOccurrences(normalizeForMatch(view), normalizeForMatch(search))
   const trailing = exact.length > 0 || unicode.length > 0 ? [] : findLineOccurrences(view, search)
+  const found = exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing
+  if (!hasCr) {
+    return {
+      matches: found,
+      replace: () => replacement,
+    }
+  }
+  const removed = [...source.matchAll(/\r\n/g)].map((match, index) => match.index - index)
+  const fileEnding = lineEnding(source, "\n")
   return {
-    matches: (exact.length > 0 ? exact : unicode.length > 0 ? unicode : trailing).map((match) => ({
+    matches: found.map((match) => ({
       start: match.start + countBefore(removed, match.start),
       end: match.end + countBefore(removed, match.end),
     })),
@@ -261,15 +279,13 @@ export const Plugin = {
     const fileMutation = yield* FileMutation.Service
     const fileWrite = yield* FileWrite.Service
     const permission = yield* Permission.Service
-    const config = yield* Config.Service
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
     const flags = yield* Flag.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.resolve(loaded.entries).full_codemode.enabled
+          options: flags.current().full_codemode.enabled
             ? {
                 codemode: {
                   pinned: true,
@@ -319,17 +335,19 @@ export const Plugin = {
                 ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
                 : matchView(source, input.oldString, input.newString)
               const replacements = matches.length
-              const replaced = (input.replaceAll === true ? matches : matches.slice(0, 1))
-                .toReversed()
-                .reduce(
-                  (content, match) => `${content.slice(0, match.start)}${replace(match)}${content.slice(match.end)}`,
-                  source,
-                )
+              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
+              const replaced = [
+                ...selected.flatMap((match, index) => [
+                  source.slice(selected[index - 1]?.end ?? 0, match.start),
+                  replace(match),
+                ]),
+                source.slice(selected.at(-1)?.end ?? 0),
+              ].join("")
               const preview =
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
-              yield* fileWrite.authorize(target, context, preview)
+              yield* fileWrite.authorize(target, context, preview ? { ...preview } : undefined)
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows({
@@ -358,9 +376,13 @@ export const Plugin = {
               const result = yield* fileWrite.commit(target, replaced)
               const formatted =
                 result.formatted ?? (yield* FileMutation.readText(target.environment.files, target.absolute)).text
+              const diff =
+                preview && result.resource === target.resource && formatted === replaced
+                  ? preview
+                  : fileDiff(result.resource, source, formatted)
               return {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
-                metadata: { files: [fileDiff(result.resource, source, formatted)] },
+                metadata: { files: [diff] },
               }
             }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
           },

@@ -49,10 +49,22 @@ export { Compatibility, MaxTokensField, MediaInput, ReasoningField }
 export const Family = Schema.String.pipe(Schema.brand("Model.Family"))
 export type Family = typeof Family.Type
 
-/** What a model produces, from models.dev. Open-ended: new types keep being added. Only chat models are offered for sessions; an unset type means chat. */
-export type Type = "chat" | "decision" | "image" | "video" | (string & {})
+/**
+ * What a model produces, from models.dev. Open-ended: new types keep being added. Only chat models are offered for
+ * sessions; an unset type means chat. Realtime models that answer in speech are offered as voice models.
+ */
+export type Type =
+  | "chat"
+  | "decision"
+  | "image"
+  | "video"
+  | "realtime"
+  | "embedding"
+  | "transcription"
+  | "speech"
+  | (string & {})
 export const Type: Schema.Codec<Type> = Schema.Union([
-  Schema.Literals(["chat", "decision", "image", "video"]),
+  Schema.Literals(["chat", "decision", "image", "video", "realtime", "embedding", "transcription", "speech"]),
   Schema.String,
 ]).annotate({ identifier: "Model.Type" })
 
@@ -106,12 +118,52 @@ export const Cost = Schema.Struct({
   }),
 }).annotate({ identifier: "Model.Cost" })
 
+/** How a realtime model authenticates its WebSocket session: mint an ephemeral token, send no key, or pass the configured key directly. */
+export const RealtimeAuth = Schema.Literals(["ephemeral", "none", "direct"]).annotate({
+  identifier: "Model.RealtimeAuth",
+})
+export type RealtimeAuth = typeof RealtimeAuth.Type
+
+/** How a realtime model is reached: its voice protocol (`openai-realtime`, `openai-live`, `xai-realtime`, `gemini-live`), transports, and WebSocket auth mode. */
+export interface Realtime extends Schema.Schema.Type<typeof Realtime> {}
+export const Realtime = Schema.Struct({
+  protocol: Schema.String,
+  transports: Schema.Array(Schema.Literals(["webrtc", "websocket"])).pipe(optional),
+  auth: RealtimeAuth.pipe(optional),
+}).annotate({ identifier: "Model.Realtime" })
+
 export interface Variant extends Schema.Schema.Type<typeof Variant> {}
 export const Variant = Schema.Struct({
   id: VariantID,
   ...Overlays,
   settings: VariantSettings.pipe(optional),
 }).annotate({ identifier: "Model.Variant" })
+
+/**
+ * Set on a model that is another model served faster or slower, such as "gpt-5.5-fast" for "gpt-5.5". Clients offer
+ * it as a speed of that model instead of listing it.
+ */
+export interface Speed extends Schema.Schema.Type<typeof Speed> {}
+export const Speed = Schema.Struct({
+  /** The same provider's model at its standard speed. */
+  base: ID,
+  /** The speed's name, such as "fast" or "flex". */
+  id: Schema.String,
+  /** Whether it is faster than the standard speed. A slower speed trades latency for a lower price. */
+  faster: Schema.Boolean,
+}).annotate({ identifier: "Model.Speed" })
+
+/**
+ * Set on a model priced below its regular price for a while, as models.dev lists it ("half price until March"). Clients
+ * show it as an offer.
+ */
+export interface Promotion extends Schema.Schema.Type<typeof Promotion> {}
+export const Promotion = Schema.Struct({
+  /** The price now as a share of the regular price: 0.5 is half price, 0 is free. */
+  factor: Schema.Finite,
+  /** The first UTC day (YYYY-MM-DD) at the regular price again. */
+  until: Schema.String,
+}).annotate({ identifier: "Model.Promotion" })
 
 export interface Info extends Schema.Schema.Type<typeof Info> {}
 export const Info = Schema.Struct({
@@ -124,9 +176,17 @@ export const Info = Schema.Struct({
   name: Schema.String,
   compatibility: Compatibility.pipe(optional),
   package: Provider.Package.pipe(optional),
+  realtime: Realtime.pipe(optional),
   ...Overlays,
   capabilities: Capabilities,
   variants: Schema.Array(Variant),
+  /** Experimental: may change without compatibility guarantees. */
+  experimental: Schema.Struct({
+    speed: Speed.pipe(optional),
+    promotion: Promotion.pipe(optional),
+    /** The provider's default effort, when it names one of this model's variants. */
+    defaultVariant: VariantID.pipe(optional),
+  }).pipe(optional),
   time: Schema.Struct({
     released: Schema.Finite,
   }),

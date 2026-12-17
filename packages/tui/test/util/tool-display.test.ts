@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test"
+import { stringWidth } from "../../src/util/string-width"
 import {
   canonicalToolName,
   finiteNumber,
+  fitExecuteCallSummary,
   primitiveInputSummary,
   toolDisplayMetadata,
   webSearchProviderLabel,
@@ -61,5 +63,45 @@ describe("toolDisplayMetadata", () => {
     expect(toolDisplayMetadata({ status: "completed", metadata: null })).toEqual({})
     expect(toolDisplayMetadata({ status: "completed", metadata: [] })).toEqual({})
     expect(toolDisplayMetadata(undefined)).toEqual({})
+  })
+})
+
+describe("fitExecuteCallSummary", () => {
+  const host = "https://raw.githubusercontent.com"
+  const raw = `${host}/opencode-ai/opencode/v1.0.0/code/lib/cli/src/generate.ts`
+
+  test.each([
+    ["fits unchanged", { method: "GET", url: raw }, 120, `fetch [method=GET, url=${raw}]`],
+    ["keeps host and final segment", { method: "GET", url: raw }, 71, `fetch [method=GET, url=${host}/…/generate.ts]`],
+    ["keeps host when path segment does not fit", { method: "GET", url: raw }, 59, `fetch [method=GET, url=${host}/…]`],
+    [
+      "leaves non-HTTP schemes unchanged",
+      { url: "ftp://files.example.com/a/b/c.tgz" },
+      30,
+      "fetch [url=ftp://files.example.com/a/b/c.tgz]",
+    ],
+    [
+      "elides userinfo to keep the hostname",
+      { url: "https://very-long-username:very-long-password@example.com/v1/items/report.json" },
+      48,
+      "fetch [url=https://…@example.com/…/report.json]",
+    ],
+    [
+      "truncates competing sibling args before the hostname",
+      { method: "POST", body: "x".repeat(80), url: raw },
+      71,
+      `fetch [method=POST, body=xxx…, url=${host}/…]`,
+    ],
+  ] as const)("%s", (_name, input, width, expected) => {
+    expect(fitExecuteCallSummary({ tool: "fetch", status: "completed", input }, width)).toBe(expected)
+  })
+
+  test("respects terminal cell width for wide characters", () => {
+    const actual = fitExecuteCallSummary(
+      { tool: "fetch", status: "completed", input: { url: "https://例え.jp/ディレクトリ/サブ/ファイル.txt" } },
+      34,
+    )
+    expect(actual).toBe("fetch [url=https://例え.jp/ディ…]")
+    expect(stringWidth(actual)).toBeLessThanOrEqual(34)
   })
 })

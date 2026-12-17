@@ -3,18 +3,21 @@ export * as Project from "./project.js"
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
 import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
-import path from "path"
+import path, { type PlatformPath } from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Git } from "./git.js"
 import { AppProcess } from "@opencode/util/process"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { ProjectSchema } from "./project/schema.js"
-import { ProjectTable, upsertProject } from "./project/sql.js"
+import { ProjectTable, upsertProject, visibleProject } from "./project/sql.js"
+import { KV } from "./kv.js"
 import { ProjectIcon } from "./project/icon.js"
 import { WorktreeTable } from "./worktree/sql.js"
 
@@ -52,16 +55,25 @@ export const root = Effect.fn("Project.root")(
     fs: { readonly exists: (path: string) => Effect.Effect<boolean, unknown> },
     input: AbsolutePath,
     markers: readonly string[] = [".git", ".hg"],
+    rules: Pick<PlatformPath, "dirname" | "join"> = path,
   ) {
-    for (let current: string = input; ; current = path.dirname(current)) {
+    for (let current: string = input; ; current = rules.dirname(current)) {
       for (const marker of markers) {
-        if (yield* fs.exists(path.join(current, marker))) return AbsolutePath.make(current)
+        if (yield* fs.exists(rules.join(current, marker))) return AbsolutePath.make(current)
       }
-      if (path.dirname(current) === current) return undefined
+      if (rules.dirname(current) === current) return undefined
     }
   },
   Effect.orElseSucceed(() => undefined),
 )
+
+// An independent Project key keeps each scratch folder's permissions and working root separate.
+const uuid = Schema.is(Schema.String.check(Schema.isUUID(4)))
+export const scratch = Effect.fn("Project.scratch")(function* (fs: FSUtil.Interface, global: Global.Interface) {
+  const directory = path.join(global.data, "scratch", crypto.randomUUID())
+  yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 })
+  return { directory: AbsolutePath.make(yield* fs.resolve(directory)) }
+})
 
 export const ACTIVATE_INTERVAL = 60_000
 const SWEEP_INTERVAL = Duration.hours(1)
@@ -80,6 +92,8 @@ export interface ListInput {
 export interface ResolveOptions {
   /** Discover ownership without persisting or announcing it. */
   readonly persist?: boolean
+  /** Whether the path lives on this host's filesystem. Defaults to true. */
+  readonly local?: boolean
 }
 
 export interface ActivateOptions {
@@ -136,15 +150,23 @@ const layer = Layer.effect(
     const bus = yield* Bus.Service
     const db = (yield* Database.Service).db
     const scope = yield* Scope.Scope
+    const host = yield* EnvironmentHost.Service
+    const hostLocal = host.available
+    const global = yield* Global.Service
+    const scratchRoot = path.join(yield* fs.resolve(global.data), "scratch")
 
+    const directoryID = (directory: AbsolutePath) => ID.make(Hash.fast(`directory:${directory}`))
     const announcing = new Set<string>()
-    const persist = Effect.fnUntraced(function* (project: Resolved) {
-      const previous = yield* db
-        .select({ canonical: ProjectTable.worktree })
-        .from(ProjectTable)
-        .where(eq(ProjectTable.id, project.id))
-        .get()
-        .pipe(Effect.orDie)
+    const refreshingIcons = new Set<ID>()
+    const persist = Effect.fnUntraced(function* (project: Resolved, local = true) {
+      const previous = local
+        ? yield* db
+            .select({ canonical: ProjectTable.worktree })
+            .from(ProjectTable)
+            .where(eq(ProjectTable.id, project.id))
+            .get()
+            .pipe(Effect.orDie)
+        : undefined
       yield* upsertProject(db, project).pipe(Effect.orDie)
       const unarchived = yield* db
         .update(ProjectTable)
@@ -155,6 +177,7 @@ const layer = Layer.effect(
         .pipe(Effect.orDie)
       // Clones share a project ID; only replace a canonical directory that is gone.
       const replaced =
+        local &&
         previous &&
         previous.canonical !== project.canonical &&
         !(yield* fs.exists(previous.canonical).pipe(Effect.orElseSucceed(() => true)))
@@ -168,11 +191,15 @@ const layer = Layer.effect(
           : undefined
       const changed = replaced ?? unarchived
       if (changed) yield* bus.publish(ProjectSchema.Event.Updated, fromRow(changed))
-      yield* ProjectIcon.refresh(fs, db, project.id).pipe(
-        Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
-        Effect.ignoreCause,
-        Effect.forkIn(scope),
-      )
+      if (local && !refreshingIcons.has(project.id)) {
+        refreshingIcons.add(project.id)
+        yield* ProjectIcon.refresh(fs, db, project.id, project.directory).pipe(
+          Effect.ensuring(Effect.sync(() => refreshingIcons.delete(project.id))),
+          Effect.flatMap((row) => (row ? bus.publish(ProjectSchema.Event.Updated, fromRow(row)) : Effect.void)),
+          Effect.ignoreCause,
+          Effect.forkIn(scope),
+        )
+      }
       if (!project.vcs) return project
       const directories: Array<{ projectID: ID; directory: AbsolutePath; strategy?: Worktree.StrategyID }> = [
         { projectID: project.id, directory: project.canonical },
@@ -201,6 +228,7 @@ const layer = Layer.effect(
             .pipe(Effect.orDie)
           if (stored) return
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
+          const dirID = directoryID(directory)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -229,7 +257,7 @@ const layer = Layer.effect(
             {
               projectID: item.projectID,
               directory: item.directory,
-              previous: project.previous ?? ID.global,
+              previous: project.previous ?? (item.projectID === dirID ? ID.global : dirID),
               ...(adopted.length ? { adopted: adopted.map((candidate) => candidate.id) } : {}),
             },
             {
@@ -251,7 +279,7 @@ const layer = Layer.effect(
       const rows = yield* db
         .select()
         .from(ProjectTable)
-        .where(input?.archived ? undefined : isNull(ProjectTable.time_archived))
+        .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
@@ -274,7 +302,7 @@ const layer = Layer.effect(
                 : null,
           time_updated: Date.now(),
         })
-        .where(eq(ProjectTable.id, input.projectID))
+        .where(and(visibleProject, eq(ProjectTable.id, input.projectID)))
         .returning()
         .get()
         .pipe(Effect.orDie)
@@ -298,6 +326,7 @@ const layer = Layer.effect(
     })
     const activate = (projectID: ID, options?: ActivateOptions): Effect.Effect<void> =>
       Effect.suspend(() => {
+        if (projectID.startsWith("scratch-")) return Effect.void
         const timestamp = now()
         const last = activated.get(projectID)
         if (last !== undefined && timestamp - last < ACTIVATE_INTERVAL) return Effect.void
@@ -374,7 +403,7 @@ const layer = Layer.effect(
             )
       const resolved: Resolved = {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(AbsolutePath.make(yield* fs.resolve(canonical))),
         directory: repo.worktree,
         canonical,
         vcs: { type: "git" as const, store: repo.commonDirectory },
@@ -417,15 +446,31 @@ const layer = Layer.effect(
       const id = previous ?? (yield* hgRoot(worktree))
       return {
         previous,
-        id: id ?? ID.global,
+        id: id ?? directoryID(worktree),
         directory: worktree,
         vcs: { type: "hg" as const, store: dotHg },
       }
     })
 
     const resolve = Effect.fn("Project.resolve")(function* (input: AbsolutePath, options?: ResolveOptions) {
-      const save = (project: Resolved) => (options?.persist === false ? Effect.succeed(project) : persist(project))
+      const local = hostLocal && options?.local !== false
+      const save = (project: Resolved) =>
+        options?.persist === false ? Effect.succeed(project) : persist(project, local)
+      if (!local) {
+        return yield* save({
+          id: directoryID(input),
+          directory: input,
+          canonical: input,
+          vcs: undefined,
+        })
+      }
       const directory = AbsolutePath.make(yield* fs.resolve(input))
+      // Previously created sessions must still resolve when no_project is off.
+      if (path.dirname(directory) === scratchRoot && uuid(path.basename(directory))) {
+        const project = { id: ID.make(`scratch-${path.basename(directory)}`), directory, canonical: directory }
+        if (options?.persist !== false) yield* upsertProject(db, project).pipe(Effect.orDie)
+        return project
+      }
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
         Effect.map((matches) => matches[0]),
         Effect.orElseSucceed(() => undefined),
@@ -451,7 +496,7 @@ const layer = Layer.effect(
       }
 
       return yield* save({
-        id: ID.make(Hash.fast(`directory:${directory}`)),
+        id: directoryID(directory),
         directory,
         canonical: directory,
         vcs: undefined,
@@ -459,6 +504,7 @@ const layer = Layer.effect(
     })
 
     const sweep = Effect.fn("Project.sweep")(function* () {
+      if (!hostLocal) return
       const cutoff = Date.now() - Duration.toMillis(SWEEP_INTERVAL)
       // Projects touched since the cutoff are left alone. Checking again in the update means a
       // resolve that moves the canonical directory mid-sweep bumps time_updated and wins.
@@ -470,7 +516,7 @@ const layer = Layer.effect(
       const projects = yield* db
         .select({ id: ProjectTable.id, canonical: ProjectTable.worktree })
         .from(ProjectTable)
-        .where(and(idle, ne(ProjectTable.id, ID.global)))
+        .where(and(visibleProject, idle, ne(ProjectTable.id, ID.global)))
         .all()
         .pipe(Effect.orDie)
       const worktrees = yield* db.select().from(WorktreeTable).all().pipe(Effect.orDie)
@@ -512,7 +558,7 @@ export function configured(options?: Options) {
   return makeGlobalNode({
     service: Service,
     layer: options?.now ? layer.pipe(Layer.provide(Layer.succeed(Now, options.now))) : layer,
-    deps: [Bus.node, Database.node, FSUtil.node, Git.node, AppProcess.node],
+    deps: [Bus.node, EnvironmentHost.node, Database.node, FSUtil.node, Global.node, Git.node, AppProcess.node],
   })
 }
 
@@ -522,7 +568,13 @@ export const sweepNode = makeGlobalNode({
   name: "project-archive-sweep",
   layer: Layer.effectDiscard(
     Effect.gen(function* () {
+      const host = yield* EnvironmentHost.Service
+      if (!host.available) return
       const project = yield* Service
+      const fs = yield* FSUtil.Service
+      const database = yield* Database.Service
+      const kv = yield* KV.Service
+      const bus = yield* Bus.Service
       yield* project
         .sweep()
         .pipe(
@@ -530,7 +582,10 @@ export const sweepNode = makeGlobalNode({
           Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
           Effect.forkScoped,
         )
+      yield* ProjectIcon.refreshStale(fs, database.db, kv, (row) =>
+        bus.publish(ProjectSchema.Event.Updated, fromRow(row)),
+      ).pipe(Effect.ignoreCause({ log: "Error", message: "Project icon refresh failed" }), Effect.forkScoped)
     }),
   ),
-  deps: [node],
+  deps: [EnvironmentHost.node, FSUtil.node, Database.node, KV.node, Bus.node, node],
 })

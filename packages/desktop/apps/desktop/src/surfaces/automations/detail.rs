@@ -1,0 +1,384 @@
+//! Selected automation: controls above independently scrolling definition and run details.
+
+use opencode_i18n::t;
+use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
+use opencode_ui::palette::{Pal, kit};
+use opencode_ui::widgets::button;
+use rune::{Direction, El, Tx, col, el, row, text};
+use rune_kit::{ButtonVariant, ControlSize};
+use rune_theme_opencode::icons as ic;
+use serde_json::Value;
+
+use crate::App;
+
+use super::AUTOMATIONS;
+use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
+use super::parts::{
+    BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
+    selectable_text, session_link,
+};
+use super::source::{self, Entry, MutatePhase, Operation};
+
+/// The section that holds what a run does: its prompt, code or command.
+pub(super) const DO_BODY: &str = "auto-do-body";
+
+pub(super) fn inspector(s: &App, p: &Pal, entry: &Entry, multi_project: bool, width: f32) -> El {
+    let info = &entry.row;
+    let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
+    let busy = !matches!(s.kernel.slots.get(&AUTOMATIONS).mutate, MutatePhase::Idle);
+    let running = source::is_running(s, entry);
+    let mut definition = col().w_full().child(action_section(p, s, entry));
+    if let AutomationAction::Code { args: Some(args), .. } = &info.action {
+        let args = Section {
+            slot: "auto-do-args",
+            glyph: &ic::CODE_SLASH,
+            title: t!("automations.args"),
+            description: Some(text(t!("automations.argsHint")).font(META).color(p.muted).wrap()),
+            body: &serde_json::to_string_pretty(args).unwrap_or_else(|_| args.to_string()),
+            kind: Body::Arguments,
+        };
+        definition = definition.child(rule(p)).child(args.render(s, p, &entry.key));
+    }
+
+    let output = if failed {
+        Some(failure_card(s, p, entry, busy))
+    } else {
+        info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()).map(|out| {
+            Section {
+                slot: "auto-last-output",
+                glyph: &ic::TERMINAL,
+                title: t!("automations.lastOutput"),
+                description: info.last_run_at.map(|at| {
+                    row().w_full().flex_wrap().gap(6.0).center_y()
+                        .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
+                        .child(text("·").font(META).color(p.faint))
+                        .child(instant_with_zone(p, format_date(at), at, &info.tz, META))
+                }),
+                body: out,
+                kind: Body::Output,
+            }.render(s, p, &entry.key)
+        })
+    };
+    let result = col().w_full()
+        .children(output.map(|out| col().w_full().child(out).child(rule(p))))
+        .child(details(s, p, entry));
+    let scroll = |key: &'static str, content: El, weight: f32| {
+        let viewport = col().min_w(0.0).min_h(0.0).grow(weight).shrink().scroll_fade(rune::ScrollFade::strength(16.0));
+        session_view::scroller::scroller(key)
+            .bar(session_view::scroller::Bar::ScrollView)
+            .build::<App>(p, viewport, content)
+    };
+    let header = header(p, entry, multi_project, failed, busy, running, width);
+    let article = col().key("auto-detail-article").role("article").grow(1.0).shrink().min_w(0.0).min_h(0.0);
+    if width < 720.0 {
+        // Keep actions reachable without pinning a multi-line header in a short stacked pane.
+        let content = col().w_full().child(header).child(definition).child(rule(p)).child(result);
+        return article.child(scroll("automations-detail-scroll", content, 1.0));
+    }
+    article.child(header).child(
+        row().w_full().grow(1.0).shrink().min_h(0.0)
+            .child(scroll("automations-detail-scroll", definition, if width >= 1200.0 { 1.55 } else { 1.32 }))
+            .child(el().w(0.5).h_full().fill(p.border).a11y_hidden())
+            .child(scroll("automations-result-scroll", result, 1.0).fill(p.bg_base.mix(p.bg_deep, 0.25))),
+    )
+}
+
+fn header(p: &Pal, entry: &Entry, multi_project: bool, failed: bool, busy: bool, running: bool, width: f32) -> El {
+    let info = &entry.row;
+    let is_event = matches!(info.trigger, AutomationTrigger::Event { .. });
+    let live = info.status == AutomationStatus::Active && is_event;
+    let expired = info.status == AutomationStatus::Done && info.last_outcome == Some(AutomationOutcome::Expired);
+
+    let status_el = if running {
+        row()
+            .gap(6.0)
+            .center_y()
+            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
+            .child(text(t!("automations.status.running")).font(BODY).color(p.text))
+    } else if failed {
+        status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
+    } else if expired && let Some(at) = info.expires {
+        let template = t!("automations.endedOn", date = SLOT);
+        sentence(template, instant_with_zone(p, format_date(at), at, &info.tz, BODY), p.muted)
+    } else if live {
+        status_pill(p.success, true, text(t!("automations.note.live")).font(BODY).color(p.success))
+    } else if info.status == AutomationStatus::Paused {
+        text(t!("automations.status.paused")).font(BODY).color(p.muted)
+    } else {
+        let ink = if info.status == AutomationStatus::Active { p.text } else { p.muted };
+        text(status_label(info)).font(BODY).color(ink)
+    };
+
+    let trigger_el = if let AutomationTrigger::Event { args, .. } = &info.trigger {
+        match event_filter_tooltip(args.as_ref()) {
+            Some(tip) => text(entry.trigger.clone())
+                .key("auto-when-trigger")
+                .font(BODY)
+                .color(p.text)
+                .help(tip)
+                .help_above()
+                .dir(Direction::Auto),
+            None => text(entry.trigger.clone()).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto),
+        }
+    } else if let Some((before, time, after)) = trigger_time_span(info, &entry.trigger) {
+        let time_el = match at_trigger_instant(info) {
+            Some(at_ms) => instant_with_zone(p, time, at_ms, &info.tz, BODY),
+            None => time_with_zone(p, time, &info.tz, BODY),
+        };
+        let mut r = row().key("auto-when-trigger").center_y().shrink().min_w(0.0);
+        if !before.is_empty() {
+            r = r.child(text(before).font(BODY).color(p.muted));
+        }
+        r = r.child(time_el);
+        if !after.is_empty() {
+            r = r.child(text(after).font(BODY).color(p.muted));
+        }
+        r
+    } else {
+        text(entry.trigger.clone()).key("auto-when-trigger").font(BODY).color(p.muted).dir(Direction::Auto)
+    };
+
+    let mut sub = row()
+        .key("auto-detail-status")
+        .w_full()
+        .mt(4.0)
+        .flex_wrap()
+        .gap(8.0)
+        .center_y()
+        .child(status_el)
+        .child(text("·").font(BODY).color(p.faint))
+        .child(trigger_el);
+    if multi_project && !entry.project_name.trim().is_empty() {
+        sub = sub
+            .child(text("·").font(BODY).color(p.faint))
+            .child(text(entry.project_name.clone()).font(BODY).color(p.muted).dir(Direction::Auto));
+    }
+
+    let mut actions = row().key("auto-detail-actions").gap(8.0).center_y();
+    // Event watches run only when their event arrives (`packages/app/src/automations/view.tsx`).
+    if info.status == AutomationStatus::Active && !matches!(info.trigger, AutomationTrigger::Event { .. }) {
+        if running {
+            actions = actions.child(
+                button(t!("automations.action.running"), ButtonVariant::Loading)
+                    .control_size(ControlSize::Small)
+                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)))
+                    .build(&kit(p))
+                    .key("auto-run-now"),
+            );
+        } else {
+            let target = entry.clone();
+            actions = actions.child(
+                button(t!("automations.action.runNow"), ButtonVariant::Neutral)
+                    .control_size(ControlSize::Small)
+                    .disabled(busy)
+                    .on_press(move |s: &mut App, tx: &mut Tx| source::mutate(s, &target, Operation::Run, tx))
+                    .build(&kit(p))
+                    .key("auto-run-now"),
+            );
+        }
+    }
+    if info.status != AutomationStatus::Done {
+        let paused = info.status == AutomationStatus::Paused;
+        let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
+        let op = if paused { Operation::Resume } else { Operation::Pause };
+        let target = entry.clone();
+        actions = actions.child(
+            button(label, ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(busy)
+                .on_press(move |s: &mut App, tx: &mut Tx| source::mutate(s, &target, op, tx))
+                .build(&kit(p))
+                .key("auto-pause-resume"),
+        );
+    }
+    let (key, server, id, name) = (entry.key.clone(), entry.server.clone(), info.id.clone(), info.name.clone());
+    actions = actions.child(
+        button(t!("automations.delete.button"), ButtonVariant::Danger)
+            .control_size(ControlSize::Small)
+            .disabled(busy)
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                super::ask_delete(s, key.clone(), server.clone(), id.clone(), name.clone());
+            })
+            .build(&kit(p))
+            .key("auto-delete"),
+    );
+
+    let heading = col()
+        .min_w(0.0)
+        .child(text(info.name.clone()).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
+        .child(sub);
+    let controls = if width < 490.0 {
+        col().gap(10.0).child(heading.w_full()).child(actions.flex_wrap())
+    } else {
+        row().gap(12.0).center_y().child(heading.grow(1.0).shrink()).child(actions)
+    };
+    col()
+        .key("auto-detail-header")
+        .w_full()
+        .child(controls.w_full().px(18.0).py(10.0).min_h(64.0))
+        .child(rule(p))
+}
+
+fn failure_card(s: &App, p: &Pal, entry: &Entry, busy: bool) -> El {
+    let info = &entry.row;
+    let heading = if info.status == AutomationStatus::Paused {
+        status_label(info)
+    } else {
+        t!("automations.lastRunFailed")
+    };
+    let mut title_line = row()
+        .w_full()
+        .flex_wrap()
+        .gap(6.0)
+        .center_y()
+        .child(text(heading).font(BODY_MED).color(p.danger));
+    if let Some(at) = info.last_run_at {
+        title_line = title_line.child(rune::el::text_fmt(format_args!("· {}", relative_time(at, s.now_minute_ms()))).font(BODY).color(p.muted));
+    }
+    let mut left = col().w_full().gap(6.0).child(title_line);
+    if let Some(out) = info.last_output.as_deref().map(str::trim_end).filter(|o| !o.is_empty()) {
+        let vp = col().w_full().max_h(128.0);
+        let excerpt = selectable_text(out.to_owned(), CODE, p.muted, Direction::Ltr);
+        left = left.child(session_view::scroller::scroller("auto-failure-output").build::<App>(p, vp, excerpt));
+    }
+
+    let fix_entry = entry.clone();
+    let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
+        button(t!("automations.action.fixInSession"), ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut App, tx: &mut Tx| super::fix_in_session(s, &fix_entry, tx))
+            .build(&kit(p))
+            .key("auto-fix-in-session"),
+    );
+    if info.status == AutomationStatus::Paused {
+        let resume_entry = entry.clone();
+        btns = btns.child(
+            button(t!("automations.action.resume"), ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .disabled(busy)
+                .on_press(move |s: &mut App, tx: &mut Tx| source::mutate(s, &resume_entry, Operation::Resume, tx))
+                .build(&kit(p))
+                .key("auto-failure-resume"),
+        );
+    }
+
+    col()
+        .key("auto-failure-card")
+        .role("alert")
+        .w_full()
+        .px(18.0)
+        .py(16.0)
+        .gap(12.0)
+        .child(left)
+        .child(btns)
+}
+
+fn action_section(p: &Pal, s: &App, entry: &Entry) -> El {
+    let (desc, body, kind) = match &entry.row.action {
+        AutomationAction::Prompt { prompt, to } => {
+            let desc = match to {
+                AutomationTarget::Session(id) => {
+                    let link = session_link(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
+                    sentence(t!("automations.do.prompt", session = SLOT), link, p.muted)
+                }
+                AutomationTarget::Subagent(agent) => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
+            };
+            (desc, prompt.as_str(), Body::Prompt)
+        }
+        AutomationAction::Code { code, .. } => {
+            let desc = sentence(t!("automations.do.code", token = SLOT), inline_token(p, "send"), p.muted);
+            (desc, code.as_str(), Body::Script)
+        }
+        AutomationAction::Shell { command } => {
+            let desc = text(t!("automations.do.shell")).font(BODY).color(p.muted).wrap();
+            (desc, command.as_str(), Body::Command)
+        }
+    };
+    Section {
+        slot: DO_BODY,
+        glyph: super::list::action_icon(&entry.row.action),
+        title: t!("automations.action"),
+        description: Some(desc),
+        body,
+        kind,
+    }.render(s, p, &entry.key)
+}
+
+fn details(s: &App, p: &Pal, entry: &Entry) -> El {
+    let info = &entry.row;
+    let mut rows = col().key("auto-detail-meta").w_full().padding(18.0).gap(12.0)
+        .child(text(t!("plugin.browser.review.details")).font(BODY_MED).color(p.text));
+    if info.status == AutomationStatus::Active
+        && let Some(at) = info.next_due_at
+    {
+        let next_val = row()
+            .flex_wrap()
+            .gap(4.0)
+            .center_y()
+            .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
+            .child(text("·").font(META).color(p.faint))
+            .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
+        rows = rows.child(field(p, t!("automations.nextRunLabel"), next_val));
+    }
+    let shown = s.tilde(&entry.server, &info.directory);
+    rows = rows.child(field(
+        p,
+        t!("automations.folder"),
+        row().child(copy_path_button(s, p, &entry.key, shown, info.directory.clone())),
+    ));
+    if let (Some(id), Some(name)) = (&info.session_id, &entry.creator) {
+        rows = rows.child(field(
+            p,
+            t!("automations.creator"),
+            row().child(session_link(p, "auto-creator-link", entry.server.clone(), id, name.clone(), META_MED)),
+        ));
+    }
+    if info.status != AutomationStatus::Done
+        && let Some(at) = info.expires
+    {
+        rows = rows.child(field(p, t!("automations.expires"), instant_with_zone(p, format_date(at), at, &info.tz, META)));
+    }
+    rows
+}
+
+fn status_pill(dot_color: rune::Color, show_dot: bool, label: El) -> El {
+    row()
+        .gap(6.0)
+        .center_y()
+        .children(show_dot.then(|| el().size(6.0, 6.0).radius(3.0).fill(dot_color).a11y_hidden()))
+        .child(label)
+}
+
+fn time_with_zone(p: &Pal, words: String, tz: &str, font: rune::TextStyle) -> El {
+    text(words).font(font).color(p.text).help(tz.to_owned()).help_above()
+}
+
+fn instant_with_zone(p: &Pal, words: String, at_ms: i64, tz: &str, font: rune::TextStyle) -> El {
+    let (primary, secondary) = instant_zone_tooltip(at_ms, tz);
+    let el = text(words).font(font).color(p.text).help(primary).help_above();
+    match secondary {
+        Some(row) => el.help_row(row),
+        None => el,
+    }
+}
+
+fn event_filter_tooltip(args: Option<&serde_json::Map<String, Value>>) -> Option<String> {
+    let map = args.filter(|m| !m.is_empty())?;
+    if map.values().any(|v| v.is_object() || v.is_array()) {
+        return serde_json::to_string_pretty(&Value::Object(map.clone())).ok();
+    }
+    Some(map.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", "))
+}
+
+fn unknown_session(title: Option<String>) -> String {
+    title.unwrap_or_else(|| t!("automations.session.unknown").to_owned())
+}
+
+const SLOT: &str = "\u{1}";
+
+fn sentence(template: String, slot: El, ink: rune::Color) -> El {
+    let (before, after) = template.split_once(SLOT).unwrap_or((&template, ""));
+    let words = |part: &str| (!part.is_empty()).then(|| text(part.to_owned()).font(BODY).color(ink));
+    row().w_full().flex_wrap().center_y().children(words(before)).child(slot).children(words(after))
+}

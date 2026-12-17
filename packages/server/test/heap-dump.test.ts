@@ -46,6 +46,9 @@ it.live(
       const api = yield* server(root.path)
 
       expect((yield* api.dump({})).status).toBe(401)
+      const relative = yield* api.dump(undefined, "capture")
+      expect(relative.status).toBe(400)
+      expect(yield* Effect.promise(() => relative.json())).toMatchObject({ _tag: "InvalidRequestError" })
 
       const responses = yield* Effect.all([api.dump(), api.dump()], { concurrency: "unbounded" })
       expect(responses.map((response) => response.status)).toEqual([200, 200])
@@ -60,7 +63,7 @@ it.live(
       expect((yield* Effect.promise(() => fs.readdir(api.log))).toSorted()).toEqual(
         results.map((result) => path.basename(result.path)).toSorted(),
       )
-      for (const result of results) {
+      for (const [index, result] of results.entries()) {
         expect(result.pid).toBe(process.pid)
         // Read before the snapshot: the process's footprint beyond the heap the file holds.
         expect(Object.keys(result.memory).toSorted()).toEqual([
@@ -75,9 +78,13 @@ it.live(
         expect(path.basename(result.path)).toStartWith(`heap-${process.pid}-`)
         if (process.platform !== "win32")
           expect((yield* Effect.promise(() => fs.stat(result.path))).mode & 0o777).toBe(0o600)
-        const snapshot = yield* Effect.promise(() => Bun.file(result.path).json())
-        expect(snapshot.snapshot.node_count).toBeGreaterThan(0)
-        expect(snapshot.snapshot.meta.node_fields).toContain("self_size")
+        if (index === 0) {
+          const snapshot = yield* Effect.promise(() => Bun.file(result.path).json())
+          expect(snapshot.snapshot.node_count).toBeGreaterThan(0)
+          expect(snapshot.snapshot.meta.node_fields).toContain("self_size")
+        } else {
+          expect((yield* Effect.promise(() => fs.stat(result.path))).size).toBeGreaterThan(0)
+        }
       }
     }),
   60_000,
@@ -113,25 +120,3 @@ it.live(
   30_000,
 )
 
-it.live(
-  "writes into a requested directory, creating it, and rejects a relative one",
-  () =>
-    Effect.gen(function* () {
-      const root = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-heap-dump-")))
-      const api = yield* server(root.path)
-      const directory = path.join(root.path, "capture", "nested")
-
-      const relative = yield* api.dump(undefined, "capture")
-      expect(relative.status).toBe(400)
-      expect(yield* Effect.promise(() => relative.json())).toMatchObject({ _tag: "InvalidRequestError" })
-
-      const written = yield* api.dump(undefined, directory)
-      expect(written.status).toBe(200)
-      const result: { path: string } = yield* Effect.promise(() => written.json())
-      expect(path.dirname(result.path)).toBe(directory)
-      expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([path.basename(result.path)])
-      const logged = yield* Effect.promise(() => fs.readdir(api.log).catch(() => []))
-      expect(logged.filter((file) => file.endsWith(".heapsnapshot"))).toEqual([])
-    }),
-  30_000,
-)

@@ -91,13 +91,23 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
   options: { history: boolean; loadCatalog?: typeof loadCatalogIdentity },
 ) {
   const retentionStats = yield* RetentionStatRepo
+  const modelStats = yield* ModelStatRepo
+  const geoStats = yield* GeoStatRepo
   const range = syncRange(startedAt, options.history)
   const identity = yield* Effect.promise(options.loadCatalog ?? loadCatalogIdentity)
   // Without the catalog every period written would attribute models to
   // "unknown"; fail so the run retries instead.
   if (!identity.catalog) return yield* Effect.fail(new CatalogUnavailableError())
   if (identity.stale) yield* Effect.logWarning("model catalog unavailable; using cached identity")
-  const retentionAvailable = yield* retentionStats.available()
+  const retentionEnd = range.retentionEnd && (yield* retentionStats.available()) ? range.retentionEnd : undefined
+  // Period steps only clean the periods they sync, and the site shows weeks older than any run recomputes.
+  yield* Effect.all(
+    [
+      modelStats.deleteModels(Resource.DataSyncConfig.dataset, hiddenStatModels()),
+      geoStats.deleteModels(Resource.DataSyncConfig.dataset, hiddenStatModels()),
+    ],
+    { concurrency: "unbounded", discard: true },
+  )
   yield* logRuntimeCheck()
 
   const plan: DataSyncPlan = {
@@ -112,8 +122,8 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
       start: period.start.toISOString(),
       end: period.end.toISOString(),
     })),
-    retentionPeriods: retentionAvailable
-      ? retentionPeriods(range.retentionStart, range.retentionEnd).map((period) => ({
+    retentionPeriods: retentionEnd
+      ? retentionPeriods(range.periodStart, retentionEnd).map((period) => ({
           start: period.start.toISOString(),
           end: period.end.toISOString(),
           returnStart: period.returnStart.toISOString(),
@@ -128,7 +138,7 @@ export const planDataSync = Effect.fn("StatSync.plan")(function* (
       periodEnd: plan.periodEnd,
       periods: plan.periods.length,
       retentionPeriods: plan.retentionPeriods.length,
-      retentionAvailable,
+      retentionAvailable: Boolean(retentionEnd),
     })}`,
   )
   return plan
@@ -250,11 +260,11 @@ export const syncRetentionCohort = Effect.fn("StatSync.retentionCohort")(functio
         ),
       )).flatMap((row) => toRetentionAggregate(row, catalog)),
   )
-  // Replace only after the query succeeds, so a failed query keeps the last cohort.
+  // Replace all three together after the query succeeds, including tiers with no eligible users.
   yield* retentionStats.replace(rows, {
     cohortDates: item.cohortDates,
     dataset: Resource.DataSyncConfig.dataset,
-    tier: "Go",
+    tiers: ["Go", "Zen", "all"],
   })
 
   const result = { cohortDate: item.cohortDates[0]!, rows: rows.length }

@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Media } from "../../media.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import type { AIError, MediaUsage, ProviderMetadata } from "../../schema/index.js"
+import { Usage, type AIError, type NativeMetadata } from "../../schema/index.js"
 import {
   SpeechAudioDeltaEvent,
   SpeechFinishEvent,
@@ -84,8 +84,8 @@ export const finish = (
   output: {
     readonly mediaType: string | undefined
     readonly info?: Media.Info
-    readonly usage?: MediaUsage
-    readonly providerMetadata?: ProviderMetadata
+    readonly usage?: Usage
+    readonly native?: NativeMetadata
     readonly detail?: string
   },
 ): Effect.Effect<ReadonlyArray<SpeechEvent>, AIError> => {
@@ -97,15 +97,17 @@ export const finish = (
     SpeechFinishEvent.make({
       audio: Media.bytes(concatBytes(state.chunks), output.mediaType, { info: output.info }),
       usage: output.usage,
-      providerMetadata: output.providerMetadata,
+      native: output.native,
     }),
   ])
 }
 
-export const headerUsage = (type: "characters" | "credits", value: string | undefined): MediaUsage | undefined => {
-  const amount = Number(value)
-  if (!Number.isFinite(amount)) return undefined
-  return type === "credits" ? { type, credits: amount } : { type, characters: amount }
+export const headerUsage = (unit: "inputCharacters" | "planCredits", value: string | undefined) => {
+  const trimmed = value?.trim()
+  if (!trimmed) return undefined
+  const amount = Number(trimmed)
+  if (!Number.isFinite(amount) || amount < 0) return undefined
+  return new Usage({ experimental: { [unit]: amount } })
 }
 
 export * as SpeechStream from "./speech-stream.js"

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { createAcpFixture, initialize } from "./subprocess"
 
-describe("acp lifecycle subprocess", () => {
+describe.concurrent("acp lifecycle subprocess", () => {
   test("stdin EOF exits cleanly", async () => {
     await using fixture = await createAcpFixture()
     const acp = fixture.spawn()
@@ -26,10 +26,7 @@ describe("acp lifecycle subprocess", () => {
 
       process.kill(servers[0], "SIGKILL")
 
-      const timeout = Promise.withResolvers<"running">()
-      const timer = setTimeout(() => timeout.resolve("running"), 10_000)
-      const exited = await Promise.race([acp.exited, timeout.promise]).finally(() => clearTimeout(timer))
-      expect(exited).toBe(1)
+      expect(await acp.exited).toBe(1)
       await acp[Symbol.asyncDispose]()
       expect(acp.stderr()).toContain("opencode acp: server exited unexpectedly (signal SIGKILL)")
     },

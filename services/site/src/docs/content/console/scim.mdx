@@ -20,7 +20,7 @@ https://opencode.ai/console/scim/v2
 
 Only workspace owners can set up directory sync or create and revoke its tokens.
 
-1. Open **Settings › Security** and click **Set up** under **Directory sync**.
+1. Open **Settings › Identity** and click **Set up directory sync**.
 2. Copy the **SCIM base URL** and the token. The token is shown only once, so store it in a secrets manager.
 
 Your identity provider sends the token on every request.
@@ -58,13 +58,15 @@ request.
 | ------------------------- | --------------------------------------------------------------------------------- |
 | Assign a person           | Added as **Member**. Existing members keep their role.                            |
 | Update a name             | Profile updated.                                                                  |
-| Unassign or deactivate    | Access suspended and shown as **Deactivated**. API keys they created are revoked. |
+| Unassign or deactivate    | Shown as **Deactivated**. Access is suspended, and personal API keys are revoked. |
 | Reassign                  | Access restored. Revoked keys stay revoked.                                       |
 | Delete                    | Removed from the workspace. Their account and other workspaces are unaffected.    |
 
-- Roles and email addresses are not changed by directory sync.
-- The last owner cannot be deactivated or deleted.
-- Workspaces with a [Go](/console/go) subscription cannot add members through directory sync.
+- Directory sync can change a person's sign-in email only if the workspace has verified both the current and new
+  domains. The change ends their existing sessions. Changing `userName` alone leaves the sign-in email unchanged.
+- The last active owner cannot be deactivated or deleted.
+- Go and Go Plus allow new members at no extra charge. On [Go Teams](/console/go), adding or reactivating a member
+  can incur a charge if their seat isn't already paid for.
 
 ## Groups
 
@@ -75,8 +77,10 @@ before pushing their groups.
 Platform Admins  →  platform-admins
 ```
 
-Each group tags its members with a tag named after the group. Under **Settings › Security › Group tags** you can
-rename a tag, point several groups at one tag, or stop tagging a group. Leaving a group removes its tag.
+Owners and admins can open **Settings › Identity** and use **Directory groups** to choose which workspace group
+each directory group syncs to.
+Several directory groups can sync to the same workspace group. Open **Team › Groups** to manage the rules that
+apply to its members.
 
 ## Rotate the token
 
@@ -89,5 +93,5 @@ tokens.
 
 ## SSO and directory sync
 
-Once a workspace has issued a token, SSO no longer [adds members automatically](/console/sso#automatic-membership).
-The directory decides who belongs, even if the token is later revoked.
+Creating a SCIM token pauses [automatic membership through SSO](/console/sso#automatic-membership). It resumes
+only when all tokens have been revoked and no SCIM users remain in the workspace. Deactivated users still count.
