@@ -74,7 +74,7 @@ fn step(state: &mut State, event: Event) -> Effect {
 pub fn dispatch(host: &mut dyn LineCommentsHost, event: Event, tx: &mut Tx) -> bool {
     // Polls without a deadline leave the tracked store untouched unless a foreign-server offer must clear.
     let event = if let Event::Tick(now) = event {
-        match &host.line_comments().selection {
+        match &host.line_comments_untracked().selection {
             State::Settling { offer, .. } | State::Shown(offer)
                 if !host.spot_on_active_server(&offer.spot) =>
             {

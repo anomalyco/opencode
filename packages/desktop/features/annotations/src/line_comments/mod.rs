@@ -55,6 +55,10 @@ pub type SavedCommentsLoaded = Box<dyn FnOnce(Vec<(String, String)>) + Send>;
 pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     /// Line-comments state (tracked read).
     fn line_comments(&self) -> &LineComments;
+    /// Line-comments state without registering a reactive read (for poll/tick gates).
+    fn line_comments_untracked(&self) -> &LineComments {
+        self.line_comments()
+    }
     /// Line-comments state (tracked write — callers only invoke when mutating).
     fn line_comments_mut(&mut self) -> &mut LineComments;
 

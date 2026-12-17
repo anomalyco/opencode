@@ -194,10 +194,10 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
 /// lines selected in a view that lost them to a reload.
 pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    if host.line_comments().sessions.values().any(|c| c.focus.target().is_some()) {
+    if host.line_comments_untracked().sessions.values().any(|c| c.focus.target().is_some()) {
         let now = tx.clock();
         let pending: Vec<(String, focus::Target, rune::machine::Attempt, f64)> = host
-            .line_comments()
+            .line_comments_untracked()
             .sessions
             .iter()
             .filter_map(|(sid, c)| Some((sid.clone(), c.focus.target()?.clone(), c.focus.deadline()?.0, c.focus.deadline()?.1)))
@@ -213,7 +213,7 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
             }
             let Some(surface) = host.showing_surface(&sid, &target.file) else { continue };
             let Some(range) = host
-                .line_comments()
+                .line_comments_untracked()
                 .session(&sid)
                 .and_then(|c| c.list.iter().find(|c| c.id == target.id))
                 .map(|c| c.selection)
@@ -242,7 +242,7 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
 /// A view that reloaded its lines (a changed diff, a reread file) shows the mode's lines again,
 /// as Desktop hands its viewer `selectedLines` on every render.
 fn resync(host: &mut dyn LineCommentsHost) {
-    let any = host.line_comments().sessions.values().any(|c| {
+    let any = host.line_comments_untracked().sessions.values().any(|c| {
         c.modes
             .values()
             .flat_map(|m| m.values())
@@ -255,7 +255,7 @@ fn resync(host: &mut dyn LineCommentsHost) {
     let mut wanted = Vec::new();
     {
         let ro: &dyn LineCommentsHost = &*host;
-        for (sid, c) in &ro.line_comments().sessions {
+        for (sid, c) in &ro.line_comments_untracked().sessions {
             for (&surface, m) in &c.modes {
                 for (path, mode) in m {
                     let Some(range) = mode.selected() else { continue };

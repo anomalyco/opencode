@@ -36,7 +36,7 @@ fn same_spot_key(a: &Spot, b: &Spot) -> bool {
 }
 
 fn clear_idle_mention_for(host: &mut dyn LineCommentsHost, spot: &Spot) {
-    let lc = host.line_comments();
+    let lc = host.line_comments_untracked();
     let clear = lc.mention_for.as_ref().is_some_and(|m| same_spot_key(m, spot))
         && !matches!(lc.mode(spot).draft().map(|d| &d.field.mention), Some(Mention::Loading { .. }));
     if clear {
@@ -211,7 +211,7 @@ pub fn line_comment_config(host: &dyn LineCommentsHost, spot: &Spot) -> Config {
 /// lets a lapsed request go.
 pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     {
-        let lc = host.line_comments();
+        let lc = host.line_comments_untracked();
         let foreign_selection = matches!(
             &lc.selection,
             selection::State::Settling { offer, .. } | selection::State::Shown(offer)
@@ -230,7 +230,7 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let now = tx.clock();
     let mut changed = selection::dispatch(host, selection::Event::Tick(now), tx);
     let fetched = {
-        let lc = host.line_comments();
+        let lc = host.line_comments_untracked();
         lc.mention_fetch.take().and_then(|res| Some((res, lc.mention_for.clone()?)))
     };
     if let Some(((attempt, items), spot)) = fetched {
@@ -251,7 +251,7 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut spots = Vec::new();
     {
         let ro: &dyn LineCommentsHost = &*host;
-        for (sid, c) in &ro.line_comments().sessions {
+        for (sid, c) in &ro.line_comments_untracked().sessions {
             for (&surface, m) in &c.modes {
                 for (path, mode) in m {
                     if let Some(Mention::Loading { due, .. }) = mode.draft().map(|d| &d.field.mention)
@@ -268,7 +268,7 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
         if !host.spot_on_active_server(&spot) {
             continue;
         }
-        let attempt = host.line_comments().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
+        let attempt = host.line_comments_untracked().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
         line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
         changed = true;
     }

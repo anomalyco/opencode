@@ -22,6 +22,10 @@ impl LineCommentsHost for App {
         self.kernel.slots.get(&LINE_COMMENTS)
     }
 
+    fn line_comments_untracked(&self) -> &LineComments {
+        self.kernel.slots.untracked(&LINE_COMMENTS)
+    }
+
     fn line_comments_mut(&mut self) -> &mut LineComments {
         self.kernel.slots.get_mut(&LINE_COMMENTS)
     }
