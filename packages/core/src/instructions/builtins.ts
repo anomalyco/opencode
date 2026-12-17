@@ -58,7 +58,7 @@ const layer = Layer.effect(
               },
             }),
             Instructions.make({
-              key: Instructions.Key.make("core/temporary"),
+              key: Instructions.Key.make("core/temp-dir"),
               codec: Schema.toCodecJson(Schema.String),
               read: Effect.succeed(input?.cwd?.machine ? Instructions.removed : global.tmp),
               render: {

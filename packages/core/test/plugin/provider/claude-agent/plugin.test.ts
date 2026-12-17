@@ -701,7 +701,7 @@ describe("ClaudeAgentPlugin session hooks", () => {
                 { key: "core/skill-guidance", text: "SKILLS" },
                 { key: "core/date", text: "DATE" },
                 { key: "core/environment", text: "ENVIRONMENT" },
-                { key: "core/temporary", text: "TEMPORARY" },
+                { key: "core/temp-dir", text: "TEMPORARY" },
                 { key: "api/deploy-target", text: "ENTRY" },
               ],
             },
