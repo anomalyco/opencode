@@ -60,8 +60,14 @@ pub fn trigger_label(row: &AutomationInfo) -> String {
 }
 
 /// During approval the automation has no persisted record or calculated next run yet.
+/// Includes non-empty event filter arguments inline so approval does not require hover.
 pub fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
-    format_trigger(trigger, None)
+    let label = format_trigger(trigger, None);
+    if let AutomationTrigger::Event { args: Some(args), .. } = trigger && !args.is_empty() {
+        let detail = args.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
+        return format!("{label} ({detail})");
+    }
+    label
 }
 
 fn format_trigger(trigger: &AutomationTrigger, row: Option<&AutomationInfo>) -> String {

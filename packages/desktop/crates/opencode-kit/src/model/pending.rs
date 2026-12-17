@@ -5,12 +5,15 @@ mod wire;
 use super::*;
 pub use wire::parse_permission;
 
-/// Code authorized up front to run unattended (`packages/core/src/automation/code.ts`).
+/// Shell command, script, or prompt authorized up front to run unattended
+/// (`packages/core/src/automation/{shell,code}.ts`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PermissionAutomation {
     pub name: String,
     pub trigger: Option<AutomationTrigger>,
     pub code: String,
+    pub command: String,
+    pub prompt: String,
 }
 
 /// Something a session is waiting on a person for.
