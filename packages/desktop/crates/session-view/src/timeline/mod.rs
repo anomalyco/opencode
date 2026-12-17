@@ -188,7 +188,7 @@ pub(crate) fn entries_in<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if user_shells.echoes(n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,
@@ -208,7 +208,7 @@ pub(crate) fn entries_for<'a>(
         .map(|m| match m {
             Message::Assistant(a) => Entry::Step(a),
             Message::Note { step, .. } => Entry::Step(step),
-            Message::Notice(n) if n.kind == model::NoticeKind::Idle => Entry::Idle,
+            Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => Entry::Idle,
             Message::Notice(n) if echoes_user_shell_in(t, shown, n) => Entry::Skip,
             Message::Notice(n) if crate::detail::notice_folds(n, detail) => Entry::Notice(n),
             _ => Entry::Skip,

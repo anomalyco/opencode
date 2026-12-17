@@ -216,7 +216,7 @@ fn separate_thought_row(messages: &[Message], detail: &crate::detail::Detail, ex
                     );
             }
             Message::Notice(n)
-                if n.kind != NoticeKind::Idle
+                if !matches!(n.kind, NoticeKind::Idle(_))
                     && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden
                         || super::echoes_user_shell(n, messages)) => {}
             _ => return false,

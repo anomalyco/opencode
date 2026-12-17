@@ -634,6 +634,7 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
             match &n.kind {
                 NoticeKind::Finished(f) => (&f.agent, f.subagent, std::mem::discriminant(&f.outcome), &f.shell, &f.child).hash(&mut h),
                 NoticeKind::Job { id, script, required, .. } => (id, script.map(|s| std::mem::discriminant(&s)), required).hash(&mut h),
+                NoticeKind::Idle(err) => err.as_deref().map(|e| (&e.kind, &e.message, e.status, e.retry_after_ms, &e.body)).hash(&mut h),
                 _ => {}
             }
         }

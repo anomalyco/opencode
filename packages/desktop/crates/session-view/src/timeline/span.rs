@@ -258,7 +258,7 @@ impl<'a> TurnBuild<'a> {
             match m {
                 Message::Assistant(a) => return project_impl::assistant_step_live(a, executing),
                 Message::Note { failed, step, .. } => return shell_live(*failed, step),
-                Message::Notice(n) if n.kind == model::NoticeKind::Idle => return false,
+                Message::Notice(n) if matches!(n.kind, model::NoticeKind::Idle(_)) => return false,
                 _ => {}
             }
         }

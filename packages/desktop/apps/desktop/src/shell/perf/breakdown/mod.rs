@@ -606,7 +606,8 @@ fn notice_heap_bytes(n: &Notice, seen_bytes: &mut HashSet<usize>) -> usize {
             .saturating_add(description.capacity())
             .saturating_add(body.as_deref().map_or(0, str::len)),
         NoticeKind::Text(s) => s.capacity(),
-        NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Restart => 0,
+        NoticeKind::Idle(err) => err.as_deref().map_or(0, |e| std::mem::size_of_val(e).saturating_add(e.kind.capacity()).saturating_add(e.message.capacity()).saturating_add(e.body.as_ref().map_or(0, String::capacity))),
     };
     n.id.capacity().saturating_add(body)
 }

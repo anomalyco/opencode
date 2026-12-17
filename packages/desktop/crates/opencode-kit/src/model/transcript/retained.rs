@@ -183,7 +183,13 @@ fn notice_heap_bytes(n: &Notice) -> usize {
         NoticeKind::Agent { agent, previous } => {
             agent.capacity().saturating_add(opt_cap(previous.as_ref()))
         }
-        NoticeKind::Model { .. } | NoticeKind::Restart | NoticeKind::Idle => 0,
+        NoticeKind::Model { .. } | NoticeKind::Restart => 0,
+        NoticeKind::Idle(err) => err.as_deref().map_or(0, |e| {
+            std::mem::size_of_val(e)
+                .saturating_add(e.kind.capacity())
+                .saturating_add(e.message.capacity())
+                .saturating_add(opt_cap(e.body.as_ref()))
+        }),
         NoticeKind::Moved { directory, previous } => {
             directory.capacity().saturating_add(opt_cap(previous.as_ref()))
         }
