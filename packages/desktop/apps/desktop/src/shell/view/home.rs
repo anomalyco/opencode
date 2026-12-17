@@ -490,7 +490,12 @@ pub(super) fn opens_in_background(tx: &Tx) -> bool {
         rune::PointerButton::Middle => true,
         rune::PointerButton::Primary => {
             let m = tx.mods();
-            !m.shift && !m.alt && m.cmd && if cfg!(target_os = "macos") { !m.ctrl } else { !m.logo }
+            let primary = if tx.key_platform() == rune::KeyPlatform::Mac {
+                (m.cmd || m.logo) && !m.ctrl
+            } else {
+                (m.ctrl || m.cmd) && !m.logo
+            };
+            !m.shift && !m.alt && primary
         }
         _ => false,
     }
