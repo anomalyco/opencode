@@ -127,7 +127,10 @@ pub fn add_comment_with_id(
     selection: Range, comment: String, origin: Option<CommentOrigin>, tx: &mut Tx,
 ) {
     let surface = if origin == Some(CommentOrigin::Review) { Surface::Review } else { Surface::Files };
-    let preview = host.line_preview(&Spot { session: sid.to_owned(), surface, path: file.clone() }, selection);
+    let preview = host.line_preview(
+        &Spot { server: host.comment_server(), session: sid.to_owned(), surface, path: file.clone() },
+        selection,
+    );
     store_and_attach_comment(host, sid, id, file, selection, comment, preview, origin.or(Some(CommentOrigin::File)), tx);
 }
 

@@ -1,5 +1,7 @@
 //! Drive inline draft editors, including mention search and undoing a dismissal.
 
+use std::collections::HashMap;
+
 use rune::Tx;
 
 use super::cards::{add_line_comment, remove_line_comment, update_line_comment};
@@ -13,6 +15,9 @@ use crate::quote::editor::{dispatch_path_search, insert_mention, mod_only, prepa
 /// Undo on a closed comment box's toast: it opens again where it stood, its words in it and
 /// the caret after them.
 pub fn restore_discarded_comment(host: &mut dyn LineCommentsHost, d: Discarded, tx: &mut Tx) {
+    if !host.spot_on_active_server(&d.spot) {
+        return;
+    }
     match d.edit {
         Some(id) => line_comment(host, &d.spot, machine::Event::EditOpened { id, range: d.selection, text: d.comment }, tx),
         None => {
@@ -157,26 +162,53 @@ pub fn line_comment_config(host: &dyn LineCommentsHost, spot: &Spot) -> Config {
 /// Lands the editors' `@` searches, reveals a comment a card or a new comment asked for, and
 /// lets a lapsed request go.
 pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
-    let mut changed = selection::dispatch(host, selection::Event::Tick(tx.clock()), tx);
+    {
+        let lc = host.line_comments();
+        if !matches!(lc.selection, selection::State::Settling { .. })
+            && lc.mention_for.is_none()
+            && lc.sessions.values().all(|s| {
+                s.focus.target().is_none() && s.modes.values().all(HashMap::is_empty)
+            })
+        {
+            return false;
+        }
+    }
+    let now = tx.clock();
+    let mut changed = selection::dispatch(host, selection::Event::Tick(now), tx);
     let fetched = {
         let lc = host.line_comments();
         lc.mention_fetch.take().and_then(|res| Some((res, lc.mention_for.clone()?)))
     };
     if let Some(((attempt, items), spot)) = fetched {
-        line_comment_field(host, &spot, items.map_or(FieldEvent::Failed { attempt }, |items| FieldEvent::Loaded { attempt, items }), tx);
-        changed = true;
+        if host.spot_on_active_server(&spot) {
+            line_comment_field(
+                host,
+                &spot,
+                items.map_or(FieldEvent::Failed { attempt }, |items| FieldEvent::Loaded { attempt, items }),
+                tx,
+            );
+            changed = true;
+        } else {
+            host.line_comments_mut().mention_for = None;
+        }
     }
-    let now = tx.clock();
-    let spots: Vec<Spot> = host
-        .line_comments()
-        .sessions
-        .iter()
-        .flat_map(|(sid, c)| c.modes.iter().flat_map(move |(surface, m)| m.iter().map(move |(path, mode)| (sid, *surface, path, mode))))
-        .filter_map(|(sid, surface, path, mode)| match mode.draft().map(|d| &d.field.mention) {
-            Some(Mention::Loading { due, .. }) if now + 1e-9 >= *due => Some(Spot { session: sid.clone(), surface, path: path.clone() }),
-            _ => None,
-        })
-        .collect();
+    let mut server: Option<String> = None;
+    let mut spots = Vec::new();
+    {
+        let ro: &dyn LineCommentsHost = &*host;
+        for (sid, c) in &ro.line_comments().sessions {
+            for (&surface, m) in &c.modes {
+                for (path, mode) in m {
+                    if let Some(Mention::Loading { due, .. }) = mode.draft().map(|d| &d.field.mention)
+                        && now + 1e-9 >= *due
+                    {
+                        let server = server.get_or_insert_with(|| ro.comment_server()).clone();
+                        spots.push(Spot { server, session: sid.clone(), surface, path: path.clone() });
+                    }
+                }
+            }
+        }
+    }
     for spot in spots {
         let attempt = host.line_comments().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
         line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
