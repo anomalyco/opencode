@@ -184,7 +184,9 @@ fn enqueue_for_loading(app: &mut App, plugin: &str, action: PendingAction) -> Op
     }
     match app.plugins.pending_wakes.push(plugin, action) {
         Ok(evicted) => {
-            app.plugins.sleep_after_record.remove(plugin);
+            if app.plugins.sleep_after_record.remove(plugin) {
+                super::super::engine::mark_explicit(app);
+            }
             if let Some(evicted) = evicted {
                 cancel_single_action(app, evicted, "too many pending plugin actions");
             }

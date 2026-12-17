@@ -141,9 +141,14 @@ pub(super) fn on_engine_ready(app: &mut App, tx: &mut Tx) {
     }
 }
 
-/// Fails every `Life::Loading` plugin when the lazy `psychoscript` Wasm chunk fails permanently
-/// (or is stale), replying to queued MCP calls and restoring queued slash inputs.
-pub(super) fn on_engine_failed(app: &mut App, err: &str, tx: &mut Tx) {
+/// Handles permanent failure (or staleness) of the lazy `psychoscript` Wasm chunk: replies to
+/// queued MCP calls, restores queued slash inputs, clears pending background wake asks, restores
+/// each `Life::Loading` bundled plugin back to `Life::Dormant` with its recorded contributions
+/// when available (so original entry points remain visible and retryable on explicit use), and
+/// surfaces one concise status toast when the load included an explicit user request (even when
+/// zero plugins were loading, such as a deferred Plugin Inspector open).
+pub(super) fn on_engine_failed(app: &mut App, err: &str, stale: bool, show_toast: bool, tx: &mut Tx) {
+    app.plugins.dormant.asked.borrow_mut().clear();
     let loading: Vec<String> = app
         .plugins
         .list
@@ -151,18 +156,38 @@ pub(super) fn on_engine_failed(app: &mut App, err: &str, tx: &mut Tx) {
         .filter(|p| matches!(p.life, Life::Loading))
         .map(|p| p.manifest.id.clone())
         .collect();
-    if loading.is_empty() {
-        return;
-    }
     let reason = format!("plugin failed to load: {err}");
-    for id in loading {
-        cancel_loading(app, &id, &reason);
-        if let Some(i) = app.plugins.find(&id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) {
+    for id in &loading {
+        cancel_loading(app, id, &reason);
+        let Some(i) = app.plugins.find(id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) else {
+            continue;
+        };
+        let record = {
+            let p = &app.plugins.list[i];
+            (p.tier == crate::plugin_host::Tier::Bundled)
+                .then(|| super::sources::files_hash(id, &p.origin, p.tier))
+                .flatten()
+                .and_then(|hash| app.plugins.dormant.kept(id, &hash).cloned())
+        };
+        if let Some(record) = record {
+            crate::plugin_host::console::push(id, rune_psychoscript::LogLevel::Error, err);
+            app.plugins.clear_model_badges(id, None);
+            super::dormant::doze(app, i, record, false);
+        } else {
             fail_pack_load(app, i, err.to_owned());
         }
     }
-    rune::Tracked::touch(&app.plugins);
-    tx.instant();
+    if show_toast {
+        if stale {
+            crate::status_toast::say(app, "Update available", err);
+        } else {
+            crate::status_toast::fail(app, "Couldn't load plugin runtime", err);
+        }
+    }
+    if !loading.is_empty() || show_toast {
+        rune::Tracked::touch(&app.plugins);
+        tx.instant();
+    }
 }
 
 /// Handles completion of `stores::load`, `ensure_loaded`, or the lazy `psychoscript` engine chunk

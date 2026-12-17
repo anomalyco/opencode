@@ -207,6 +207,7 @@ pub fn reload_plugin(app: &mut App, i: usize) {
         if engine::is_stale(app) && engine::reload_browser_page() {
             return;
         }
+        engine::mark_explicit(app);
         return drive(app, i, LifeEvent::Reload);
     }
     if let Some(eng) = engine::ready(app) {

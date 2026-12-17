@@ -420,6 +420,7 @@ pub(crate) fn wake_for_pane(app: &mut App, session: &str, bottom: bool) {
 /// Untracked: whether a dormant plugin owns a visible side/split/bottom pane tab on the active
 /// session (safety net for pane opens outside `features/panels`, e.g. `restore_rest`).
 pub(super) fn has_shown_dormant_pane(app: &App) -> bool {
+    if super::engine::is_failed(app) { return false; }
     let asleep = &rune::Tracked::untracked(&app.plugins).dormant.asleep;
     if asleep.is_empty() || app.narrow() || app.settings_open() {
         return false;

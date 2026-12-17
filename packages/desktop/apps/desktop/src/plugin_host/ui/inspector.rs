@@ -171,10 +171,18 @@ fn dispatch(app: &mut App, event: InspectorEvent, tx: Option<&mut Tx>) {
     run_effects(app, effects, tx);
 }
 
-/// Opens the Plugin Inspector modal for `plugin_id`.
+/// Opens the Plugin Inspector modal for `plugin_id`, deferring overlay registration until the
+/// lazy `psychoscript` chunk finishes loading so an invisible modal is never pushed.
 pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
-    engine::request_load(app, Some(tx));
     requests::close_popover(app, tx);
+    let Some(eng) = engine::ensure_ready(app, Some(tx)) else {
+        engine::defer_inspector_open(app, plugin_id, tx);
+        return;
+    };
+    (eng.inspector_open)(app, plugin_id, tx);
+}
+
+pub(in crate::plugin_host) fn open_impl(app: &mut App, plugin_id: String, tx: &mut Tx) {
     let return_focus = tx.focused().map(str::to_owned);
     let focus_repl = app.plugins.find(&plugin_id).is_some_and(|i| can_eval(&app.plugins.list[i]));
     dispatch(
@@ -184,13 +192,28 @@ pub fn open(app: &mut App, plugin_id: String, tx: &mut Tx) {
     );
 }
 
-/// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button).
-pub fn dismiss(app: &mut App, tx: &mut Tx) {
-    if let Some(e) = engine::ready(app) { (e.inspector_dismiss)(app, tx); }
+/// Closes an open inspector overlay directly in `main.wasm` without requiring the engine chunk.
+pub(in crate::plugin_host) fn dismiss_unloaded(app: &mut App, tx: &mut Tx) {
+    if !matches!(app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state), Some(InspectorState::Open(_))) {
+        return;
+    }
+    let _ = step(&mut app.kernel.slots.get_mut(&PLUGIN_INSPECTOR).state, InspectorEvent::Close);
+    for fx in app.kernel.step_overlay(opencode_kernel::OverlayEvent::Close(OVERLAY_ID)) {
+        if let opencode_kernel::OverlayEffect::Dismissed { restore_focus: Some(focus), .. } = fx {
+            tx.return_focus(focus, tx.focus_visible());
+        }
+    }
+    bump();
+    tx.instant();
 }
 
-pub(in crate::plugin_host) fn dismiss_impl(app: &mut App, tx: &mut Tx) {
-    dispatch(app, InspectorEvent::Close, Some(tx));
+/// Dismisses the Plugin Inspector modal (Escape, backdrop click, or Close button) or cancels a
+/// deferred open while the engine chunk is still downloading.
+pub fn dismiss(app: &mut App, tx: &mut Tx) {
+    if engine::cancel_pending_inspector(app) {
+        tx.instant();
+    }
+    dismiss_unloaded(app, tx);
 }
 
 /// Runs once after `plugin_host::setup` finishes so `--scene plugin-inspector` evaluates live in
@@ -319,7 +342,23 @@ fn eval_into_console(app: &mut App, plugin_id: &str, source: &str, tx: Option<&m
 
 /// Key handler registered with `OverlayDispatcher` (Escape closes; REPL Enter goes via `on_submit`).
 pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    engine::ready(app).is_some_and(|e| (e.inspector_key)(app, ev, tx))
+    if let Some(e) = engine::ready(app) {
+        return (e.inspector_key)(app, ev, tx);
+    }
+    if ev.key != Key::Escape {
+        return false;
+    }
+    if engine::cancel_pending_inspector(app) {
+        tx.instant();
+        return true;
+    }
+    if matches!(app.kernel.slots.try_untracked(&PLUGIN_INSPECTOR).map(|s| &s.state), Some(InspectorState::Open(_)))
+        && !app.kernel.overlays.top().is_some_and(|top| top.id != OVERLAY_ID)
+    {
+        dismiss_unloaded(app, tx);
+        return true;
+    }
+    false
 }
 
 pub(in crate::plugin_host) fn key_impl(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {

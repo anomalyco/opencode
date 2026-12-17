@@ -101,7 +101,7 @@ impl Life {
             (L::Running(s) | L::Reloading(s) | L::Errored { script: Some(s), .. }, E::NeedTrust) => (L::AwaitingTrust, vec![F::Stop(s)]),
             (L::Errored { script: None, .. }, E::NeedTrust) => (L::AwaitingTrust, vec![]),
             (L::Discovered | L::AwaitingTrust | L::Dormant | L::Errored { script: None, .. }, E::Disable) => (L::Disabled, vec![]),
-            (L::Discovered, E::Doze) => (L::Dormant, vec![]),
+            (L::Discovered | L::Loading, E::Doze) => (L::Dormant, vec![]),
             (L::Running(s), E::Sleep) => (L::Discovered, vec![F::Stop(s)]),
             (L::Running(s) | L::Reloading(s) | L::Errored { script: Some(s), .. }, E::Disable) => (L::Disabled, vec![F::Stop(s)]),
             (L::Discovered | L::AwaitingTrust | L::Disabled | L::Dormant, E::Load) => (L::Loading, vec![F::Start]),

@@ -280,7 +280,18 @@ pub(super) fn background(id: &str) -> bool {
 
 /// Arms the single-flight `wasm32` deferred-boot timer via [`page_later::PageLater`].
 #[cfg(target_arch = "wasm32")]
+pub(super) fn resume_page_later(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started() && !plugins.boot.later().is_empty() && crate::storage::is_ready() {
+        schedule_page_later(app, page_later::PAGE_LATER_GAP);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 fn schedule_page_later(app: &App, after: std::time::Duration) {
+    if super::engine::is_failed(app) {
+        return;
+    }
     let plugins = rune::Tracked::untracked(&app.plugins);
     let has_more = !plugins.boot.later().is_empty();
     if let page_later::PageLaterEffect::ArmTimer { token, after } =
@@ -403,6 +414,12 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
 /// loads are never stalled behind back-to-back JS VM boots.
 #[cfg(target_arch = "wasm32")]
 fn start_one_later(app: &mut App, tx: &mut Tx, token: u64) {
+    if super::engine::is_failed(app) {
+        let _ = rune::Tracked::untracked(&app.plugins)
+            .page_later
+            .step(page_later::PageLaterEvent::Drained);
+        return;
+    }
     let has_more = !rune::Tracked::untracked(&app.plugins).boot.later().is_empty();
     let defer = if has_more { page_later::defer_reason(app, tx) } else { page_later::DeferReason::None };
     let effect = rune::Tracked::untracked(&app.plugins).page_later.step(

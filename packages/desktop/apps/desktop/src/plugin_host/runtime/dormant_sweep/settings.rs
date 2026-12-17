@@ -118,7 +118,7 @@ fn is_retryable_watchdog_plugin(plugins: &PluginHost, p: &Plugin, page: &Page) -
 /// Fast untracked check for whether the currently visible Settings page needs a dormant,
 /// queued, or watchdog-retryable built-in plugin woken before it can draw.
 pub(in super::super) fn has_shown_dormant_settings(app: &App) -> bool {
-    if !app.settings_open() {
+    if !app.settings_open() || super::super::engine::is_failed(app) {
         return false;
     }
     let Some(page) = app.kernel.slots.try_untracked(&crate::settings::SETTINGS_PAGES).map(|st| &st.page) else {

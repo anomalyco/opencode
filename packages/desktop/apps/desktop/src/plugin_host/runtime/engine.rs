@@ -124,11 +124,22 @@ enum EnginePhase {
 pub(crate) struct EngineSplit {
     pub(crate) slot: SplitSlot<PsychoscriptEngine>,
     phase: EnginePhase,
+    /// Pending Plugin Inspector modal deferred until the `psychoscript` chunk finishes loading.
+    pending_inspector: Option<String>,
+    /// Whether the current load/retry attempt includes an explicit user activation.
+    #[cfg(target_arch = "wasm32")]
+    explicit_request: bool,
 }
 
 impl Default for EngineSplit {
     fn default() -> Self {
-        Self { slot: slot(load_psychoscript_engine), phase: EnginePhase::Idle }
+        Self {
+            slot: slot(load_psychoscript_engine),
+            phase: EnginePhase::Idle,
+            pending_inspector: None,
+            #[cfg(target_arch = "wasm32")]
+            explicit_request: false,
+        }
     }
 }
 
@@ -139,6 +150,7 @@ impl EngineSplit {
 
     fn needs_poll(&self) -> bool {
         self.phase == EnginePhase::Requested
+            || self.pending_inspector.is_some()
             || (!self.slot.is_idle() && self.slot.value().is_none() && !self.slot.is_failed())
     }
 }
@@ -194,11 +206,11 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) prompt_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
     pub(crate) prompt_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) prompt_dismiss: fn(&mut App, &mut Tx),
+    pub(crate) inspector_open: fn(&mut App, String, &mut Tx),
     pub(crate) inspector_on_setup: fn(&mut App),
     pub(crate) inspector_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
     pub(crate) inspector_poll: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) inspector_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
-    pub(crate) inspector_dismiss: fn(&mut App, &mut Tx),
     pub(crate) console_eval: fn(&App, &str, &str) -> Result<String, String>,
     pub(crate) i18n_clear_vm: fn(&dyn LiveVm),
     pub(crate) collect_garbage: fn(&App),
@@ -263,11 +275,11 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         prompt_view: ui::prompt_dialog::view_impl,
         prompt_key: ui::prompt_dialog::key_impl,
         prompt_dismiss: ui::prompt_dialog::dismiss_impl,
+        inspector_open: ui::inspector::open_impl,
         inspector_on_setup: ui::inspector::on_setup_impl,
         inspector_view: ui::inspector::view_impl,
         inspector_poll: ui::inspector::poll_impl,
         inspector_key: ui::inspector::key_impl,
-        inspector_dismiss: ui::inspector::dismiss_impl,
         console_eval: console::eval_impl,
         i18n_clear_vm: |vm| {
             if let Some(s) = as_script(vm) {
@@ -322,6 +334,16 @@ pub(crate) fn needs_poll(app: &App) -> bool {
     app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(EngineSplit::needs_poll)
 }
 
+/// True while the engine chunk is settled in `EnginePhase::Failed` (automatic background wakes
+/// stay suppressed until an explicit user activation transitions it back to `Requested`).
+#[inline]
+pub(crate) fn is_failed(app: &App) -> bool {
+    app.kernel
+        .slots
+        .try_untracked(&PSYCHOSCRIPT_ENGINE)
+        .is_some_and(|st| st.phase == EnginePhase::Failed)
+}
+
 /// True when the last engine load failed because a newer build was deployed (`SplitError::Stale`).
 #[inline]
 pub(crate) fn is_stale(app: &App) -> bool {
@@ -330,6 +352,40 @@ pub(crate) fn is_stale(app: &App) -> bool {
         .try_untracked(&PSYCHOSCRIPT_ENGINE)
         .and_then(|st| st.slot.error())
         .is_some_and(|err| matches!(err, LazyError::Load(SplitError::Stale { .. })))
+}
+
+/// Marks the active/next unloaded engine fetch as explicitly triggered by the user so permanent
+/// failure surfaces one concise status toast (background `PageLater` / hover wakes stay silent).
+#[inline]
+pub(crate) fn mark_explicit(app: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    if ready(app).is_none() {
+        app.kernel.slots.get_or_default_mut_untracked(&PSYCHOSCRIPT_ENGINE).explicit_request = true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = app;
+}
+
+/// Defers opening the Plugin Inspector modal for `plugin_id` until the `psychoscript` chunk loads,
+/// avoiding an invisible overlay while downloading or after failure.
+pub(crate) fn defer_inspector_open(app: &mut App, plugin_id: String, tx: &mut Tx) {
+    {
+        let st = app.kernel.slots.get_or_default_mut_untracked(&PSYCHOSCRIPT_ENGINE);
+        st.pending_inspector = Some(plugin_id);
+        #[cfg(target_arch = "wasm32")]
+        {
+            st.explicit_request = true;
+        }
+    }
+    request_load(app, Some(tx));
+}
+
+/// Cancels any deferred Plugin Inspector open (e.g. on Escape or Settings close).
+pub(crate) fn cancel_pending_inspector(app: &mut App) -> bool {
+    app.kernel
+        .slots
+        .try_get_mut_untracked(&PSYCHOSCRIPT_ENGINE)
+        .is_some_and(|st| st.pending_inspector.take().is_some())
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -414,9 +470,14 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
     if !needs_poll(app) {
         return false;
     }
-    let (changed, became_ready, failed_err) = {
+    let settings_open = app.settings_open();
+    let (changed, ready_eng, became_ready, pending_inspector, failed) = {
         let st = app.kernel.slots.get_or_default_mut_untracked(&PSYCHOSCRIPT_ENGINE);
         let mut changed = false;
+        if st.pending_inspector.is_some() && !settings_open {
+            st.pending_inspector = None;
+            changed = true;
+        }
         if st.phase == EnginePhase::Requested {
             if st.slot.is_idle() {
                 changed |= st.slot.load(tx);
@@ -429,29 +490,50 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let became_ready = st.phase != EnginePhase::Ready;
             st.phase = EnginePhase::Ready;
             READY_ENGINE.set(Some(eng));
-            (changed, became_ready, None)
+            let pending = st.pending_inspector.take();
+            #[cfg(target_arch = "wasm32")]
+            {
+                st.explicit_request = false;
+            }
+            (changed, Some(eng), became_ready, pending, None)
         } else if st.slot.is_failed() && st.phase != EnginePhase::Failed {
             st.phase = EnginePhase::Failed;
+            let had_inspector = st.pending_inspector.take().is_some();
             #[cfg(target_arch = "wasm32")]
-            let msg = Some(format_load_error(st.slot.error()));
+            let explicit = std::mem::replace(&mut st.explicit_request, false) || had_inspector;
+            #[cfg(target_arch = "wasm32")]
+            let stale = matches!(st.slot.error(), Some(LazyError::Load(SplitError::Stale { .. })));
+            #[cfg(target_arch = "wasm32")]
+            let msg = format_load_error(st.slot.error());
             #[cfg(not(target_arch = "wasm32"))]
-            let msg = Some(String::new());
-            (changed, false, msg)
+            let (explicit, stale, msg) = (had_inspector, false, String::new());
+            (changed, None, false, None, Some((msg, stale, explicit)))
         } else {
-            (changed, false, None)
+            (changed, None, false, None, None)
         }
     };
-    if changed || became_ready || failed_err.is_some() {
+    let opened_inspector = pending_inspector.is_some() && settings_open;
+    if changed || became_ready || opened_inspector || failed.is_some() {
         app.kernel.slots.touch(&PSYCHOSCRIPT_ENGINE);
         poll_state::mark_dirty(app);
     }
-    #[cfg(target_arch = "wasm32")]
-    if became_ready {
-        super::psbc_web::on_engine_ready(app, tx);
-    } else if let Some(ref err) = failed_err {
-        super::psbc_web::on_engine_failed(app, err, tx);
+    if let Some(eng) = ready_eng {
+        #[cfg(target_arch = "wasm32")]
+        if became_ready {
+            super::psbc_web::on_engine_ready(app, tx);
+            super::boot::resume_page_later(app);
+        }
+        if let Some(plugin_id) = pending_inspector && settings_open {
+            (eng.inspector_open)(app, plugin_id, tx);
+        }
+    } else if let Some((ref err, stale, explicit)) = failed {
+        ui::inspector::dismiss_unloaded(app, tx);
+        #[cfg(target_arch = "wasm32")]
+        super::psbc_web::on_engine_failed(app, err, stale, explicit, tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (err, stale, explicit);
     }
-    changed || became_ready || failed_err.is_some()
+    changed || became_ready || opened_inspector || failed.is_some()
 }
 
 /// Reloads the browser page via the active web-update hook or `window.location.reload()`.
