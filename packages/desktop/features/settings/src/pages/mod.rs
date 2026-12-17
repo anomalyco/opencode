@@ -460,7 +460,7 @@ pub(crate) fn filter_page_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut 
     }
     let st = s.settings_pages();
     let any_focused = st.search.focused || st.projects.filter.focused || st.shortcuts.filter.focused || st.find.query.focused;
-    if any_focused || st.shortcuts.capture.recording().is_some() {
+    if any_focused || st.shortcuts.capture.is_capturing() {
         return false;
     }
     let f = match st.page {

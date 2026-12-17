@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Palvelinprosessi päättyi odottamatta",
   "rune.sidecar.startTimedOut": "Taustapalvelun käynnistymisen odotus aikakatkaistiin",
   "rune.sidecar.competing": "Toinen OpenCode-instanssi saattaa kilpailla paikallisesta taustapalvelusta.",
-  "rune.sidecar.retrying": "Yritetään paikallisen taustapalvelun käynnistystä uudelleen (yritys #{{attempt}}). Toinen OpenCode-instanssi saattaa korvata sen."
+  "rune.sidecar.retrying": "Yritetään paikallisen taustapalvelun käynnistystä uudelleen (yritys #{{attempt}}). Toinen OpenCode-instanssi saattaa korvata sen.",
+  "rune.settings.shortcuts.recordKeys": "Tallenna näppäimet",
+  "rune.settings.shortcuts.stopRecording": "Lopeta tallennus"
 }

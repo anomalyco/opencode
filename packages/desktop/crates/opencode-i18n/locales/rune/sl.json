@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Strežniški proces se je nepričakovano končal",
   "rune.sidecar.startTimedOut": "Čas čakanja na zagon storitve v ozadju je potekel",
   "rune.sidecar.competing": "Za lokalno storitev v ozadju se morda poteguje drug primerek aplikacije OpenCode.",
-  "rune.sidecar.retrying": "Ponovni poskus zagona lokalne storitve v ozadju (poskus št. {{attempt}}). Morda jo nadomešča drug primerek aplikacije OpenCode."
+  "rune.sidecar.retrying": "Ponovni poskus zagona lokalne storitve v ozadju (poskus št. {{attempt}}). Morda jo nadomešča drug primerek aplikacije OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Snemaj tipke",
+  "rune.settings.shortcuts.stopRecording": "Ustavi snemanje"
 }

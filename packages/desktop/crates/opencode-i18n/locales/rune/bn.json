@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "সার্ভার প্রসেস অপ্রত্যাশিতভাবে বন্ধ হয়েছে",
   "rune.sidecar.startTimedOut": "ব্যাকগ্রাউন্ড সার্ভিস চালু হওয়ার অপেক্ষায় সময় শেষ হয়ে গেছে",
   "rune.sidecar.competing": "অন্য একটি OpenCode ইনস্ট্যান্স লোকাল ব্যাকগ্রাউন্ড সার্ভিসের জন্য প্রতিদ্বন্দ্বিতা করতে পারে।",
-  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।"
+  "rune.sidecar.retrying": "লোকাল ব্যাকগ্রাউন্ড সার্ভিস পুনরায় চালু করার চেষ্টা করা হচ্ছে (চেষ্টা #{{attempt}})। অন্য একটি OpenCode ইনস্ট্যান্স এটি প্রতিস্থাপন করতে পারে।",
+  "rune.settings.shortcuts.recordKeys": "কী রেকর্ড করুন",
+  "rune.settings.shortcuts.stopRecording": "রেকর্ডিং বন্ধ করুন"
 }

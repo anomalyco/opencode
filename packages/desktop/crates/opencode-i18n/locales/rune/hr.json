@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Proces poslužitelja neočekivano je prekinut",
   "rune.sidecar.startTimedOut": "Isteklo je vrijeme čekanja na pokretanje pozadinske usluge",
   "rune.sidecar.competing": "Druga instanca aplikacije OpenCode možda se natječe za lokalnu pozadinsku uslugu.",
-  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalne pozadinske usluge (pokušaj br. {{attempt}}). Druga instanca aplikacije OpenCode možda je zamjenjuje."
+  "rune.sidecar.retrying": "Ponovni pokušaj pokretanja lokalne pozadinske usluge (pokušaj br. {{attempt}}). Druga instanca aplikacije OpenCode možda je zamjenjuje.",
+  "rune.settings.shortcuts.recordKeys": "Snimi tipke",
+  "rune.settings.shortcuts.stopRecording": "Zaustavi snimanje"
 }

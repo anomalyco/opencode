@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Процес сервера је неочекивано прекинут",
   "rune.sidecar.startTimedOut": "Истекло је време чекања на покретање позадинског сервиса",
   "rune.sidecar.competing": "Друга инстанца апликације OpenCode можда конкурише за локални позадински сервис.",
-  "rune.sidecar.retrying": "Поновни покушај покретања локалног позадинског сервиса (покушај бр. {{attempt}}). Можда га замењује друга инстанца апликације OpenCode."
+  "rune.sidecar.retrying": "Поновни покушај покретања локалног позадинског сервиса (покушај бр. {{attempt}}). Можда га замењује друга инстанца апликације OpenCode.",
+  "rune.settings.shortcuts.recordKeys": "Сними тастере",
+  "rune.settings.shortcuts.stopRecording": "Заустави снимање"
 }

@@ -310,5 +310,7 @@
   "rune.sidecar.terminatedUnexpectedly": "Serverprocessen avslutades oväntat",
   "rune.sidecar.startTimedOut": "Tidsgränsen överskreds i väntan på att bakgrundstjänsten skulle starta",
   "rune.sidecar.competing": "En annan OpenCode-instans kan konkurrera om den lokala bakgrundstjänsten.",
-  "rune.sidecar.retrying": "Försöker starta den lokala bakgrundstjänsten igen (försök {{attempt}}). En annan OpenCode-instans håller kanske på att ersätta den."
+  "rune.sidecar.retrying": "Försöker starta den lokala bakgrundstjänsten igen (försök {{attempt}}). En annan OpenCode-instans håller kanske på att ersätta den.",
+  "rune.settings.shortcuts.recordKeys": "Spela in tangenter",
+  "rune.settings.shortcuts.stopRecording": "Stoppa inspelning"
 }
