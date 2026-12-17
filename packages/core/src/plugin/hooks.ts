@@ -98,27 +98,26 @@ const layer = Layer.effect(
       },
     )
 
-    const inherits = (domain: keyof Domains, name: PropertyKey, history?: boolean) =>
-      domain === "session" && (name === "compaction" || (name === "generate" && history !== false))
-    const applies = (entry: Entry, providerID?: string) =>
-      entry.options?.providerID === undefined || entry.options.providerID === providerID
+    // Per plugin and provider, choose one hook family: explicit > inherited context > none.
+    // Only compaction and generation with history inherit. Keep every registration in the
+    // winning family, in registration order; the registry's Map order has no significance.
+    const select = (domain: keyof Domains, name: PropertyKey, providerID?: string, history?: boolean) => {
+      const applies = (entry: Entry) =>
+        entry.options?.providerID === undefined || entry.options.providerID === providerID
+      const entries = callbacks.get(key(domain, name))?.filter(applies) ?? []
+      if (domain !== "session" || !(name === "compaction" || (name === "generate" && history !== false))) return entries
 
-    // A matching specialized hook replaces only its own plugin's context hooks. Merge in registration
-    // order so a shared edit stays in the same place relative to other plugins' edits.
-    const withContext = (explicit: Entry[], providerID?: string) => {
-      const owners = new Set(
-        explicit.filter((entry) => applies(entry, providerID)).map((entry) => entry.options?.pluginID),
+      const owners = new Set(entries.map((entry) => entry.options?.pluginID))
+      const shared = (callbacks.get("session.context") ?? []).filter(
+        (entry) => applies(entry) && !owners.has(entry.options?.pluginID),
       )
-      const shared = (callbacks.get("session.context") ?? []).filter((entry) => !owners.has(entry.options?.pluginID))
-      return shared.length ? [...explicit, ...shared].sort((a, b) => a.order - b.order) : explicit
+      return shared.length ? [...entries, ...shared].sort((a, b) => a.order - b.order) : entries
     }
 
     const trigger: Interface["trigger"] = Effect.fnUntraced(function* (domain, name, event) {
-      const entries = callbacks.get(key(domain, name)) ?? []
-      const history = name === "generate" ? (event as SessionHooks["generate"]).history : undefined
-      const selected = inherits(domain, name, history) ? withContext(entries, eventProviderID(event)) : entries
-      for (const entry of selected) {
-        if (entry.options?.providerID !== undefined && entry.options.providerID !== eventProviderID(event)) continue
+      const history =
+        domain === "session" && name === "generate" ? (event as SessionHooks["generate"]).history : undefined
+      for (const entry of select(domain, name, eventProviderID(event), history)) {
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result
         // The next plugin sees `providerMetadata` too, even if this one rebuilt messages with `@opencode/ai` constructors.
@@ -132,11 +131,7 @@ const layer = Layer.effect(
     })
 
     const has: Interface["has"] = (domain, name, providerID, history) =>
-      Effect.sync(() => {
-        const matches = (entry: Entry) => applies(entry, providerID)
-        if (callbacks.get(key(domain, name))?.some(matches)) return true
-        return inherits(domain, name, history) && !!callbacks.get("session.context")?.some(matches)
-      })
+      Effect.sync(() => select(domain, name, providerID, history).length > 0)
 
     return Service.of({ has, register, trigger })
   }),

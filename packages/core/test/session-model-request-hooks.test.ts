@@ -5,10 +5,11 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
 import { Session } from "@opencode/schema/session"
-import type { SessionContext, SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
+import type { SessionRequestKind, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
+import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Project } from "@opencode/core/project"
@@ -17,7 +18,8 @@ import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionSystemPrompt } from "@opencode/core/session/system-prompt"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { Context, DateTime, Effect } from "effect"
+import { Context, DateTime, Effect, Schema } from "effect"
+import FastCheck from "fast-check"
 import PROMPT_ANTHROPIC from "../src/plugin/system-prompt/anthropic.txt"
 import PROMPT_GPT from "../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../src/plugin/system-prompt/gpt-6.2.txt"
@@ -60,59 +62,153 @@ const transport = SessionModelTransport.Service.of({
 })
 
 describe("Session request prefixes", () => {
-  it.effect("keeps context-only edits around a plugin with a dedicated compaction hook", () =>
+  // Each row is one plugin. The three expected callbacks form the dispatch table, independent of the registry.
+  const matrix = [
+    { hooks: [], primary: null, compaction: null, generate: null },
+    { hooks: ["context"], primary: "context", compaction: "context", generate: "context" },
+    { hooks: ["compaction"], primary: null, compaction: "compaction", generate: null },
+    { hooks: ["generate"], primary: null, compaction: null, generate: "generate" },
+    { hooks: ["context", "compaction"], primary: "context", compaction: "compaction", generate: "context" },
+    { hooks: ["context", "generate"], primary: "context", compaction: "context", generate: "generate" },
+    { hooks: ["compaction", "generate"], primary: null, compaction: "compaction", generate: "generate" },
+    {
+      hooks: ["context", "compaction", "generate"],
+      primary: "context",
+      compaction: "compaction",
+      generate: "generate",
+    },
+  ] as const
+
+  const trials = FastCheck.sample(
+    FastCheck.record({
+      order: FastCheck.shuffledSubarray([...matrix], { minLength: matrix.length }),
+      text: FastCheck.string({ minLength: 1, maxLength: 24 }),
+      position: FastCheck.integer({ min: 0, max: 1 }),
+    }),
+    { seed: 48744, numRuns: 12 },
+  )
+
+  const prefix = Effect.fnUntraced(function* (
+    requests: SessionModelRequest.Interface,
+    kind: "primary" | "compaction" | "generate",
+  ) {
+    const messages = [Message.user("Question"), Message.assistant("Answer")]
+    const review = "Review\n<untrusted_objective>\nShip\n</untrusted_objective>"
+    if (kind === "generate") messages.push(Message.user(review))
+    const prepared = yield* requests[kind]({
+      session,
+      agent: Agent.ID.make("build"),
+      model,
+      system: [SystemPart.make("Instructions")],
+      messages,
+      tools: {
+        definitions: [new ToolDefinition({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } })],
+        execute: () => Effect.die("unused tool execution"),
+      },
+    })
+    const { body } = yield* compileRequest(prepared.request)
+    // Chat Completions puts system text in messages. Only generation already has a task appended.
+    const wire = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))(body.messages)
+    if (kind === "generate") expect(wire.at(-1)).toEqual({ role: "user", content: review })
+    return JSON.stringify([body.tools, kind === "generate" ? wire.slice(0, -1) : wire])
+  })
+
+  for (const active of [false, true]) {
+    it.effect(`preserves the wire prefix across all hook subsets (active goal: ${active})`, () =>
+      Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const host = yield* PluginHost.makeFactory(plugins)
+        const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+
+        const check = Effect.fnUntraced(function* (trial: (typeof trials)[number]) {
+          const calls: string[] = []
+          for (const row of trial.order) {
+            const id = row.hooks.join("+")
+            const plugin = host(id)
+            for (const name of row.hooks) {
+              yield* plugin.session.hook(name, (event) =>
+                Effect.sync(() => {
+                  calls.push(`${id}:${name}`)
+                  // Auxiliary-only hooks have no primary edit to share.
+                  if (!row.primary) return
+                  const tag = `${id}:${trial.text}`
+                  event.system.push(SystemPart.make(`system:${tag}`))
+                  event.tools.lookup!.description += ` tool:${tag}`
+                  event.messages.splice(trial.position, 0, Message.user(`message:${tag}`))
+                }),
+              )
+            }
+          }
+          const prefixes = []
+          for (const kind of ["primary", "compaction", "generate"] as const) {
+            calls.length = 0
+            prefixes.push(yield* prefix(requests, kind))
+            expect(calls).toEqual(
+              trial.order.flatMap((row) => (row[kind] ? [`${row.hooks.join("+")}:${row[kind]}`] : [])),
+            )
+          }
+          const primary = prefixes[0]!
+          expect(primary.match(/Keep working toward it\./g) ?? []).toHaveLength(active ? 1 : 0)
+          for (const part of ["system", "tool", "message"]) expect(primary).toContain(`${part}:context:`)
+          expect(prefixes[1]).toBe(primary)
+          expect(prefixes[2]).toBe(primary)
+          return primary
+        })
+
+        const run = Effect.fnUntraced(function* (names: ReadonlyArray<"context" | "compaction" | "generate">) {
+          // Seed the registry keys without changing the order of any applicable callback.
+          const other = host("other")
+          for (const name of names)
+            yield* other.session.hook(name, () => Effect.die("wrong provider"), { providerID: "other" })
+          if (active) {
+            const goal = host(GoalPlugin.Plugin.id)
+            yield* GoalPlugin.Plugin.effect(goal)
+            const key = `session:${session.id}`
+            yield* goal.storage.set(key, {
+              id: "goal-prefix",
+              status: "active",
+              objective: "Ship",
+              rounds: 1,
+              maxRounds: 50,
+              boot: "test",
+              updatedAt: 0,
+            })
+            yield* Effect.addFinalizer(() => goal.storage.remove(key))
+          }
+          return yield* Effect.forEach(trials, (trial) => Effect.scoped(check(trial)))
+        })
+        const expected = yield* Effect.scoped(run(["context", "compaction", "generate"]))
+        for (const order of [
+          ["context", "generate", "compaction"],
+          ["compaction", "context", "generate"],
+          ["compaction", "generate", "context"],
+          ["generate", "context", "compaction"],
+          ["generate", "compaction", "context"],
+        ] as const)
+          expect(yield* Effect.scoped(run(order))).toEqual(expected)
+      }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+    )
+  }
+
+  it.effect("preserves multiple callbacks in the selected family in registration order", () =>
     Effect.gen(function* () {
       const plugins = yield* Plugin.Service
       const host = yield* PluginHost.makeFactory(plugins)
       const shared = host("shared")
       const specialized = host("specialized")
       const calls: string[] = []
-      const edit = (name: string) => (event: SessionContext) =>
-        Effect.sync(() => {
-          calls.push(name)
-          event.system.push(SystemPart.make("Specialized"))
-        })
-      yield* shared.session.hook("context", (event) =>
-        Effect.sync(() => {
-          event.system.push(SystemPart.make("Shared"))
-          event.tools.lookup!.description += " with filters"
-          event.messages.splice(1, 0, Message.user("Shared reminder"))
-        }),
-      )
-      yield* specialized.session.hook("context", edit("context"))
-      yield* specialized.session.hook("compaction", edit("compaction"))
-      yield* shared.session.hook("context", (event) =>
-        Effect.sync(() => {
-          event.system.push(SystemPart.make("Last"))
-        }),
-      )
-
+      const log = (name: string) => () => Effect.sync(() => calls.push(name))
+      yield* shared.session.hook("context", log("before"))
+      yield* specialized.session.hook("context", log("first"))
+      yield* specialized.session.hook("context", log("second"))
+      yield* specialized.session.hook("compaction", log("override"))
+      yield* shared.session.hook("context", log("after"))
       const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
-      const prefixes = yield* Effect.forEach(["primary", "compaction", "generate"] as const, (kind) =>
-        Effect.gen(function* () {
-          const prepared = yield* requests[kind]({
-            session,
-            agent: Agent.ID.make("build"),
-            model,
-            system: [SystemPart.make("Instructions")],
-            messages: [Message.user("Question"), Message.assistant("Answer")],
-            tools: {
-              definitions: [
-                new ToolDefinition({ name: "lookup", description: "Lookup", inputSchema: { type: "object" } }),
-              ],
-              execute: () => Effect.die("unused tool execution"),
-            },
-          })
-          const { body } = yield* compileRequest(prepared.request)
-          // Chat Completions encodes the system prompt in messages.
-          return JSON.stringify([body.tools, body.messages])
-        }),
-      )
-      expect(prefixes[0]).toContain("Lookup with filters")
-      expect(prefixes[0]).toContain("Shared reminder")
-      expect(prefixes[0]).toMatch(/Shared.*Specialized.*Last/)
-      expect(prefixes).toEqual([prefixes[0], prefixes[0], prefixes[0]])
-      expect(calls).toEqual(["context", "compaction", "context"])
+      yield* prefix(requests, "primary")
+      expect(calls).toEqual(["before", "first", "second", "after"])
+      calls.length = 0
+      yield* prefix(requests, "compaction")
+      expect(calls).toEqual(["before", "override", "after"])
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 

@@ -435,6 +435,7 @@ const bound = (
   })
 }
 
+type AgentHook = "context" | "compaction" | "generate"
 type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
 
 /** Builds the model request for each session flow. Compaction and generation with history inherit shared context hooks. */
@@ -465,7 +466,8 @@ export const layer = Layer.effect(
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
-    >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
+    >(name: AgentHook | "title", input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
+      const kind: SessionRequestKind = name === "context" ? "primary" : name
       const session = input.session
       const model = input.model
       const scope = { sessionID: session.id, agent: input.agent, model: model.ref, kind }
@@ -483,12 +485,7 @@ export const layer = Layer.effect(
         ),
       )
       // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
-      const converted = yield* hooks.has(
-        "session",
-        kind === "primary" ? "context" : kind,
-        model.ref.providerID,
-        input.history,
-      )
+      const converted = yield* hooks.has("session", name, model.ref.providerID, input.history)
       // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
       // because their reasoning is hard to budget.
       const shaped = yield* shape(
@@ -675,19 +672,22 @@ export const layer = Layer.effect(
       }
     })
 
-    const agentHook =
-      (name: "context" | "compaction" | "generate", input: Input) => (draft: SessionRequest, tools: Definitions) =>
+    // Use the same name for message conversion and dispatch. Compaction appends its task
+    // after preparation; generate hooks already see the transient prompt and may edit it.
+    const agentRequest = (name: AgentHook, input: Input) =>
+      prepare(name, input, (draft, tools) =>
         hooks.trigger("session", name, {
           ...draft,
           agent: input.agent,
           tools,
           ...(name === "generate" ? { history: input.history ?? true } : {}),
-        })
+        }),
+      )
 
     return Service.of({
-      primary: (input) => prepare("primary", input, agentHook("context", input)),
-      compaction: (input) => prepare("compaction", input, agentHook("compaction", input)),
-      generate: (input) => prepare("generate", input, agentHook("generate", input)),
+      primary: (input) => agentRequest("context", input),
+      compaction: (input) => agentRequest("compaction", input),
+      generate: (input) => agentRequest("generate", input),
       title: (input) => prepare("title", input, (draft) => hooks.trigger("session", "title", draft)),
     })
   }),
