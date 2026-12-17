@@ -132,8 +132,7 @@ impl binding::Service for BrowserServiceHost {
                 Some(sid) => app
                     .workspace_panes
                     .browser
-                    .session_tabs
-                    .get(&sid)
+                    .tabs_for(crate::servers::runtime::active(app), &sid)
                     .map(|ids| ids.iter().copied().filter(|&id| host.tab(id).is_some()).collect())
                     .unwrap_or_default(),
                 None => host
@@ -545,9 +544,9 @@ pub fn version(app: &App) -> u64 {
     browser.unseen_tabs.iter().for_each(|&id| unseen.insert_hash(id));
     unseen.finish_into(&mut h);
     let mut sessions = super::UnorderedHash::default();
-    for (sid, ids) in &browser.session_tabs {
+    for ((srv, sid), ids) in &browser.session_tabs {
         let mut sh = std::hash::DefaultHasher::new();
-        (sid, ids.len()).hash(&mut sh);
+        (srv.as_str(), sid, ids.len()).hash(&mut sh);
         ids.iter().for_each(|&id| (id, browser.openers.is_unnamed(id)).hash(&mut sh));
         sessions.insert_hash(sh.finish());
     }

@@ -301,20 +301,20 @@ fn start_tabs_open(
     if let Some(step) = super::reuse::try_reuse_open_tab(att, app, &sid, &target_url, preview.as_ref(), focus, now)? {
         return Ok(step);
     }
-    let opened_in_background = !focus || !shows_on_request(app, &sid);
+    let opened_in_background = !focus || !shows_on_request(app, &att.server_key, &sid);
     let open = |app: &mut App| match preview {
         Some((display_url, spec)) => {
             Some(app.open_resolved_preview_tab_for(Some(&att.server_key), Some(&sid), &display_url, spec, None, focus, Some(browser_pane::TabDriver::Agent)))
         }
-        None => Some(app.open_new_agent_browser_tab_for_session(Some(&sid), &target_url, None, focus)),
+        None => Some(app.open_new_agent_browser_tab_for_owner(&att.server_key, Some(&sid), &target_url, None, focus)),
     };
     let was = crate::panels::panes_shown(app);
     let opened = if !focus {
-        open_in_background(app, &sid, open)
-    } else if shows_on_request(app, &sid) {
+        open_in_background(app, &att.server_key, &sid, open)
+    } else if shows_on_request(app, &att.server_key, &sid) {
         open(app)
     } else {
-        open_in_background(app, &sid, |app| app.keeping_keyboard(open))
+        open_in_background(app, &att.server_key, &sid, |app| app.keeping_keyboard(open))
     };
     if crate::panels::panes_shown(app) != was {
         crate::panels::state::flight::note_moved(app);
@@ -353,24 +353,23 @@ fn start_tabs_open(
 /// while the strip is on the page for another session of its family (the person reads the parent,
 /// or a sibling subagent): Desktop shows for the routed session only (`presentation.onScreen`,
 /// `packages/gui-plugins/src/browser/model.ts`), and the strip is the whole family's here.
-pub(super) fn shows_on_request(app: &App, sid: &str) -> bool {
-    app.active_session_id() == Some(sid) || !app.panel_shows(sid)
+pub(super) fn shows_on_request(app: &App, server: &opencode_kit::servers::ServerKey, sid: &str) -> bool {
+    *server == *crate::servers::runtime::active(app) && (matches!(&*app.route, crate::Route::Session { server: r, id } if r == server && id == sid) || !app.browser_panel_shows(server, sid))
 }
 
 /// `tabs.open` with `focus: false` keeps the new tab in the background (`agentTabShow`,
 /// `packages/gui-plugins/src/browser/policy.ts:146-150` at `b9a60d9d`): it joins the session's
 /// strip (its family's: `App::panel_root`), while the pane's open state, the tab it shows and the
 /// focused page stay as they were.
-fn open_in_background(app: &mut App, sid: &str, open: impl FnOnce(&mut App) -> Option<u64>) -> Option<u64> {
-    let focused = app.workspace_panes.browser.host.focused_tab_id();
-    let strip = app.panel_root(sid).to_owned();
+fn open_in_background(app: &mut App, server: &opencode_kit::servers::ServerKey, sid: &str, open: impl FnOnce(&mut App) -> Option<u64>) -> Option<u64> {
+    let (focused, on_active) = (app.workspace_panes.browser.host.focused_tab_id(), *server == *crate::servers::runtime::active(app));
+    let strip = if on_active { app.panel_root(sid).to_owned() } else { crate::session_state::tab_root_of(app, server, sid).into_owned() };
     let (before, shared_open, pane_focus) = {
         let side = app.kernel.slots.get(&crate::panels::SIDE);
         (side.sessions.get(&strip).cloned(), side.shared_open, side.active_pane_focus)
     };
-    // `focus: false` already opens it keeping the keyboard (`attach_browser_tab_to_session`).
     let id = open(app)?;
-    if app.active_session_id().is_some_and(|active| app.panel_root(active) == strip) {
+    if on_active && app.active_session_id().is_some_and(|active| app.panel_root(active) == strip) {
         let _ = crate::plugin_host::ensure_plugin_running(app, crate::surfaces::browser::PLUGIN);
     }
     let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &id.to_string());
@@ -392,11 +391,11 @@ fn open_in_background(app: &mut App, sid: &str, open: impl FnOnce(&mut App) -> O
 fn exec_tabs_focus(att: &mut SessionAttachment, app: &mut App, cmd: &Command) -> Result<StepOutcome, Outcome> {
     let (wire_id, host_id) = resolve_tab_id(att, app, cmd)?;
     app.workspace_panes.browser.host.set_agent_driven(host_id, true);
-    app.workspace_panes.browser.host.focus_tab(host_id);
+    if att.server_key == *crate::servers::runtime::active(app) { app.workspace_panes.browser.host.focus_tab(host_id); }
     let key = crate::panels::panel_key(crate::surfaces::browser::PLUGIN, &host_id.to_string());
     let sid = att.session_id.clone();
-    if shows_on_request(app, &sid) {
-        app.keeping_keyboard(|s| s.open_side_tab_for_session(&sid, &key, None, false, false));
+    if shows_on_request(app, &att.server_key, &sid) {
+        app.open_side_tab_for_owner_keeping_keyboard(&att.server_key, &sid, &key);
     }
     att.agent_tab_id = Some(wire_id.to_owned());
     let _ = att.sync_tabs(app);
@@ -406,7 +405,7 @@ fn exec_tabs_focus(att: &mut SessionAttachment, app: &mut App, cmd: &Command) ->
 fn exec_tabs_close(att: &mut SessionAttachment, app: &mut App, cmd: &Command, tx: &mut Tx) -> Result<StepOutcome, Outcome> {
     let (_, host_id) = resolve_tab_id(att, app, cmd)?;
     let sid = att.session_id.clone();
-    app.close_browser_tab_for_session(&sid, host_id, tx);
+    app.close_browser_tab_for_session_on(&att.server_key, &sid, host_id, tx);
     ok_tabs_state(att, app)
 }
 
@@ -532,7 +531,7 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
         (hid, wid, None, prev_rejected)
     } else {
         let sid = att.session_id.clone();
-        let opened_in_background = !shows_on_request(app, &sid);
+        let opened_in_background = !shows_on_request(app, &att.server_key, &sid);
         let open = |app: &mut App| {
             Some(app.open_resolved_preview_tab_for(
                 Some(&att.server_key), Some(&sid),
@@ -543,7 +542,7 @@ fn start_preview(att: &mut SessionAttachment, app: &mut App, cmd: &Command, now:
                 Some(browser_pane::TabDriver::Agent),
             ))
         };
-        let hid = (if !opened_in_background { open(app) } else { open_in_background(app, &sid, open) })
+        let hid = (if !opened_in_background { open(app) } else { open_in_background(app, &att.server_key, &sid, open) })
             .ok_or_else(|| Outcome::fail(failure_code::PREVIEW_UNAVAILABLE, "Preview tab could not be opened."))?;
         super::super::agent_tabs::note_agent_opened_tab(app, hid);
         let close_meta = CloseOnFailMeta {
@@ -597,7 +596,7 @@ fn maybe_close_failed_open(
     };
     super::super::agent_tabs::close_failed_open_if_eligible(
         app,
-        &att.session_id,
+        &att.server_key, &att.session_id,
         att.frames.get(&st.host_id),
         &item,
         reason,

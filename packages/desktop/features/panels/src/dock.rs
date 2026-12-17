@@ -54,7 +54,7 @@ pub fn bottom_has_candidate(host: &dyn PanelsHost) -> bool {
             let tabs = &s.tab_state.tabs;
             tabs.all
                 .iter()
-                .any(|k| session_tab_pane(tabs, k) == SessionPane::Bottom)
+                .any(|k| host.side_tab_on_active_server(k) && session_tab_pane(tabs, k) == SessionPane::Bottom)
         })
 }
 
@@ -98,7 +98,9 @@ pub fn bottom_dock_active(host: &dyn PanelsHost) -> bool {
 }
 
 fn reset_bottom_motion(host: &dyn PanelsHost) {
-    let live = &host.side_untracked().live_size;
+    let side = host.side_untracked();
+    side.drawn_rects.bottom.set(None);
+    let live = &side.live_size;
     let phase = live.bottom_motion.phase.get();
     if phase != SlotPhase::Resting(0.0) {
         live.bottom_motion.phase.set(SlotPhase::Resting(0.0));
@@ -414,6 +416,7 @@ fn bottom_dock_inner(
     Some(if open {
         outer
     } else {
+        host.side_untracked().drawn_rects.bottom.set(None);
         outer.inert().a11y_hidden()
     })
 }
@@ -458,7 +461,8 @@ pub fn bottom_dock<H: PanelsHost + 'static>(
             },
             wire_card: &|card| {
                 card.on_drawn_layout_tx(|s: &mut H, r, tx: &mut Tx| {
-                    s.side_untracked().drawn_rects.bottom.set(Some(r));
+                    let open = bottom_open(s);
+                    s.side_untracked().drawn_rects.bottom.set(open.then_some(r));
                     tx.live_only();
                 })
                 .on_press(|s: &mut H| focus_bottom_pane(s))

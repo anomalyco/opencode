@@ -91,11 +91,8 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_caches = true;
         }
     }
-    if let Some((session_id, query, found)) = host.files().find_fetch.take()
-        && let Some(ws) = host.files_mut().sessions.get_mut(&session_id)
-        && ws.search.answered(&query, found)
-    {
-        changed = true;
+    if !host.files().find_fetches.is_empty() {
+        changed |= crate::data::poll_file_searches(host);
     }
     // A picture's size is known once it decodes: its stage lays out again.
     let (images_changed, images_landed) = poll_decoded_images(host);
@@ -130,8 +127,9 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             && host.files().pending_mounted_images.borrow().is_empty());
     if !vis_quiet {
         // A session that comes on screen reads what changed while it was off.
-        if host.active_session_id() != host.files().shown_session.as_deref() {
-            let session = host.active_session_id().map(str::to_owned);
+        let active_session = host.checked_out_active_session_id();
+        if active_session != host.files().shown_session.as_deref() {
+            let session = active_session.map(str::to_owned);
             let pane = host.files_mut();
             pane.shown_session.clone_from(&session);
             pane.mounted_image_pins.clear();

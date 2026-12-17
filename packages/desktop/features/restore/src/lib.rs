@@ -176,9 +176,9 @@ pub fn restore_ui(host: &mut dyn RestoreHost, doc: &WindowDoc, server: &str) {
                 if let RestoreRoute::Session { server: on, id } = &route
                     && (waiting || *on != own)
                     && !host.has_transcript(id)
-                    && preview::take_boot_preview(host, on, id)
+                    && let Some(used) = preview::take_boot_preview(host, on, id)
                 {
-                    let older = preview::older(host, id);
+                    let older = preview::older_on(host, &used, id);
                     host.set_cold_transcript(ColdTranscript { id: id.clone(), older });
                 }
                 host.set_route(route);
@@ -589,6 +589,16 @@ pub fn show_draft(host: &mut dyn RestoreHost) -> bool {
     };
     if key == host.restore().shown || host.stage_active() {
         if !host.stage_active() && host.restore().shown_server != next_server {
+            if let Some(id) = key.as_deref()
+                && !id.starts_with("draft_")
+            {
+                if host.restore().shown_server.is_some() {
+                    host.park_queue_edit(id);
+                }
+                host.restore_mut().shown_server = next_server;
+                host.resume_queue_edit(id);
+                return true;
+            }
             host.restore_mut().shown_server = next_server;
         }
         return false;

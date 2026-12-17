@@ -49,6 +49,12 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
             let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            if !app.side_tab_on_active_server(&key) {
+                return;
+            }
+            let root = app.panel_root(&sid).to_owned();
+            let is_foreground = app.panel_session_id() == Some(root.as_str());
+            let quiet = background || !is_foreground;
             let target_pane = pane.map(resolved_session_pane);
             let run_open = |app: &mut App| {
                 use opencode_plugin_spec::OpenPanelMode as M;
@@ -60,33 +66,59 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                         crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, m == M::Preview, false);
                     }
                 };
-                if background { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
+                if quiet { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
             };
-            show_pane_action(app, tx, instant, run_open);
-            if key == "review:changes" {
-                crate::plugin_host::native::diff::open_review(app, &sid);
-            } else if key == crate::files::data::OPEN_TAB_KEY {
-                crate::plugin_host::native::files::on_open_picker(app, &sid, background);
+            if is_foreground {
+                show_pane_action(app, tx, instant, run_open);
+                if instant {
+                    crate::panels::hydrate_reopened_split_review(app);
+                }
+            } else {
+                run_open(app);
+                if instant {
+                    tx.instant();
+                }
+            }
+            if key == crate::files::data::OPEN_TAB_KEY {
+                crate::plugin_host::native::files::on_open_picker(app, &root, quiet);
             }
         }
         Request::TogglePanel { panel, session, instance, pane, instant } => {
-            let Some(active) = app.active_session_id().map(str::to_owned) else { return };
-            let session = session.unwrap_or(active);
+            let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
-            let covered_by_new_tab = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(&session).is_some_and(|st| {
-                let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
-                crate::panels::state::shown_new_tab(app, &session, p, Some(&key)).is_some()
-            });
-            if app.tab_state(&session, &key) == 3 && !covered_by_new_tab {
-                app.close_side_tab(&key, tx);
-                finish_instant(app, tx, instant);
+            if !app.side_tab_on_active_server(&key) {
+                return;
+            }
+            let root = app.panel_root(&sid).to_owned();
+            let is_foreground = app.panel_session_id() == Some(root.as_str());
+            let covered_by_new_tab = is_foreground
+                && app.kernel.slots.get(&crate::panels::SIDE).sessions.get(&root).is_some_and(|st| {
+                    let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
+                    crate::panels::state::shown_new_tab(app, &root, p, Some(&key)).is_some()
+                });
+            if app.tab_state(&root, &key) == 3 && !covered_by_new_tab {
+                crate::panels::close_side_tab_for_session(app, &root, &key, is_foreground, tx);
+                if is_foreground {
+                    finish_instant(app, tx, instant);
+                } else if instant {
+                    tx.instant();
+                }
             } else {
                 let target_pane = pane.map(resolved_session_pane);
-                show_pane_action(app, tx, instant, |app| {
-                    crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
-                });
-                if key == "review:changes" {
-                    crate::plugin_host::native::diff::open_review(app, &session);
+                if is_foreground {
+                    show_pane_action(app, tx, instant, |app| {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    });
+                    if instant {
+                        crate::panels::hydrate_reopened_split_review(app);
+                    }
+                } else {
+                    crate::panels::keeping_keyboard(app, |app| {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    });
+                    if instant {
+                        tx.instant();
+                    }
                 }
             }
         }

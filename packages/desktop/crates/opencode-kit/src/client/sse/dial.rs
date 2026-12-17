@@ -12,7 +12,7 @@ use rune_core::time::Instant;
 
 use super::framing::{ChunkState, ChunkStep, down};
 use crate::client::polled::SseTransport;
-use crate::client::{Server, http, worker};
+use crate::client::{Server, http, split_base_query, worker};
 use crate::wire_error::{WireError, WireKind};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
@@ -33,6 +33,22 @@ struct ParsedBase {
     connect_host: String,
     port: u16,
     path_prefix: String,
+    query: String,
+}
+
+impl ParsedBase {
+    /// Builds an origin-form request target (`/{path}[?query]`), stripping `#fragment`,
+    /// avoiding `//` at the join, and preserving any base query ahead of `path`'s query.
+    fn origin_target(&self, path: &str) -> String {
+        let (route, route_query) = split_base_query(path);
+        let base_path = format!("{}/{}", self.path_prefix, route.trim_start_matches('/'));
+        match (self.query.is_empty(), route_query.is_empty()) {
+            (true, true) => base_path,
+            (false, true) => format!("{base_path}?{}", self.query),
+            (true, false) => format!("{base_path}?{route_query}"),
+            (false, false) => format!("{base_path}?{}&{route_query}", self.query),
+        }
+    }
 }
 
 struct ResponseHead {
@@ -60,7 +76,7 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         Some(proxy) => connect_via_proxy(&proxy, &parsed, deadline)?,
         None => {
             let transport = connect_direct(&parsed, deadline)?;
-            (transport, format!("{}/api/event", parsed.path_prefix), None)
+            (transport, parsed.origin_target("/api/event"), None)
         }
     };
 
@@ -217,16 +233,16 @@ fn connect_via_proxy(
             let SseTransport::Plain(tcp) = plain else { unreachable!() };
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, &parsed.connect_host, rem).map_err(map_tls_err)?;
-            Ok((SseTransport::Tls(Box::new(tls)), format!("{}/api/event", parsed.path_prefix), None))
+            Ok((SseTransport::Tls(Box::new(tls)), parsed.origin_target("/api/event"), None))
         }
         (ureq::ProxyProtocol::Http, false) => {
-            let target = format!("http://{}{}/api/event", parsed.host_header, parsed.path_prefix);
+            let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
             Ok((SseTransport::Plain(tcp), target, proxy_auth))
         }
         (ureq::ProxyProtocol::Https, false) => {
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, proxy_host, rem).map_err(map_tls_err)?;
-            let target = format!("http://{}{}/api/event", parsed.host_header, parsed.path_prefix);
+            let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
             Ok((SseTransport::Tls(Box::new(tls)), target, proxy_auth))
         }
         (proto, _) => Err(down(WireKind::Other(format!("unsupported proxy protocol {proto:?} for SSE")))),
@@ -256,8 +272,9 @@ fn parse_base(base: &str) -> Result<ParsedBase, WireError> {
 
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let path_raw = rest[authority_end..].split(['?', '#']).next().unwrap_or("");
+    let (path_raw, query) = split_base_query(&rest[authority_end..]);
     let path_prefix = path_raw.trim_end_matches('/').to_owned();
+    let query = query.to_owned();
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     if host_port.is_empty() {
         return Err(down(WireKind::Other(format!("missing host in server URL: {trimmed}"))));
@@ -285,7 +302,7 @@ fn parse_base(base: &str) -> Result<ParsedBase, WireError> {
     if connect_host.is_empty() {
         return Err(down(WireKind::Other(format!("missing host in server URL: {trimmed}"))));
     }
-    Ok(ParsedBase { tls, host_header: host_port.to_owned(), connect_host, port, path_prefix })
+    Ok(ParsedBase { tls, host_header: host_port.to_owned(), connect_host, port, path_prefix, query })
 }
 
 fn resolve_addrs_bounded(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, WireError> {

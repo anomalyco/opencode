@@ -9,11 +9,13 @@
 use std::collections::{HashMap, HashSet};
 
 use browser_pane::{BrowserHost, BrowserTab};
+use opencode_kit::servers::ServerKey;
+use rune::Tx;
 
 use crate::panels::{SessionPane, panel_key, tabs::split_panel_key};
 use crate::App;
 
-use super::PLUGIN;
+use super::{BrowserPane, PLUGIN};
 
 #[derive(Clone, Debug)]
 struct UnnamedSnap {
@@ -171,10 +173,247 @@ impl TabOpeners {
     }
 }
 
+impl BrowserPane {
+    /// Zero-allocation lookup of the browser tab IDs owned by `(server, sid)`.
+    #[inline]
+    pub(crate) fn tabs_for(&self, server: &ServerKey, sid: &str) -> Option<&[u64]> {
+        if self.session_tabs.is_empty() {
+            return None;
+        }
+        self.session_tabs
+            .iter()
+            .find_map(|((k, s), ids)| (k == server && s == sid).then_some(ids.as_slice()))
+    }
+
+    /// Returns a mutable reference to `(server, sid)`'s tab list, inserting an empty entry when absent.
+    pub(crate) fn tabs_entry(&mut self, server: &ServerKey, sid: &str) -> &mut Vec<u64> {
+        self.session_tabs.entry((server.clone(), sid.to_owned())).or_default()
+    }
+}
+
 impl App {
-    /// Opens a link's new tab beside `opener_id` in session `sid` (`UP-118`, `tab-openers.ts`).
-    pub(crate) fn open_new_browser_tab_beside(
+    /// The `(server, session)` pair page `id` belongs to.
+    pub fn browser_tab_owner(&self, id: u64) -> Option<(&ServerKey, &str)> {
+        self.workspace_panes
+            .browser
+            .session_tabs
+            .iter()
+            .find(|(_, ids)| ids.contains(&id))
+            .map(|((srv, sid), _)| (srv, sid.as_str()))
+    }
+
+    /// The session page `id` belongs to.
+    pub fn browser_tab_session(&self, id: u64) -> Option<&str> {
+        self.browser_tab_owner(id).map(|(_, sid)| sid)
+    }
+
+    /// Whether `(server, sid)`'s side panel is currently shown on the routed page.
+    pub(crate) fn browser_panel_shows(&self, server: &ServerKey, sid: &str) -> bool {
+        matches!(&*self.route, crate::Route::Session { server: rsrv, .. } if rsrv == server)
+            && *server == *crate::servers::runtime::active(self)
+            && self.panel_shows(sid)
+    }
+
+    /// Session `sid`'s active browser tab on the currently checked-out server.
+    pub fn active_browser_tab_for_session(&self, sid: &str) -> Option<u64> {
+        self.active_browser_tab_for_session_on(crate::servers::runtime::active(self), sid)
+    }
+
+    /// Session `sid`'s active browser tab on `server`: the one its side panel has selected,
+    /// strictly when owned by `(server, sid)`.
+    pub(crate) fn active_browser_tab_for_session_on(&self, server: &ServerKey, sid: &str) -> Option<u64> {
+        let root = if *server == *crate::servers::runtime::active(self) {
+            std::borrow::Cow::Borrowed(self.panel_root(sid))
+        } else {
+            crate::session_state::tab_root_of(self, server, sid)
+        };
+        self.strip_browser_tab(&root).filter(|&id| self.browser_tab_owner(id) == Some((server, sid)))
+    }
+
+    /// Best default browser tab for `sid` on the checked-out server: its active browser tab,
+    /// else the host's focused tab when owned by `(active, sid)`, else its most recent live non-embed tab.
+    pub fn default_browser_tab_for_session(&self, sid: &str) -> Option<u64> {
+        let active = crate::servers::runtime::active(self);
+        let owned = |id: u64| {
+            self.browser_tab_owner(id) == Some((active, sid))
+                && !crate::plugin_host::native::embeds::is_embed_tab(self, id)
+        };
+        self.active_browser_tab_for_session_on(active, sid)
+            .or_else(|| self.workspace_panes.browser.host.focused_tab_id().filter(|&id| owned(id)))
+            .or_else(|| {
+                self.workspace_panes
+                    .browser
+                    .tabs_for(active, sid)?
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&id| self.workspace_panes.browser.host.tab(id).is_some() && owned(id))
+            })
+    }
+
+    /// Appends `key` to an off-checkout session's `SIDE` strip without mutating active-server focus.
+    pub(crate) fn append_off_checkout_side_tab(&mut self, server: &ServerKey, sid: &str, key: &str) {
+        let strip = crate::session_state::tab_root_of(self, server, sid).into_owned();
+        let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
+        let st = side.sessions.entry(strip).or_default();
+        if !st.tab_state.tabs.all.iter().any(|k| k == key) {
+            st.tab_state.tabs.all.push(key.to_owned());
+        }
+    }
+
+    /// Opens `key` in `(server, sid)`'s side strip keeping keyboard focus, or appends without
+    /// touching active-server pane focus when `server` is not currently checked out.
+    pub(crate) fn open_side_tab_for_owner_keeping_keyboard(&mut self, server: &ServerKey, sid: &str, key: &str) {
+        if *server == *crate::servers::runtime::active(self) {
+            self.keeping_keyboard(|s| s.open_side_tab_for_session(sid, key, None, false, false));
+        } else {
+            self.append_off_checkout_side_tab(server, sid, key);
+        }
+    }
+
+    pub fn register_existing_browser_tab(&mut self, id: u64) {
+        let routed = match &*self.route {
+            crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
+            _ => None,
+        };
+        if let Some((server, sid)) = routed {
+            self.register_existing_browser_tab_for_owner(&server, &sid, id, true);
+        }
+    }
+
+    pub fn register_existing_browser_tab_for_session(&mut self, sid: &str, id: u64, steal_focus: bool) {
+        let server = self.browser_server_for_session(Some(sid));
+        self.register_existing_browser_tab_for_owner(&server, sid, id, steal_focus);
+    }
+
+    pub(crate) fn register_existing_browser_tab_for_owner(
         &mut self,
+        server: &ServerKey,
+        sid: &str,
+        id: u64,
+        steal_focus: bool,
+    ) {
+        let vec = self.workspace_panes.browser.tabs_entry(server, sid);
+        if !vec.contains(&id) {
+            vec.push(id);
+        }
+        let key = panel_key(PLUGIN, &id.to_string());
+        if *server != *crate::servers::runtime::active(self) {
+            self.append_off_checkout_side_tab(server, sid, &key);
+        } else if steal_focus {
+            self.open_side_tab_for_session(sid, &key, None, false, false);
+        } else {
+            self.keeping_keyboard(|s| s.open_side_tab_for_session(sid, &key, None, false, false));
+        }
+    }
+
+    pub fn close_browser_tab_for_session(&mut self, sid: &str, id: u64, tx: &mut Tx) {
+        let server = self
+            .browser_tab_owner(id)
+            .map(|(k, _)| k.clone())
+            .unwrap_or_else(|| self.browser_server_for_session(Some(sid)));
+        self.close_browser_tab_for_session_on(&server, sid, id, tx);
+    }
+
+    pub(crate) fn close_browser_tab_for_session_on(&mut self, server: &ServerKey, sid: &str, id: u64, tx: &mut Tx) {
+        let (composer, side) = (self.composer.focused, self.kernel.slots.get(&crate::panels::SIDE).focus.mode());
+        let key = panel_key(PLUGIN, &id.to_string());
+        let routed = self.browser_panel_shows(server, sid);
+        let was_side = routed && self.side_open();
+        let was_bottom = routed && self.bottom_open();
+        if routed {
+            self.close_side_tab(&key, tx);
+        } else if *server == *crate::servers::runtime::active(self) {
+            super::poll::close_empty_side_tab(self.session_side_mut(sid), &key);
+        } else {
+            let root = crate::session_state::tab_root_of(self, server, sid).into_owned();
+            if let Some(st) = self.kernel.slots.get_mut(&crate::panels::SIDE).sessions.get_mut(&root) {
+                super::poll::close_empty_side_tab(st, &key);
+            }
+        }
+        self.forget_browser_tab(id);
+        self.composer.focused = composer;
+        if (was_side && !self.side_open()) || (was_bottom && !self.bottom_open()) {
+            let s = self.kernel.slots.get_mut(&crate::panels::SIDE);
+            if side.is_focused() {
+                s.focus.blur();
+            }
+            s.close_guard.step(crate::panels::CloseTabGuardEvent::Emptied { now: tx.clock() });
+        } else {
+            self.kernel.slots.get_mut(&crate::panels::SIDE).focus.restore(side);
+        }
+    }
+
+    /// Closes every live browser tab owned by `(server, sid)` without recording `ClosedSideTab`
+    /// (`⇧⌘T`) history (used on permanent session deletion and cross-window tab tear-out so
+    /// CEF renderer processes never leak and strips stay clean even for subagent keys).
+    pub fn close_browser_tabs_for_session(&mut self, server: &ServerKey, sid: &str) {
+        if self.workspace_panes.browser.session_tabs.is_empty() {
+            return;
+        }
+        let ids = self
+            .workspace_panes
+            .browser
+            .session_tabs
+            .remove(&(server.clone(), sid.to_owned()))
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return;
+        }
+        let root = if *server == *crate::servers::runtime::active(self) {
+            self.panel_root(sid).to_owned()
+        } else {
+            crate::session_state::tab_root_of(self, server, sid).into_owned()
+        };
+        for id in ids {
+            let key = panel_key(PLUGIN, &id.to_string());
+            let side = self.kernel.slots.get_mut(&crate::panels::SIDE);
+            let mut pruned = false;
+            if let Some(st) = side.sessions.get_mut(&root)
+                && st.tab_state.tabs.all.iter().any(|k| k == &key)
+            {
+                super::poll::close_empty_side_tab(st, &key);
+                pruned = true;
+            }
+            if !pruned {
+                for st in side.sessions.values_mut() {
+                    if st.tab_state.tabs.all.iter().any(|k| k == &key) {
+                        super::poll::close_empty_side_tab(st, &key);
+                    }
+                }
+            }
+            self.forget_browser_tab(id);
+        }
+    }
+
+    pub(crate) fn purge_browser_tab_state(&mut self, id: u64) {
+        super::rpc::on_tab_closed(self, id);
+        self.workspace_panes.browser.proxy_wake_tried.remove(&id);
+        self.forget_tab_marks(id);
+        self.workspace_panes.browser.active_app_reviews.borrow_mut().remove(&id);
+        self.prune_panel_surface_tab(id);
+        self.revoke_preview_binding(id);
+        self.workspace_panes.browser.session_tabs.retain(|_, ids| {
+            ids.retain(|&x| x != id);
+            !ids.is_empty()
+        });
+    }
+
+    /// Page `id`'s tab left its strip: the page closes and any preview server binding revokes.
+    pub fn forget_browser_tab(&mut self, id: u64) {
+        self.workspace_panes.browser.openers.on_close(id);
+        crate::plugin_host::services::browser_contract::revoke_tab(self, id);
+        self.purge_browser_tab_state(id);
+        if self.workspace_panes.browser.host.tab(id).is_some() {
+            self.workspace_panes.browser.host.close_tab(id);
+        }
+    }
+
+    /// Opens a link's new tab beside `opener_id` in session `(owner, sid)` (`UP-118`, `tab-openers.ts`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_new_browser_tab_beside_for(
+        &mut self,
+        owner: Option<&ServerKey>,
         sid: Option<&str>,
         url: &str,
         opener_id: u64,
@@ -184,29 +423,43 @@ impl App {
     ) -> u64 {
         let agent_driven = driver.is_some();
         let candidate = browser_pane::resolve_address(url);
-        match self.resolve_preview_target(sid, &candidate, agent_driven) {
+        match self.resolve_preview_target_for(owner, sid, None, &candidate, agent_driven) {
             super::preview::PreviewTarget::Preview { display_url, spec } => {
-                return self.open_resolved_preview_tab(sid, &display_url, spec, None, front, driver);
+                return self.open_resolved_preview_tab_for(owner, sid, &display_url, spec, None, front, driver);
             }
             super::preview::PreviewTarget::Refused(code) => {
-                return self.open_refused_browser_tab(sid, code, None, front);
+                return self.open_refused_with_driver_for(owner, sid, code, None, front, driver);
             }
             super::preview::PreviewTarget::NotPreview => {}
         }
-        let id = self.open_web_or_mock_tab(sid, url, &candidate, false, context, agent_driven, false);
+        let id = self.open_web_or_mock_tab(owner, sid, url, &candidate, false, context, agent_driven, false);
         if let Some(d) = driver {
             self.workspace_panes.browser.host.set_tab_driver(id, d);
         }
         let Some(sid) = sid else { return id };
         if agent_driven {
-            self.attach_browser_tab_to_session(Some(sid), id, None, front);
+            self.attach_browser_tab_to_session_for(owner, Some(sid), id, None, front);
             return id;
         }
-        self.attach_browser_tab_beside(sid, id, opener_id, front);
+        self.attach_browser_tab_beside_for(owner, sid, id, opener_id, front);
         id
     }
 
-    fn attach_browser_tab_beside(&mut self, sid: &str, id: u64, opener_id: u64, front: bool) {
+    fn attach_browser_tab_beside_for(
+        &mut self,
+        owner: Option<&ServerKey>,
+        sid: &str,
+        id: u64,
+        opener_id: u64,
+        front: bool,
+    ) {
+        let srv = owner
+            .cloned()
+            .unwrap_or_else(|| self.browser_server_for_session(Some(sid)));
+        if srv != *crate::servers::runtime::active(self) {
+            self.attach_browser_tab_to_session_for(Some(&srv), Some(sid), id, None, front);
+            return;
+        }
         let opener_key = panel_key(PLUGIN, &opener_id.to_string());
         let (strip_browser_ids, opener_pane) = {
             let st = self.session_side_mut(sid);
@@ -225,7 +478,7 @@ impl App {
             (ids, pane)
         };
         let Some(target_pane) = opener_pane else {
-            self.attach_browser_tab_to_session(Some(sid), id, None, front);
+            self.attach_browser_tab_to_session_for(Some(&srv), Some(sid), id, None, front);
             return;
         };
         let after_id = self.workspace_panes.browser.openers.placed_after(&strip_browser_ids, opener_id, front);
@@ -235,7 +488,7 @@ impl App {
         });
         self.workspace_panes.browser.openers.record_open(id, opener_id, front, snap);
 
-        let vec = self.workspace_panes.browser.session_tabs.entry(sid.to_owned()).or_default();
+        let vec = self.workspace_panes.browser.tabs_entry(&srv, sid);
         if let Some(pos) = vec.iter().position(|&x| x == after_id) {
             vec.insert(pos + 1, id);
         } else {
@@ -299,11 +552,10 @@ impl App {
             .host
             .tab(id)
             .is_some_and(|t| t.url.is_empty() || t.url == "about:blank");
-        let last = self.browser_tab_session(id).is_some_and(|sid| {
+        let last = self.browser_tab_owner(id).is_some_and(|(srv, sid)| {
             self.workspace_panes
                 .browser
-                .session_tabs
-                .get(sid)
+                .tabs_for(srv, sid)
                 .and_then(|v| v.last().copied())
                 == Some(id)
         });
@@ -359,6 +611,12 @@ impl App {
         if self.workspace_panes.browser.session_tabs.is_empty() {
             return false;
         }
+        let crate::Route::Session { server: ref route_srv, .. } = *self.route else {
+            return false;
+        };
+        if *route_srv != *crate::servers::runtime::active(self) {
+            return false;
+        }
         let Some(sid_ref) = self.panel_session_id() else {
             return false;
         };
@@ -366,8 +624,9 @@ impl App {
             let browser = rune::Tracked::untracked(&self.workspace_panes.browser);
             let side = self.kernel.slots.get(&crate::panels::SIDE);
             let stored = side.sessions.get(sid_ref).map(|st| &st.tab_state.tabs.all);
-            let any_missing = browser.session_tabs.iter().any(|(owner, ids)| {
-                self.panel_root(owner) == sid_ref
+            let any_missing = browser.session_tabs.iter().any(|((owner_srv, owner_sid), ids)| {
+                owner_srv == route_srv
+                    && self.panel_root(owner_sid) == sid_ref
                     && ids.iter().any(|&id| {
                         !browser.closing_tabs.contains(&id)
                             && browser.host.tab(id).is_some()
@@ -392,11 +651,16 @@ impl App {
             let browser = &self.workspace_panes.browser;
             let side = self.kernel.slots.get(&crate::panels::SIDE);
             let stored = side.sessions.get(&sid).map(|st| &st.tab_state.tabs.all);
-            let mut owners: Vec<&String> = browser.session_tabs.keys().filter(|owner| self.panel_root(owner) == sid).collect();
-            owners.sort_unstable();
+            let mut owners: Vec<(&str, &[u64])> = browser
+                .session_tabs
+                .iter()
+                .filter(|((owner_srv, owner_sid), _)| owner_srv == route_srv && self.panel_root(owner_sid) == sid)
+                .map(|((_, owner_sid), ids)| (owner_sid.as_str(), ids.as_slice()))
+                .collect();
+            owners.sort_unstable_by_key(|(owner_sid, _)| *owner_sid);
             let mut missing = Vec::new();
-            for owner in owners {
-                let live_ids: Vec<u64> = browser.session_tabs[owner]
+            for (_, ids) in owners {
+                let live_ids: Vec<u64> = ids
                     .iter()
                     .copied()
                     .filter(|id| !browser.closing_tabs.contains(id) && browser.host.tab(*id).is_some())
@@ -446,29 +710,34 @@ impl App {
                 self.workspace_panes.browser.host.close_extension_popup();
                 let own_prefix = format!("chrome-extension://{ext_id}/");
                 let allowed_ext = !ext_id.is_empty() && popup.url.starts_with(&own_prefix);
-                let sid = about_tab
-                    .and_then(|t| self.browser_tab_session(t).map(str::to_owned))
-                    .or_else(|| self.active_session_id().map(str::to_owned));
+                let owner = about_tab
+                    .and_then(|t| self.browser_tab_owner(t).map(|(k, s)| (k.clone(), s.to_owned())))
+                    .or_else(|| match &*self.route {
+                        crate::Route::Session { server, id } => Some((server.clone(), id.clone())),
+                        _ => None,
+                    });
                 if allowed_ext {
                     let new_id = self.workspace_panes.browser.host.open_extension_page_tab(&popup.url);
-                    if let Some(sid) = sid {
+                    if let Some((srv, sid)) = owner {
                         if let Some(opener) = about_tab {
-                            self.attach_browser_tab_beside(&sid, new_id, opener, !popup.background);
+                            self.attach_browser_tab_beside_for(Some(&srv), &sid, new_id, opener, !popup.background);
                         } else {
-                            self.attach_browser_tab_to_session(Some(&sid), new_id, None, !popup.background);
+                            self.attach_browser_tab_to_session_for(Some(&srv), Some(&sid), new_id, None, !popup.background);
                         }
                     }
                     changed = true;
                 } else if browser_policy::destination_origin(&popup.url).is_some() {
                     if let Some(opener) = about_tab {
-                        let _ = self.open_new_browser_tab_beside(
-                            sid.as_deref(), &popup.url, opener, !popup.background, browser_pane::ContextKind::Default, None,
+                        let owner_srv = owner.as_ref().map(|(k, _)| k);
+                        let sid = owner.as_ref().map(|(_, s)| s.as_str());
+                        let _ = self.open_new_browser_tab_beside_for(
+                            owner_srv, sid, &popup.url, opener, !popup.background, browser_pane::ContextKind::Default, None,
                         );
-                    } else if let Some(sid) = sid {
+                    } else if let Some((srv, sid)) = owner {
                         let new_id = self.workspace_panes.browser.host.open_tab_with_context(
                             &popup.url, Vec::new(), browser_pane::ContextKind::Default, false, false,
                         );
-                        self.attach_browser_tab_to_session(Some(&sid), new_id, None, !popup.background);
+                        self.attach_browser_tab_to_session_for(Some(&srv), Some(&sid), new_id, None, !popup.background);
                     }
                     changed = true;
                 }
@@ -478,9 +747,10 @@ impl App {
                 // Opener closed before drain: refuse rather than downgrading to direct `Private`.
                 continue;
             };
-            let sid = self.browser_tab_session(popup.opener_tab_id).map(str::to_owned);
-            let opened = self.open_new_browser_tab_beside(
-                sid.as_deref(),
+            let owner = self.browser_tab_owner(popup.opener_tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
+            let opened = self.open_new_browser_tab_beside_for(
+                owner.as_ref().map(|(k, _)| k),
+                owner.as_ref().map(|(_, s)| s.as_str()),
                 &popup.url,
                 popup.opener_tab_id,
                 !popup.background,
@@ -506,9 +776,11 @@ impl App {
                 continue;
             }
             if self.workspace_panes.browser.page_opened_tabs.remove(&tab_id)
-                && let Some(sid) = self.browser_tab_session(tab_id).map(str::to_owned)
+                && let Some((srv, sid)) = self.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()))
             {
-                self.later(Box::new(move |s: &mut App, tx: &mut rune::Tx| s.close_browser_tab_for_session(&sid, tab_id, tx)));
+                self.later(Box::new(move |s: &mut App, tx: &mut rune::Tx| {
+                    s.close_browser_tab_for_session_on(&srv, &sid, tab_id, tx);
+                }));
                 changed = true;
             }
         }

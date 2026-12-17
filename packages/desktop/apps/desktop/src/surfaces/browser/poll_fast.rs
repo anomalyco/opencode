@@ -85,6 +85,7 @@ pub(crate) struct TranscriptBusyKey {
     starts: (u64, u64),
     source: (u64, u64),
     unsent: (u64, u64),
+    parked_rpc: u64,
 }
 
 /// Exact input snapshot for `App::tick_browser_residency_at` / `browser_residency_wake_at`
@@ -280,6 +281,7 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
     let cache = &browser.visibility.cache.residency_transcript_busy;
     let transcripts_cell = cell(&app.transcripts);
     let host = &browser.host;
+    let active_srv = crate::servers::runtime::active(app);
     let tab_inactive = |id: u64| host.tab(id).is_some_and(|t| t.residency().inactive_since().is_some());
     if let Some((prev_key, prev_t, prev_inactive, prev_hash)) = cache.get()
         && prev_key == busy_key
@@ -296,8 +298,8 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
         {
             let rpc = app.kernel.slots.untracked(&super::rpc::BROWSER_RPC);
             let touches_inactive = ids.iter().any(|&sid| {
-                browser.session_tabs.get(sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
-                    || rpc.has_wire_tab_for(sid, tab_inactive)
+                browser.tabs_for(active_srv, sid).is_some_and(|tids| tids.iter().copied().any(tab_inactive))
+                    || rpc.has_wire_tab_for(active_srv, sid, tab_inactive)
             });
             if !touches_inactive {
                 cache.set(Some((busy_key, transcripts_cell, true, prev_hash)));
@@ -316,9 +318,16 @@ fn transcript_busy_hash(app: &App, busy_key: TranscriptBusyKey) -> u64 {
         h.finish()
     }
     let (mut owner_xor, mut owner_cnt) = (0u64, 0u32);
-    for (sid, tids) in &browser.session_tabs {
-        if tids.iter().copied().any(tab_inactive) && app.session_busy(sid) {
-            owner_xor ^= hash_one(sid.as_str());
+    for ((srv, sid), tids) in &browser.session_tabs {
+        if tids.iter().copied().any(tab_inactive)
+            && if srv == active_srv {
+                app.session_busy(sid)
+            } else {
+                super::rpc::reconcile::session_busy_on(app, srv, sid)
+                    || super::rpc::reconcile::parked_session_busy(app, srv, sid)
+            }
+        {
+            owner_xor ^= hash_one((srv.as_str(), sid.as_str()));
             owner_cnt = owner_cnt.wrapping_add(1);
         }
     }
@@ -338,6 +347,7 @@ pub(crate) fn residency_wake_stamp(app: &App, connected: bool) -> ResidencyWakeS
         starts: cell(&app.queue.starts),
         source: cell(&app.source),
         unsent: cell(&app.unsent),
+        parked_rpc: app.checkout.parked_browser_rpc_stamp(),
     };
     ResidencyWakeStamp {
         busy_key,

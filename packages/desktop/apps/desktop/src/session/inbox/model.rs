@@ -130,12 +130,14 @@ impl App {
         let root = session.id.as_str();
         let (permission, form) = marks.map_or_else(|| self.family_requests(root), |m| m.family_requests(root));
         let busy = || marks.map_or_else(|| self.family_busy(root), |m| m.family_busy(root));
+        let job = marks.map_or_else(|| self.working_job(root), |m| m.working_job(root));
+        let job_since = job.flatten();
         let queued = || marks.map_or_else(|| self.family_queued(root), |m| m.family_queued(root));
         let status = if permission.is_some() {
             InboxStatus::Approval
         } else if form.is_some() {
             InboxStatus::Input
-        } else if busy() {
+        } else if busy() || job.is_some() {
             InboxStatus::Working
         } else if session.unread() || crate::session_menu::unread::manual(self, crate::servers::runtime::active(self), root) {
             if session.outcome_str() == Some("failed") { InboxStatus::Failed } else { InboxStatus::Done }
@@ -146,10 +148,10 @@ impl App {
         };
         // A waiting session ages from the request it shows, not from one auto-accept answers.
         let since = match status {
-            InboxStatus::Working => working_since(session),
+            InboxStatus::Working => working_since(session).or(job_since),
             InboxStatus::Approval | InboxStatus::Input => {
                 let request = if status == InboxStatus::Approval { permission } else { form };
-                request.and_then(|id| self.sidebar_inbox.asked.get(id).copied()).or_else(|| working_since(session)).or(Some(session.updated))
+                request.and_then(|id| self.sidebar_inbox.asked.get(id).copied()).or_else(|| working_since(session)).or(job_since).or(Some(session.updated))
             }
             _ => session.idle.or(Some(session.updated)),
         };

@@ -414,7 +414,9 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::StoredPanels(sid) => {
             let root = app.panel_root(sid);
             if let Some(st) = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(root) {
-                st.tab_state.tabs.all.hash(&mut h);
+                for k in st.tab_state.tabs.all.iter().filter(|k| app.side_tab_on_active_server(k)) {
+                    k.hash(&mut h);
+                }
             }
         }
         Dep::LayoutScroll(plugin, key) => ui::scroll_version(app, plugin, key).hash(&mut h),

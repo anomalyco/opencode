@@ -4,6 +4,7 @@ pub use opencode_feature_mcp::*;
 
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::integration::McpServer;
+use opencode_kit::servers::ServerKey;
 use rune::machine::Attempt;
 use rune::{KeyEvent, Tx};
 
@@ -21,6 +22,18 @@ impl McpHost for App {
 
     fn mcp_mut(&mut self) -> &mut Mcp {
         self.kernel.slots.get_mut(&MCP)
+    }
+
+    fn active_server(&self) -> ServerKey {
+        crate::servers::runtime::active(self).clone()
+    }
+
+    fn foreground_server(&self) -> ServerKey {
+        if self.live() {
+            crate::servers::runtime::desired(self)
+        } else {
+            crate::servers::runtime::active(self).clone()
+        }
     }
 
     fn active_directory(&self) -> String {
@@ -59,26 +72,44 @@ impl McpHost for App {
     }
 
     fn spawn_job(&mut self, job: McpJob) {
+        let server = crate::servers::runtime::active(self).clone();
+        self.spawn_job_on(&server, job);
+    }
+
+    fn spawn_job_on(&mut self, server: &ServerKey, job: McpJob) {
+        let target = server.clone();
         match job {
             McpJob::Server { delay, request } => {
-                self.job_after(delay, move |srv| {
-                    let reply = execute_request(srv, request);
-                    Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |srv| {
+                        let reply = execute_request(srv, request);
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
                 });
             }
             McpJob::Timer { delay, reply } => {
-                self.job_after(delay, move |_| {
-                    Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+                crate::servers::runtime::with_server_no_snap(self, server, |s| {
+                    s.job_after(delay, move |_| {
+                        Box::new(move |s: &mut App, tx: &mut Tx| apply_reply_on(s, &target, reply, tx)) as Apply
+                    });
                 });
             }
             McpJob::Defer { reply } => {
-                self.later(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply);
+                self.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                    crate::servers::runtime::with_server(s, &target, |s| apply_reply_on(s, &target, reply, tx));
+                }) as Apply);
             }
         }
     }
 
     fn on_toggle_settled(&mut self, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
         self.start_mcp_settled(dir, attempt, ok, tx);
+    }
+
+    fn on_toggle_settled_on(&mut self, server: &ServerKey, dir: &str, attempt: Attempt, ok: bool, tx: &mut Tx) {
+        crate::servers::runtime::with_server(self, server, |s| {
+            s.start_mcp_settled(dir, attempt, ok, tx);
+        });
     }
 }
 

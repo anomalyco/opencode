@@ -27,7 +27,14 @@ const generate = makeLocationNode({
         image: () => Effect.die("unused"),
         decisions: () => Effect.die("unused"),
         transcription: (input) =>
-          Effect.succeed({ text: `${input.audio.mime} ${input.model.id}`, language: input.language, duration: 1.5 }),
+          Effect.succeed({
+            text: `${input.audio.mime} ${input.model.id}`,
+            language: input.language,
+            duration: 1.5,
+            ...(input.timestamps === "segment"
+              ? { segments: [{ text: "Hi", startSeconds: 0.25, endSeconds: 0.75 }] }
+              : {}),
+          }),
         speech: () => Effect.die("unused"),
         video: {
           start: () => Effect.die("unused"),
@@ -109,6 +116,27 @@ it.live("transcribes through the Generate service and wraps the result in data",
     expect(transcription.status).toBe(200)
     expect(yield* Effect.promise(() => transcription.json())).toEqual({
       data: { text: "audio/wav grok-voice-transcribe-2.0", language: "en", duration: 1.5 },
+    })
+    const timed = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/transcription", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            model: { providerID: "opencode", id: "jeff-asr" },
+            audio: { data: "UklGRg==", mime: "audio/wav" },
+            timestamps: "segment",
+          }),
+        }),
+      ),
+    )
+    expect(timed.status).toBe(200)
+    expect(yield* Effect.promise(() => timed.json())).toEqual({
+      data: {
+        text: "audio/wav jeff-asr",
+        duration: 1.5,
+        segments: [{ text: "Hi", startSeconds: 0.25, endSeconds: 0.75 }],
+      },
     })
   }),
 )

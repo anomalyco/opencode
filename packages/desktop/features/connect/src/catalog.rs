@@ -214,6 +214,21 @@ fn store_shared<T: PartialEq>(
     slots.put(primary, canon, shared)
 }
 
+fn lookup_peer<'a, T>(
+    servers: &'a FxHashMap<ServerKey, ServerSlots<T>>,
+    server: &ServerKey,
+    dir: Option<&str>,
+    same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+) -> Option<&'a [T]> {
+    if let Some(list) = servers.get(server).and_then(|s| s.get(dir)) {
+        return Some(list);
+    }
+    servers
+        .iter()
+        .filter(|(k, _)| *k != server && same_peer(k, server))
+        .find_map(|(_, s)| s.get(dir))
+}
+
 #[derive(Default)]
 pub struct Catalogs {
     integrations: FxHashMap<ServerKey, ServerSlots<Arc<Integration>>>,
@@ -225,6 +240,17 @@ impl Catalogs {
     /// when `dir` is not yet cached, never another server's).
     pub fn integrations(&self, server: &ServerKey, dir: Option<&str>) -> Option<&[Arc<Integration>]> {
         self.integrations.get(server)?.get(dir)
+    }
+
+    /// Like [`Self::integrations`], falling back to another cached key matching `same_peer` when
+    /// `server` has no entry (such as aliased `wasm32` peer keys).
+    pub fn integrations_matching(
+        &self,
+        server: &ServerKey,
+        dir: Option<&str>,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> Option<&[Arc<Integration>]> {
+        lookup_peer(&self.integrations, server, dir, same_peer)
     }
 
     /// Whether `server` holds a cached integrations slot specifically for `dir` (no `""` fallback).
@@ -240,6 +266,17 @@ impl Catalogs {
     /// when `dir` is not yet cached, never another server's).
     pub fn provider_infos(&self, server: &ServerKey, dir: Option<&str>) -> Option<&[ProviderInfo]> {
         self.providers.get(server)?.get(dir)
+    }
+
+    /// Like [`Self::provider_infos`], falling back to another cached key matching `same_peer` when
+    /// `server` has no entry (such as aliased `wasm32` peer keys).
+    pub fn provider_infos_matching(
+        &self,
+        server: &ServerKey,
+        dir: Option<&str>,
+        same_peer: impl Fn(&ServerKey, &ServerKey) -> bool,
+    ) -> Option<&[ProviderInfo]> {
+        lookup_peer(&self.providers, server, dir, same_peer)
     }
 
     /// Puts a scene's integrations and providers in `server`'s default slot, as a sync would.
@@ -405,6 +442,29 @@ pub fn provider_infos<'a>(host: &'a dyn ConnectHost, dir: Option<&str>) -> Optio
     host.catalogs().provider_infos(&server, dir)
 }
 
+/// The integrations for the open Connect dialog's `(server, dir)` (falling back to the active
+/// server's default slot when closed), matching equivalent peer keys.
+pub fn dialog_integrations(host: &dyn ConnectHost) -> Option<&[Arc<Integration>]> {
+    match host.connect().dialog() {
+        Some(open) => host.catalogs().integrations_matching(&open.server, open.dir.as_deref(), |a, b| host.same_peer_key(a, b)),
+        None => integrations(host, None),
+    }
+}
+
+/// The integration `id` for the open Connect dialog's `(server, dir)`.
+pub fn dialog_integration_of<'a>(host: &'a dyn ConnectHost, id: &str) -> Option<&'a Integration> {
+    dialog_integrations(host)?.iter().find(|i| i.id == id).map(Arc::as_ref)
+}
+
+/// The providers for the open Connect dialog's `(server, dir)` (falling back to the active
+/// server's default slot when closed), matching equivalent peer keys.
+pub fn dialog_provider_infos(host: &dyn ConnectHost) -> Option<&[ProviderInfo]> {
+    match host.connect().dialog() {
+        Some(open) => host.catalogs().provider_infos_matching(&open.server, open.dir.as_deref(), |a, b| host.same_peer_key(a, b)),
+        None => provider_infos(host, None),
+    }
+}
+
 /// Puts a scene's integrations and providers in the active server's default slot, as a sync would.
 pub fn seed_catalogs(host: &mut dyn ConnectHost, integrations: Vec<Integration>, providers: Vec<ProviderInfo>) {
     let server = host.server_key();
@@ -456,11 +516,16 @@ pub fn on_credential_or_integration_updated(
 
 /// Reads `dir`'s integrations, providers, and model list again.
 pub fn sync_catalogs(host: &mut dyn ConnectHost, dir: Option<String>) {
-    sync_catalogs_with(host, dir, SyncAfter::None);
+    let server = host.server_key();
+    sync_catalogs_on(host, &server, dir);
 }
 
-pub(crate) fn sync_catalogs_with(host: &mut dyn ConnectHost, dir: Option<String>, after: SyncAfter) {
-    host.spawn_job(ConnectJob::Server {
+pub(crate) fn sync_catalogs_on(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<String>) {
+    sync_catalogs_with_on(host, server, dir, SyncAfter::None);
+}
+
+pub(crate) fn sync_catalogs_with_on(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<String>, after: SyncAfter) {
+    host.spawn_job_on(server, ConnectJob::Server {
         delay: Duration::ZERO,
         request: ConnectRequest::SyncCatalogs { dir, after },
     });
@@ -544,18 +609,17 @@ pub fn apply_provider_models(host: &mut dyn ConnectHost, dir: Option<&str>, read
 
 /// Applies one completed [`CatalogRead`] to the host's catalogs and pickers, returning whether
 /// every part answered.
-pub(crate) fn apply_read(host: &mut dyn ConnectHost, dir: Option<&str>, read: CatalogRead, tx: &mut Tx) -> bool {
-    let server = host.server_key();
+pub(crate) fn apply_read(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>, read: CatalogRead, tx: &mut Tx) -> bool {
     let integrations_ok = read.integrations.is_some();
     if let Some(list) = read.integrations {
-        let evicted = host.catalogs_mut().store_integrations(&server, dir, None, list);
+        let evicted = host.catalogs_mut().store_integrations(server, dir, None, list);
         crate::picker_reads::drop_evicted(host, PickerList::Integrations, &evicted);
     }
-    let providers_ok = apply_providers_part(host, &server, dir, read.providers.as_ref());
+    let providers_ok = apply_providers_part(host, server, dir, read.providers.as_ref());
     let models_ok = apply_list_part(host, PickerList::Models, dir, read.models.as_ref());
     let _ = apply_list_part(host, PickerList::Agents, dir, read.agents.as_ref());
     tx.instant();
-    crate::catalogs_changed(host, tx);
+    crate::catalogs_changed_on(host, server, tx);
     host.on_models_changed(tx);
     integrations_ok && providers_ok && models_ok
 }

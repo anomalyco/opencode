@@ -49,6 +49,7 @@ struct CacheKey {
     include_subagents: bool,
     other_servers_hash: Option<u64>,
     running_ver: (u64, u64),
+    working_jobs: u64,
     requests_ver: (u64, u64),
     pending_ver: (u64, u64),
     inboxes_ver: (u64, u64),
@@ -135,6 +136,9 @@ fn refresh_parked_nav_bounds(
                         cur = sessions.iter().find(|i| i.id == parent);
                     }
                 };
+                for job in s.working_jobs_on(key) {
+                    push_chain(&job.session_id, &mut out.working_updated);
+                }
                 for rid in running {
                     push_chain(rid, &mut out.working_updated);
                 }
@@ -224,6 +228,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         include_subagents,
         other_servers_hash,
         running_ver: (Tracked::id(&s.running), Tracked::version(&s.running)),
+        working_jobs: s.kernel.slots.version(&crate::subagents::WORKING_JOBS),
         requests_ver: (Tracked::id(&s.requests), Tracked::version(&s.requests)),
         pending_ver: (Tracked::id(&s.pending), Tracked::version(&s.pending)),
         inboxes_ver: (Tracked::id(&s.inboxes), Tracked::version(&s.inboxes)),
@@ -289,7 +294,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
         }
 
         let mut h = DefaultHasher::new();
-        (lineage, include_subagents, other_servers_hash, cache.order.len()).hash(&mut h);
+        (lineage, include_subagents, other_servers_hash, cache.order.len(), key.working_jobs).hash(&mut h);
 
         let mut prev_ts: Option<i64> = None;
         for &row_idx in &cache.order {
@@ -329,6 +334,7 @@ pub(crate) fn stamp(s: &App) -> (u8, u64, u64) {
             let working_iter = running
                 .iter()
                 .map(String::as_str)
+                .chain(s.working_jobs_on(s.checkout.active_untracked()).map(|j| j.session_id.as_str()))
                 .chain(
                     inboxes
                         .iter()

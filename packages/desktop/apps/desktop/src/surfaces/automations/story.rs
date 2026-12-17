@@ -6,14 +6,14 @@ use opencode_kit::model::{
 };
 use serde_json::{Map, Value};
 
-use crate::stories::{Story, Trigger, replay, stage};
+use crate::stories::{Trigger, replay};
 use crate::{App, Route};
 
 use super::source;
 
-const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6)];
+pub(in crate::surfaces) const VARIANTS: &[(&str, usize)] = &[("Default", 0), ("Empty", 1), ("Delete confirm", 2), ("Long prompt", 3), ("Long prompt open", 4), ("Failed", 5), ("Workbench", 6)];
 
-const KEYS: &[Trigger] = &[
+pub(in crate::surfaces) const KEYS: &[Trigger] = &[
     replay(open),
     Trigger { key: 'd', label: "Toggle Completed group", run: |s, _| s.kernel.slots.get_mut(&super::AUTOMATIONS).show_done ^= true },
 ];
@@ -97,13 +97,13 @@ fn setup_base(s: &mut App) {
     *s.route = Route::Automations;
 }
 
-fn setup_default(s: &mut App) {
+pub(in crate::surfaces) fn setup_default(s: &mut App) {
     setup_base(s);
     let rows = sample_rows(*s.now_ms);
     source::seed_fixture(s, rows, &["/workspace/lumen/release", "/workspace/harbor"]);
 }
 
-fn setup_workbench(s: &mut App) {
+pub(in crate::surfaces) fn setup_workbench(s: &mut App) {
     setup_base(s);
     let now = *s.now_ms;
     let mut rows = sample_rows(now);
@@ -123,13 +123,13 @@ fn setup_workbench(s: &mut App) {
     s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(key);
 }
 
-fn setup_empty(s: &mut App) {
+pub(in crate::surfaces) fn setup_empty(s: &mut App) {
     setup_base(s);
     source::seed_fixture(s, Vec::new(), &["/workspace/lumen/release"]);
 }
 
 /// A prompt of many paragraphs.
-fn setup_long(s: &mut App) {
+pub(in crate::surfaces) fn setup_long(s: &mut App) {
     setup_base(s);
     let rows = super::samples::long_rows(*s.now_ms);
     source::seed_fixture(s, rows, &super::samples::DIRS);
@@ -138,7 +138,7 @@ fn setup_long(s: &mut App) {
 }
 
 /// [`setup_long`] with the prompt read to its end.
-fn setup_long_open(s: &mut App) {
+pub(in crate::surfaces) fn setup_long_open(s: &mut App) {
     setup_long(s);
     let st = s.kernel.slots.get_mut(&super::AUTOMATIONS);
     if let Some(key) = st.selected.clone() {
@@ -163,30 +163,8 @@ fn open(s: &mut App, _play: &mut rune::Play<'_, App>) {
     }
 }
 
-rune_register::register!(crate::stories::STORY_LIST: Story = [
-    Story {
-        path: "Shell/Automations",
-        scene: |s| {
-            setup_default(s);
-            stage(s, |s, p| super::view::page(s, p, [980.0, 640.0]));
-        },
-        knobs: &[],
-        keys: KEYS,
-        variants: VARIANTS,
-    },
-]);
-
-rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
-    ("automations", setup_default),
-    ("automations-workbench", setup_workbench),
-    ("automations-empty", setup_empty),
-    ("automations-long-prompt", setup_long),
-    ("automations-long-prompt-open", setup_long_open),
-    ("automations-failed", setup_failed),
-]);
-
 /// Selects the paused-after-failure automation to show the failure alert card and Fix in session.
-fn setup_failed(s: &mut App) {
+pub(in crate::surfaces) fn setup_failed(s: &mut App) {
     setup_default(s);
     if let Some(entry) = source::entries(s).into_iter().find(|e| e.row.last_outcome == Some(AutomationOutcome::Failed)) {
         s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(entry.key);

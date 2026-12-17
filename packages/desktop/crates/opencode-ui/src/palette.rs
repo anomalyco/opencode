@@ -395,7 +395,7 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     })
 }
 
-/// Parses a theme [`serde_json::Value`] via [`Theme::from_value`], rejecting non-ASCII `#...`
+/// Parses a theme [`serde_json::Value`] via [`Theme::from_json`], rejecting non-ASCII `#...`
 /// tokens so older `rune-core::color::hex` slices on 3-byte UTF-8 sequences can never panic on
 /// corrupt themes.
 pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<Theme, String> {
@@ -406,7 +406,7 @@ pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<The
             return Err(format!("theme: non-ASCII hex value for {section}.{k}"));
         }
     }
-    Theme::from_value(v, dark)
+    Theme::from_json(&v.to_string(), dark)
 }
 
 fn default_theme(dark: bool) -> Option<Theme> {

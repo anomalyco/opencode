@@ -119,6 +119,7 @@ fn tabs_memo<H: NarrowHost + 'static>(
     let has_more = all.iter().any(|v| v.kind != Kind::Tab) || s.has_more_views();
     let mut h = DefaultHasher::new();
     (
+        s.active_server_key(),
         id,
         shown,
         more_open,

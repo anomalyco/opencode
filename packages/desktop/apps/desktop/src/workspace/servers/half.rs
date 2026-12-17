@@ -13,7 +13,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::mpsc::Receiver;
 
 use opencode_kit::client::Incoming;
-use opencode_kit::model::Project;
+use opencode_kit::model::{Model, Project};
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 use rune::machine::Attempt;
@@ -441,6 +441,7 @@ impl Checkout {
                 (Tracked::id(&half.source), Tracked::version(&half.source)),
                 (Tracked::id(&half.closed), Tracked::version(&half.closed)),
                 Tracked::untracked(&half.branches).version(),
+                s.working_jobs_version(key),
                 (Tracked::id(&half.new_worktree), Tracked::version(&half.new_worktree)),
                 cells,
             )
@@ -463,6 +464,23 @@ impl Checkout {
 
     pub(crate) fn active_untracked(&self) -> &ServerKey {
         &self.slot.active
+    }
+
+    /// Resolves `server` to the matching checkout key (`active` or `parked`), matching equivalent
+    /// `wasm32` peer aliases without swapping checkouts.
+    pub(crate) fn resolve_server(&self, server: &ServerKey) -> Option<ServerKey> {
+        if super::runtime::same_peer_key(&self.slot.active, server) {
+            return Some(self.slot.active.clone());
+        }
+        self.slot.parked.iter().find(|(k, ..)| super::runtime::same_peer_key(k, server)).map(|(k, ..)| k.clone())
+    }
+
+    /// Models cached on parked `server`, registering tracked reads on `state` and that half's
+    /// picker catalog without swapping checkouts.
+    pub(crate) fn parked_models(&self, server: &ServerKey) -> Option<&[Model]> {
+        let _ = &*self.state;
+        let (_, _, half) = self.slot.parked.iter().find(|(k, ..)| super::runtime::same_peer_key(k, server))?;
+        Some(&half.pickers.models)
     }
 
     pub(super) fn keys_untracked(&self) -> Vec<ServerKey> {

@@ -97,8 +97,9 @@ fn send_with_live_acks(s: &mut App, tx: &mut Tx) {
         .and_then(|t| t.messages.iter().find_map(|m| match m { Message::User { id, .. } => Some(id.clone()), _ => None }));
     let directory = s.session(&id).map(|i| i.directory.to_string()).unwrap_or_else(|| s.draft_dir().to_owned());
     let held = prompt_id.map(|id| super::machine::Held { id });
+    let server = crate::servers::runtime::active(s).clone();
     let now = *s.clock;
-    let _ = s.queue.starts.step(&id, super::machine::Event::BeginCreating { directory, draft: Some(draft), held, now });
+    let _ = s.queue.starts.step(&id, super::machine::Event::BeginCreating { server, directory, draft: Some(draft), held, now });
 }
 
 fn send_pending_start(s: &mut App, tx: &mut Tx) {
@@ -200,10 +201,12 @@ fn fail(s: &mut App, tx: &mut Tx) {
     if !s.queue.starts.has_rollback(&id) {
         let directory = s.draft_dir().to_owned();
         let draft = s.queue.starts.launch_token(&id).map(str::to_owned);
+        let server = crate::servers::runtime::active(s).clone();
         let now = *s.clock;
         let _ = s.queue.starts.step(
             &id,
             super::machine::Event::BeginCreating {
+                server,
                 directory,
                 draft,
                 held: Some(super::machine::Held { id: prompt.clone() }),
@@ -258,7 +261,8 @@ fn start_scene(s: &mut App, worktree: bool) {
     } else {
         super::machine::Start::Creating { directory, draft: None, created: false, held: None, reconcile: super::machine::Reconcile::Idle, due: f64::INFINITY }
     };
-    s.queue.starts.starts.insert(id, start);
+    let server = crate::servers::runtime::active(s).clone();
+    s.queue.starts.starts.insert(id, (server, start));
 }
 
 rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [

@@ -44,6 +44,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
 
     /// Window identifier (`""` for ephemeral or single-window browser runs).
     fn window_id(&self) -> &str { "" }
+    /// Whether another window is open, opening, kept for relaunch, or deferred at launch.
+    fn has_other_windows(&self) -> bool { false }
     /// Whether a Storybook stage is currently mounted over the window.
     fn stage_active(&self) -> bool { false }
     /// Runs off-thread background work (such as serializing large undo histories).
@@ -182,6 +184,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     ) -> Option<(opencode_runtime::SavedDraft, Vec<ContextFile>, Mode)> {
         None
     }
+    /// Whether any cross-server queue drafts are currently parked outside `Restore`.
+    fn has_parked_queue_drafts(&self) -> bool { false }
+    /// Appends `(server, session, text, mode, parked)` for each parked cross-server queue draft.
+    fn parked_queue_drafts(&self, _out: &mut Vec<(ServerKey, String, String, Mode, crate::Parked)>) {}
     /// Resets composer suggestion popovers and prompt recall when switching drafts (`suggest_drop`).
     fn suggest_drop(&mut self) {}
 
@@ -228,6 +234,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
     /// Server the running turn works against (`servers::runtime::current`).
     fn current_server(&self) -> ServerKey { self.active_server() }
+    /// Whether `a` and `b` resolve to the same server peer (alias-aware on `wasm32`).
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
+    /// Canonical peer key for in-memory map indexing (collapses `wasm32` sidecar aliases to `"sidecar"`).
+    fn normalize_peer_key(&self, k: &ServerKey) -> ServerKey { k.clone() }
     /// Whether the app's own local sidecar server is still in its waiting launch phase.
     fn sidecar_launch_waiting(&self) -> bool { false }
     /// Whether `id` is currently loaded only from the cold boot preview (`launch.cold_transcript`).
@@ -253,6 +263,10 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn transcript_version(&self, _id: &str) -> Option<u64> { None }
     /// Whether session `id`'s transcript is already in memory.
     fn has_transcript(&self, id: &str) -> bool { self.transcript(id).is_some() }
+    /// Whether session `id`'s transcript is already in memory on `server`.
+    fn has_transcript_on(&self, server: &ServerKey, id: &str) -> bool {
+        self.same_peer_key(server, &self.active_server()) && self.has_transcript(id)
+    }
     /// Inserts a decoded boot preview or offline copy transcript into memory.
     fn insert_transcript(&mut self, _id: String, _transcript: Transcript) {}
 

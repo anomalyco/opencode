@@ -97,6 +97,14 @@ use rune_knobs::Knobs;
 mod view_state;
 pub use view_state::ViewState;
 
+/// The path base used by each kind of timeline file row.
+pub enum ChangedFile {
+    /// An inline tool result and the call whose snapshot can disambiguate it.
+    Edit { path: String, call: String },
+    /// A Git snapshot path, relative to the worktree.
+    Turn(String),
+}
+
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
     fn knobs(&self) -> &Knobs;
@@ -421,9 +429,12 @@ pub trait TimelineHost: Sized + 'static {
     /// A button beside call `call`'s row in session `session`: it opens what the call touched in
     /// the host's side panel (a read file at its lines); `None` for none. A press on the row
     /// itself opens the call inline. Rest its glyph hidden with `group_opacity(0.0, 1.0)`, so it
-    /// shows while the tool is hovered and stays pressable. An edit card's file rows take none,
-    /// as Desktop's `accordion-trigger` has none.
+    /// shows while the tool is hovered and stays pressable. Edit cards use `changed_file_actions` instead.
     fn tool_row_action(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call) -> Option<El> {
+        None
+    }
+    /// An optional 24 pt menu button for a non-deleted inline edit or Changed files row.
+    fn changed_file_actions(&self, _p: &palette::Pal, _session: &str, _file: ChangedFile, _row: &str) -> Option<El> {
         None
     }
     /// Included in a tool row's memo key: what [`Self::tool_row_action`] shows for call `id` can
