@@ -281,14 +281,24 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         }
     }
     let len = host.composer().history_len();
-    let p = print(host, &key);
-    let unchanged = match host.restore().undo.drafts.get(&key).copied() {
+    let mut p = print(host, &key);
+    let mut unchanged = match host.restore().undo.drafts.get(&key).copied() {
         Some(Draft::Written { len: written_len, print: written_print }) => {
             written_print == p || (len == (0, 0) && written_len == (0, 0))
         }
         // A draft with nothing stored has written an empty history.
         Some(Draft::Empty | Draft::Asked) | None => len == (0, 0),
     };
+    if unchanged && is_deferred_for(host, &key) && len != (0, 0) {
+        let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+        let undo = &host.restore().undo;
+        let same_fp = !undo.sent.contains_key(&doc)
+            && serialize_history(host.composer()).map(|(_, fp)| fp) == undo.written_fp.get(&doc).copied();
+        if !same_fp {
+            p = bump_print_id(host, &key);
+            unchanged = false;
+        }
+    }
     if unchanged {
         // Written only when it holds one: interior-mutable so clearing never bumps `RESTORE`.
         let mut cand = host.restore().undo.candidate.borrow_mut();
@@ -392,11 +402,12 @@ pub fn flush_undo(host: &mut dyn RestoreHost) {
     }
     let len = host.composer().history_len();
     let p = print(host, &key);
-    let unchanged = match state {
-        Some(Draft::Written { len: wl, print: wp }) => wp == p || (len == (0, 0) && wl == (0, 0)),
-        Some(Draft::Empty) => len == (0, 0),
-        _ => true,
-    };
+    let unchanged = !is_deferred_for(host, &key)
+        && match state {
+            Some(Draft::Written { len: wl, print: wp }) => wp == p || (len == (0, 0) && wl == (0, 0)),
+            Some(Draft::Empty) => len == (0, 0),
+            _ => true,
+        };
     if unchanged && host.restore().undo.sent.is_empty() {
         let mut cand = host.restore().undo.candidate.borrow_mut();
         if !cand.settle.is_idle() {
@@ -473,6 +484,22 @@ fn store_done_histories(host: &mut dyn RestoreHost) {
             host.storage_set_doc(&doc, payload);
         }
     }
+}
+
+fn is_deferred_for(host: &dyn RestoreHost, key: &str) -> bool {
+    let cand = host.restore().undo.candidate.borrow();
+    cand.deferred_version.is_some()
+        && matches!(&cand.settle, Settle::Waiting { value: (k, _), .. } if k.as_str() == key)
+}
+
+fn bump_print_id(host: &dyn RestoreHost, key: &str) -> u64 {
+    let kept = &host.restore().undo;
+    let id = kept.print_seq.get() + 1;
+    kept.print_seq.set(id);
+    if let Some(p) = kept.print.borrow_mut().as_mut().filter(|p| p.key == key) {
+        p.id = id;
+    }
+    id
 }
 
 fn shown_tab_key(r: &crate::Restore, key: &str, server: &ServerKey) -> TabKey {
