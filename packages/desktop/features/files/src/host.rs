@@ -68,6 +68,7 @@ pub enum FilesJob {
     /// Checks whether workspace path `target` exists inside `directory` by listing its parent folder.
     CheckCodePath {
         session_id: String,
+        server_base: String,
         doc_path: String,
         code: String,
         directory: String,
@@ -76,6 +77,7 @@ pub enum FilesJob {
     /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
     ResolveCodeLink {
         session_id: String,
+        server_base: String,
         directory: String,
         path: String,
         code: String,
@@ -96,12 +98,16 @@ pub enum ResolvedCodeLink {
 pub enum FilesReply {
     CodePathChecked {
         session_id: String,
+        server_base: String,
+        directory: String,
         doc_path: String,
         code: String,
         exists: bool,
     },
     CodeLinkResolved {
         session_id: String,
+        server_base: String,
+        directory: String,
         code: String,
         lines: Option<(u32, u32)>,
         target: Option<ResolvedCodeLink>,

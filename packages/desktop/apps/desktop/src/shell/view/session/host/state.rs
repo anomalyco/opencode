@@ -536,11 +536,12 @@ pub(super) fn script_file_fallback<'a>(
         return ScriptFileFallback::Failed;
     };
     let pane = app.kernel.slots.untracked(&crate::files::FILES);
-    if pane.reads.running(session, &key) {
+    let origin = script_origin(app);
+    let ws = pane.sessions.get(session).filter(|ws| crate::files::ops::script_binding_matches(ws, origin, dir));
+    if ws.is_some() && pane.reads.running(session, &key) {
         return ScriptFileFallback::Loading;
     }
-    if let Some(ws) = pane.sessions.get(session)
-        && let Some(doc) = ws.docs.get(&key)
+    if let Some(ws) = ws && let Some(doc) = ws.docs.get(&key)
     {
         return match doc.content() {
             Content::Text { .. } => {
@@ -568,7 +569,7 @@ pub(super) fn script_file_fallback<'a>(
             Content::Failed { .. } => ScriptFileFallback::Failed,
             Content::Loading => {
                 if request_load && can_auto_read_script_file(app, dir, &key) {
-                    pane.queue_script_read(session, key);
+                    pane.queue_script_read(session, key, origin, dir.unwrap_or(""));
                     ScriptFileFallback::Loading
                 } else {
                     ScriptFileFallback::Unloaded
@@ -577,7 +578,7 @@ pub(super) fn script_file_fallback<'a>(
         };
     }
     if request_load && can_auto_read_script_file(app, dir, &key) {
-        pane.queue_script_read(session, key);
+        pane.queue_script_read(session, key, origin, dir.unwrap_or(""));
         return ScriptFileFallback::Loading;
     }
     ScriptFileFallback::Unloaded
@@ -608,6 +609,7 @@ pub(super) fn load_script_file(app: &mut App, session: &str, path: &str) {
             .untracked(&crate::files::FILES)
             .sessions
             .get(session)
+            .filter(|w| crate::files::ops::script_binding_matches(w, script_origin(app), dir))
             .and_then(|w| w.docs.get(&key))
             .is_some_and(|d| d.content().is_missing() || d.content().is_failed());
         crate::files::read_script_file(app, session, &key, force);
@@ -677,6 +679,13 @@ fn script_doc_path(path: &str, directory: Option<&str>) -> Option<String> {
     let fwd = trimmed.replace('\\', "/");
     let rel = crate::files::data::normalize_path(fwd.trim_start_matches("./"));
     (!rel.is_empty()).then_some(rel)
+}
+
+fn script_origin(app: &App) -> Option<&str> {
+    match rune::Tracked::untracked(&app.source) {
+        Source::Live { server, .. } => Some(server.base.as_str()),
+        Source::Fixture => None,
+    }
 }
 
 fn can_auto_read_script_file(app: &App, dir: Option<&str>, key: &str) -> bool {

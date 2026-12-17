@@ -544,11 +544,11 @@ impl FilesHost for App {
 
 
     fn review_file_status(&self, sid: &str, path: &str) -> Option<FileStatus> {
+        let live_base = self.live_server_ref().map(|s| s.base.as_str());
         self.kernel
             .slots
             .get(&crate::review::REVIEW)
-            .sessions
-            .get(sid)
+            .session_for(sid, live_base)
             .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
             .map(|m| m.status)
     }

@@ -405,7 +405,7 @@ impl FilterTarget {
                 (list, cur)
             }
             Self::Review => {
-                let sr = app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid);
+                let sr = native::diff::session_review(app, sid);
                 let list = sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default();
                 let cur = sr.and_then(|r| r.highlighted_filter_path.clone());
                 (list, cur)
@@ -417,11 +417,15 @@ impl FilterTarget {
         match self {
             Self::Files => crate::files::ops::open_workspace_file_or_page(app, path, false, tx),
             Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                let mut matched = false;
+                native::diff::with_review_mut(app, sid, |sr| {
                     sr.show(path);
                     sr.reveal_in_tree(path, tx);
+                    matched = true;
+                });
+                if matched {
+                    crate::review::request_missing_file_texts(app, sid);
                 }
-                crate::review::request_missing_file_texts(app, sid);
             }
         }
     }
@@ -437,10 +441,10 @@ impl FilterTarget {
                 }
             }
             Self::Review => {
-                if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+                native::diff::with_review_mut(app, sid, |sr| {
                     sr.highlighted_filter_path.clone_from(&path);
                     sr.stamp += 1;
-                }
+                });
                 if let (Some(next), Some(tx)) = (path, tx) {
                     tx.scroll_into_view(format!("rf:{next}"));
                 }

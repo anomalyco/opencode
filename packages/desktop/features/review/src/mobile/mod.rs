@@ -383,10 +383,11 @@ impl NarrowReview {
 
 fn update_narrow(host: &mut dyn ReviewHost, sid: &str, f: impl FnOnce(&mut SessionReview, ExpandMode)) {
     let wrap = host.wrap_lines();
+    let live_base = host.live_server().map(|s| s.base.clone());
     let changed = {
         let review = host.review_mut();
         let expand_mode = review.expand_mode;
-        review.sessions.get_mut(sid).is_some_and(|sr| {
+        review.session_for_mut(sid, live_base.as_deref()).is_some_and(|sr| {
             f(sr, expand_mode);
             sr.narrow.set_wrap(wrap);
             true
@@ -457,7 +458,8 @@ pub fn view<H: ReviewHost + 'static>(
     notes: Option<Rc<dyn LineNotes<H>>>,
 ) -> El {
     let empty = SessionReview::default();
-    let sr = s.review().sessions.get(id).unwrap_or(&empty);
+    let live_base = s.live_server().map(|srv| srv.base.as_str());
+    let sr = s.review().session_for(id, live_base).unwrap_or(&empty);
     let (adds, dels) = sr.totals();
     let has = !sr.meta.is_empty();
     let touch = opencode_ui::style::touch_controls();

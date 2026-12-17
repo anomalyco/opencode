@@ -104,5 +104,12 @@ pub fn key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     {
         return step_review_file(app, &sid, t == "]", tx);
     }
-    app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&sid).is_some_and(|sr| sr.diffs.handle_key(ev, tx, &crate::code_view::DesktopKeys))
+    if session_review(app, &sid).is_none() {
+        return false;
+    }
+    let mut handled = false;
+    with_review_mut(app, &sid, |sr| {
+        handled = sr.diffs.handle_key(ev, tx, &crate::code_view::DesktopKeys);
+    });
+    handled
 }

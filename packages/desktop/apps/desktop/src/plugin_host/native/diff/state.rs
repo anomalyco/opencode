@@ -21,12 +21,50 @@ fn bundled_review_listed(app: &App) -> bool {
         .any(|(_, p)| p.tier == crate::plugin_host::Tier::Bundled && p.manifest.id == "review")
 }
 
-pub(super) fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
-    app.kernel.slots.get(&crate::review::REVIEW).sessions.get(sid)
+pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
+    match source {
+        crate::Source::Live { server, .. } => Some(server.base.as_str()),
+        crate::Source::Fixture => None,
+    }
 }
 
-pub(super) fn with_review_mut(app: &mut App, sid: &str, f: impl FnOnce(&mut SessionReview)) {
-    if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(sid) {
+pub(super) struct ServerOrigin {
+    key: Option<opencode_kit::servers::ServerKey>,
+    base: Option<String>,
+}
+
+impl ServerOrigin {
+    pub(super) fn capture(app: &App) -> Self {
+        let base = app.live_server_ref().map(|s| s.base.clone());
+        let key = base.is_some().then(|| app.checkout.active_untracked().clone());
+        Self { key, base }
+    }
+
+    pub(super) fn matches(&self, app: &App) -> bool {
+        let cur_base = live_review_base_of(rune::Tracked::untracked(&app.source));
+        if cur_base.map(|s| s.trim_end_matches('/')) != self.base.as_deref().map(|s| s.trim_end_matches('/')) {
+            return false;
+        }
+        match &self.key {
+            Some(key) => {
+                crate::servers::runtime::same_peer_key(key, app.checkout.active_untracked())
+                    && !matches!(
+                        rune::Tracked::untracked(&app.route),
+                        crate::Route::Session { server, .. } if !crate::servers::runtime::same_peer_key(server, key)
+                    )
+            }
+            None => true,
+        }
+    }
+}
+
+pub(crate) fn session_review<'a>(app: &'a App, sid: &str) -> Option<&'a SessionReview> {
+    app.kernel.slots.get(&crate::review::REVIEW).session_for(sid, live_review_base_of(&app.source))
+}
+
+pub(crate) fn with_review_mut(app: &mut App, sid: &str, f: impl FnOnce(&mut SessionReview)) {
+    let live_base = live_review_base_of(&app.source);
+    if let Some(sr) = app.kernel.slots.get_mut(&crate::review::REVIEW).session_for_mut(sid, live_base) {
         f(sr);
     }
 }
@@ -107,7 +145,7 @@ pub(super) fn sources(app: &App, id: &str) -> &'static [ChangeMode] {
     if review.waits(id) || (app.live() && app.session_untracked(id).is_none_or(|s| s.directory.is_empty())) {
         return &[];
     }
-    let has_branch = review.sessions.get(id).is_some_and(|sr| {
+    let has_branch = review.session_for(id, live_review_base_of(&app.source)).is_some_and(|sr| {
         matches!(
             (&sr.branch_current, &sr.branch_default),
             (Some(cur), Some(def)) if !cur.is_empty() && !def.is_empty() && cur != def
