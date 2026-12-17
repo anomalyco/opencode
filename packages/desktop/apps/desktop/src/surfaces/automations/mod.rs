@@ -16,7 +16,7 @@ pub mod pill;
 mod samples;
 pub mod source;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-mod story;
+pub(super) mod story;
 pub mod view;
 
 use std::collections::BTreeMap;
