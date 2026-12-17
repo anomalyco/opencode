@@ -1,5 +1,5 @@
 //! The connection in a browser. Requests are `credentials: 'same-origin'` `fetch`es (through `ureq_web`)
-//! on `rune_core::task` fibers (plus settled prefetch adoption). The event stream is a streamed
+//! driven asynchronously via `wasm-bindgen-futures` (plus settled prefetch adoption). The event stream is a streamed
 //! `fetch`, read asynchronously, so a quiet stream costs the page nothing. A page may call a
 //! server only when the server's CORS rules allow its origin (a local page on `http://localhost:*`
 //! or `http://127.0.0.1:*` always).
@@ -62,6 +62,15 @@ impl Server {
         let auth = self.auth.as_deref().map(|a| ("Authorization", a));
         let urls: Vec<String> = paths.iter().map(|path| self.endpoint_url(path)).collect();
         ureq_web::started_in(&urls, auth.as_slice())
+    }
+
+    /// Drops any started GETs for `paths`, aborting unsettled prefetches so stale reads never
+    /// linger across retries while leaving other prefetches (such as `/message`) intact.
+    pub fn drop_started_gets(&self, paths: &[&str]) {
+        let auth = self.auth.as_deref().map(|a| ("Authorization", a));
+        for path in paths {
+            ureq_web::drop_started(&self.endpoint_url(path), auth.as_slice());
+        }
     }
 
     /// Drops what [`Server::start_gets`] began that no `get` took up.

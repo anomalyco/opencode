@@ -382,13 +382,14 @@ pub fn inline_prepared_sharing_text(file: FileDiff, shared: Option<Arc<str>>) ->
 /// Reads branch metadata and provider presence for `directory` (`/api/vcs`), independent of
 /// `/api/vcs/diff` so review diffs never wait on VCS metadata (`packages/client/src/solid/data.ts:1596`,
 /// `packages/gui-plugins/src/review/model.ts:183, 241-253`).
-pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
+pub async fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
     if directory.is_empty() {
         return None;
     }
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(directory));
     let vcs = server
         .get_json_with(&format!("/api/vcs?{loc}"), opencode_kit::project::VcsHeadInfo::parse_json_bytes)
+        .await
         .ok()?;
     let (branch_current, branch_default, provider) = (vcs.branch_current, vcs.branch_default, vcs.provider);
     // Before the server's first read of the repository `/api/vcs` has neither: the project list
@@ -396,33 +397,34 @@ pub fn fetch_live_vcs(server: &Server, directory: &str) -> Option<FetchedVcs> {
     // worktree outside `project.canonical`) has version control
     // (`packages/gui-plugins/src/review/model.ts:229-231`).
     let scope = server.project_scope();
-    let known_vcs = opencode_kit::project::with_project_scope(scope, || {
+    let cached_vcs = opencode_kit::project::with_project_scope(scope, || {
         opencode_kit::project::directory_vcs(directory)
-    })
-    .or_else(|| {
-        if provider.is_some() || branch_current.is_some() {
-            return Some(true);
-        }
-        // Never hold `with_project_scope` across `server.get_json_with`, which may suspend on `wasm32` fibers.
-        let loc_vcs = server
-            .get_json_with(&format!("/api/location?{loc}"), opencode_kit::project::parse_location_vcs_bytes)
-            .ok()?;
-        let has_vcs = opencode_kit::project::with_project_scope(scope, || {
-            let has_vcs = loc_vcs.vcs.as_deref().is_some_and(|v| !v.is_empty())
-                || loc_vcs
-                    .canonical
-                    .as_deref()
-                    .and_then(opencode_kit::project::directory_vcs)
-                    .unwrap_or(false)
-                || loc_vcs
-                    .id
-                    .as_deref()
-                    .is_some_and(opencode_kit::project::project_git);
-            opencode_kit::project::record_directory_vcs(directory, has_vcs);
-            has_vcs
-        });
-        Some(has_vcs)
     });
+    let known_vcs = match cached_vcs {
+        Some(v) => Some(v),
+        None if provider.is_some() || branch_current.is_some() => Some(true),
+        None => {
+            // Never hold `with_project_scope` across `server.get_json_with`, which awaits on `wasm32`.
+            server
+                .get_json_with(&format!("/api/location?{loc}"), opencode_kit::project::parse_location_vcs_bytes)
+                .await
+                .ok()
+                .map(|loc_vcs| opencode_kit::project::with_project_scope(scope, || {
+                    let has_vcs = loc_vcs.vcs.as_deref().is_some_and(|v| !v.is_empty())
+                        || loc_vcs
+                            .canonical
+                            .as_deref()
+                            .and_then(opencode_kit::project::directory_vcs)
+                            .unwrap_or(false)
+                        || loc_vcs
+                            .id
+                            .as_deref()
+                            .is_some_and(opencode_kit::project::project_git);
+                    opencode_kit::project::record_directory_vcs(directory, has_vcs);
+                    has_vcs
+                }))
+        }
+    };
     let lacks_provider = provider.is_none()
         && branch_current.is_none()
         && known_vcs != Some(true);
@@ -442,17 +444,17 @@ pub const FULL_DIFF_CONTEXT: u32 = 1_000_000;
 /// Fetches and prepares only lightweight summary metadata (`meta`, `listed`, `tree`, `folders`,
 /// `count`) without decoding patches or allocating `Vec<FileDiff>`, `DiffDocState`,
 /// `PreparedDiff`, or `DiffSyntaxData`.
-pub fn fetch_live_summary_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
-    fetch_live_review(server, spec, ReviewFetchScope::SummaryOnly)
+pub async fn fetch_live_summary_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
+    fetch_live_review(server, spec, ReviewFetchScope::SummaryOnly).await
 }
 
 /// Fetches and prepares only the diff list (`/api/vcs/diff` or `/api/session/:id/diff`),
 /// without blocking on `/api/vcs` or materializing an intermediate `serde_json::Value` DOM.
-pub fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
-    fetch_live_review(server, spec, ReviewFetchScope::Full)
+pub async fn fetch_live_diff_only(server: &Server, spec: ReviewFetchSpec) -> FetchedDiffs {
+    fetch_live_review(server, spec, ReviewFetchScope::Full).await
 }
 
-fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
+async fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> FetchedDiffs {
     let loc = format!("location%5Bdirectory%5D={}", encode_uri_component(&spec.directory));
     let ctx = match scope {
         ReviewFetchScope::SummaryOnly => 0,
@@ -465,10 +467,10 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
     };
     let raw_diff = match scope {
         ReviewFetchScope::SummaryOnly => {
-            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only)
+            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes_summary_only).await
         }
         ReviewFetchScope::Full => {
-            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes)
+            server.get_json_within_with(&url, REVIEW_DIFF_TIMEOUT, ChangeList::read_json_bytes).await
         }
     };
 
@@ -551,13 +553,13 @@ fn fetch_live_review(server: &Server, spec: ReviewFetchSpec, scope: ReviewFetchS
     }
 }
 
-pub fn fetch_live_file_text(server: &Server, directory: &str, path: &str) -> Option<String> {
+pub async fn fetch_live_file_text(server: &Server, directory: &str, path: &str) -> Option<String> {
     let encoded = encode_fs_path(path);
     let url = format!(
         "/api/fs/read/{encoded}?location%5Bdirectory%5D={}",
         encode_uri_component(directory)
     );
-    let bytes = server.get_bytes(&url).ok()?;
+    let bytes = server.get_bytes(&url).await.ok()?;
     if bytes.contains(&0) {
         return None;
     }
