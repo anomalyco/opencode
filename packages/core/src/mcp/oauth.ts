@@ -153,6 +153,57 @@ const slashOnly = (error: unknown): error is IssuerMismatchError =>
   error.expected !== undefined &&
   error.expected.replace(/\/$/, "") === error.received.replace(/\/$/, "")
 
+// Microsoft Entra authorities from the national cloud documentation
+// (https://learn.microsoft.com/entra/identity-platform/authentication-national-cloud). Azure Germany closed
+// on 2021-10-29. The legacy login.chinacloudapi.cn alias is not in the documented endpoint list, so only the
+// documented China authority is accepted. The v2.0 endpoint derives the resource from `scope` and rejects an
+// RFC 8707 `resource` that does not match the scope's audience byte for byte (AADSTS9010010). URL
+// serialization turns an origin-only resource into `https://host/`, while the scope names `https://host`.
+const ENTRA_AUTHORITIES = new Set([
+  "login.microsoftonline.com", // global
+  "login.microsoftonline.us", // US Government
+  "login.partner.microsoftonline.cn", // China operated by 21Vianet
+])
+
+// Multi-tenant metadata names the issuer `{tenantid}` while the endpoint uses common/organizations/consumers.
+// A concrete tenant must appear identically in both URLs.
+const ENTRA_TENANT_PLACEHOLDER = "{tenantid}"
+const ENTRA_MULTI_TENANT = new Set(["common", "organizations", "consumers"])
+
+// Entra metadata endpoints are https on the default port with no credentials or fragment.
+const httpsUrl = (value: string | undefined) => {
+  if (!value) return
+  try {
+    const url = new URL(value)
+    return url.protocol === "https:" && !url.username && !url.password && !url.port && !url.hash ? url : undefined
+  } catch {
+    return
+  }
+}
+
+// URL pathnames keep percent-encoding, so `{tenantid}` arrives as `%7Btenantid%7D`.
+const decodeSegment = (value: string) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const scopeCarriesResource = (metadata: OAuthDiscoveryState["authorizationServerMetadata"]) => {
+  const endpoint = httpsUrl(metadata?.authorization_endpoint)
+  const issuer = httpsUrl(metadata?.issuer)
+  if (!endpoint || !issuer) return false
+  if (endpoint.hostname !== issuer.hostname) return false
+  if (!ENTRA_AUTHORITIES.has(endpoint.hostname)) return false
+  const endpointTenant = endpoint.pathname.match(/^\/([^/]+)\/oauth2\/v2\.0\/authorize\/?$/)?.[1]
+  const issuerTenant = issuer.pathname.match(/^\/([^/]+)\/v2\.0\/?$/)?.[1]
+  if (!endpointTenant || !issuerTenant) return false
+  const tenant = decodeSegment(endpointTenant)
+  const expected = decodeSegment(issuerTenant)
+  return tenant === expected || (expected === ENTRA_TENANT_PLACEHOLDER && ENTRA_MULTI_TENANT.has(tenant))
+}
+
 // Without validation any issuer passes, so the retry holds it to the one the failed check reported.
 const discover = (serverUrl: URL, options: { readonly resourceMetadataUrl?: URL; readonly fetchFn: FetchLike }) =>
   discoverOAuthServerInfo(serverUrl, options).catch(async (error: unknown) => {
@@ -209,7 +260,12 @@ const provider = (options: Options): OAuthClientProvider => {
     saveDiscoveryState: (state) => {
       discovery = state
     },
-    validateResourceURL: async (_serverUrl, resource) => selectResource(options.target, resource),
+    // The SDK saves discovery state before it validates the resource on both the configured and
+    // protected-resource paths, so this closure already holds the metadata that makes the decision.
+    validateResourceURL: async (_serverUrl, resource) =>
+      scopeCarriesResource(discovery.authorizationServerMetadata)
+        ? undefined
+        : selectResource(options.target, resource),
     ...(options.clientMetadataUrl ? { clientMetadataUrl: options.clientMetadataUrl } : {}),
     state: () => redirect.state,
     clientMetadata: {
@@ -514,7 +570,9 @@ const exchange = (input: {
       const issuer = metadata.issuer
       if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
         throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
-      const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
+      const resource = scopeCarriesResource(server.authorizationServerMetadata)
+        ? undefined
+        : (saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString())
       // Some authorization servers (Microsoft Entra ID) refuse a refresh that names no scope.
       const scope = metadata.scope ?? oauth?.scope
       const tokens = await refreshAuthorization(server.authorizationServerUrl, {
@@ -535,8 +593,12 @@ const exchange = (input: {
         },
         client: metadata.client,
         scope,
-        // A configured metadata URL is read on every refresh, so changing it applies at once.
-        discovery: configured ? undefined : { authorizationServer: server.authorizationServerUrl, resource },
+        // A configured metadata URL is read on every refresh, so changing it applies at once. A login that
+        // names no resource (Entra ID's v2.0 endpoint) has none to remember either.
+        discovery:
+          configured || resource === undefined
+            ? undefined
+            : { authorizationServer: server.authorizationServerUrl, resource },
       }
     },
     catch: (error) =>
@@ -717,12 +779,13 @@ export const authorize = (input: {
         client,
         now: yield* Clock.currentTimeMillis,
         scope: authorizationUrl?.searchParams.get("scope") ?? undefined,
-        discovery: input.target.metadata
-          ? undefined
-          : {
-              authorizationServer: discovery.authorizationServerUrl,
-              resource: selectResource(input.target, discovery.resourceMetadata?.resource).toString(),
-            },
+        discovery:
+          input.target.metadata || scopeCarriesResource(discovery.authorizationServerMetadata)
+            ? undefined
+            : {
+                authorizationServer: discovery.authorizationServerUrl,
+                resource: selectResource(input.target, discovery.resourceMetadata?.resource).toString(),
+              },
       })
     })
 

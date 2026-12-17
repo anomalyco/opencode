@@ -23,6 +23,30 @@ const integrationID = Integration.ID.make("mcp_test")
 const methodID = Integration.MethodID.make("oauth")
 const id = Credential.ID.make("cred_test")
 
+const entraTenant = "660cae45-8375-4e3f-9d05-5b83e9753707"
+const entraOtherTenant = "11111111-1111-1111-1111-111111111111"
+const entraScope = "https://mcp.ai.azure.com/Foundry.Mcp.Tools offline_access"
+const entraV2 = {
+  issuer: `https://login.microsoftonline.com/${entraTenant}/v2.0`,
+  authorizationEndpoint: `https://login.microsoftonline.com/${entraTenant}/oauth2/v2.0/authorize`,
+}
+const entraCommonV2 = {
+  issuer: "https://login.microsoftonline.com/{tenantid}/v2.0",
+  authorizationEndpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+}
+const entraUsGovV2 = {
+  issuer: `https://login.microsoftonline.us/${entraTenant}/v2.0`,
+  authorizationEndpoint: `https://login.microsoftonline.us/${entraTenant}/oauth2/v2.0/authorize`,
+}
+const entraChinaV2 = {
+  issuer: `https://login.partner.microsoftonline.cn/${entraTenant}/v2.0`,
+  authorizationEndpoint: `https://login.partner.microsoftonline.cn/${entraTenant}/oauth2/v2.0/authorize`,
+}
+const entraV1 = {
+  issuer: `https://sts.windows.net/${entraTenant}/`,
+  authorizationEndpoint: `https://login.microsoftonline.com/${entraTenant}/oauth2/authorize`,
+}
+
 interface Options {
   /** Where the resource publishes its metadata: in its 401's header, at a well-known path, or not at all. */
   readonly prm?: "header" | "well-known" | "path" | "none"
@@ -30,6 +54,12 @@ interface Options {
   readonly resource?: string
   /** The authorization server's path below the origin. */
   readonly as?: string
+  /** The authorization server's issuer and endpoint, instead of the mock server's own. */
+  readonly authority?: { readonly issuer: string; readonly authorizationEndpoint: string }
+  /** The local authorization endpoint's path when no authority overrides it. */
+  readonly authorizationPath?: string
+  /** The authorization servers protected resource metadata names, instead of this mock server. */
+  readonly authorizationServers?: readonly string[]
   /** What the authorization server calls itself, relative to the origin; its own URL by default. */
   readonly issuer?: string
   readonly metadata?: Record<string, unknown>
@@ -115,11 +145,12 @@ const authServer = (options: Options = {}) => {
       if (prm && url.pathname === prm)
         return Response.json({
           resource: `${origin}${options.resource ?? "/mcp"}${url.search}`,
-          authorization_servers: [origin + as],
+          authorization_servers: options.authorizationServers ?? [origin + as],
         })
       const metadata = {
-        issuer: origin + (state.issuer ?? as),
-        authorization_endpoint: `${origin}${as}/authorize`,
+        issuer: options.authority?.issuer ?? origin + (state.issuer ?? as),
+        authorization_endpoint:
+          options.authority?.authorizationEndpoint ?? `${origin}${as}${options.authorizationPath ?? "/authorize"}`,
         token_endpoint: state.tokenEndpoint ?? `${origin}${as}/token`,
         registration_endpoint: `${origin}${as}/register`,
         response_types_supported: ["code"],
@@ -138,6 +169,25 @@ const authServer = (options: Options = {}) => {
     },
   })
   return { server, state, origin: server.url.origin, url: `${server.url.origin}/mcp` }
+}
+
+// Serves Entra ID's authorization-server metadata without network access, so the protected-resource
+// metadata discovery path can run against the local test server.
+const entraFetch = (origin: string, authority = entraV2): typeof globalThis.fetch => {
+  const original = globalThis.fetch
+  return ((input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url)
+    if (url.hostname === new URL(authority.issuer).hostname)
+      return Promise.resolve(
+        Response.json({
+          issuer: authority.issuer,
+          authorization_endpoint: authority.authorizationEndpoint,
+          token_endpoint: `${origin}/token`,
+          response_types_supported: ["code"],
+        }),
+      )
+    return original(input, init)
+  }) as typeof globalThis.fetch
 }
 
 // An MCP endpoint that only lets a refreshed token in.
@@ -206,7 +256,12 @@ const memoryCredentials = (initial: Credential.Info[] = []) => {
 }
 
 /** Starts a sign-in; the caller completes it through the loopback, a pasted URL, or not at all. */
-const signIn = (url: string, oauth?: ConfigMCP.OAuth, store = memoryCredentials()) =>
+const signIn = (
+  url: string,
+  oauth?: ConfigMCP.OAuth,
+  store = memoryCredentials(),
+  fetch: typeof globalThis.fetch = globalThis.fetch,
+) =>
   McpOAuth.authorize({ name: "test", target: target(remote(url, oauth)), integrationID, methodID }).pipe(
     Effect.map((authorization) => {
       const sent = new URL(authorization.url)
@@ -220,9 +275,58 @@ const signIn = (url: string, oauth?: ConfigMCP.OAuth, store = memoryCredentials(
       return { authorization, sent, redirect }
     }),
     Effect.provideService(Credential.Service, store),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
   )
 
 type Server = ReturnType<typeof authServer>
+
+/** A sign-in through an Entra authority that must keep sending the RFC 8707 resource. */
+const keepsResource = (
+  name: string,
+  authority: { readonly issuer: string; readonly authorizationEndpoint: string },
+  check: (sent: URL, server: Server) => void = () => {},
+) => ({
+  name,
+  server: { authority },
+  run: (server: Server) =>
+    Effect.gen(function* () {
+      const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+        client_id: "client",
+        scope: entraScope,
+        auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+      })
+      check(sent, server)
+      yield* Effect.promise(() => fetch(redirect()))
+      yield* authorization.callback
+      expect(server.state.tokens[0]?.get("resource")).toBe(`${server.origin}/`)
+    }),
+})
+
+/** A sign-in through an Entra authority that must omit the RFC 8707 resource. */
+const omitsResource = (
+  name: string,
+  authority: { readonly issuer: string; readonly authorizationEndpoint: string },
+) => ({
+  name,
+  server: { authority },
+  run: (server: Server) =>
+    Effect.gen(function* () {
+      const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+        client_id: "client",
+        scope: entraScope,
+        auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+      })
+      expect([sent.origin, sent.pathname, sent.searchParams.get("scope"), sent.searchParams.has("resource")]).toEqual([
+        new URL(authority.issuer).origin,
+        new URL(authority.authorizationEndpoint).pathname,
+        entraScope,
+        false,
+      ])
+      yield* Effect.promise(() => fetch(redirect()))
+      const result = yield* authorization.callback
+      expect([server.state.tokens[0]?.has("resource"), result.metadata?.scope]).toEqual([false, entraScope])
+    }),
+})
 
 const signIns: ReadonlyArray<{
   readonly name: string
@@ -369,6 +473,153 @@ const signIns: ReadonlyArray<{
         ])
       }),
   },
+  {
+    // Entra's v2.0 endpoint derives the resource from scope and rejects an RFC 8707 resource that differs
+    // by even a trailing slash (AADSTS9010010), so the login and the token exchange must omit it.
+    name: "omits the RFC 8707 resource on Microsoft Entra ID's v2.0 endpoint with configured metadata",
+    server: { authority: entraV2 },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+          client_id: "client",
+          scope: entraScope,
+          auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+        })
+        expect([sent.origin, sent.pathname, sent.searchParams.get("scope"), sent.searchParams.has("resource")]).toEqual(
+          [new URL(entraV2.issuer).origin, `/${entraTenant}/oauth2/v2.0/authorize`, entraScope, false],
+        )
+        yield* Effect.promise(() => fetch(redirect()))
+        const result = yield* authorization.callback
+        expect([server.state.tokens[0]?.has("resource"), result.metadata?.scope]).toEqual([false, entraScope])
+      }),
+  },
+  {
+    // The omission must hold when Entra is named by protected resource metadata instead of a configured
+    // authorization server document. If the SDK validated the resource before saving discovery state, the
+    // guard would see no metadata and the request would name a resource again.
+    name: "omits the RFC 8707 resource when Microsoft Entra ID v2.0 is discovered through protected resource metadata",
+    server: { prm: "header", authorizationServers: [entraV2.issuer] },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(
+          server.url,
+          { client_id: "client", scope: entraScope },
+          undefined,
+          entraFetch(server.origin, entraV2),
+        )
+        expect([sent.pathname, sent.searchParams.get("scope"), sent.searchParams.has("resource")]).toEqual([
+          `/${entraTenant}/oauth2/v2.0/authorize`,
+          entraScope,
+          false,
+        ])
+        yield* Effect.promise(() => fetch(redirect()))
+        const result = yield* authorization.callback
+        expect([server.state.tokens[0]?.has("resource"), result.metadata?.scope]).toEqual([false, entraScope])
+      }),
+  },
+  {
+    // A local authorization server on the same path must keep sending the resource: the pathname alone is
+    // not proof of Microsoft's authority.
+    name: "keeps the RFC 8707 resource for a non-Microsoft authorization server on the v2.0 authorize path",
+    server: { authorizationPath: "/oauth2/v2.0/authorize" },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+          client_id: "client",
+          scope: entraScope,
+          auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+        })
+        expect([sent.pathname, sent.searchParams.get("scope"), sent.searchParams.get("resource")]).toEqual([
+          "/oauth2/v2.0/authorize",
+          entraScope,
+          `${server.origin}/`,
+        ])
+        yield* Effect.promise(() => fetch(redirect()))
+        yield* authorization.callback
+        expect(server.state.tokens[0]?.get("resource")).toBe(`${server.origin}/`)
+      }),
+  },
+  {
+    // Entra's v1 endpoint still requires the resource parameter, so it must keep the existing behavior.
+    name: "keeps the RFC 8707 resource on Microsoft Entra ID's v1 authorization endpoint",
+    server: { authority: entraV1 },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+          client_id: "client",
+          scope: entraScope,
+          auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+        })
+        expect([sent.pathname, sent.searchParams.get("scope"), sent.searchParams.get("resource")]).toEqual([
+          `/${entraTenant}/oauth2/authorize`,
+          entraScope,
+          `${server.origin}/`,
+        ])
+        yield* Effect.promise(() => fetch(redirect()))
+        yield* authorization.callback
+        expect(server.state.tokens[0]?.get("resource")).toBe(`${server.origin}/`)
+      }),
+  },
+  {
+    // Exact host matching: a lookalike domain must not be mistaken for a Microsoft authority.
+    name: "does not treat an Entra-like pathname on another host as Microsoft Entra ID",
+    server: {
+      authority: {
+        issuer: `https://login.microsoftonline.com.example/${entraTenant}/v2.0`,
+        authorizationEndpoint: `https://login.microsoftonline.com.example/${entraTenant}/oauth2/v2.0/authorize`,
+      },
+    },
+    run: (server) =>
+      Effect.gen(function* () {
+        const { authorization, sent, redirect } = yield* signIn(`${server.origin}/`, {
+          client_id: "client",
+          scope: entraScope,
+          auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+        })
+        expect([sent.origin, sent.searchParams.get("resource")]).toEqual([
+          "https://login.microsoftonline.com.example",
+          `${server.origin}/`,
+        ])
+        yield* Effect.promise(() => fetch(redirect()))
+        yield* authorization.callback
+        expect(server.state.tokens[0]?.get("resource")).toBe(`${server.origin}/`)
+      }),
+  },
+  keepsResource(
+    "keeps the RFC 8707 resource when Entra metadata names different tenants",
+    {
+      issuer: `https://login.microsoftonline.com/${entraTenant}/v2.0`,
+      authorizationEndpoint: `https://login.microsoftonline.com/${entraOtherTenant}/oauth2/v2.0/authorize`,
+    },
+    (sent) => expect(sent.pathname).toBe(`/${entraOtherTenant}/oauth2/v2.0/authorize`),
+  ),
+  keepsResource(
+    "keeps the RFC 8707 resource when an Entra URL embeds credentials",
+    {
+      issuer: `https://user:pass@login.microsoftonline.com/${entraTenant}/v2.0`,
+      authorizationEndpoint: `https://user:pass@login.microsoftonline.com/${entraTenant}/oauth2/v2.0/authorize`,
+    },
+    (sent) => expect([sent.username, sent.password]).toEqual(["user", "pass"]),
+  ),
+  keepsResource(
+    "keeps the RFC 8707 resource when an Entra URL uses a non-default port",
+    {
+      issuer: `https://login.microsoftonline.com:8443/${entraTenant}/v2.0`,
+      authorizationEndpoint: `https://login.microsoftonline.com:8443/${entraTenant}/oauth2/v2.0/authorize`,
+    },
+    (sent) => expect(sent.port).toBe("8443"),
+  ),
+  keepsResource(
+    "keeps the RFC 8707 resource when an Entra URL carries a fragment",
+    {
+      issuer: `https://login.microsoftonline.com/${entraTenant}/v2.0#fragment`,
+      authorizationEndpoint: `https://login.microsoftonline.com/${entraTenant}/oauth2/v2.0/authorize#fragment`,
+    },
+    (sent) => expect(sent.hash).toBe("#fragment"),
+  ),
+  omitsResource("omits the RFC 8707 resource for Entra's multi-tenant common metadata", entraCommonV2),
+  omitsResource("omits the RFC 8707 resource on Microsoft Entra ID US Government v2.0", entraUsGovV2),
+  omitsResource("omits the RFC 8707 resource on Microsoft Entra ID China (21Vianet) v2.0", entraChinaV2),
   {
     name: "asks for offline_access without forcing consent, and keeps the scope a token response leaves out (#58319)",
     server: { metadata: { scopes_supported: ["read", "offline_access"] } },
@@ -728,6 +979,27 @@ const refreshes: ReadonlyArray<{
         "refresh_token",
         `${server.origin}/elsewhere`,
       ])
+    },
+  },
+  {
+    // A refresh must not name a resource either, even when an older credential saved one with the
+    // trailing slash URL serialization added. Entra derives the audience from scope.
+    name: "does not send a saved trailing-slash resource when refreshing against Microsoft Entra ID v2.0",
+    server: { authority: entraV2 },
+    saved: () => ({
+      metadata: { discovery: { authorizationServer: entraV2.issuer, resource: "https://mcp.ai.azure.com/" } },
+    }),
+    config: (server) =>
+      remote(`${server.origin}/`, {
+        client_id: "client",
+        scope: entraScope,
+        auth_server_metadata_url: `${server.origin}/.well-known/oauth-authorization-server`,
+      }),
+    run: async (server, saved) => {
+      await unauthorized(await saved.provider(), `${server.origin}/`)
+      expect(
+        server.state.tokens.map((body) => [body.get("grant_type"), body.has("resource"), body.get("scope")]),
+      ).toEqual([["refresh_token", false, entraScope]])
     },
   },
   {
