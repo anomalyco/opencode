@@ -623,7 +623,7 @@ pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
     if current_group.is_some() {
         sub = sub.separator().item(Item::new("pin:group-out", t!("tabs.groups.removeFromGroup")));
     }
-    // Navigation groups sessions in `navigation.groups`, not in pin folders (`pinned-area.tsx:629`).
+    // Navigation doesn't group sessions in pin folders (`pinned-area.tsx:629`).
     let _ = sub;
     vec![Line::Extra(pin_item)]
 }
@@ -632,16 +632,10 @@ fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {
     if crate::servers::registry::is_hidden(s, &r.server) {
         return;
     }
-    use crate::tabs::actions::NavSurface;
-    let scope = match s.nav_surface() {
-        NavSurface::Tabs
-            if s.settings.new_navigation.tab_position
-                == opencode_feature_settings::new_navigation::TabPosition::Side =>
-        {
-            "nav-tabs-scroll"
-        }
-        _ => return,
-    };
+    if !crate::tabs::sections::on(s) {
+        return;
+    }
+    let scope = crate::tabs::sections::SCROLL_KEY;
     if let Some(g) = state(s).doc.group_of(r) {
         tx.scroll_into_view_in(scope, format!("pin-group-row-{}", g.id));
     }

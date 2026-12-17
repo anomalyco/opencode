@@ -290,13 +290,13 @@ fn build_settings_json(st: &Settings) -> Value {
         "newNavigation".into(),
         json!({
             "mode": st.new_navigation.mode.name(),
-            "tabPosition": st.new_navigation.tab_position.name(),
+            "sidebarSort": st.new_navigation.sidebar_sort.name(),
             "groupBy": st.new_navigation.group_by.name(),
+            "manualGroupBy": st.new_navigation.manual_group_by.name(),
             "rowDetails": st.new_navigation.row_details.name(),
             "subagents": st.new_navigation.subagents,
             "archived": st.new_navigation.archived,
             "runningAtBottom": st.new_navigation.running_at_bottom,
-            "autoArchive": st.new_navigation.auto_archive.name(),
         }),
     );
     s.insert("showAgentPicker".into(), st.show_agent.into());

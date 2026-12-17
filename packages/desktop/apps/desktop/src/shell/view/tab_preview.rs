@@ -403,10 +403,13 @@ impl App {
         shown != self.previewed().is_some()
     }
 
-    /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip, its
-    /// rename, its menu.
+    /// What keeps tab `id`'s card away (`previewBlocked`): a drag or press in the strip or
+    /// sections, its rename, its menu.
     fn preview_blocked(&self, id: &str) -> bool {
         self.gestures.tab_drag.phase() != rune_kit::shell::TabDragPhase::Idle
+            || crate::tabs::sections::state(self).drag.is_gesture()
+            || crate::tabs::sections::state(self).naming.editing().is_some()
+            || !crate::tabs::sections::state(self).selection.is_empty()
             || crate::view::sidebar::selection::count(self) > 1
             || self
                 .kernel

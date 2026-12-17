@@ -39,14 +39,6 @@ impl TabBreaks {
         self.items.is_empty()
     }
 
-    pub(super) fn push(&mut self, key: impl Into<String>, before: usize, el: El, length: f32) {
-        let length = length.max(0.0);
-        self.items.push(TabBreak::new(key, before, el, length));
-        if let Some(meta) = &mut self.meta {
-            meta.push((before, length.to_bits()));
-        }
-    }
-
     pub(super) fn take_meta(&mut self) -> Option<Vec<(usize, u32)>> {
         self.meta.take()
     }

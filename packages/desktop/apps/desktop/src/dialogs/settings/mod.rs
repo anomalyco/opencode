@@ -636,7 +636,6 @@ pub(super) fn before_settings_open_app(s: &mut App) {
     s.close_picker(false);
     s.close_switcher(false);
     s.composer.focused = false;
-    crate::shell::navigation::groups::commit_rename(s);
 }
 
 pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {

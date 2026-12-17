@@ -1280,8 +1280,6 @@
   "rune.settings.developer.title": "Entwickler",
   "rune.settings.experimental.row.readability.description": "Schmalere Textspalte, dezenter formatierter Code sowie optimierte Typografie und Tabellenabstände.",
   "rune.settings.experimental.row.readability.title": "Besonders gut lesbare Timeline",
-  "rune.settings.experimental.row.sidebarSections.description": "Mehrere Seitenleisten-Tabs mit ⌘/⇧-Klick auswählen, Sammelaktionen ausführen und sie unter schlichten, einklappbaren Überschriften gruppieren.",
-  "rune.settings.experimental.row.sidebarSections.title": "Seitenleistenabschnitte",
   "rune.settings.experimental.row.snoozeTabs.description": "Klicke mit der rechten Maustaste auf einen Tab, um ihn vorübergehend auszublenden. Er erscheint von selbst wieder.",
   "rune.settings.experimental.row.snoozeTabs.title": "Tabs pausieren",
   "rune.settings.experimental.row.styledMenus.description": "Menüs und Kontextmenüs im Design der App statt als native macOS-Menüs darstellen.",

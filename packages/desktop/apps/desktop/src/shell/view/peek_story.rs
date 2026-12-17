@@ -65,22 +65,11 @@ fn overflow(s: &mut App, play: &mut rune::Play<'_, App>) {
 
 /// Two overflowing navigation surfaces: each starts at its own scroll position.
 fn scroll_lists(s: &mut App, play: &mut rune::Play<'_, App>) {
-    use crate::shell::navigation::{groups::{NavGroup, nav_key}, state_mut};
-
     let dir = (*s.default_dir).clone();
     for n in 1..=36 {
-        let tab = crate::tabs::Tab::session(format!("ses_sidebar_{n:02}"), format!("Sidebar tab {n}"), dir.clone());
-        let key = nav_key(&tab.server, &tab.id);
-        s.tabs.push(tab);
-        let group = format!("sidebar-group-{}", (n - 1) / 3);
-        let nav = state_mut(s);
-        if n % 3 == 1 {
-            nav.groups.doc.groups.push(NavGroup { id: group.clone(), name: format!("Group {}", (n - 1) / 3 + 1), color: crate::tabs::pins::PinColor::Gray });
-            nav.collapsed.insert(format!("tabgroup:{group}"));
-        }
-        nav.groups.doc.membership.insert(key, group);
+        s.tabs.push(crate::tabs::Tab::session(format!("ses_sidebar_{n:02}"), format!("Sidebar tab {n}"), dir.clone()));
     }
-    play.after(0.5, |_, tx| tx.scroll_to_instant("nav-tabs-scroll", 0.0, 160.0));
+    play.after(0.5, |_, tx| tx.scroll_to_instant(crate::tabs::sections::SCROLL_KEY, 0.0, 160.0));
     play.after(1.2, |s, tx| {
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
         tx.animated();
@@ -90,7 +79,7 @@ fn scroll_lists(s: &mut App, play: &mut rune::Play<'_, App>) {
         s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
         tx.animated();
     });
-    play.after(2.9, |_, tx| tx.scroll_to_instant("nav-tabs-scroll", 0.0, 240.0));
+    play.after(2.9, |_, tx| tx.scroll_to_instant(crate::tabs::sections::SCROLL_KEY, 0.0, 240.0));
 }
 
 fn leave(s: &mut App, tx: &mut rune::Play<'_, App>) {

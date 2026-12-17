@@ -211,6 +211,13 @@ pub fn poll(host: &mut dyn SessionMenuHost, now: f64, tx: &mut Tx) -> bool {
     true
 }
 
+/// Closes the dialog and has the model write a title instead (`regenerate-title`).
+fn auto_title(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
+    let State::Editing { target, .. } = host.menus().dialog.clone() else { return };
+    cancel(host, tx);
+    crate::generate_title::regenerate(host, &target.server, &target.id);
+}
+
 fn submit_from_ui(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
     tx.instant();
     submit(host);
@@ -240,6 +247,11 @@ pub fn view<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
         .on_press(|s: &mut H, tx: &mut Tx| cancel(s, tx))
         .build(k)
         .key("rename-dialog-cancel");
+    let auto_btn = button(t!("rune.rename.auto"), ButtonVariant::Ghost)
+        .disabled(saving)
+        .on_press(|s: &mut H, tx: &mut Tx| auto_title(s, tx))
+        .build(k)
+        .key("rename-dialog-auto");
     let can_submit = !saving && !s.menus().dialog_edit.text.trim().is_empty();
     let save_btn = opencode_ui::widgets::not_allowed(button(t!("common.save"), if saving { ButtonVariant::Loading } else { ButtonVariant::Contrast })
         .disabled(!can_submit)
@@ -257,6 +269,6 @@ pub fn view<H: SessionMenuHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
         .modal_tx(true, |s: &mut H, tx: &mut Tx| cancel(s, tx))
         .child(row().key("rename-dialog-header").w_full().padding(16.0).child(text(title).font(crate::view::TITLE).color(p.text)))
         .child(col().key("rename-dialog-body").w_full().px(16.0).child(input))
-        .child(row().key("rename-dialog-footer").w_full().padding(16.0).gap(8.0).child(spacer()).child(cancel_btn).child(save_btn));
+        .child(row().key("rename-dialog-footer").w_full().padding(16.0).gap(8.0).child(auto_btn).child(spacer()).child(cancel_btn).child(save_btn));
     sized_modal("rename-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }

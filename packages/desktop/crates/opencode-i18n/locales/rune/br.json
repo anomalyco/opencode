@@ -525,8 +525,6 @@
   "rune.settings.developer.title": "Desenvolvedor",
   "rune.settings.experimental.row.readability.description": "Texto mais estreito, código embutido mais discreto e tipografia e espaçamento de tabelas ajustados.",
   "rune.settings.experimental.row.readability.title": "Linha do tempo com alta legibilidade",
-  "rune.settings.experimental.row.sidebarSections.description": "Selecione várias abas laterais com ⌘/⇧+clique, execute ações em lote e agrupe-as em cabeçalhos recolhíveis minimalistas.",
-  "rune.settings.experimental.row.sidebarSections.title": "Seções da barra lateral",
   "rune.settings.experimental.row.smoothTimeline.description": "Acomode suavemente as mensagens pendentes e na fila conforme elas chegam.",
   "rune.settings.experimental.row.smoothTimeline.title": "Linha do tempo suave",
   "rune.settings.experimental.row.snoozeTabs.description": "Clique com o botão direito em uma aba para ocultá-la por um tempo. Ela voltará automaticamente.",

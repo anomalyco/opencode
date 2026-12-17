@@ -320,7 +320,7 @@ impl App {
             || self.search.focused
             || crate::plugin_host::field_focused(self)
             || self.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
-            || crate::shell::navigation::groups::is_renaming(self)
+            || self.kernel.slots.get(&crate::tabs::sections::SECTIONS).naming.editing().is_some()
             || self.kernel.slots.get(&crate::quote::QUOTE).comment.draft().is_some_and(|d| d.focused)
             || crate::files::split::ready_module(self).is_some_and(|m| (m.find_focused)(self))
     }
