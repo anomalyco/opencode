@@ -215,7 +215,7 @@ fn notice_surface(p: &Pal, key: &str, max_w: f32) -> El {
 }
 
 fn anchored_notice(el: El, anchor: &str) -> El {
-    el.anchored_fit(anchor.to_owned(), Side::Top, Align::End, NOTICE_GAP).anchored_round()
+    el.anchored_fit(anchor.to_owned(), Side::Top, Align::Center, NOTICE_GAP).anchored_round()
 }
 
 /// The words so far: the settled text, cut at its start when the line is full, then the faint
