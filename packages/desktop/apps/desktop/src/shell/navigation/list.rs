@@ -15,7 +15,7 @@ use rune::{Color, El, GrowthSpec, Key, KeyEvent, Mods, TextStyle, Tx, col, el, i
 use rune_theme_opencode::icons as ic;
 
 use super::groups;
-use super::row::{ROW_GAP, render_row, render_section_rows};
+use super::row::{ROW_GAP, has_compact_subtitle, render_row, render_section_rows};
 use super::view_model::{ListView, NavLine, Row, Section, SectionHeading, SectionKind};
 use super::{DeferredFocus, customize};
 use crate::view::{INSTANT, UI, UI_MED, UI_SMALL};
@@ -305,13 +305,17 @@ pub fn view(s: &App, p: &Pal) -> El {
         col().key("nav-sessions-body").w_full().pb(8.0)
     } else {
         let n = lines.len();
-        let estimate = if layout.is_some() { DETAILED_EST } else { COMPACT_EST };
+        let detailed = layout.is_some();
+        let servers_multi = input.servers.len() > 1;
+        let (show_project, show_server) = (settings.show_project, settings.show_server);
+        let compact_subtitles = !detailed && (show_project || (show_server && servers_multi));
+        let estimate = if detailed { DETAILED_EST } else { COMPACT_EST };
         let (keys_view, keys_lines) = (Rc::clone(&list_view), Rc::clone(lines));
         let (built_input, built_view, built_lines) = (Rc::clone(&input), Rc::clone(&list_view), Rc::clone(lines));
         let built_layout = layout.clone();
         let built_actions: Rc<[RowAction]> = settings.row_actions.as_slice().into();
         let pal = *p;
-        col()
+        let mut list = col()
             .key("nav-sessions-body")
             .w_full()
             .pb(8.0)
@@ -323,10 +327,11 @@ pub fn view(s: &App, p: &Pal) -> El {
                 move |s: &App, i| {
                     let line = built_lines[i];
                     let above = space_above(&built_view, &built_lines, i);
-                    let child = match line {
-                        NavLine::Header { sec } => {
-                            render_section_header(s, &pal, &built_view.sections[sec as usize]).transition(rune::Transition::opacity())
-                        }
+                    let (child, padded_row) = match line {
+                        NavLine::Header { sec } => (
+                            render_section_header(s, &pal, &built_view.sections[sec as usize]).transition(rune::Transition::opacity()),
+                            false,
+                        ),
                         NavLine::Row { sec, row, pos, size } => {
                             let section = &built_view.sections[sec as usize];
                             let row_idx = row as usize;
@@ -338,7 +343,13 @@ pub fn view(s: &App, p: &Pal) -> El {
                             let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
                             let (row, pos, size) = (&section.rows[row_idx], pos as usize, size as usize);
                             let (layout, servers) = (built_layout.as_ref(), &built_input.servers);
-                            render_row(s, &pal, row, next_depth, pos, size, layout, servers, under_project, under_server, &built_actions)
+                            let padded = detailed
+                                || (compact_subtitles
+                                    && has_compact_subtitle(row, show_project, show_server, servers_multi, under_project, under_server));
+                            (
+                                render_row(s, &pal, row, next_depth, pos, size, layout, servers, under_project, under_server, &built_actions),
+                                padded,
+                            )
                         }
                     };
                     // Manual group sessions indent 18 pt to align with the group name and carry a
@@ -350,7 +361,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let is_first = matches!(line, NavLine::Row { row: 0, .. });
                         let is_last = matches!(line, NavLine::Row { row, size, .. } if row + 1 == size);
                         let rail_top = if is_first { above } else { 0.0 };
-                        let rail_bottom = if !is_last { 0.0 } else if built_layout.is_some() { 8.0 } else { 6.0 };
+                        let rail_bottom = if !is_last { 0.0 } else if padded_row { 8.0 } else { 6.0 };
                         el().w_full()
                             .child(el().w_full().pt(above).pl(18.0).child(child))
                             .child(
@@ -366,7 +377,36 @@ pub fn view(s: &App, p: &Pal) -> El {
                 },
             )
             .virtual_rows_version(version)
-            .virtual_overscan(0.5, 0.25)
+            .virtual_overscan(0.5, 0.25);
+        if compact_subtitles {
+            let (est_view, est_lines) = (Rc::clone(&list_view), Rc::clone(lines));
+            let est_ver = (
+                version,
+                show_project,
+                show_server,
+                servers_multi,
+                show_project.then(|| {
+                    (
+                        rune::Tracked::id(&s.projects),
+                        rune::Tracked::version(&s.projects),
+                        crate::view::sidebar::list_stamp::stamp(s),
+                        s.checkout.parked_nav_stamp(s),
+                        opencode_kit::model::project_sandboxes_version(),
+                    )
+                }),
+            );
+            list = list
+                .virtual_row_estimates(move |_: &App, i| -> Option<f32> {
+                    let NavLine::Row { sec, row, .. } = est_lines[i] else { return None };
+                    let section = &est_view.sections[sec as usize];
+                    let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
+                    let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+                    has_compact_subtitle(&section.rows[row as usize], show_project, show_server, servers_multi, under_project, under_server)
+                        .then_some(DETAILED_EST)
+                })
+                .virtual_row_estimates_version(est_ver);
+        }
+        list
     };
 
     let viewport = crate::view::sidebar::rows::bind_top_anchor(

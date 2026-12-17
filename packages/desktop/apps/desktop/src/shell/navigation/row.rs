@@ -23,6 +23,44 @@ use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
 pub(super) const ROW_GAP: f32 = 2.0;
 
+/// Returns `(show_project, show_server)` for a compact session row's second-line subtitle.
+#[inline]
+fn compact_subtitle_parts(
+    show_project: bool,
+    show_server: bool,
+    project_name: &str,
+    servers_multi: bool,
+    under_project: bool,
+    under_server: bool,
+) -> (bool, bool) {
+    (
+        show_project && !under_project && !project_name.is_empty(),
+        show_server && servers_multi && !under_server,
+    )
+}
+
+/// Whether `row` shows a compact second-line subtitle (`"project · server"`).
+#[inline]
+pub(super) fn has_compact_subtitle(
+    row: &Row,
+    show_project: bool,
+    show_server: bool,
+    servers_multi: bool,
+    under_project: bool,
+    under_server: bool,
+) -> bool {
+    let Row::Session(sr) = row else { return false };
+    let (project, server) = compact_subtitle_parts(
+        show_project,
+        show_server,
+        &sr.session.project_name,
+        servers_multi,
+        under_project,
+        under_server,
+    );
+    project || server
+}
+
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
 /// `end_clear` so truncation shifts left of the action bar without rebuilds or layout shifts.
@@ -300,8 +338,16 @@ fn render_session_row(
     // Compact rows' second line: "project · server", each part as the sidebar's menu turns it on.
     let subtitle = (!detailed).then(|| {
         let nav = &s.settings.new_navigation;
-        let project = (nav.show_project && !under_project && !info.project_name.is_empty()).then(|| info.project_name.to_string());
-        let server = (nav.show_server && servers_multi && !under_server).then(|| items::server_name(s, servers, &info.server));
+        let (show_project, show_server) = compact_subtitle_parts(
+            nav.show_project,
+            nav.show_server,
+            &info.project_name,
+            servers_multi,
+            under_project,
+            under_server,
+        );
+        let project = show_project.then(|| info.project_name.to_string());
+        let server = show_server.then(|| items::server_name(s, servers, &info.server));
         match (project, server) {
             (Some(p), Some(sv)) => Some(format!("{p} · {sv}")),
             (p, sv) => p.or(sv),
@@ -342,6 +388,8 @@ fn render_session_row(
         h.finish()
     };
 
+    let two_line = if detailed { visible_line_count > 1 } else { subtitle.is_some() };
+    let h = if two_line { 44.0 } else { 28.0 };
     let row_el = rune::memo(row_key.as_str(), row_ver, || {
         let title = crate::tabs::tab_title(&info.title);
         // Reserve the trailing slot beside the hover actions; the title stays at its
@@ -429,41 +477,49 @@ fn render_session_row(
             };
             if hover_actions { hover_swap("body", build_stack(true), build_stack(false), end_clear) } else { build_stack(true) }
         } else {
-            let trailing_for = |make_trailing: &dyn Fn() -> Option<El>| {
-                let make = || match make_trailing() {
-                    Some(t) => row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(t),
-                    None => make_title(),
-                };
-                if hover_actions { hover_swap("title", make(), make(), end_clear) } else { make() }
-            };
             let with_draft = |extra: Option<El>| match (has_draft, extra) {
                 (true, Some(e)) => Some(row().gap(4.0).center_y().child(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))).child(e)),
                 (true, None) => Some(el().key("nav-row-draft").size(16.0, 16.0).center().child(crate::view::sidebar::pins::draft_mark(p))),
                 (false, e) => e,
             };
-            // Status sits at the right end of the row: the activity ring while working, a dot when
-            // unread (blue), waiting on you (yellow) or failed (red). The project icon stays put.
-            let status = status_mark(p, sr.status).map(|m| el().key("nav-row-status").size(16.0, 16.0).center().child(m));
-            let show_muted = status.is_none() && muted;
-            let slot = trailing_for(&|| with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p))));
+            // Status sits at the right end of the row at rest: the activity ring while working, a
+            // dot when unread (blue), waiting on you (yellow) or failed (red). On hover, omit it so
+            // inline actions take its place instead of overlapping; the project icon stays put.
+            let has_status = sr.status != Status::Idle;
+            let show_muted = !has_status && muted;
             let leading = (!(under_project || sr.depth > 0)).then(|| {
                 let project = session_project(s, sr);
                 el().key("avatar").size(16.0, 16.0).center().child(crate::icons::badge(s, p, project.as_deref(), &info.project_name))
             });
-            let body = match &subtitle {
-                Some(sub) => col()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .child(slot)
-                    .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).truncate().dir(rune::Direction::Auto)),
-                None => slot,
+            let build_compact = |hovered: bool| -> El {
+                let trailing_mark = with_draft(show_muted.then(|| crate::view::sidebar::pins::muted_mark(p)));
+                let content = match &subtitle {
+                    Some(sub) => col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .child(row().key("line1").w_full().gap(8.0).center_y().child(make_title()).children(trailing_mark))
+                        .child(text(sub.clone()).key("subtitle").font(SUB_META).color(p.icon_faint).w_full().truncate().dir(rune::Direction::Auto)),
+                    None => match trailing_mark {
+                        Some(t) => row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(make_title()).child(t),
+                        None => make_title(),
+                    },
+                };
+                let status = if hovered {
+                    None
+                } else {
+                    status_mark(p, sr.status).map(|m| el().key("nav-row-status").size(16.0, 16.0).center().child(m))
+                };
+                row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().child(content).children(status)
             };
-            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(leading).child(body).children(status)
+            let body = if hover_actions {
+                hover_swap("body", build_compact(false), build_compact(true), end_clear)
+            } else {
+                build_compact(false)
+            };
+            row().grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(leading).child(body)
         };
 
-        // A subtitle row grows to fit its two lines instead of fixing a height they can outgrow.
-        let h = if detailed && visible_line_count > 1 { 44.0 } else { 28.0 };
         let highlighted = sr.selected || multi_selected;
         let (sel_press, sel_ctx) = (sel_key.clone(), sel_key);
         let uid_press = sr.uid().to_owned();
@@ -477,7 +533,7 @@ fn render_session_row(
             .min_h(h)
             .pl(row_start(nesting, sr.depth))
             .pr(end_pad + if always_show_actions { end_clear } else { 0.0 })
-            .py(if detailed { 6.0 } else if subtitle.is_some() { 5.0 } else { 0.0 })
+            .py(if detailed || subtitle.is_some() { 6.0 } else { 0.0 })
             .center_y()
             .radius(6.0)
             .focus_inset(p)
@@ -535,8 +591,8 @@ fn render_session_row(
     let stem_top = if !has_child_next {
         None
     } else if !detailed {
-        // 28 pt compact row with 16 pt icon/title centered at y = 6..22.
-        Some(24.0)
+        // Compact row with 16 pt icon/title centered vertically (28 pt single-line, 44 pt two-line).
+        Some((h + 16.0) * 0.5 + 2.0)
     } else if nesting == Nesting::Named && avatar_on_last_line {
         // Detailed row: py 6 + preceding 16 pt lines (with 1 pt gap) + 16 pt avatar + 2 pt gap.
         Some(24.0 + visible_line_count.saturating_sub(1) as f32 * 17.0)
@@ -550,7 +606,7 @@ fn render_session_row(
     let next = sr.more.first().map(|m| m.depth).or(next_depth).unwrap_or(0);
     el().w_full()
         .child(row_el)
-        .children(guides(p, nesting, sr.depth, next, if detailed { 8.0 } else { 6.0 }))
+        .children(guides(p, nesting, sr.depth, next, if detailed || subtitle.is_some() { 8.0 } else { 6.0 }))
         .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
 
