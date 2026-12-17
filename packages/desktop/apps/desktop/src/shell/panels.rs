@@ -161,6 +161,10 @@ impl PanelsHost for App {
         self.settings.shared_side_panel
     }
 
+    fn shared_side_panel_width(&self) -> bool {
+        self.settings.shared_side_panel_width
+    }
+
     fn panel_chrome(&self) -> PanelChrome {
         let c = crate::view::chrome();
         let mut h = DefaultHasher::new();

@@ -41,8 +41,8 @@ fn is_empty_json_object(raw: &str) -> bool {
 fn is_empty_side(raw: &str) -> bool {
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw) else { return false };
     if map.is_empty() { return true; }
-    let only_known = map.keys().all(|k| matches!(k.as_str(), "sessions" | "sharedOpen"));
-    let has_shared = map.get("sharedOpen").is_some_and(|v| !v.is_null());
+    let only_known = map.keys().all(|k| matches!(k.as_str(), "sessions" | "sharedOpen" | "sharedWidth"));
+    let has_shared = map.get("sharedOpen").is_some_and(|v| !v.is_null()) || map.get("sharedWidth").is_some_and(|v| !v.is_null());
     let has_sessions = map.get("sessions").and_then(Value::as_object).is_some_and(|s| !s.is_empty());
     only_known && !has_shared && !has_sessions
 }

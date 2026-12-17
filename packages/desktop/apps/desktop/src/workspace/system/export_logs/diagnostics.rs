@@ -283,6 +283,7 @@ fn build_settings_json(st: &Settings) -> Value {
     s.insert("timelineTiles".into(), st.timeline_tiles().into());
     s.insert("effectiveTabLayout".into(), st.effective_tab_layout().name().into());
     s.insert("sharedSidePanel".into(), st.shared_side_panel.into());
+    s.insert("sharedSidePanelWidth".into(), st.shared_side_panel_width.into());
     s.insert("mobileDiffWrap".into(), st.mobile_diff_wrap.into());
     s.insert("mobileTitlebarPosition".into(), st.mobile_titlebar.name().into());
     s.insert("snoozeTabs".into(), st.snooze_tabs().into());

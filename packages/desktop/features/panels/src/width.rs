@@ -1,7 +1,8 @@
 //! How the session row splits between the chat panel and the side region
 //! (`session/session-panel-width.ts`, `session/screen-layout.ts`). The side region has no width of
-//! its own: the chat panel keeps one (600 until the divider is dragged, then the session's own) and
-//! the side region takes the rest of the row, so it grows with the window rather than the chat.
+//! its own: the chat panel keeps one (600 until the divider is dragged, then the session's own, or
+//! the shared one while `sharedSidePanelWidth` is on) and the side region takes the rest of the
+//! row, so it grows with the window rather than the chat.
 //!
 //! Also owns transient per-window compact (tape) panel size overrides so any panel can collapse
 //! below the drag minimum without mutating persisted `session_width` / `bottom_height` (including
@@ -309,8 +310,34 @@ pub fn quantize_drag_w(
 
 /// The width the routed session stores for its chat panel, and whether the user dragged it.
 fn stored_session_width(host: &dyn PanelsHost) -> (f32, bool) {
-    let stored = live_or_stored(host, host.side().chat_resize.dragging(), DragAxis::Chat, |st| st.session_width);
+    let live = host.side().chat_resize.dragging()
+        .then(|| host.panel_session_id().and_then(|id| host.side().live_drag.get(DragAxis::Chat, host.panel_root(id))));
+    let stored = live.flatten().unwrap_or_else(|| {
+        if host.shared_side_panel_width() {
+            host.side().shared_width
+        } else {
+            routed_side(host).and_then(|st| st.session_width)
+        }
+    });
     (stored.unwrap_or(SESSION_DEFAULT_W), stored.is_some())
+}
+
+/// `session_id`'s stored chat width, or the shared width while `sharedSidePanelWidth` is on.
+pub fn stored_chat_width(host: &dyn PanelsHost, session_id: &str) -> Option<f32> {
+    if host.shared_side_panel_width() {
+        return host.side().shared_width;
+    }
+    let root = host.panel_root(session_id);
+    host.side().sessions.get(root).and_then(|st| st.session_width)
+}
+
+/// Stores `session_id`'s dragged chat width, in the shared field while `sharedSidePanelWidth` is on.
+pub fn set_session_width(host: &mut dyn PanelsHost, session_id: &str, width: Option<f32>) {
+    if host.shared_side_panel_width() {
+        host.side_mut().shared_width = width;
+    } else {
+        crate::state::session_side_mut(host, session_id).session_width = width;
+    }
 }
 
 /// Whether a side panel asks for the wider minimum (`region.wide`): any of them, shown or not,

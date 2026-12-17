@@ -576,6 +576,7 @@ fn on_bottom_resize_drag(host: &mut dyn PanelsHost, h: f32, max_h: f32, d: &Drag
     let outcome = step_resize_drag(
         host,
         DragAxis::Bottom,
+        false,
         event,
         |s| &s.bottom_resize,
         |s| &mut s.bottom_resize,
