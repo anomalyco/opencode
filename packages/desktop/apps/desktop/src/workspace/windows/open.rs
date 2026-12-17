@@ -235,7 +235,7 @@ pub fn opened() -> usize {
 /// The displays the launch found, which a window reopened later fits its frame to (Rune tells
 /// the displays only to the launch).
 #[cfg(not(target_arch = "wasm32"))]
-static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
+pub(super) static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
 
 /// Where a window saved at `f` opens now: [`super::placement::fit`] on the launch's displays,
 /// or `f` as it is without them.
@@ -558,6 +558,7 @@ fn window(w: Window, frame: Option<Frame>) -> WindowSpec<App> {
 fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> WindowSpec<App> {
     w.placement.set(super::placement::Placement::opening(frame.as_ref()));
     w.scale = display_scale(frame.as_ref()).unwrap_or(0.0);
+    let wayland = super::placement::is_wayland_displays(&DISPLAYS.lock().unwrap_or_else(|e| e.into_inner()));
     let (id, life, is_settings) = (w.id.clone(), w.life, w.is_settings());
     // What this window's view read from layout when it last rested or closed: its first view
     // is given the same rects, and runs once when the layout agrees with them.
@@ -572,6 +573,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     let mut app_spec = AppSpec { families: crate::appearance::launch_families(), ..crate::spec(App::new) };
     if is_settings {
         app_spec.size = (980.0, 720.0);
+    }
+    #[cfg(target_os = "linux")]
+    if wayland && let Some(size) = frame.as_ref().and_then(|f| super::placement::wayland_logical_size(f, w.scale)) {
+        app_spec.size = size;
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
@@ -781,10 +786,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     if is_settings {
         spec.options.min_size = Some((420.0, 360.0));
     }
-    if let Some(f) = frame {
-        spec.options.position = f.x.zip(f.y);
-        spec.options.physical_size = Some((f.width, f.height));
-        spec = spec.maximized(f.maximized).full_screen(f.full_screen);
+    spec = super::placement::apply_frame(spec, frame, wayland);
+    #[cfg(target_os = "linux")]
+    if wayland {
+        spec = spec.on_window_geometry(App::on_window_geometry);
     }
     spec.on_created(move |native| register(&id, native, handle, life))
 }
