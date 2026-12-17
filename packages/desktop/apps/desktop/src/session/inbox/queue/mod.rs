@@ -645,7 +645,7 @@ impl App {
         let removed_ops: Vec<_> = {
             let slot = self.kernel.slots.get_mut(&QUEUE_OPS);
             slot.reveals.borrow_mut().retain(|k, _| !same_peer_key(k, server));
-            slot.parked_drafts.retain(|k, _| !same_peer_key(k, server));
+            slot.forget_parked_server(server);
             let op_keys: Vec<ServerKey> = slot.by_server.keys().filter(|k| same_peer_key(k, server)).cloned().collect();
             op_keys.into_iter().filter_map(|k| slot.by_server.remove(&k).map(|ops| (k, ops))).collect()
         };
@@ -660,7 +660,7 @@ impl App {
             }
         }
         if self.kernel.slots.untracked(&QUEUE_OPS).has_parked_server(server) {
-            self.kernel.slots.get_mut(&QUEUE_OPS).parked_drafts.retain(|k, _| !same_peer_key(k, server));
+            self.kernel.slots.get_mut(&QUEUE_OPS).forget_parked_server(server);
         }
         self.kernel.slots.get_mut(&QUEUE_DRAG).by_server.retain(|k, _| !same_peer_key(k, server));
     }

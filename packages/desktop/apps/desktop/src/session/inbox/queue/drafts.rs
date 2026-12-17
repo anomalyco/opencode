@@ -1,5 +1,7 @@
 //! Server-scoped draft ownership and queue-edit stash helpers for [`super::QueueHost`].
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::ops::Range;
 
 use opencode_kit::client::PathAttachment;
@@ -228,12 +230,18 @@ impl super::ServerQueues {
                         Some(existing) => merge_drafts(existing, draft),
                         None => out = Some(draft),
                     }
+                    if !map.is_empty() {
+                        shrink_map(map);
+                    }
                 }
                 map.is_empty()
             });
             if empty {
                 self.parked_drafts.remove(&k);
             }
+        }
+        if out.is_some() {
+            shrink_map(&mut self.parked_drafts);
         }
         out
     }
@@ -243,11 +251,30 @@ impl super::ServerQueues {
             return;
         }
         self.parked_drafts.retain(|k, map| {
-            if same_peer_key(k, server) {
-                map.remove(session);
+            if same_peer_key(k, server) && map.remove(session).is_some() && !map.is_empty() {
+                shrink_map(map);
             }
             !map.is_empty()
         });
+        shrink_map(&mut self.parked_drafts);
+    }
+
+    pub(super) fn forget_parked_server(&mut self, server: &ServerKey) {
+        if self.parked_drafts.is_empty() {
+            return;
+        }
+        self.parked_drafts.retain(|k, _| !same_peer_key(k, server));
+        shrink_map(&mut self.parked_drafts);
+    }
+}
+
+fn shrink_map<K: Eq + Hash, V>(map: &mut HashMap<K, V>) {
+    if map.is_empty() {
+        if map.capacity() > 0 {
+            *map = HashMap::new();
+        }
+    } else if map.capacity() > map.len().saturating_mul(2).saturating_add(16) {
+        map.shrink_to(map.len());
     }
 }
 
