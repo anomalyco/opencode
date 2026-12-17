@@ -130,6 +130,7 @@ pub(in crate::plugin_host::runtime) fn remove_package_plugin(app: &mut App, id: 
     crate::plugin_host::contrib::bump();
     bump();
     poll_state::mark_dirty(app);
+    services::composer_state::refresh_composer_text_observers(app);
     rune::Tracked::touch(&app.plugins);
     true
 }

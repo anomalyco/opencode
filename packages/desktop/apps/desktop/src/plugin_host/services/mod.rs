@@ -208,6 +208,9 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     vmx.half.signals.borrow_mut().entry(vm).or_default().insert(name.to_owned(), pin);
     vmx.half.note_signal(name);
     crate::plugin_host::bump_signal_epoch();
+    if name == "Composer.TextChanged" {
+        let _ = cx::with_app(composer_state::refresh_composer_text_observers);
+    }
     Ok(s)
 }
 

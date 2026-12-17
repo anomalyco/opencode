@@ -179,6 +179,7 @@ pub(super) fn render_opt_lazy(
         } else { reads.insert(surface.to_owned(), read); }
         drop(reads);
         services::timeline::invalidate_reader_cache();
+        services::composer_state::refresh_composer_text_observers(app);
         plugins.renders.set(plugins.renders.get() + 1);
     } else if !matches!(outcome, Miss::Errored) { plugins.hits.set(plugins.hits.get() + 1); }
     // Nested renders (a file viewer inside `ui.codeView`) propagate reads to the enclosing surface.
