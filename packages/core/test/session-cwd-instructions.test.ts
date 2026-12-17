@@ -152,6 +152,7 @@ describe("SessionCwdInstructions", () => {
           "</env>",
         ].join("\n"),
       )
+      expect(loaded.values["core/temporary"]).toBeUndefined()
       expect(loaded.text).toContain("Instructions from: gpu:/work/app/AGENTS.md\nUse pnpm.")
     }),
   )
