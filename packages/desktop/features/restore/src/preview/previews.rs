@@ -13,7 +13,23 @@ use crate::RestoreHost;
 
 type PreviewKey = (String, String);
 
-fn preview_key(server: &str, id: &str) -> PreviewKey { (server.to_owned(), id.to_owned()) }
+pub(super) fn normalize_server(host: &dyn RestoreHost, server: &str) -> ServerKey {
+    host.normalize_peer_key(&ServerKey::new(server))
+}
+
+fn preview_key(host: &dyn RestoreHost, server: &str, id: &str) -> PreviewKey {
+    (normalize_server(host, server).as_str().to_owned(), id.to_owned())
+}
+
+/// Persisted `rune.preview.older` key: bare `id` for `sidecar` (preserving existing rows),
+/// and `<normalized_server>\n<id>` for every other server.
+pub(super) fn older_entry_key(server: &ServerKey, id: &str) -> String {
+    if server.is_sidecar() { id.to_owned() } else { format!("{}\n{id}", server.as_str()) }
+}
+
+fn parse_older_key(key: &str) -> (&str, &str) {
+    key.split_once('\n').unwrap_or((ServerKey::SIDECAR, key))
+}
 
 fn same_server_str(host: &dyn RestoreHost, a: &str, b: &ServerKey) -> bool {
     a == b.as_str() || host.same_peer_key(&ServerKey::new(a), b)
@@ -119,6 +135,7 @@ pub(super) enum PreviewEncodeState {
     Encoding { seq: u64, stamp: u64, turn: Option<usize> },
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum PreviewEncodeEvent {
     Start { seq: u64, stamp: u64, turn: Option<usize> },
     Cancel,
@@ -150,15 +167,15 @@ struct PreviewsInner {
     kept: HashMap<PreviewKey, KeptPreview>,
     next_seq: u64,
     encoding: HashMap<PreviewKey, PreviewEncodeState>,
+    last_boot_taken: Option<(ServerKey, String)>,
 }
 
 impl PreviewsInner {
-    fn step_encode(&mut self, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+    fn step_encode(&mut self, key: PreviewKey, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         match event {
-            PreviewEncodeEvent::Start { .. } => self.encoding.entry(preview_key(server, id)).or_default().step(event),
+            PreviewEncodeEvent::Start { .. } => self.encoding.entry(key).or_default().step(event),
             other => {
                 if self.encoding.is_empty() { return PreviewEncodeEffect::None; }
-                let key = preview_key(server, id);
                 let Some(state) = self.encoding.get_mut(&key) else { return PreviewEncodeEffect::None };
                 let effect = state.step(other);
                 if *state == PreviewEncodeState::Idle { self.encoding.remove(&key); }
@@ -179,36 +196,65 @@ pub struct Previews {
 }
 
 impl Previews {
-    pub(super) fn get(&self, server: &str, id: &str) -> Option<KeptPreview> {
-        let inner = self.inner.borrow();
-        if inner.kept.is_empty() { return None; }
-        inner.kept.get(&preview_key(server, id)).copied()
+    pub(super) fn get(&self, host: &dyn RestoreHost, server: &str, id: &str) -> Option<KeptPreview> {
+        if self.inner.borrow().kept.is_empty() { return None; }
+        let key = preview_key(host, server, id);
+        self.inner.borrow().kept.get(&key).copied()
     }
     pub(super) fn len(&self) -> usize { self.inner.borrow().kept.len() }
-    pub(super) fn cancel_pending(&self, server: &str, id: &str) {
-        self.inner.borrow_mut().step_encode(server, id, PreviewEncodeEvent::Cancel);
-    }
-    pub(super) fn step_outcome(&self, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
-        self.inner.borrow_mut().step_encode(server, id, event)
-    }
-
-    pub(super) fn is_encoding(&self, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> bool {
-        let inner = self.inner.borrow();
-        if inner.encoding.is_empty() { return false; }
-        inner.encoding.get(&preview_key(server, id)).is_some_and(|st| st.is_encoding(stamp, turn))
-    }
-
-    pub(super) fn insert_kept(&self, server: String, id: String, kept: KeptPreview) {
+    pub(super) fn cancel_pending(&self, host: &dyn RestoreHost, server: &str, id: &str) {
+        if self.inner.borrow().encoding.is_empty() { return; }
+        let key = preview_key(host, server, id);
         let mut inner = self.inner.borrow_mut();
-        inner.step_encode(&server, &id, PreviewEncodeEvent::Cancel);
-        inner.kept.insert((server, id), kept);
+        if key.0 != server {
+            inner.step_encode((server.to_owned(), id.to_owned()), PreviewEncodeEvent::Cancel);
+        }
+        inner.step_encode(key, PreviewEncodeEvent::Cancel);
+    }
+    pub(super) fn step_outcome(&self, host: &dyn RestoreHost, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
+        if self.inner.borrow().encoding.is_empty() { return PreviewEncodeEffect::None; }
+        let key = preview_key(host, server, id);
+        let mut inner = self.inner.borrow_mut();
+        let effect = inner.step_encode(key.clone(), event);
+        if effect == PreviewEncodeEffect::None && key.0 != server {
+            return inner.step_encode((server.to_owned(), id.to_owned()), event);
+        }
+        effect
     }
 
-    pub(super) fn start_encode(&self, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
+    pub(super) fn is_encoding(&self, host: &dyn RestoreHost, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> bool {
+        if self.inner.borrow().encoding.is_empty() { return false; }
+        let key = preview_key(host, server, id);
+        self.inner.borrow().encoding.get(&key).is_some_and(|st| st.is_encoding(stamp, turn))
+    }
+
+    pub(super) fn insert_kept(&self, host: &dyn RestoreHost, server: &str, id: String, kept: KeptPreview) {
+        let norm = normalize_server(host, server);
+        let mut inner = self.inner.borrow_mut();
+        if norm.as_str() != server && !inner.encoding.is_empty() {
+            inner.step_encode((server.to_owned(), id.clone()), PreviewEncodeEvent::Cancel);
+        }
+        let key = (norm.as_str().to_owned(), id);
+        if !inner.encoding.is_empty() {
+            inner.step_encode(key.clone(), PreviewEncodeEvent::Cancel);
+        }
+        inner.kept.insert(key, kept);
+    }
+
+    pub(super) fn note_boot_taken(&self, server: ServerKey, id: String) {
+        self.inner.borrow_mut().last_boot_taken = Some((server, id));
+    }
+
+    pub(super) fn take_last_boot_server(&self, id: &str) -> Option<ServerKey> {
+        self.inner.borrow_mut().last_boot_taken.take().filter(|(_, taken)| taken == id).map(|(s, _)| s)
+    }
+
+    pub(super) fn start_encode(&self, host: &dyn RestoreHost, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
+        let key = preview_key(host, server, id);
         let mut inner = self.inner.borrow_mut();
         inner.next_seq = inner.next_seq.wrapping_add(1).max(1);
         let seq = inner.next_seq;
-        inner.step_encode(server, id, PreviewEncodeEvent::Start { seq, stamp, turn });
+        inner.step_encode(key, PreviewEncodeEvent::Start { seq, stamp, turn });
         (seq, self.outcomes.clone(), self.has_outcomes.clone())
     }
 
@@ -232,6 +278,9 @@ impl Previews {
                 .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<PreviewEncodeState>() + 1));
             for (srv, id) in inner.kept.keys().chain(inner.encoding.keys()) {
                 total = total.saturating_add(srv.capacity()).saturating_add(id.capacity());
+            }
+            if let Some((_, id)) = &inner.last_boot_taken {
+                total = total.saturating_add(id.capacity());
             }
         }
         if let Ok(outcomes) = self.outcomes.try_lock() {
@@ -258,8 +307,8 @@ pub(super) fn prune_after_commit(
 ) {
     let over = host.restore().previews.len() > 64;
     if !update_older && !over { return; }
-    let tabs: Vec<(ServerKey, String)> = host.tabs().into_iter().filter(|t| !t.is_draft).map(|t| (t.server, t.id)).collect();
-    let keep_server = ServerKey::new(server);
+    let tabs: Vec<(ServerKey, String)> = host.tabs().into_iter().filter(|t| !t.is_draft).map(|t| (host.normalize_peer_key(&t.server), t.id)).collect();
+    let keep_server = normalize_server(host, server);
     {
         let h: &dyn RestoreHost = host;
         let same = |a: &str, b: &ServerKey| same_server_str(h, a, b);
@@ -267,9 +316,15 @@ pub(super) fn prune_after_commit(
         if update_older { h.restore().previews.mark_closed_pruned(&keep_server, id, &tabs, &same); }
     }
     if update_older {
+        let entry_key = older_entry_key(&keep_server, id);
+        let keep_srv = keep_server.as_str();
         host.storage_update_json(crate::GLOBAL, older_key, &mut |map| {
-            map.retain(|session, _| session.as_str() == id || tabs.iter().any(|(_, tid)| tid == session));
-            if older { map.insert(id.to_owned(), true.into()); } else { map.remove(id); }
+            map.retain(|k, _| {
+                let (srv, sid) = parse_older_key(k);
+                if sid == id && srv == keep_srv { return older && k == entry_key.as_str(); }
+                tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
+            });
+            if older { map.insert(entry_key.clone(), true.into()); }
         });
     }
 }

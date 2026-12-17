@@ -57,8 +57,8 @@ type PayloadSig = (usize, u64);
 type ArrivedCopy = (ServerKey, String, Vec<Message>, Option<PayloadSig>);
 type EncodedCopy = (ServerKey, String, u64, Vec<u8>);
 
-fn copy_key(server: &ServerKey, id: &str) -> CopyKey {
-    (server.clone(), id.to_owned())
+fn copy_key(host: &dyn RestoreHost, server: &ServerKey, id: &str) -> CopyKey {
+    (host.normalize_peer_key(server), id.to_owned())
 }
 
 fn copy_map_bytes<V>(map: &HashMap<CopyKey, V>) -> usize {
@@ -189,14 +189,15 @@ impl Copies {
         self.pending.keys().map(|(srv, id)| (id.as_str(), srv))
     }
 
-    pub(crate) fn deferred_stamp(&self, server: &ServerKey, id: &str) -> Option<u64> {
+    pub(crate) fn deferred_stamp(&self, host: &dyn RestoreHost, server: &ServerKey, id: &str) -> Option<u64> {
         if self.deferred.is_empty() {
             return None;
         }
-        self.deferred.get(&copy_key(server, id)).map(|d| d.stamp)
+        self.deferred.get(&copy_key(host, server, id)).map(|d| d.stamp)
     }
 
-    pub(crate) fn note_dirty_departed(&self, server: ServerKey, id: String) {
+    pub(crate) fn note_dirty_departed(&self, host: &dyn RestoreHost, server: ServerKey, id: String) {
+        let server = host.normalize_peer_key(&server);
         let mut list = self.dirty_departed.borrow_mut();
         if list.iter().any(|(s, i)| *s == server && *i == id) {
             return;
@@ -245,7 +246,7 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
     if !host.persists() || host.has_transcript(id) {
         return;
     }
-    let entry = copy_key(server, id);
+    let entry = copy_key(host, server, id);
     if host.restore().copies.asked.contains(&entry) {
         return;
     }
@@ -254,14 +255,14 @@ pub fn ask_copy(host: &mut dyn RestoreHost, server: &ServerKey, id: &str) {
         if !copies.asked.insert(entry.clone()) {
             return;
         }
-        copies.in_flight_reads.get_mut().insert(entry);
+        copies.in_flight_reads.get_mut().insert(entry.clone());
         (copies.arrived.clone(), copies.has_arrived.clone(), copies.asked.len() > 64)
     };
     if should_prune {
-        prune_maps(host, server, id);
+        prune_maps(host, &entry.0, id);
     }
     let wake = host.waker();
-    let (server, id) = (server.clone(), id.to_owned());
+    let (server, id) = entry;
     host.with_storage(Box::new(move |s| {
         s.caches().get_range(
             &key(server.as_str(), &id),
@@ -349,8 +350,14 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
     );
     let mut changed = false;
     for (server, id, messages, sig) in arrived {
-        let entry = copy_key(&server, &id);
-        host.restore().copies.in_flight_reads.borrow_mut().remove(&entry);
+        let entry = copy_key(host, &server, &id);
+        {
+            let mut reading = host.restore().copies.in_flight_reads.borrow_mut();
+            reading.remove(&entry);
+            if entry.0 != server {
+                reading.remove(&(server.clone(), id.clone()));
+            }
+        }
         if messages.is_empty() || !host.same_peer_key(&server, &host.active_server()) || host.has_transcript(&id) {
             continue;
         }
@@ -361,7 +368,7 @@ pub fn poll_copies(host: &mut dyn RestoreHost, tx: &mut Tx) -> bool {
             .map(|t| crate::preview::stamp(&t.messages, host.transcript_version(&id)))
             .unwrap_or_default();
         let copies = &mut host.restore_mut().copies;
-        if let Some(sig) = sig {
+        if entry.0 == server && let Some(sig) = sig {
             copies.written_sig.insert(entry.clone(), sig);
         }
         copies.written.insert(entry, stamp);
@@ -379,11 +386,12 @@ pub(crate) fn track_shown(
     host: &dyn RestoreHost,
     current: Option<&(ServerKey, String)>,
 ) -> Option<(ServerKey, String)> {
+    let norm = current.map(|(s, i)| (host.normalize_peer_key(s), i.as_str()));
     let mut slot = host.restore().copies.last_shown.borrow_mut();
-    if slot.as_ref() == current {
+    if slot.as_ref().map(|(s, i)| (s, i.as_str())) == norm.as_ref().map(|(s, i)| (s, *i)) {
         return None;
     }
-    std::mem::replace(&mut *slot, current.cloned())
+    std::mem::replace(&mut *slot, norm.map(|(s, i)| (s, i.to_owned())))
 }
 
 /// Whether session `id` on `server` needs encoding for `stamp`.
@@ -393,8 +401,8 @@ pub(crate) fn track_shown(
 /// is true (window hide/close/quit), unlanded background encodes flush synchronously unless
 /// already written to storage.
 pub(crate) fn copy_due(host: &dyn RestoreHost, server: &ServerKey, id: &str, stamp: u64, sync: bool) -> bool {
+    let entry = copy_key(host, server, id);
     let copies = &host.restore().copies;
-    let entry = copy_key(server, id);
     if copies.written.get(&entry) == Some(&stamp) {
         return false;
     }
@@ -423,6 +431,7 @@ pub(crate) fn queue_encode(
     stamp: u64,
     messages: Vec<Message>,
 ) {
+    let server = host.normalize_peer_key(&server);
     let wake = host.waker();
     let (encoded, has_encoded) = {
         let copies = &mut host.restore_mut().copies;
@@ -455,9 +464,15 @@ pub(crate) fn flush_encoded(host: &mut dyn RestoreHost, force: bool) {
         &mut *host.restore().copies.encoded.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
     );
     for (server, id, stamp, bytes) in ready {
-        let entry = copy_key(&server, &id);
+        let entry = copy_key(host, &server, &id);
         if host.restore().copies.pending.get(&entry) == Some(&stamp) {
-            store_or_defer(host, &server, &id, stamp, bytes, force);
+            store_or_defer(host, &entry.0, &id, stamp, bytes, force);
+        } else if entry.0 != server {
+            let raw = (server, id);
+            if host.restore().copies.pending.get(&raw) == Some(&stamp) {
+                host.restore_mut().copies.pending.remove(&raw);
+                store_or_defer(host, &entry.0, &raw.1, stamp, bytes, force);
+            }
         }
     }
 }
@@ -467,13 +482,13 @@ pub(crate) fn flush_deferred_session(host: &mut dyn RestoreHost, server: &Server
     if host.restore().copies.deferred.is_empty() {
         return;
     }
-    let entry_key = copy_key(server, id);
+    let entry_key = copy_key(host, server, id);
     if !host.restore().copies.deferred.contains_key(&entry_key) {
         return;
     }
     if let Some(entry) = host.restore_mut().copies.deferred.remove(&entry_key) {
         let clock = host.clock();
-        write_to_storage(host, server, id, entry.stamp, entry.bytes, entry.sig, clock);
+        write_to_storage(host, &entry_key.0, id, entry.stamp, entry.bytes, entry.sig, clock);
     }
 }
 
@@ -494,9 +509,10 @@ pub(crate) fn flush_due_deferred(
         return;
     }
     let clock = host.clock();
+    let skip = skip.map(|(s, i)| (host.normalize_peer_key(s), i));
     let mut due: Vec<CopyKey> = Vec::new();
     for ((srv, id), d) in &host.restore().copies.deferred {
-        if skip.is_some_and(|(s, i)| s == srv && i == id.as_str()) {
+        if skip.as_ref().is_some_and(|(s, i)| *i == id.as_str() && host.same_peer_key(s, srv)) {
             continue;
         }
         let is_active = current_route.is_some_and(|(s, i)| host.same_peer_key(s, srv) && i == id);
@@ -527,8 +543,9 @@ pub(crate) fn store_or_defer(
     bytes: Vec<u8>,
     force: bool,
 ) {
-    let entry = copy_key(server, id);
-    let sig = crate::preview::payload_sig(server.as_str(), &bytes);
+    let entry = copy_key(host, server, id);
+    let norm = entry.0.clone();
+    let sig = crate::preview::payload_sig(norm.as_str(), &bytes);
     let clock = host.clock();
     let is_shown = host
         .restore()
@@ -536,7 +553,7 @@ pub(crate) fn store_or_defer(
         .last_shown
         .borrow()
         .as_ref()
-        .is_some_and(|(s, i)| host.same_peer_key(s, server) && i.as_str() == id);
+        .is_some_and(|(s, i)| host.same_peer_key(s, &norm) && i.as_str() == id);
     let cooldown_deadline = if !force && is_shown && clock.is_finite() {
         host.restore().copies.last_write.get(&entry).and_then(|&last| {
             let elapsed = clock - last;
@@ -552,7 +569,7 @@ pub(crate) fn store_or_defer(
         copies.pending.remove(&entry);
         copies.deferred.remove(&entry);
         copies.written.insert(entry, stamp);
-        prune_maps(host, server, id);
+        prune_maps(host, &norm, id);
         // Intentionally skip bumping `rune.copies/index` on byte-identical payloads to avoid an
         // extra 16 KiB SQLite page write on unchanged revisits (matching the `written` fast path).
         return;
@@ -565,7 +582,7 @@ pub(crate) fn store_or_defer(
             let until = copies.deferred.get(&entry).map_or(deadline, |prev| prev.until.min(deadline));
             copies.deferred.insert(entry, DeferredCopy { stamp, bytes, sig, until });
         }
-        enforce_deferred_budget(host, server, id);
+        enforce_deferred_budget(host, &norm, id);
         return;
     }
 
@@ -574,10 +591,11 @@ pub(crate) fn store_or_defer(
         copies.pending.remove(&entry);
         copies.deferred.remove(&entry);
     }
-    write_to_storage(host, server, id, stamp, bytes, sig, clock);
+    write_to_storage(host, &norm, id, stamp, bytes, sig, clock);
 }
 
 fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_server: &ServerKey, prefer_id: &str) {
+    let prefer_server = host.normalize_peer_key(prefer_server);
     loop {
         let evict_key = {
             let deferred = &host.restore().copies.deferred;
@@ -589,7 +607,7 @@ fn enforce_deferred_budget(host: &mut dyn RestoreHost, prefer_server: &ServerKey
             // session keeps its 120 s cooldown instead of rewriting to SQLite on every settle.
             deferred
                 .iter()
-                .filter(|((srv, id), _)| srv != prefer_server || id.as_str() != prefer_id)
+                .filter(|((srv, id), _)| id.as_str() != prefer_id || !host.same_peer_key(srv, &prefer_server))
                 .min_by(|(_, a), (_, b)| a.until.total_cmp(&b.until))
                 .map(|(k, _)| k.clone())
         };
@@ -663,8 +681,9 @@ fn write_to_storage(
     sig: PayloadSig,
     clock: f64,
 ) {
+    let entry = copy_key(host, server, id);
+    let server = entry.0.clone();
     let unchanged = {
-        let entry = copy_key(server, id);
         let copies = &mut host.restore_mut().copies;
         let same = copies.written_sig.get(&entry) == Some(&sig);
         if !same {
@@ -676,7 +695,7 @@ fn write_to_storage(
         copies.written.insert(entry, stamp);
         same
     };
-    prune_maps(host, server, id);
+    prune_maps(host, &server, id);
     if unchanged {
         // See comment in `store_or_defer`: skip LRU index bump to avoid an extra SQLite write.
         return;
