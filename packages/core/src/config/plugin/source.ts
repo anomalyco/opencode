@@ -10,6 +10,7 @@ import { Context, Effect, Layer, Option, PubSub, Scope, Stream } from "effect"
 import path from "path"
 import { fileURLToPath, pathToFileURL } from "url"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
 import { PluginSourceDirectory } from "../../plugin/source-directory.js"
@@ -19,6 +20,7 @@ export type Operation =
   | {
       readonly type: "add"
       readonly target: string
+      readonly inheritOptions?: boolean
       readonly options: Record<string, unknown>
       readonly mtime?: number
     }
@@ -38,6 +40,7 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
+    const flags = yield* Flag.Service
     const watcher = yield* Watcher.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
@@ -77,7 +80,7 @@ export const layer = Layer.effect(
     return Service.of({
       operations: Effect.fn("ConfigPluginSource.operations")(function* () {
         const entries = yield* config.entries()
-        const operations = yield* scan(fs, location, entries)
+        const operations = yield* scan(fs, location, entries, yield* flags.enabled("plugin_options"))
         yield* watchConfiguredSources(entries, operations)
         return operations
       }),
@@ -100,7 +103,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, FSUtil.node, Watcher.node, Location.node],
+  deps: [Config.node, Flag.node, FSUtil.node, Watcher.node, Location.node],
 })
 
 export const empty = makeLocationNode({
@@ -115,9 +118,14 @@ export const empty = makeLocationNode({
   deps: [],
 })
 
-function parse(input: ConfigPlugin.Plugin): Operation {
+function parse(input: ConfigPlugin.Plugin, pluginOptions: boolean): Operation {
   if (typeof input !== "string") {
-    return { type: "add", target: input.package, options: input.options ?? {} }
+    return {
+      type: "add",
+      target: input.package,
+      options: input.options ?? {},
+      ...(pluginOptions && { inheritOptions: input.inheritOptions ?? false }),
+    }
   }
   if (!input.startsWith("-")) return { type: "add", target: input, options: {} }
   if (input.length === 1) throw new Error("Plugin remove operation requires a target")
@@ -128,6 +136,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
   fs: FSUtil.Interface,
   location: Location.Interface,
   entries: readonly Entry[],
+  pluginOptions: boolean,
 ) {
   const discovered = yield* Effect.forEach(
     entries.filter((entry): entry is Directory => entry.type === "directory"),
@@ -141,7 +150,8 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
   const configured = entries
     .filter((entry): entry is Document => entry.type === "document")
     .flatMap((entry) =>
-      (entry.info.plugins ?? []).map(parse).map((operation) => {
+      (entry.info.plugins ?? []).map((input) => {
+        const operation = parse(input, pluginOptions)
         if (operation.type === "remove") return operation
         const directory = entry.path ? path.dirname(entry.path) : location.directory
         const target = operation.target.startsWith("file://")

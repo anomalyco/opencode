@@ -125,6 +125,50 @@ const failed = (plugins: Plugin.Interface) =>
   )
 
 describe("PluginSupervisor reload", () => {
+  it.live("inherits only the latest package options across a wildcard reset", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const locations = yield* LocationServiceMap.Service
+      npm.directory = path.join(directory.path, "reviewer")
+      const output = path.join(directory.path, "options.json")
+      const defaults = { review: { limit: 10, enabled: true }, paths: ["src"] }
+      const options = { review: { limit: 20 }, paths: ["test"] }
+      yield* Effect.promise(async () => {
+        await Bun.write(
+          path.join(npm.directory, "package.json"),
+          JSON.stringify({ name: "reviewer", exports: { "./server": "./server.ts" } }),
+        )
+        await Bun.write(
+          path.join(npm.directory, "server.ts"),
+          `export default {
+            id: "reviewer",
+            setup(ctx) { return Bun.write(${JSON.stringify(output)}, JSON.stringify(ctx.options)) }
+          }`,
+        )
+        await Bun.write(
+          path.join(directory.path, "opencode.json"),
+          JSON.stringify({
+            experimental: { plugin_options: true },
+            plugins: [
+              { package: "reviewer", options: { obsolete: true } },
+              { package: "reviewer", options: defaults },
+            ],
+          }),
+        )
+        await Bun.write(
+          path.join(directory.path, ".opencode/opencode.json"),
+          JSON.stringify({ plugins: ["-*", { package: "reviewer", inheritOptions: true, options }] }),
+        )
+      })
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      expect(yield* Effect.promise(() => Bun.file(output).json())).toEqual({
+        review: { limit: 20, enabled: true },
+        paths: ["test"],
+      })
+    }),
+  )
   ;(
     [
       { name: "on a helper-only save", helper: "nested/helper.ts", touchEntry: false },

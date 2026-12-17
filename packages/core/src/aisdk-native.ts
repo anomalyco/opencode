@@ -1,7 +1,7 @@
 export * as AISDKNative from "./aisdk-native.js"
 
 import { Effect, Option, Schema, Struct } from "effect"
-import { isRecord } from "@opencode/util/record"
+import { isRecord, mergeRecord } from "@opencode/util/record"
 import type { Provider } from "./provider.js"
 
 export const AISDK_PREFIX = "aisdk:"
@@ -32,21 +32,6 @@ export function mergeOverlay(
   if (base === undefined) return overlay && decodeJsonRecord({ ...overlay })
   if (overlay === undefined) return decodeJsonRecord({ ...base })
   return decodeJsonRecord(mergeRecord(base, overlay))
-}
-
-function mergeRecord(
-  base: Readonly<Record<string, unknown>>,
-  overlay: Readonly<Record<string, unknown>>,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    new Set([...Object.keys(base), ...Object.keys(overlay)]).values().map((key): [string, unknown] => {
-      const left = base[key]
-      const right = overlay[key]
-      if (right === undefined) return [key, left]
-      if (isRecord(left) && isRecord(right)) return [key, mergeRecord(left, right)]
-      return [key, right]
-    }),
-  )
 }
 
 export function mergeHeaders(
