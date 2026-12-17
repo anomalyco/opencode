@@ -34,7 +34,6 @@ export type SpeedEntry = {
   author: string
   tps: number
   ttfbMs: number
-  requests: number
 }
 export type RetentionEntry = {
   model: string
@@ -172,7 +171,7 @@ export type StatsHomeData = {
   tokenCost: Record<TokenProduct, TokenCostEntry[]>
   cacheRatio: Record<TokenProduct, CacheRatioEntry[]>
   sessionCost: Record<TokenProduct, SessionCostEntry[]>
-  speed: Record<TokenProduct, SpeedEntry[]>
+  speed: SpeedEntry[]
   retention: RetentionEntry[]
   country: CountryEntry[]
   newModels: NewModelCandidate[]
@@ -262,8 +261,12 @@ export function getStatsHomeData(): Effect.Effect<StatsHomeData, StatsDataError>
         listRetentionWeekly(),
       ])
       const window = modelRowsWindow(modelRows, "2M")
-      const geoRows = window ? await listCountryTotals(window) : []
-      return buildStatsHomeData(modelRows, weekRows, geoRows, retentionRows)
+      if (!window) return emptyStatsHomeData()
+      const [geoRows, zenRows] = await Promise.all([
+        listCountryTotals(window),
+        listModelStats("day", { start: window.end - 7 * DAY_MS, end: window.end }),
+      ])
+      return buildStatsHomeData(modelRows, weekRows, geoRows, retentionRows, zenRows)
     },
     catch: (cause) => new StatsDataError(cause),
   })
@@ -338,14 +341,20 @@ export function getStatsModelUpdates() {
   })
 }
 
-async function listModelStats(grain: StatGrain): Promise<ModelStatMetric[]> {
+async function listModelStats(
+  grain: StatGrain,
+  zenWindow?: { start: number; end: number },
+): Promise<ModelStatMetric[]> {
+  const scope = zenWindow
+    ? "tier = 'Zen' and period_key >= ? and period_key < ?"
+    : `tier in (${SITE_TIER_PLACEHOLDERS})`
   return (
     await queryRows(
       `select period_key, updated_at, tier, provider, model, sessions, requests, unique_users, input_tokens,
     output_tokens, reasoning_tokens, cache_read_tokens, total_tokens, input_cost_microcents, output_cost_microcents,
     total_cost_microcents, avg_ttfb_ms, avg_output_tps from model_stat where grain = ? and dataset = 'zen' and client = 'all'
-    and source = 'all' and tier in (${SITE_TIER_PLACEHOLDERS}) and total_tokens > 0 order by period_key`,
-      [grain, ...DATA_SITE_TIERS],
+    and source = 'all' and ${scope} and total_tokens > 0 order by period_key`,
+      zenWindow ? [grain, periodKey(zenWindow.start), periodKey(zenWindow.end)] : [grain, ...DATA_SITE_TIERS],
     )
   ).map((row) => ({
     periodKey: stringValue(row.period_key),
@@ -510,6 +519,7 @@ export function buildStatsHomeData(
   weekRows: ModelStatMetric[],
   countryRows: CountryTotalRow[],
   retentionRows: RetentionMetricRow[],
+  zenRows: ModelStatMetric[] = [],
 ): StatsHomeData {
   const normalized = normalizeStatRows(modelRows)
   if (normalized.length === 0) return emptyStatsHomeData()
@@ -586,9 +596,7 @@ export function buildStatsHomeData(
     sessionCost: createTokenProductRecord((product) =>
       buildSessionCost(normalized, product, getWindow("1W", earliest, latest)),
     ),
-    speed: createTokenProductRecord((product) =>
-      buildModelSpeed(normalized, product, getWindow("1W", earliest, latest)),
-    ),
+    speed: buildModelSpeed([...normalized, ...normalizeStatRows(zenRows)], rankWindow),
     retention: buildRetentionEntries(retentionRows)
       .filter((item) => item.rank !== null)
       .slice(0, RETENTION_MODEL_LIMIT),
@@ -838,7 +846,7 @@ function emptyStatsHomeData(): StatsHomeData {
     tokenCost: createTokenProductRecord(() => []),
     cacheRatio: createTokenProductRecord(() => []),
     sessionCost: createTokenProductRecord(() => []),
-    speed: createTokenProductRecord(() => []),
+    speed: [],
     retention: [],
     country: [],
     newModels: [],
@@ -1051,30 +1059,18 @@ function buildSessionCost(rows: StatMetricRow[], product: TokenProduct, window: 
     .toSorted((a, b) => a.cost - b.cost)
 }
 
-const SPEED_MODEL_LIMIT = 20
+const SPEED_MIN_REQUESTS = 1_000
 
-function buildModelSpeed(rows: StatMetricRow[], product: TokenProduct, window: DateWindow): SpeedEntry[] {
-  return aggregateByModel(rowsForProduct(rows, product, window.start, window.end))
-    .toSorted((a, b) => b.totalTokens - a.totalTokens)
-    .slice(0, SPEED_MODEL_LIMIT * 2)
-    .flatMap((item) => {
-      if (item.tpsWeight <= 0 || item.ttfbWeight <= 0) return []
-      const tps = round(item.tpsWeightedSum / item.tpsWeight, 1)
-      const ttfbMs = Math.round(item.ttfbWeightedSum / item.ttfbWeight)
-      if (tps <= 0 || ttfbMs <= 0) return []
-      return [
-        {
-          model: item.model,
-          provider: item.provider,
-          author: formatProvider(item.provider),
-          tps,
-          ttfbMs,
-          requests: item.requests,
-        },
-      ]
-    })
-    .toSorted((a, b) => b.tps - a.tps || a.ttfbMs - b.ttfbMs)
-    .slice(0, SPEED_MODEL_LIMIT)
+// Rank only after choosing a metric and weights filter. A low-volume model can lead either chart.
+function buildModelSpeed(rows: StatMetricRow[], window: DateWindow): SpeedEntry[] {
+  const recent = rows.filter((row) => row.periodStart >= window.start && row.periodStart < window.end)
+  return aggregateByModel(recent).flatMap((item) => {
+    if (item.requests < SPEED_MIN_REQUESTS || item.tpsWeight <= 0 || item.ttfbWeight <= 0) return []
+    const tps = round(item.tpsWeightedSum / item.tpsWeight, 1)
+    const ttfbMs = Math.round(item.ttfbWeightedSum / item.ttfbWeight)
+    if (tps <= 0 || ttfbMs <= 0) return []
+    return [{ model: item.model, provider: item.provider, author: formatProvider(item.provider), tps, ttfbMs }]
+  })
 }
 
 function topModelsByUsage(rows: StatMetricRow[], product: TokenProduct, window: DateWindow) {

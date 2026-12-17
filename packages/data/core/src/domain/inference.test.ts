@@ -15,6 +15,7 @@ import {
   statProvider,
 } from "./model-normalization"
 import { catalogIdentity } from "./catalog-identity"
+import { rowsFromAggregates } from "./model"
 
 describe("inference stat normalization", () => {
   test("normalizes model suffixes used by router/provider variants", () => {
@@ -446,6 +447,39 @@ describe("inference stat normalization", () => {
       buildRetentionQueries(new Date("2026-08-10T00:00:00.000Z"), new Date("2026-08-31T00:00:00.000Z"), source)[0]
         ?.query,
     ).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
+  })
+
+  test("admits paid Zen only to daily model stats and keeps BYOK out", () => {
+    const queries = buildStatsQueries(new Date("2026-12-15T00:00Z"), new Date("2026-12-16T00:00Z"), {
+      namespace: "inference",
+      table: "generation",
+      dataset: "zen",
+      hiddenModels: ["hidden"],
+    })
+    const daily = queries[2]!
+    expect(daily).toContain("OR (product = 'standard' AND payment_source = 'balance')")
+    expect(daily).toContain("WHEN paid_zen THEN 'Zen'")
+    expect(daily).toContain("HAVING grouping(model) = 0 OR tier <> 'Zen'")
+    for (const query of queries) {
+      expect(query).toContain("COALESCE(payment_source, '') <> 'byok'")
+      expect(query).toContain("COALESCE(product, '') <> 'custom'")
+      expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next', 'hidden')")
+      if (query !== daily) expect(query).not.toContain("payment_source = 'balance'")
+    }
+  })
+
+  test("does not roll Zen into the all-tier usage totals", () => {
+    const model = aggregate("gpt-test", "openai")
+    const rows = rowsFromAggregates(
+      [
+        { ...model, tier: "Go", requests: "20" },
+        { ...model, tier: "Free", requests: "30" },
+        { ...model, tier: "Zen", requests: "50" },
+        { ...model, tier: "Zen", model: "gpt-paid-only" },
+      ].flatMap((item) => toModelAggregate(item)),
+    )
+    expect(rows.filter((row) => row.tier === "all")).toMatchObject([{ model: "gpt-test", requests: 50 }])
+    expect(rows.filter((row) => row.tier === "Zen")).toHaveLength(2)
   })
 
   test("builds complete week-over-week retention queries", () => {

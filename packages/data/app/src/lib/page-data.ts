@@ -50,14 +50,18 @@ async function loadDatabaseHomePage() {
     cacheRatio: stats.cacheRatio.Go,
     sessionCost: stats.sessionCost.Go,
     benchmarks: buildBenchmarkSeries(catalog),
-    speed: stats.speed.Go.filter((entry) => !STEALTH_MODELS.has(entry.model)).map((entry) => {
+    speed: stats.speed.flatMap((entry) => {
+      if (STEALTH_MODELS.has(entry.model)) return []
       const catalogEntry = findModelCatalogEntry(catalog, entry.model, entry.provider)
-      return {
-        ...entry,
-        path: modelPagePath(catalog, entry.provider, entry.model),
-        name: catalogEntry?.name ?? entry.model,
-        openWeights: catalogEntry?.openWeights ?? false,
-      }
+      if (!catalogEntry) return []
+      return [
+        {
+          ...entry,
+          path: modelPagePath(catalog, entry.provider, entry.model),
+          name: catalogEntry.name,
+          openWeights: catalogEntry.openWeights,
+        },
+      ]
     }),
     retention: stats.retention.map(link),
     country: stats.country,

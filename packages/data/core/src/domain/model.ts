@@ -277,16 +277,10 @@ function modelDailyScope() {
 }
 
 export function rowsFromAggregates(aggregates: ModelStatAggregate[]) {
-  return rankRows([
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "week").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "day").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-  ])
+  const rows = collapseRows(aggregates.map(toRow), dimensionKey)
+  // Keep the speed-only Zen rows out of the synthetic all-tier usage totals and ranks.
+  const usage = rows.filter((row) => row.tier !== "Zen")
+  return [...rankRows(synthesizeAllTierRows(usage, dimensionKey)), ...rows.filter((row) => row.tier === "Zen")]
 }
 
 function toRow(data: ModelStatAggregate): ModelStatRow {

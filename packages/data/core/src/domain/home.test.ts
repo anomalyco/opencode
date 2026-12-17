@@ -218,6 +218,41 @@ describe("model usage attribution", () => {
     expect(normalizeStatRows([row])).toMatchObject([{ provider: "meituan", model: "longcat-2.5-preview" }])
   })
 
+  test("pools seven days of Zen, Go and Free for speed only, without publishing request counts", () => {
+    const sample = { ...row, provider: "meituan", requests: 250, avgOutputTps: 100, avgTtfbMs: 200 }
+    const usage = [
+      sample,
+      { ...sample, periodKey: "2026-09-19", tier: "Free", requests: 1 },
+      { ...sample, tier: "Free", avgOutputTps: 60 },
+    ]
+    const paid = { ...sample, tier: "Zen", periodKey: "2026-09-21", requests: 500, avgOutputTps: 40, avgTtfbMs: 100 }
+    const zen = [
+      paid,
+      { ...paid, model: "too-small", requests: 999 },
+      { ...paid, model: "too-small", periodKey: "2026-09-20", requests: 10_000 },
+      { ...paid, model: "zen-only", requests: 1_000 },
+    ]
+    const home = buildStatsHomeData(usage, [], [], [], zen)
+    expect(home.speed).toEqual([
+      { model: sample.model, provider: "meituan", author: "Meituan", tps: 60, ttfbMs: 150 },
+      { model: "zen-only", provider: "meituan", author: "Meituan", tps: 40, ttfbMs: 100 },
+    ])
+    expect(home).toEqual({ ...buildStatsHomeData(usage, [], [], []), speed: home.speed })
+  })
+
+  test("keeps low-volume and slow-streaming candidates for the independent speed rankings", () => {
+    const sample = { ...row, requests: 1_000, avgOutputTps: 100, avgTtfbMs: 200 }
+    const popular = Array.from({ length: 41 }, (_, i) => ({ ...sample, model: `popular-${i}` }))
+    const zen = [
+      { ...sample, tier: "Zen", model: "fast-start", totalTokens: 1, avgOutputTps: 10, avgTtfbMs: 20 },
+      { ...sample, tier: "Zen", model: "fast-stream", totalTokens: 1, avgOutputTps: 200 },
+    ]
+    const home = buildStatsHomeData(popular, [], [], [], zen)
+    expect(home.speed).toHaveLength(43)
+    expect(home.speed.map((entry) => entry.model)).toContain("fast-start")
+    expect(home.speed.map((entry) => entry.model)).toContain("fast-stream")
+  })
+
   test("prefers recomputed rows over stale unknown dimensions", () => {
     expect(normalizeStatRows([row, { ...row, provider: "meituan" }])).toMatchObject([
       { provider: "meituan", totalTokens: 100 },

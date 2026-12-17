@@ -227,6 +227,9 @@ function buildStatsQuery(
   const sourceTable = [source.namespace, source.table].map(sqlIdentifier).join(".")
   // The free branch skips custom (BYOK) requests: their model names are the caller's own and can end in -free.
   const sourceFreeTier = freeTierSql("model_tier", "model_requested")
+  // Only the daily model rollup feeds Model Speed. Paid Zen never enters geo, weekly or provider stats.
+  const speed = period.grain === "day" && family === "usage"
+  const paidZen = "product = 'standard' AND payment_source = 'balance'"
   const dimensions =
     family === "usage"
       ? `CASE WHEN grouping(model) = 0 THEN 'model' ELSE 'provider' END AS dimension,
@@ -282,6 +285,7 @@ WITH normalized AS (
   SELECT
     model_requested AS raw_model,
     COALESCE(NULLIF(lower(model_tier), ''), '') AS raw_tier,
+    ${speed ? paidZen : "false"} AS paid_zen,
     ${statModelSql("model_requested", "route_model")} AS model,
     COALESCE(NULLIF(route_model, ''), '') AS provider_model,
     COALESCE(NULLIF(provider_id, ''), '') AS raw_provider,
@@ -313,7 +317,8 @@ WITH normalized AS (
       (source = 'inference-legacy' AND started_at < ${sqlString(LIVE_SOURCE_START)})
       OR (source = 'inference' AND started_at >= ${sqlString(LIVE_SOURCE_START)})
     )
-    AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (COALESCE(product, '') <> 'custom' AND (${sourceFreeTier})))
+    AND COALESCE(payment_source, '') <> 'byok'
+    AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (COALESCE(product, '') <> 'custom' AND (${sourceFreeTier}))${speed ? ` OR (${paidZen})` : ""})
     AND ${ROUTED_ONLY}
     AND model_requested IS NOT NULL
     AND model_requested <> ''
@@ -324,6 +329,7 @@ WITH normalized AS (
 ), filtered AS (
   SELECT
     CASE
+      WHEN paid_zen THEN 'Zen'
       WHEN ${freeTierSql("raw_tier", "raw_model")}
       THEN 'Free'
       ELSE 'Go'
@@ -363,6 +369,7 @@ FROM filtered
 GROUP BY GROUPING SETS (
   ${groupingSets}
 )
+${speed ? "HAVING grouping(model) = 0 OR tier <> 'Zen'" : ""}
 `
 }
 
