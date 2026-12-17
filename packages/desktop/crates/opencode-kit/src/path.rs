@@ -169,23 +169,25 @@ pub fn join(directory: &str, path: &str) -> String {
     if is_absolute(path) || directory.is_empty() {
         return path.to_owned();
     }
-    let trimmed = trim(directory);
+    let use_backslash = !directory.starts_with('/')
+        && (directory.as_bytes().contains(&b'\\') || (windows(directory) && !directory.as_bytes().contains(&b'/')));
+    let trimmed = if use_backslash {
+        trim(directory)
+    } else {
+        let t = directory.trim_end_matches('/');
+        let root = root_len(directory);
+        if t.len() < root { &directory[..root] } else { t }
+    };
     if path.is_empty() {
         return trimmed.to_owned();
     }
-    let sep = if !directory.starts_with('/')
-        && (directory.as_bytes().contains(&b'\\') || (windows(directory) && !directory.as_bytes().contains(&b'/')))
-    {
-        '\\'
-    } else {
-        '/'
-    };
     let mut out = String::with_capacity(trimmed.len() + 1 + path.len());
     out.push_str(trimmed);
-    if !trimmed.ends_with(SEPARATORS) {
-        out.push(sep);
+    let has_sep = if use_backslash { trimmed.ends_with(SEPARATORS) } else { trimmed.ends_with('/') };
+    if !has_sep {
+        out.push(if use_backslash { '\\' } else { '/' });
     }
-    if sep == '\\' {
+    if use_backslash {
         for (i, seg) in path.split('/').enumerate() {
             if i > 0 {
                 out.push('\\');
