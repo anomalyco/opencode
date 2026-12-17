@@ -14,7 +14,8 @@ import { toolFailure } from "../runtime.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
 import { Permission } from "../../permission.js"
-import { fileDiff } from "./file-diff.js"
+import { ToolOutput } from "../../tool-output.js"
+import { boundFileDiff, fileDiff } from "./file-diff.js"
 
 export const name = "edit"
 
@@ -382,7 +383,7 @@ export const Plugin = {
                   : fileDiff(result.resource, source, formatted)
               return {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
-                metadata: { files: [diff] },
+                metadata: { files: [boundFileDiff(diff, ToolOutput.MAX_BYTES)] },
               }
             }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
           },

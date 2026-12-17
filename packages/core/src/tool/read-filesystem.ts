@@ -18,7 +18,7 @@ const TAIL_LINES = 100
 export const EXCERPT_CHARS = 2_000
 // Enough UTF-8 bytes for the excerpt, including a BOM and a partial code point at the end.
 const EXCERPT_BYTES = 4 * (EXCERPT_CHARS + 1)
-export const MEDIA_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"])
+export const MEDIA_MIMES = Mime.media
 
 export class BinaryFileError extends Schema.TaggedError<BinaryFileError>()("ReadTool.BinaryFileError", {
   resource: Schema.String,
@@ -132,7 +132,7 @@ export const read = Effect.fn("ReadTool.read")(function* (
   if ("type" in first) return first
 
   const media = Mime.detectMedia(first.bytes)
-  if (media && (MEDIA_MIMES.has(media) || Mime.audioVideo.has(media))) {
+  if (media && Mime.isInlineMedia(media)) {
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)

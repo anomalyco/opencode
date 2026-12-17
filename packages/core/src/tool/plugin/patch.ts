@@ -13,9 +13,10 @@ import { FileMutation } from "../../file-mutation.js"
 import { FileAccess } from "../../file-access.js"
 import { Patch } from "@opencode/util/patch"
 import { Permission } from "../../permission.js"
+import { ToolOutput } from "../../tool-output.js"
 import DESCRIPTION from "../patch.txt"
 import GRAMMAR from "../patch-grammar.txt"
-import { fileDiff } from "./file-diff.js"
+import { boundFileDiff, fileDiff } from "./file-diff.js"
 
 export const name = "patch"
 
@@ -278,9 +279,9 @@ export const Plugin = {
                 { discard: true },
               )
               const files = prepared.map((change) => {
-                if (change.type === "delete") return patchFile(change)
+                if (change.type === "delete") return boundFileDiff(patchFile(change), ToolOutput.MAX_BYTES)
                 const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target
-                return patchFile(change, formatted.get(FileAccess.key(target)))
+                return boundFileDiff(patchFile(change, formatted.get(FileAccess.key(target))), ToolOutput.MAX_BYTES)
               })
               return {
                 // The multi-file patch contract intentionally leaves structured output empty.
