@@ -138,7 +138,10 @@ impl TerminalSurfaceHost for App {
         let current = active(self);
         match &*self.route {
             crate::Route::Session { server, .. } => same_peer_key(server, current),
-            crate::Route::Draft(_) => true,
+            crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
+                Some(tab) => same_peer_key(&tab.server, current),
+                None => same_peer_key(&crate::projects::home::server(self), current),
+            },
             crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
         }
     }

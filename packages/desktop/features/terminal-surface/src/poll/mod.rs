@@ -361,6 +361,8 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     let screen_focused = tx.focused() == Some(grid::SCREEN_KEY);
     let screen_focus_lost =
         host.terminal_untracked().sync_screen_focus(screen_focused) && !screen_focused;
+    let stale_dismissed =
+        crate::osc8::dismiss_stale(host, tx) | crate::paste::dismiss_stale(host, tx);
     let mut claim_ran = false;
     if host.terminal_untracked().focus_claim.is_pending() {
         claim_ran = true;
@@ -388,7 +390,9 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     let sampled_focus = match try_skip_quiescent_poll(
         host,
         now,
-        claim_ran || (screen_focus_lost && host.terminal_untracked().ctrl_latch.is_active()),
+        claim_ran
+            || stale_dismissed
+            || (screen_focus_lost && host.terminal_untracked().ctrl_latch.is_active()),
         pty_peek,
         bell_ringing,
     )
@@ -440,7 +444,7 @@ pub fn poll_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
             .terminal_untracked()
             .dirty_flag
             .swap(false, Ordering::AcqRel);
-    let mut needs_root_rebuild = false;
+    let mut needs_root_rebuild = stale_dismissed;
 
     if pty_dirty {
         let story = host.is_story_stage();

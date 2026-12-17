@@ -333,19 +333,25 @@ pub fn terminal_focus(host: &dyn TerminalSurfaceHost) -> Option<(String, String)
 /// still shows that session; the newest ask replaces an older one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
-    Toggle { session: String },
-    Create { session: String, pane: Option<PaneTarget> },
-    Open { session: String, new_tab: bool },
+    Toggle { server: String, session: String },
+    Create { server: String, session: String, pane: Option<PaneTarget> },
+    Open { server: String, session: String, new_tab: bool },
     /// A terminal when the session has none (the narrow window's Terminal view).
-    First { session: String },
+    First { server: String, session: String },
 }
 
 /// Does the terminal asked for while its session wasn't listed, now that it is; forgets it
-/// when the page moved to another session.
+/// when the page moved to another session or server.
 pub fn poll_asked(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
-    let Some(asked) = host.terminal().asked.clone() else { return false };
-    let (Asked::Toggle { session } | Asked::Create { session, .. } | Asked::Open { session, .. } | Asked::First { session }) = &asked;
-    if !host.is_checked_out_server_routed() || host.active_session_id() != Some(session.as_str()) {
+    let Some(asked) = host.terminal_untracked().asked.clone() else { return false };
+    let (Asked::Toggle { server, session }
+    | Asked::Create { server, session, .. }
+    | Asked::Open { server, session, .. }
+    | Asked::First { server, session }) = &asked;
+    if !host.is_checked_out_server_routed()
+        || server.as_str() != ops::server_id_str(host)
+        || host.active_session_id() != Some(session.as_str())
+    {
         host.terminal_mut().asked = None;
         return false;
     }
@@ -356,7 +362,7 @@ pub fn poll_asked(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
     match asked {
         Asked::Toggle { .. } => toggle_terminal(host, tx),
         Asked::Create { pane, .. } => create_terminal_tab(host, pane, tx),
-        Asked::Open { session, new_tab } => drop(ops::open_terminal_for_session(host, &session, new_tab)),
+        Asked::Open { session, new_tab, .. } => drop(ops::open_terminal_for_session(host, &session, new_tab)),
         Asked::First { .. } => first_terminal(host, tx),
     }
     true
@@ -371,7 +377,8 @@ pub fn first_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
         persist::ensure_terminal_workspace_hydrated(host, &wk);
     }
     if ops::waits_for_folder(host, &sid) || calls::listing(host, &wk) {
-        host.terminal_mut().asked = Some(Asked::First { session: sid });
+        let server = ops::server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(Asked::First { server, session: sid });
         return;
     }
     let empty = host.terminal().workspaces.get(&wk).is_none_or(|w| w.tabs.is_empty() && w.failure.is_none());
@@ -385,14 +392,16 @@ pub fn first_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
 pub fn create_terminal_tab(host: &mut dyn TerminalSurfaceHost, pane: Option<PaneTarget>, tx: &mut Tx) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     if ops::waits_for_folder(host, &sid) {
-        host.terminal_mut().asked = Some(Asked::Create { session: sid, pane });
+        let server = ops::server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(Asked::Create { server, session: sid, pane });
         return;
     }
     let wk = ops::terminal_workspace_key_for_session(host, &sid);
     persist::ensure_terminal_workspace_hydrated(host, &wk);
     // Its number comes from the terminals it has: asked again when the server has listed them.
     if calls::listing(host, &wk) {
-        host.terminal_mut().asked = Some(Asked::Create { session: sid, pane });
+        let server = ops::server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(Asked::Create { server, session: sid, pane });
         return;
     }
     // On a live server its tab shows when the server has started it (`calls::After::Pane`).
@@ -408,14 +417,16 @@ pub fn create_terminal_tab(host: &mut dyn TerminalSurfaceHost, pane: Option<Pane
 pub fn toggle_terminal(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     let Some(sid) = host.active_session_id().map(str::to_owned) else { return };
     if ops::waits_for_folder(host, &sid) {
-        host.terminal_mut().asked = Some(Asked::Toggle { session: sid });
+        let server = ops::server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(Asked::Toggle { server, session: sid });
         return;
     }
     let wk = ops::terminal_workspace_key_for_session(host, &sid);
     persist::ensure_terminal_workspace_hydrated(host, &wk);
     // Whether it has a terminal to show isn't known yet: asked again when the server has listed them.
     if calls::listing(host, &wk) {
-        host.terminal_mut().asked = Some(Asked::Toggle { session: sid });
+        let server = ops::server_id_str(host).to_owned();
+        host.terminal_mut().asked = Some(Asked::Toggle { server, session: sid });
         return;
     }
     let active = host
@@ -462,29 +473,38 @@ pub fn apply_pty_event(host: &mut dyn TerminalSurfaceHost, ty: &str, data: &Valu
         }
         "persistent-pty.updated" => {
             let Some(info) = parse_persistent_pty_info(terminal) else { return false };
-            if info.title.is_empty() {
-                return false;
-            }
+            let custom = info.user_title.is_some();
+            let next_title = info
+                .user_title
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .or_else(|| (!info.title.is_empty()).then_some(info.title.as_str()));
+            let tab_changes = |tab: &crate::TerminalTab| {
+                tab.id == info.id
+                    && (next_title.is_some_and(|t| tab.title != t) || tab.custom_title != custom)
+            };
             let has_match = {
                 let srv = ops::server_id_str(host);
                 host.terminal_untracked().workspaces.iter().any(|(wk, ws)| {
-                    wk_matches_server(wk, srv)
-                        && ws.tabs.iter().any(|tab| tab.id == info.id && tab.title != info.title)
+                    wk_matches_server(wk, srv) && ws.tabs.iter().any(&tab_changes)
                 })
             };
             if !has_match {
                 return false;
             }
             let srv = ops::server_id_str(host).to_owned();
-            let custom = info.user_title.is_some();
             let mut changed = false;
             for (wk, ws) in &mut host.terminal_mut().workspaces {
                 if !wk_matches_server(wk, &srv) {
                     continue;
                 }
                 for tab in &mut ws.tabs {
-                    if tab.id == info.id && tab.title != info.title {
-                        tab.title.clone_from(&info.title);
+                    if tab_changes(tab) {
+                        if let Some(title) = next_title
+                            && tab.title != title
+                        {
+                            title.clone_into(&mut tab.title);
+                        }
                         tab.custom_title = custom;
                         changed = true;
                     }
@@ -562,6 +582,10 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
     if !has_match {
         return false;
     }
+    let track_latch = host.terminal_untracked().ctrl_latch.is_active()
+        && (host.is_story_stage() || host.is_checked_out_server_routed());
+    let active_ws = track_latch.then(|| ops::active_terminal_workspace_key(host)).flatten();
+    let focused_pane_shown = active_ws.as_ref().and_then(|_| host.focused_pane_shown_tab());
     let srv = wk.is_none().then(|| ops::server_id_str(host).to_owned());
     let matches = |k: &str| match (wk, srv.as_deref()) {
         (Some(target), _) => k == target,
@@ -569,6 +593,7 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
         (None, None) => false,
     };
     let mut removed = false;
+    let mut affected_active = false;
     {
         let pane = host.terminal_mut();
         for (k, ws) in &mut pane.workspaces {
@@ -576,8 +601,18 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
                 continue;
             }
             if let Some(idx) = ws.tabs.iter().position(|t| t.id == pty_id) {
+                let was_active = ws.active.as_deref() == Some(pty_id);
+                let was_effective_active = was_active || (ws.active.is_none() && idx == 0);
+                if active_ws.as_deref() == Some(k.as_str())
+                    && match focused_pane_shown.as_deref() {
+                        Some(key) => key.strip_prefix(PLUGIN).and_then(|r| r.strip_prefix(':')) == Some(pty_id),
+                        None => was_effective_active,
+                    }
+                {
+                    affected_active = true;
+                }
                 ws.tabs.remove(idx);
-                if ws.active.as_deref() == Some(pty_id) {
+                if was_active {
                     ws.active = if idx > 0 {
                         ws.tabs.get(idx - 1).map(|t| t.id.clone())
                     } else {
@@ -603,7 +638,9 @@ pub(crate) fn remove_exited_pty_in(host: &mut dyn TerminalSurfaceHost, wk: Optio
 
     // An exited terminal's tab leaves the strip with the panel's listing (it's transient).
     if removed {
-        let _ = touch_keys::reset_ctrl_latch(host);
+        if affected_active {
+            let _ = touch_keys::reset_ctrl_latch(host);
+        }
         crate::grid::evict_tab_rows(pty_id);
         if wk.is_none_or(|k| wk_matches_server(k, ops::server_id_str(host))) {
             persist::queue_terminal_save(host);

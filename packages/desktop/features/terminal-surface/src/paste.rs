@@ -121,6 +121,21 @@ fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
             && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
 }
 
+/// Cancels a pending paste confirmation modal whose server is no longer routed, removing its
+/// kernel overlay blocker without reclaiming focus or bumping state when absent.
+pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let h: &dyn TerminalSurfaceHost = &*host;
+    let stale = h
+        .terminal_untracked()
+        .pending_paste
+        .as_ref()
+        .is_some_and(|p| !matches_routed_server(h, &p.ws));
+    if stale {
+        answer_paste(host, false, tx);
+    }
+    stale
+}
+
 /// The answer to the paste question: send it (without its last line break) or drop it.
 pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };

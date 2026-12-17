@@ -37,6 +37,21 @@ fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
             && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
 }
 
+/// Cancels a pending OSC 8 confirmation modal whose server is no longer routed, removing its
+/// kernel overlay blocker without reclaiming focus or bumping state when absent.
+pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> bool {
+    let h: &dyn TerminalSurfaceHost = &*host;
+    let stale = h
+        .terminal_untracked()
+        .pending_osc8
+        .as_ref()
+        .is_some_and(|p| !matches_routed_server(h, &p.ws));
+    if stale {
+        answer(host, false, tx);
+    }
+    stale
+}
+
 /// Opens the confirmation modal for an OSC 8 terminal hyperlink.
 pub fn ask(host: &mut dyn TerminalSurfaceHost, pending: Pending, _tx: &mut Tx) {
     host.terminal_mut().pending_osc8 = Some(pending);
