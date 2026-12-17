@@ -176,6 +176,7 @@ pub(crate) struct SharedState {
     /// When the UI last read the snapshot (ns on the monotonic clock).
     pub(crate) read_at: AtomicU64,
     pub(crate) status: Lock<SessionStatus>,
+    pub(crate) retryable_failure: AtomicBool,
     pub(crate) selected_text: Lock<Option<String>>,
     pub(crate) events: Lock<Vec<VtEvent>>,
     pub(crate) pending_mouse_move: Lock<Option<(u64, MouseInput)>>,
@@ -189,14 +190,22 @@ impl SharedState {
     fn new(snapshot: Arc<TerminalSnapshot>, status: SessionStatus, cursor: i64, revealed: bool) -> SharedState {
         SharedState {
             snapshot: Lock::new(snapshot), handoff: Handoff::default(), generation: AtomicU64::new(0),
-            read_at: AtomicU64::new(0), status: Lock::new(status), selected_text: Lock::new(None),
+            read_at: AtomicU64::new(0), status: Lock::new(status), retryable_failure: AtomicBool::new(false), selected_text: Lock::new(None),
             events: Lock::new(Vec::new()), pending_mouse_move: Lock::new(None), mouse_move_gen: AtomicU64::new(0), cursor: AtomicI64::new(cursor),
             revealed: AtomicBool::new(revealed), worker_cache_bytes: AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn set_status(&self, status: SessionStatus) {
-        *self.status.lock() = status;
+        self.set_status_with_retryable(status, false);
+    }
+
+    pub(crate) fn set_status_with_retryable(&self, status: SessionStatus, retryable: bool) {
+        let mut slot = self.status.lock();
+        self.retryable_failure
+            .store(retryable && matches!(status, SessionStatus::Failed(_)), Ordering::Release);
+        *slot = status;
+        drop(slot);
         self.generation.fetch_add(1, Ordering::Release);
     }
 
@@ -356,6 +365,11 @@ impl TerminalSession {
         self.shared.status.lock().clone()
     }
 
+    /// Whether the session ended with a retryable transport failure (`Disconnected` or `Failed`).
+    pub fn is_retryable_failure(&self) -> bool {
+        self.shared.retryable_failure.load(Ordering::Acquire)
+    }
+
     pub fn revealed(&self) -> bool {
         self.shared.revealed.load(Ordering::Acquire)
     }
@@ -477,6 +491,11 @@ impl TerminalSession {
     }
 
     fn ask_worker<T>(&self, cmd: impl FnOnce(Sender<T>) -> WorkerCmd) -> Option<T> {
+        // A page's worker runs on the thread that would wait for it (`persistent_pty_web.rs` /
+        // `wasm/mod.rs`), so it cannot reply inline and `recv_timeout` panics on `wasm32`.
+        if cfg!(target_arch = "wasm32") {
+            return None;
+        }
         let (tx, rx) = mpsc::channel();
         self.inbox.send(cmd(tx)).then_some(())?;
         rx.recv_timeout(SHOW_WAIT).ok()

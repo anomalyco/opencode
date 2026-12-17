@@ -125,6 +125,7 @@ pub fn trigger<S: PickerHost>(
         s,
         p,
         kind,
+        label,
         trigger_button(p, kind, label, color, chevron, open),
     )
 }
@@ -270,7 +271,53 @@ pub fn model_trigger<S: PickerHost>(
             chevron,
         },
     );
-    wrap(s, p, Kind::Model, button)
+    let current = model_current_label(s.knobs(), provider, model, badge);
+    wrap(s, p, Kind::Model, &current, button)
+}
+
+fn model_current_label(
+    knobs: &rune_knobs::Knobs,
+    provider: Option<&str>,
+    model: &str,
+    badge: Option<(&str, bool)>,
+) -> String {
+    let (_, path) = chrome(knobs);
+    let model = model.trim();
+    let provider = (path == 0)
+        .then_some(provider)
+        .flatten()
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let mut out = match (provider, model.is_empty()) {
+        (Some(p), false) => format!("{p} / {model}"),
+        (Some(p), true) => p.to_owned(),
+        (None, false) => model.to_owned(),
+        (None, true) => String::new(),
+    };
+    if let Some((words, _)) = badge {
+        push_label_part(&mut out, words);
+    }
+    out
+}
+
+pub(super) fn push_label_part(out: &mut String, part: &str) {
+    let part = part.trim();
+    if part.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push(' ');
+    }
+    out.push_str(part);
+}
+
+pub(super) fn apply_trigger_label(button: El, base: &'static str, current: &str) -> El {
+    let trimmed = current.trim();
+    if trimmed.is_empty() || trimmed == base {
+        button.label_static(base)
+    } else {
+        button.label(format!("{base}: {trimmed}"))
+    }
 }
 
 /// A boxed glyph's inset in the model button, against the ghost's 11.
@@ -327,9 +374,16 @@ pub fn model_label_w(
 }
 
 #[inline(never)]
-fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, button: El) -> El {
+fn wrap_button_face(
+    p: &Pal,
+    kind: Kind,
+    current: &str,
+    open_here: bool,
+    uses_drawer: bool,
+    button: El,
+) -> El {
     // A new label resizes it and moves its neighbours in the choice, with no glide.
-    let mut button = button.label(kind.choose_label()).motion(Spring::NONE);
+    let mut button = apply_trigger_label(button, kind.choose_label(), current).motion(Spring::NONE);
     if kind != Kind::Model {
         button = button.expanded(open_here);
     }
@@ -355,9 +409,9 @@ fn wrap_button_face(p: &Pal, kind: Kind, open_here: bool, uses_drawer: bool, but
 /// A trigger's states: pressed while its list is open (the
 /// ghost's `[data-expanded]`, `button.css:259-278`, which drops the hover), and opening its
 /// list on a press.
-fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
+fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, current: &str, button: El) -> El {
     let open_here = s.pickers().open() == Some(kind);
-    let button = wrap_button_face(p, kind, open_here, s.picker_uses_drawer(kind), button)
+    let button = wrap_button_face(p, kind, current, open_here, s.picker_uses_drawer(kind), button)
         .on_press(move |s: &mut S, tx: &mut Tx| open::<S>(s, kind, tx));
     // A Kobalte `Menu.Trigger` (`editor.tsx:1153`) opens on the mouse's `pointerdown`; the model's
     // dialog opens on the click.
@@ -370,10 +424,8 @@ fn wrap<S: PickerHost>(s: &S, p: &Pal, kind: Kind, button: El) -> El {
 
 #[inline(never)]
 fn agent_icon_face(p: &Pal, name: &str, open_here: bool) -> El {
-    let b = el()
-        .key(Kind::Agent.key())
-        .role("button")
-        .label_static(opencode_i18n::t!("ui.promptInput.chooseAgent"))
+    let choose = opencode_i18n::t!("ui.promptInput.chooseAgent");
+    let b = apply_trigger_label(el().key(Kind::Agent.key()).role("button"), choose, name)
         .expanded(open_here)
         .size(28.0, 28.0)
         .radius(6.0)

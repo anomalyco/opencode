@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "{{version}} täzelemesini gurnap bolmady ({{why}}).",
   "rune.updater.checkFailed": "Täzelemeleri barlap bolmady. Soňrak gaýtadan synanyşyň.",
   "rune.web.loading": "Ýüklenýär…",
-  "rune.web.needsJspi": "OpenCode ulanmak üçin brauzeriňizi täzeläň: Chrome ýa-da Edge 137, Firefox 153, Safari 27 ýa-da täzesi. iPhone we iPad enjamlarynda her brauzer üçin iOS 27 gerek.",
+  "rune.web.needsWasm": "OpenCode ulanmak üçin brauzeriňizi täzeläň: Chrome ýa-da Edge 114, Firefox 112, Safari 17.4 ýa-da täzesi. iPhone we iPad enjamlarynda her brauzer üçin iOS 17.4 gerek.",
   "rune.web.signOut": "Çykmak",
   "session.markRead": "Okaldy diýip belle",
   "session.markUnread": "Okalmady diýip belle",

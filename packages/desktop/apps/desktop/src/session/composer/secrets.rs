@@ -330,9 +330,10 @@ fn save(s: &mut App, tx: &mut Tx) {
     }
     let scope_for_reply = key.clone();
     let expected_server = crate::servers::runtime::active(s).clone();
-    s.job(move |srv| {
+    s.job_async(move |srv| async move {
         let result = srv
             .set_secret(&validated.name, &validated.value, validated.scope, validated.project_id.as_deref())
+            .await
             .map(|_| ())
             .map_err(|e| format_wire_error(&e));
         let attached = AttachedSecret {

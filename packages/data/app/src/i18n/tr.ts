@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Elde tutma verisi yok",
   "home.noRetentionDescription": "Elde tutma verileri, tam bir geri dönüş haftası tamamlandığında görünür.",
   "home.comparisonsTitle": "Model Karşılaştırmaları",
-  "home.comparisonsDescription": "Sıralamadaki popüler model çiftleri.",
+  "home.comparisonsDescription": "Tüm OpenCode ürünlerindeki kullanıma göre.",
   "table.rank": "Sıra",
   "newModels.releasedBy": "{{author}}, {{date}} tarihinde yayınlandı",
   "newModels.released": "{{date}} tarihinde yayınlandı",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, haftalık elde tutma {{rate}}, uygun kullanıcı-hafta {{users}}",
   "compare.detail.topTwo": "Son kullanıma göre ilk iki",
   "compare.detail.leaderChallenger": "Lider karşı rakip",
-  "compare.detail.adjacent": "Sıralamada komşu ikili",
+  "compare.detail.adjacent": "İkinci ve üçüncü",
   "compare.detail.topAlternative": "En iyi modele alternatif",
   "lab.title": "{{lab}} Yapay Zeka Model Kullanımı ve Sıralamaları | OpenCode Data",
   "lab.description":

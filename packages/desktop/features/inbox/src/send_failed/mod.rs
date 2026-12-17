@@ -11,7 +11,7 @@ use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Delivery, Inbox, InboxItem, Message, ModelRef, PromptComment, Transcript};
 use opencode_kit::wire_error::WireError;
 use rune::TextEdit;
-use rune::task::Queue;
+use opencode_kit::async_task::{AsyncLatest, AsyncQueue};
 use opencode_ui::prompt_history::Entry;
 
 pub mod machine;
@@ -89,7 +89,7 @@ pub trait SendFailedHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback
     /// Whether the live server connection permits sending prompts (`allow_send`).
     fn live_allow_send(&self) -> bool { false }
     /// Live server write channel sender, if connected and writable.
-    fn live_writer(&self) -> Option<Queue<Write>> { None }
+    fn live_writer(&self) -> Option<AsyncQueue<Write>> { None }
     /// Queues a write directly on the host (used by local non-journaled retry).
     fn write(&mut self, write: Write) -> bool;
     /// Builds the write used to send `prompt` to `session`.
@@ -215,7 +215,7 @@ pub(crate) enum Retry {
 #[derive(Default)]
 struct ReceiptCheck {
     phase: Check,
-    receipts: rune::Latest<receipt::Batch>,
+    receipts: AsyncLatest<receipt::Batch>,
     /// Set to `true` only after `receipts` publishes a result and before waking the window, so
     /// in-flight receipt HTTP requests never cause parked servers to spin while awaiting a reply.
     ready: Arc<AtomicBool>,
@@ -611,9 +611,9 @@ fn start_checks(host: &mut dyn SendFailedHost, again: bool) {
         });
         check.phase = Check::Checking { again: false };
         check.ready = ready;
-        check.receipts = rune::Latest::new(notify);
-        check.receipts.request(ask, move |ask| {
-            receipt::read_batch(&|path| server.read_media_refs(path), &session, ask, pending)
+        check.receipts = AsyncLatest::new(notify);
+        check.receipts.request(ask, move |ask| async move {
+            receipt::read_batch(&server, &session, ask, pending).await
         });
     }
 }

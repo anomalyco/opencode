@@ -473,6 +473,13 @@ impl session_view::TimelineHost for App {
     fn reply_index(&self, session: &str) -> Option<&session_view::media::index::ReplyIndex> {
         crate::session::media::index(self, session)
     }
+    fn open_turn_media(&mut self, session: &str, messages: &[String], tx: &mut Tx) -> bool {
+        if self.active_session_id() != Some(session) || self.reply_index(session).is_none() {
+            return false;
+        }
+        let Ok(ids) = serde_json::to_string(messages) else { return false };
+        plugin_host::open_link(self, &format!("opencode-media:{ids}"), tx)
+    }
     fn reply_link_help(url: &str) -> Option<String> {
         crate::files::split::link_tip(url)
     }

@@ -47,6 +47,10 @@ pub struct ThoughtPart<'a> {
 pub(crate) struct ThoughtStreamMeta {
     pub(crate) stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     pub(crate) hints: Option<MarkdownHints>,
+    pub(crate) paced: Option<usize>,
+    pub(crate) reveal: f32,
+    pub(crate) release_floor: bool,
+    pub(crate) trim: f32,
 }
 
 /// A thought in a tool group, as Desktop's `AssistantReasoningContent` (`message-content.tsx`)
@@ -309,16 +313,27 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         let style = outline::thought_markdown_style(p);
         // Finished thoughts skip per-paragraph word reveal; only a live streaming part fades
         // in newly arriving tokens, while the whole expanded section fades in at once below.
-        let reveal = if animate && part.streaming { fade } else { 0.0 };
         let meta = stream_meta.get(i).copied().unwrap_or_default();
+        let reveal = if animate && part.streaming {
+            if meta.paced.is_some() { meta.reveal } else { fade }
+        } else {
+            0.0
+        };
         let body_cow = part.body.as_cow();
+        let body_str = if part.streaming {
+            meta.paced
+                .filter(|&n| body_cow.is_char_boundary(n))
+                .map_or(body_cow.as_ref(), |n| &body_cow[..n])
+        } else {
+            body_cow.as_ref()
+        };
         let part_scope = format!("{fold_row}-{key}-{i}");
         if part.streaming
             && let Some(split_el) = try_render_reasoning_split(
                 s,
                 p,
                 &part_scope,
-                body_cow.as_ref(),
+                body_str,
                 reveal,
                 animate,
                 meta.stream_key,
@@ -329,7 +344,7 @@ pub(crate) fn reasoning_body<S: TimelineHost>(
         }
         markdown_styled_wrap_scanned::<S, (&[Range<usize>], rune_kit::Highlight)>(
             p,
-            body_cow.as_ref(),
+            body_str,
             reveal,
             part.streaming,
             animate,

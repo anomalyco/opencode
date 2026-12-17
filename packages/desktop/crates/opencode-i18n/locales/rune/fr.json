@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Impossible d’installer la mise à jour {{version}} ({{why}}).",
   "rune.updater.checkFailed": "Impossible de vérifier les mises à jour. Réessayez plus tard.",
   "rune.web.loading": "Chargement…",
-  "rune.web.needsJspi": "Mettez à jour votre navigateur pour utiliser OpenCode : Chrome ou Edge 137, Firefox 153, Safari 27 ou plus récent. Sur iPhone et iPad, chaque navigateur nécessite iOS 27.",
+  "rune.web.needsWasm": "Mettez à jour votre navigateur pour utiliser OpenCode : Chrome ou Edge 114, Firefox 112, Safari 17.4 ou plus récent. Sur iPhone et iPad, chaque navigateur nécessite iOS 17.4.",
   "rune.web.signOut": "Se déconnecter",
   "session.markRead": "Marquer comme lu",
   "session.markUnread": "Marquer comme non lu",

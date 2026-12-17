@@ -273,7 +273,7 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     // `titlebar.tsx:428-434`: hidden from the palette; its key and Settings keep it.
     b.add_command(
-        CommandEntry::<App>::from_key("home", opencode_i18n::key!("command.session.search"), order::HOME, App::open_session_search)
+        CommandEntry::<App>::from_key("home", opencode_i18n::key!("home.title"), order::HOME, |s, tx| s.open_home(tx))
             .bind_id(Bind::Home.id())
             .hidden(),
     );
@@ -349,16 +349,6 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
             |s, tx| s.select_unread(1, tx),
         )
         .bind_id(Bind::UnseenNext.id()),
-    );
-    b.add_command(
-        CommandEntry::<App>::from_key(
-            "session.next.attention",
-            opencode_i18n::key!("command.session.next.attention"),
-            order::NEXT_ATTENTION,
-            |s, tx| s.select_next_attention(tx),
-        )
-        .bind_id(Bind::NextAttention.id())
-        .when(|s| s.settings.new_navigation.enabled),
     );
     b.add_command(
         CommandEntry::<App>::from_key("close-tab", opencode_i18n::key!("command.tab.close"), order::CLOSE_TAB, |s, tx| {

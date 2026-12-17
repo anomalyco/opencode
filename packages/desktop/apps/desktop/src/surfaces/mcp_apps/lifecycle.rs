@@ -77,7 +77,7 @@ pub(super) fn spawn_resource_load(
     if let Err(err) = std::thread::Builder::new()
         .name("mcp-app-load".into())
         .spawn(move || {
-            let result = client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &uri);
+            let result = opencode_kit::async_task::block_on_fast(client.mcp_app_resource(&mcp_server, dir.as_deref(), &sid, &uri));
             ready.fetch_add(1, Ordering::AcqRel);
             if tx.send(LoadReply { key, attempt, result }).is_ok() {
                 if let Some(w) = waker {

@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Uuendust {{version}} ei saanud installida ({{why}}).",
   "rune.updater.checkFailed": "Uuenduste kontrollimine ebaõnnestus. Proovi hiljem uuesti.",
   "rune.web.loading": "Laadimine…",
-  "rune.web.needsJspi": "OpenCode'i kasutamiseks uuendage oma brauserit: Chrome või Edge 137, Firefox 153, Safari 27 või uuem. iPhone ja iPad seadmetes vajab iga brauser iOS 27.",
+  "rune.web.needsWasm": "OpenCode'i kasutamiseks uuendage oma brauserit: Chrome või Edge 114, Firefox 112, Safari 17.4 või uuem. iPhone ja iPad seadmetes vajab iga brauser iOS 17.4.",
   "rune.web.signOut": "Logi välja",
   "session.markRead": "Märgi loetuks",
   "session.markUnread": "Märgi lugemata olekusse",

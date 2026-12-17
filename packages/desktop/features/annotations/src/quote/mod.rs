@@ -80,7 +80,7 @@ pub struct Quotes {
     /// Where the offered selection stands, for the editor that replaces the toolbar.
     pub(crate) placed: RefCell<Option<comment::Anchor>>,
     /// The comment field's `@` file search.
-    pub(crate) mention_fetch: rune::Latest<(rune::machine::Attempt, Option<Vec<String>>)>,
+    pub(crate) mention_fetch: opencode_kit::async_task::AsyncLatest<(rune::machine::Attempt, Option<Vec<String>>)>,
 }
 
 /// A comment waiting in the composer: a quote, or a comment on lines of a file.

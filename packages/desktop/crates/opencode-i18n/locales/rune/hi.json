@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "अपडेट {{version}} इंस्टॉल नहीं हो सका ({{why}})।",
   "rune.updater.checkFailed": "अपडेट की जाँच नहीं हो सकी। बाद में फिर कोशिश करें।",
   "rune.web.loading": "लोड हो रहा है…",
-  "rune.web.needsJspi": "OpenCode का उपयोग करने के लिए अपना ब्राउज़र अपडेट करें: Chrome या Edge 137, Firefox 153, Safari 27 या नया। iPhone और iPad पर हर ब्राउज़र के लिए iOS 27 आवश्यक है।",
+  "rune.web.needsWasm": "OpenCode का उपयोग करने के लिए अपना ब्राउज़र अपडेट करें: Chrome या Edge 114, Firefox 112, Safari 17.4 या नया। iPhone और iPad पर हर ब्राउज़र के लिए iOS 17.4 आवश्यक है।",
   "rune.web.signOut": "साइन आउट",
   "session.markRead": "पढ़ा हुआ चिह्नित करें",
   "session.markUnread": "अपठित चिह्नित करें",

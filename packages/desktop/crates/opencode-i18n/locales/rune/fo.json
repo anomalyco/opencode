@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Bar ikki til at leggja dagføringina {{version}} inn ({{why}}).",
   "rune.updater.checkFailed": "Bar ikki til at kanna eftir dagføringum. Royn aftur seinni.",
   "rune.web.loading": "Innlesing…",
-  "rune.web.needsJspi": "Dagfør tín kaga fyri at brúka OpenCode: Chrome ella Edge 137, Firefox 153, Safari 27 ella nýggjari. Á iPhone og iPad krevur hvør kagi iOS 27.",
+  "rune.web.needsWasm": "Dagfør tín kaga fyri at brúka OpenCode: Chrome ella Edge 114, Firefox 112, Safari 17.4 ella nýggjari. Á iPhone og iPad krevur hvør kagi iOS 17.4.",
   "rune.web.signOut": "Rita út",
   "session.markRead": "Merk sum lisið",
   "session.markUnread": "Merk sum ólisið",

@@ -130,7 +130,7 @@ impl Server {
         payload: &[u8],
         timeout: Option<Duration>,
     ) -> Result<Value, RpcCallError> {
-        let ans = self.exchange("POST", path, Some(payload), timeout, &[]).map_err(RpcCallError::transport)?;
+        let ans = crate::async_task::block_on_fast(self.exchange("POST", path, Some(payload), timeout, &[])).map_err(RpcCallError::transport)?;
         Self::decode_rpc_output(method, path, ans.status, &ans.body)
     }
 

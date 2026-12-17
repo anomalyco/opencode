@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "Kon update {{version}} niet installeren ({{why}}).",
   "rune.updater.checkFailed": "Kon niet controleren op updates. Probeer het later opnieuw.",
   "rune.web.loading": "Laden…",
-  "rune.web.needsJspi": "Werk je browser bij om OpenCode te gebruiken: Chrome of Edge 137, Firefox 153, Safari 27 of nieuwer. Op iPhone en iPad heeft elke browser iOS 27 nodig.",
+  "rune.web.needsWasm": "Werk je browser bij om OpenCode te gebruiken: Chrome of Edge 114, Firefox 112, Safari 17.4 of nieuwer. Op iPhone en iPad heeft elke browser iOS 17.4 nodig.",
   "rune.web.signOut": "Uitloggen",
   "session.markRead": "Markeren als gelezen",
   "session.markUnread": "Markeren als ongelezen",

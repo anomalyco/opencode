@@ -122,18 +122,13 @@ fn spawn_bg(
     results: Arc<Mutex<Vec<BgResult>>>,
     has_results: Arc<AtomicBool>,
     waker: Option<rune::Waker>,
-    run: impl FnOnce() -> BgResult + Send + 'static,
+    run: opencode_kit::async_task::BoxFuture<'static, BgResult>,
 ) -> bool {
-    rune::task::spawn(name, move || {
-        let msg = run();
-        let locked = results.lock();
-        if let Ok(mut q) = locked {
-            q.push(msg);
-        }
+    opencode_kit::async_task::spawn_async(name, async move {
+        let msg = run.await;
+        if let Ok(mut q) = results.lock() { q.push(msg); }
         has_results.store(true, Ordering::Release);
-        if let Some(w) = waker {
-            w();
-        }
+        if let Some(w) = waker { w(); }
     })
     .is_ok()
 }
@@ -718,11 +713,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 Arc::clone(&results),
                 Arc::clone(&has_results),
                 waker.clone(),
-                move || BgResult::List {
+                Box::pin(async move { BgResult::List {
                     server: key,
                     token,
-                    res: server.list_automations().map_err(|e| e.to_string()),
-                },
+                    res: server.list_automations().await.map_err(|e| e.to_string()),
+                } }),
             ) && let Some(srv) = s
                 .kernel
                 .slots
@@ -741,15 +736,15 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
                 Arc::clone(&results),
                 Arc::clone(&has_results),
                 waker.clone(),
-                move || {
-                    let offered = server.has_slash_command(&directory, "automation").ok();
+                Box::pin(async move {
+                    let offered = server.has_slash_command(&directory, "automation").await.ok();
                     BgResult::Command {
                         server: key,
                         directory,
                         token,
                         offered,
                     }
-                },
+                }),
             ) && let Some(srv) = s
                 .kernel
                 .slots

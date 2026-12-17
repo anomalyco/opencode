@@ -420,12 +420,12 @@ pub fn toggle(host: &mut dyn ProjectsHost, dir: &str, tx: &mut Tx) {
 /// varying only `path` so browsing folders never boots a new Location per directory
 /// (`packages/app/src/workspaces/selection/dialog.tsx:131-139, 255-278`,
 /// `packages/protocol/src/groups/fs.ts:53-66`).
-pub(crate) fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
+pub(crate) async fn read_dirs(conn: &Server, location: Option<&str>, dir: &str) -> Option<Vec<Dir>> {
     let url = match location.filter(|l| !l.is_empty()) {
         Some(loc) => format!("/api/fs/list?location%5Bdirectory%5D={}&path={}", percent_encode(loc), percent_encode(dir)),
         None => format!("/api/fs/list?path={}", percent_encode(dir)),
     };
-    let v = conn.get(&url).ok()?;
+    let v = conn.get(&url).await.ok()?;
     let base = v["location"]["directory"].as_str().or(location).unwrap_or(dir).to_owned();
     let mut dirs: Vec<Dir> = v["data"].as_array()?.iter()
         .filter(|e| e["type"].as_str() == Some("directory"))

@@ -70,30 +70,11 @@ impl SessionMenuHost for App {
         self.tab_summaries()
     }
 
-    /// Open tabs in the displayed Tabs-mode order, including pinned tabs, for tab commands when
-    /// the target is outside the strip.
-    fn displayed_tabs(&self) -> Vec<TabSummary> {
-        if crate::shell::navigation::tabs::displayed_order_applies(self) {
-            return crate::shell::navigation::tabs::displayed_open_uids(self)
-                .into_iter()
-                .filter_map(|uid| self.tabs.iter().find(|t| t.uid_eq(uid.as_str())).map(crate::tabs::Tab::summary))
-                .collect();
-        }
-        self.tab_summaries()
-    }
-
     /// Tabs' strip leaves out the tabs its pinned area holds (`tab-strip.tsx:715-719`). A narrow
-    /// window's drawer shows every tab (`titlebar.tsx:840-855`). In New navigation Tabs mode the
-    /// remaining tabs follow the displayed group/collapse order.
+    /// window's drawer shows every tab (`titlebar.tsx:840-855`).
     fn strip_tabs(&self) -> Vec<TabSummary> {
         if self.narrow() {
             return self.tab_summaries();
-        }
-        if crate::shell::navigation::tabs::displayed_order_applies(self) {
-            return crate::shell::navigation::tabs::displayed_strip_tabs(self)
-                .into_iter()
-                .map(crate::tabs::Tab::summary)
-                .collect();
         }
         self.tabs.iter().filter(|t| !crate::tabs::pins::holds(self, t)).map(crate::tabs::Tab::summary).collect()
     }
@@ -258,9 +239,7 @@ impl SessionMenuHost for App {
     }
 
     fn on_sessions_hidden(&mut self, server: &ServerKey, ids: &[String], tx: &mut Tx) {
-        let order = self.nav_delete_order(tx);
         self.on_sessions_hidden_impl(server, ids, tx);
-        self.nav_focus_after_delete(order, tx);
     }
 
     fn on_sessions_unhidden(&mut self, server: &ServerKey, session: &str, restored: &[SessionInfo], restore_focus: bool, tx: &mut Tx) {
@@ -350,8 +329,8 @@ fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
         crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
         return;
     }
-    s.job(move |srv| {
-        let moved = srv.move_session(&session, &directory);
+    s.job_async(move |srv| async move {
+        let moved = srv.move_session(&session, &directory).await;
         Box::new(move |s: &mut App, _tx: &mut Tx| {
             if let Err(error) = moved {
                 crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);

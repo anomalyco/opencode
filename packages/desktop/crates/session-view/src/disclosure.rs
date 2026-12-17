@@ -52,6 +52,8 @@ pub const GROUP: Group = Group::new("Tool groups", "tool-groups", &[FOLD_SPEED, 
 pub enum Disclosure {
     /// `status: "open"`, touched.
     Open,
+    /// Thought fold gliding open on `fold(k)` until `until`, then settling to `Open`.
+    Opening { until: f64 },
     /// Staged tall-group open at the pinned end on `session`: mounts frozen `items[skip..end]`
     /// while rising, then settles via [`Disclosure::SettlingTail`] to [`Disclosure::Open`].
     OpeningTail { session: Arc<str>, until: f64, skip: usize, end: usize },
@@ -68,7 +70,7 @@ pub enum Disclosure {
 impl Disclosure {
     #[inline]
     pub(crate) fn open(&self) -> bool {
-        matches!(self, Self::Open | Self::OpeningTail { .. } | Self::SettlingTail { .. })
+        matches!(self, Self::Open | Self::Opening { .. } | Self::OpeningTail { .. } | Self::SettlingTail { .. })
     }
 
     /// Whether this disclosure currently shows as open (including staged rise and settle).
@@ -77,7 +79,7 @@ impl Disclosure {
 
     pub(super) fn due(&self) -> Option<f64> {
         match self {
-            Self::OpeningTail { until, .. } | Self::SettlingTail { until, .. } | Self::Shutting { until, .. } => Some(*until),
+            Self::Opening { until } | Self::OpeningTail { until, .. } | Self::SettlingTail { until, .. } | Self::Shutting { until, .. } => Some(*until),
             Self::Open | Self::Shut => None,
         }
     }
@@ -88,6 +90,8 @@ impl Disclosure {
 pub enum Event<'a> {
     /// The reader opened it.
     Open,
+    /// The reader opened a thought fold; stays `Opening` until `until` so it glides open on `fold(k)`.
+    OpenFold { until: f64 },
     /// A tall group opens at the pinned end on `session`: rise frozen trailing rows
     /// (`items[skip..end]`) until `until`, then settle to full [`Disclosure::Open`].
     OpenTail { session: &'a str, until: f64, skip: usize, end: usize },
@@ -147,6 +151,8 @@ impl Disclosures {
     /// Allocation-free lookup for a key formed by concatenating `prefix` and `suffix`.
     pub fn get_prefixed(&self, prefix: &str, suffix: &str) -> Option<Disclosure> { self.get_parts(prefix, suffix, "") }
 
+    #[inline]
+    pub(crate) fn is_settled_open(&self, key: &str, default_open: bool) -> bool { self.0.get(key).map_or(default_open, |d| matches!(d, Disclosure::Open)) }
     pub(crate) fn open_and_shutting_prefixed(&self, prefix: &str, suffix: &str, default_open: bool) -> (bool, bool) {
         let st = self.get_prefixed(prefix, suffix);
         let open = st.as_ref().map_or(default_open, |d| *d == Disclosure::Open);
@@ -668,7 +674,7 @@ pub fn toggle<S: TimelineHost>(key: String, hold: String) -> impl Fn(&mut S, &mu
 /// shut: a disclosure shutting a fifth of a second later follows `default_open` if its own
 /// press opened it. Returns whether `key` is now open.
 fn fold_to<S: TimelineHost>(s: &mut S, key: &str, opening: bool, default_open: bool) -> bool {
-    let event = if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
+    let event = if opening && key.starts_with("r-") { Event::OpenFold { until: s.clock() + crate::knobs::secs(s.knobs(), &FOLD_SPEED) } } else if opening { Event::Open } else { Event::Fold { until: s.clock() + shut_secs(s.knobs()), default_open } };
     // The fold's own wake comes from `poll`, which runs after every event.
     let sid = s.active_session_id().map(str::to_owned);
     let fx = s.expanded_mut().step_for(sid.as_deref(), key, event);

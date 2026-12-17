@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_search::query::percent_encode;
 use serde_json::json;
@@ -673,7 +674,7 @@ fn send(server: &Server, method: &'static str, directory: &str, path: &str) {
         "/api/experimental/fs/watch?location%5Bdirectory%5D={}",
         percent_encode(directory)
     );
-    drop(rune::task::spawn("file-watch", move || {
-        drop(server.write(method, &url, Some(json!({ "path": path }))));
+    drop(spawn_async("file-watch", async move {
+        drop(server.write(method, &url, Some(json!({ "path": path }))).await);
     }));
 }

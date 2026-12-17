@@ -17,6 +17,36 @@ pub(crate) use projects::home_projects_popover;
 // Home (`home/route.tsx`): projects (`home/projects/view.tsx`) beside recent sessions by day
 // (`home/sessions/view.tsx`), in a centred `max-w-[1056px]` grid that scrolls as one.
 
+fn handle_groups_key(s: &App, ev: &rune::KeyEvent, tx: &mut Tx, first: &str, last: &str) -> bool {
+    if ev.mods != rune::Mods::default()
+        || tx.key_modifier_state().hyper()
+        || tx.key_modifier_state().xkb_meta()
+        || !matches!(ev.key, Key::Home | Key::End | Key::Up | Key::Down)
+        || s.kernel.slots.get(&crate::session_menu::MENUS).renaming().is_some()
+    {
+        return false;
+    }
+    if let Some(focused) = tx.focused()
+        && tx.input_at_visual_edge(focused, true).is_some()
+    {
+        return false;
+    }
+    match ev.key {
+        Key::Home => {
+            tx.scroll_into_view_in("home", first);
+            tx.focus_in("groups", first, true);
+        }
+        Key::End => {
+            tx.scroll_into_view_in("home", last);
+            tx.focus_in("groups", last, true);
+        }
+        Key::Up => tx.focus_previous_in("groups", true),
+        Key::Down => tx.focus_next_in("groups", true),
+        _ => return false,
+    }
+    true
+}
+
 /// Tailwind's `lg` and `md` breakpoints, on the window's width as Desktop's media queries are.
 const LG: f32 = 1024.0;
 const MD: f32 = 768.0;
@@ -86,7 +116,24 @@ const PROJECTS_W: f32 = 256.0;
 const GRID_GAP: f32 = 32.0;
 const SESSIONS_MAX: f32 = 720.0;
 
-fn shared_stamp(s: &App, p: &Pal) -> u64 {
+/// Quantizes `window` to the only values `home` observes: `Tier::of(w)` breakpoints (`MD`/`LG`)
+/// and `search::panel`'s `max_h` clamp (`min(320, 0.4 * h)`, saturated at `800 pt`).
+pub(super) fn quantize_window([w, h]: [f32; 2]) -> [f32; 2] {
+    let qw = if !w.is_finite() || w <= 0.0 {
+        0.0
+    } else if w >= LG {
+        LG
+    } else if w >= MD {
+        MD
+    } else {
+        1.0
+    };
+    let qh = if !h.is_finite() || h <= 0.0 { 0.0 } else { h.min(800.0) };
+    [qw, qh]
+}
+
+/// Untracked inputs shared between `home-region` and its nested `home-grid` region.
+pub(super) fn shared_stamp(s: &App, p: &Pal) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     (
@@ -120,8 +167,7 @@ pub(super) fn connection(s: &App, p: &Pal) -> El {
     no_server_home(s, p)
 }
 
-/// Legacy Home layout used by the component stories.
-#[cfg_attr(not(feature = "stories"), allow(dead_code))]
+/// Home in the panel `panel` big, in a window `window` big (zeros when unknown: a story).
 pub(crate) fn home(s: &App, p: &Pal, [panel_w, panel_h]: [f32; 2], window: [f32; 2]) -> El {
     if connection_required(s) { return connection(s, p); }
     let panel = if panel_w > 0.0 { panel_w } else { 1280.0 / s.effective_zoom().max(1e-3) - s.sidebar_shown_w() - 16.0 };
@@ -232,7 +278,8 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     // The groups' `pt-1 md:pt-3 pb-16`; the empty state sits straight in the list.
     let count = groups.len();
     // While the pointer is on the list its order holds, so no row moves under it (`list.rs`).
-    // Every row is a Tab stop of its own, as Desktop's row buttons are; arrows don't move between them.
+    // Every row stays a Tab stop of its own (matching Desktop's row buttons), while unmodified
+    // `Up`/`Down`/`Home`/`End` also move scoped focus within `"groups"` after row prefetch runs.
     let mut list = col().key("groups").role("list").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
     if count > 0 { list = list.pt(tier.pick(4.0, 12.0)).pb(64.0); }
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
@@ -243,6 +290,13 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         let index = row_idx;
         row_idx += 1;
         row::list_row(s, p, ses, &snap, &nav_ids, nav_ids_ver, index, show_project, labels_w, tier, mb)
+    };
+    let (mut first_stop, mut last_stop): (Option<String>, Option<String>) = (None, None);
+    let mut note_stop = |key: String| {
+        if first_stop.is_none() {
+            first_stop = Some(key.clone());
+        }
+        last_stop = Some(key);
     };
     for (n, group) in groups.iter().enumerate() {
         let title = group.title;
@@ -262,15 +316,30 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         // that changes day glides to its new group rather than leaving one and entering another.
         list = list.child(head).child(el().key(format!("pad-{title}")).w_full().h(tier.pick(8.0, 16.0)));
         for ses in &group.rows {
+            note_stop(format!("r-{}", ses.id));
             list = list.child(row_of(ses, 1.0));
         }
         for f in &group.folds {
-            let folded = if open { f.sessions.iter().map(|ses| row_of(ses, 0.0)).collect() } else { vec![] };
+            note_stop(["fold-", title, "-", f.name].concat());
+            let folded = if open {
+                f.sessions
+                    .iter()
+                    .map(|ses| {
+                        note_stop(format!("r-{}", ses.id));
+                        row_of(ses, 0.0)
+                    })
+                    .collect()
+            } else {
+                vec![]
+            };
             list = list.child(fold::view(p, title, f, open, folded, tier).mb(1.0));
         }
         if n + 1 < count {
             list = list.child(el().key(format!("end-{title}")).w_full().h(23.0));
         }
+    }
+    if let (Some(first), Some(last)) = (first_stop, last_stop) {
+        list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
     let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     let project_loading = selected.is_some() && {

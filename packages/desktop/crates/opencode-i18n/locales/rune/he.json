@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "לא ניתן היה להתקין את העדכון ⁨{{version}}⁩ (⁨{{why}}⁩).",
   "rune.updater.checkFailed": "לא ניתן היה לבדוק אם יש עדכונים. נסו שוב מאוחר יותר.",
   "rune.web.loading": "טוען…",
-  "rune.web.needsJspi": "עדכנו את הדפדפן כדי להשתמש ב-⁦OpenCode⁩: ‏⁦Chrome⁩ או ⁦Edge 137⁩, ‏⁦Firefox 153⁩, ‏⁦Safari 27⁩ ומעלה. ב-⁦iPhone⁩ וב-⁦iPad⁩ כל דפדפן דורש ⁦iOS 27⁩.",
+  "rune.web.needsWasm": "עדכנו את הדפדפן כדי להשתמש ב-⁦OpenCode⁩: ‏⁦Chrome⁩ או ⁦Edge 114⁩, ‏⁦Firefox 112⁩, ‏⁦Safari 17.4⁩ ומעלה. ב-⁦iPhone⁩ וב-⁦iPad⁩ כל דפדפן דורש ⁦iOS 17.4⁩.",
   "rune.web.signOut": "התנתקות",
   "session.markRead": "סימון כנקרא",
   "session.markUnread": "סימון כלא נקרא",

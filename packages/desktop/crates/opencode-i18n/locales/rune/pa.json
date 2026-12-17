@@ -285,7 +285,7 @@
   "rune.updater.applyFailed": "اپڈیٹ ⁨{{version}}⁩ انسٹال نئیں ہو سکی (⁨{{why}}⁩)۔",
   "rune.updater.checkFailed": "اپڈیٹاں دی جانچ نئیں ہو سکی۔ بعد وچ فیر کوشش کرو۔",
   "rune.web.loading": "لوڈ ہو رہیا اے…",
-  "rune.web.needsJspi": "⁦OpenCode⁩ ورتن لئی اپنا براؤزر اپڈیٹ کرو: ⁦Chrome⁩ یا ⁦Edge 137⁩، ‏⁦Firefox 153⁩، ‏⁦Safari 27⁩ یا نواں۔ ⁦iPhone⁩ تے ⁦iPad⁩ اُتے ہر براؤزر لئی ⁦iOS 27⁩ چاہیدا اے۔",
+  "rune.web.needsWasm": "⁦OpenCode⁩ ورتن لئی اپنا براؤزر اپڈیٹ کرو: ⁦Chrome⁩ یا ⁦Edge 114⁩، ‏⁦Firefox 112⁩، ‏⁦Safari 17.4⁩ یا نواں۔ ⁦iPhone⁩ تے ⁦iPad⁩ اُتے ہر براؤزر لئی ⁦iOS 17.4⁩ چاہیدا اے۔",
   "rune.web.signOut": "سائن آؤٹ",
   "session.markRead": "پڑھے ہوئے دا نشان لاؤ",
   "session.markUnread": "نئیں پڑھے ہوئے دا نشان لاؤ",

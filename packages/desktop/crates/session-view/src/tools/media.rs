@@ -228,8 +228,8 @@ fn prompt_of(c: &Call) -> Option<String> {
 }
 
 #[inline(never)]
-fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<Vec<String>> {
-    let idx = t.messages.iter().position(|m| match m {
+pub(crate) fn call_index(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<usize> {
+    t.messages.iter().position(|m| match m {
         Message::Assistant(a) => a
             .parts
             .iter()
@@ -239,7 +239,11 @@ fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Op
             .iter()
             .any(|part| matches!(part, Part::Tool(tp) if &*tp.id == call_id)),
         _ => false,
-    })?;
+    })
+}
+
+fn turn_prose_media_in(t: &opencode_kit::model::Transcript, call_id: &str) -> Option<Vec<String>> {
+    let idx = call_index(t, call_id)?;
     let range = crate::media::turn::turn_range(t, idx);
     Some(crate::media::turn::turn_media(&t.messages[range], "", &[]))
 }
@@ -599,7 +603,7 @@ fn finished_body<S: TimelineHost>(
         &cfg,
         width,
         false,
-        None,
+        crate::media::turn::Origin::Tool(c.id),
     )
     .unwrap_or_else(|| {
         let names: Vec<_> = paths

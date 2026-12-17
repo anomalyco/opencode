@@ -84,15 +84,21 @@ impl TabScope {
         )
     }
 
+    /// Whether this caller is an active or in-flight built-in `browser` MCP tool call (including
+    /// after its first `await`, when `tool_sid` clears while `in_flight` stays populated).
+    pub(super) fn is_builtin_mcp(&self) -> bool {
+        self.is_builtin_browser && (self.tool_sid.is_some() || !self.in_flight.is_empty())
+    }
+
     /// Central enforcement for plugin access to `Browser.*` / `BrowserTab.*`:
-    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`tool_sid.is_none() &&
-    ///   in_flight.is_empty()`) are permitted so the browser pane chrome stays functional.
+    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`!self.is_builtin_mcp()`)
+    ///   are permitted so the browser pane chrome stays functional.
     /// - Every third-party plugin (`!self.is_builtin_browser`) — regardless of whether invoked
     ///   inside an MCP tool, via `task.delay`/`task.defer`/event handler, via another plugin's
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
     ///   on remote-server refusal and `experimental.browser` suppression.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
-        if self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+        if self.is_builtin_browser && !self.is_builtin_mcp() {
             return Ok(());
         }
         let server_key = crate::servers::runtime::active(app);
@@ -112,6 +118,17 @@ impl TabScope {
                     server_key,
                     caller_opt.as_deref(),
                 ),
+                // Built-in browser MCP handlers drop `state.active` on first `await` while
+                // retaining `state.in_flight`; check in-flight callers (failing closed on `None`)
+                // instead of the active parent session. Suppressed parent MCP calls are already
+                // rejected at `rune_mcp.rs:328` before `mcp_call`.
+                None if self.is_builtin_browser => self.in_flight.iter().any(|e| {
+                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
+                        app,
+                        server_key,
+                        e.caller.as_deref(),
+                    )
+                }),
                 None => {
                     crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                         app,

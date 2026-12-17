@@ -258,7 +258,7 @@
   "rune.updater.applyFailed": "アップデート {{version}} をインストールできませんでした（{{why}}）。",
   "rune.updater.checkFailed": "アップデートを確認できませんでした。しばらくしてからもう一度お試しください。",
   "rune.web.loading": "読み込み中…",
-  "rune.web.needsJspi": "OpenCode を使うにはブラウザーを更新してください: Chrome または Edge 137、Firefox 153、Safari 27 以降。iPhone と iPad ではどのブラウザーにも iOS 27 が必要です。",
+  "rune.web.needsWasm": "OpenCode を使うにはブラウザーを更新してください: Chrome または Edge 114、Firefox 112、Safari 17.4 以降。iPhone と iPad ではどのブラウザーにも iOS 17.4 が必要です。",
   "rune.web.signOut": "サインアウト",
   "session.markRead": "既読にする",
   "session.markUnread": "未読にする",

@@ -10,6 +10,39 @@ use crate::detail::{self, Detail, Placement as DetailPlacement};
 use crate::media::knobs::{Config, Dedupe};
 use crate::media::parse::{media_mention_folders, media_mentions, same_media_file};
 
+/// The row that owns a gallery. Only the overflow button retains a copy of the ID.
+#[derive(Clone, Copy)]
+pub(crate) enum Origin<T> {
+    Reply(Option<T>),
+    Turn(T),
+    Tool(T),
+}
+
+impl Origin<&str> {
+    pub(super) fn owned(self) -> Origin<String> {
+        match self {
+            Self::Reply(id) => Origin::Reply(id.map(str::to_owned)),
+            Self::Turn(id) => Origin::Turn(id.to_owned()),
+            Self::Tool(id) => Origin::Tool(id.to_owned()),
+        }
+    }
+}
+
+impl Origin<String> {
+    // Resolve on press: the steps belonging to a running turn can change between paints.
+    pub(super) fn messages(&self, t: &Transcript) -> Option<Vec<String>> {
+        let index = match self {
+            Self::Reply(Some(id)) | Self::Turn(id) => t.messages.iter().position(|m| m.id() == id)?,
+            Self::Tool(id) => crate::tools::media::call_index(t, id)?,
+            Self::Reply(None) => return None,
+        };
+        let anchor = matches!(t.messages[index], Message::User { .. } | Message::Note { .. });
+        let range = turn_range(t, index + usize::from(anchor));
+        let start = range.start.saturating_sub(1);
+        Some(t.messages[start..range.end].iter().map(|m| m.id().to_owned()).collect())
+    }
+}
+
 /// The media a finished turn named, for its gallery above the footer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnMediaFiles {

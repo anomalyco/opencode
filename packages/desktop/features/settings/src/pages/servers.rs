@@ -18,6 +18,7 @@ use opencode_kit::json::lenient::{
     StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq, strict_map,
 };
 use opencode_kit::servers::ServerKey;
+use opencode_kit::wire_error::WireError;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
 use opencode_ui::palette::{Pal, kit};
@@ -246,6 +247,46 @@ fn set_compaction(s: &mut dyn SettingsHost, key: &ServerKey, value: Buffer) {
         server: key.clone(),
         request: SettingsRequest::SetServerCompaction { key: key.clone(), value, previous },
     });
+}
+
+pub(crate) fn apply_loaded(
+    host: &mut dyn SettingsHost,
+    key: ServerKey,
+    list: Option<Vec<(String, String, bool)>>,
+    current: Option<String>,
+    compaction: Option<Buffer>,
+    tx: &mut Tx,
+) {
+    tx.instant();
+    let servers = &mut host.settings_pages_mut().servers;
+    if let Some(compaction) = compaction {
+        servers.compaction.insert(key.clone(), compaction);
+    }
+    let st = servers.shells.entry(key).or_default();
+    if let Some(list) = list {
+        st.list = list;
+    }
+    if let Some(current) = current {
+        st.current = current;
+    }
+}
+
+pub(crate) fn apply_shell_saved(host: &mut dyn SettingsHost, key: ServerKey, previous: String, failed: Option<WireError>, tx: &mut Tx) {
+    if let Some(e) = failed {
+        tx.instant();
+        host.settings_pages_mut().servers.shells.entry(key).or_default().current = previous;
+        host.toast_failed_wire(t!("common.requestFailed").into(), &e);
+    } else {
+        host.on_server_shell_changed(&key);
+    }
+}
+
+pub(crate) fn apply_compaction_saved(host: &mut dyn SettingsHost, key: ServerKey, previous: Buffer, failed: Option<WireError>, tx: &mut Tx) {
+    if let Some(e) = failed {
+        tx.instant();
+        host.settings_pages_mut().servers.compaction.insert(key, previous);
+        host.toast_failed_wire(t!("common.requestFailed").into(), &e);
+    }
 }
 
 /// Desktop's `ServerHealthIndicator` drawn for `health`.

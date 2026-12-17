@@ -303,8 +303,9 @@ fn open(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResul
     let spec: opencode_plugin_spec::BrowserOpenSpec = arg_decode(ctx, args, 0, "BrowserOpenSpec")?;
     let scope = scope::TabScope::capture(ctx);
     app_later("Browser.OpenAsync", move |s, tx| {
-        if s.browser_unsupported() {
-            return done.complete(Data::Nil);
+        if s.browser_unsupported() { return done.complete(Data::Nil); }
+        if let Err(err) = scope.check_local_mcp_allowed(s) {
+            return if scope.is_builtin_mcp() { done.reject(err) } else { done.complete(Data::Nil) };
         }
         let sid = scope.target_session(s, spec.session_id.as_deref());
         if sid.is_none() && (scope.tool_sid.is_some() || !scope.is_builtin_browser || spec.session_id.is_some()) {
