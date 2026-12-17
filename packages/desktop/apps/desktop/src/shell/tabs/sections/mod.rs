@@ -1,9 +1,10 @@
 //! Side tab sections (desktop host): side tabs a person picks several of with ⌘-click and
 //! ⇧-click, acts on together from a right-click, and gathers under quiet named headers (⌘G).
 //!
-//! The window keeps its sections in `sidebar.sections` beside its tabs, and its tab order is the
-//! list's (`model`): a closed draft leaves its section, and a section left empty goes. A closed
-//! session stays in its section, which the Recent sidebar lists too (`sessions`).
+//! Every window shares one set of sections (`sidebar.sections` in the global store, changes
+//! carried live to the other windows); each window's tab order is its list's (`model`): a closed
+//! draft leaves its section, and a section left empty goes. A closed session stays in its section,
+//! which the Recent sidebar lists too (`sessions`).
 
 pub mod drag;
 pub mod model;
@@ -90,7 +91,10 @@ pub static LIVE: Slot<Live> = Slot::new();
 /// Revision counter bumped on focus changes only while `sections::list` is viewport-banded.
 pub static BAND_FOCUS: Slot<u64> = Slot::new();
 
+/// The sections' key: in the global store, and in a window's own row (Group by Project's folds;
+/// before sections were shared, its sections too).
 const ROW: &str = "sidebar.sections";
+const GLOBAL: &str = "opencode.global.dat";
 pub const OVERLAY_ID: &str = "sidebar.sections";
 /// The name field's key.
 pub const FIELD: &str = "sidebar-section-name";
@@ -343,20 +347,23 @@ pub(crate) fn listed_uids(s: &App) -> Vec<String> {
     lay_in(s, &unpinned).all().filter_map(|i| s.tabs.get(i).map(Tab::uid)).collect()
 }
 
-/// Reads the window's sections row (from the boot packet at launch), pruning closed tabs and
-/// upgrading pre-`v: 2` rows in place without hoisting sections above loose tabs.
+/// Reads the shared sections and the window's own row (from the boot packet at launch). With no
+/// shared sections yet, the first window to open adopts the ones it kept for itself before
+/// sections were shared. Pre-`v: 2` rows are upgraded in place without hoisting sections above
+/// loose tabs. Another window's drafts stay in their sections: this one only lists its own.
 pub fn restore(s: &mut App) {
     let ns = opencode_storage::window_namespace(&s.window.id);
-    let saved = crate::storage::json(&ns, ROW);
-    let mut doc = saved.as_ref().map(Doc::from_json).unwrap_or_default();
-    let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
-    let unpinned = unpinned_uids(s);
-    let pruned = !uids.is_empty() && doc.retain_open(&unpinned);
-    let legacy = saved.as_ref().is_some_and(|v| v["v"].as_u64() != Some(2));
-    if (legacy || pruned) && crate::attended() {
-        crate::windows::store::save(&s.window, ROW, &doc.to_json());
+    let own = crate::storage::json(&ns, ROW);
+    let shared = crate::storage::json(GLOBAL, ROW);
+    let adopted = shared.is_none() && own.as_ref().is_some_and(|v| v["sections"].is_array());
+    let saved = if adopted { own.as_ref() } else { shared.as_ref() };
+    let doc = saved.map(Doc::from_json).unwrap_or_default();
+    let legacy = saved.is_some_and(|v| v["v"].as_u64() != Some(2));
+    if (adopted || legacy) && crate::attended() {
+        crate::storage::set_json(GLOBAL, ROW, &doc.to_json());
     }
-    let folded = saved.as_ref().and_then(|v| v["folded"].as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+    let uids: Vec<String> = s.tabs.iter().map(Tab::uid).collect();
+    let folded = own.as_ref().and_then(|v| v["folded"].as_array()).map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let tabs_ver = rune::Tracked::version(&s.tabs);
     let st = state_mut(s);
     st.doc = doc;
@@ -380,12 +387,24 @@ pub(crate) fn arrange_tabs(s: &mut App, order: &[String], save: bool) {
 
 fn save(s: &App) {
     if s.persists() {
-        let mut row = state(s).doc.to_json();
-        if !state(s).folded.is_empty() {
-            row["folded"] = serde_json::json!(state(s).folded);
-        }
-        crate::windows::store::save(&s.window, ROW, &row);
+        crate::storage::set_json(GLOBAL, ROW, &state(s).doc.to_json());
+        crate::windows::store::save(&s.window, ROW, &serde_json::json!({ "v": 2, "folded": state(s).folded }));
     }
+    crate::windows::sync_sections(&s.window.id, &state(s).doc);
+}
+
+/// Another window changed the shared sections: this one shows `doc`, its tabs in the list's
+/// order. Whether anything changed.
+pub fn adopt(s: &mut App, doc: Doc) -> bool {
+    if state(s).doc == doc {
+        return false;
+    }
+    state_mut(s).doc = doc;
+    prune_live_rects(s);
+    let mut order: Vec<String> = s.tabs.iter().filter(|t| crate::tabs::pins::holds(s, t)).map(Tab::uid).collect();
+    order.extend(listed_uids(s));
+    arrange_tabs(s, &order, true);
+    true
 }
 
 fn prune_live_rects(s: &App) {

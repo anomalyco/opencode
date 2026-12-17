@@ -1,4 +1,4 @@
-//! Sections' saved shape (`sidebar.sections`, one row per window): named, collapsible sections
+//! Sections' saved shape (`sidebar.sections`, one doc every window shares): named, collapsible sections
 //! of sessions (`tabs::session_uid`, the uid of a session's tab) and drafts, each in at most one.
 //! Side tabs and the Recent sidebar share them: Recent lists a section's sessions whether or not
 //! they're open, so a session keeps its section while its tab is closed; a draft's goes with it.
