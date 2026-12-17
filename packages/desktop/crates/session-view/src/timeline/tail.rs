@@ -188,6 +188,7 @@ pub(super) fn tail_state<S: TimelineHost>(
 pub(super) struct Lane {
     pub state: TurnTailState,
     pub working: bool,
+    pub thought_row: bool,
     pub copy: bool,
     pub mask: Option<[bool; 3]>,
     pub words: &'static str,
@@ -246,7 +247,7 @@ pub(super) fn lane_state<S: TimelineHost>(
         f.footer.show(tk, copy, now, quiet);
         f.visible_mask(tk)
     });
-    Lane { state, working, copy, mask, words, heading, retry }
+    Lane { state, working, thought_row, copy, mask, words, heading, retry }
 }
 
 /// A nonblank trailing thought owns a measured Thought row, even when grouped.
@@ -279,7 +280,7 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let interrupted = state.state == TurnTailState::Interrupted;
     let fades = state.mask.map(|_| &s.working_state().fades);
     let landing = fades.is_some_and(|f| row_key.strip_prefix("tail-").is_some_and(|turn| f.launched(turn)));
-    let tail_fold = if landing && reply.is_none()
+    let tail_fold = if !state.thought_row && landing && reply.is_none()
         && (detail.prompt_lead != super::rhythm::PromptLead::None || detail.tail >= super::rhythm::L - crate::working::LANE_TEXT_TOP - 0.5)
         && s.smooth_timeline() && !s.reduced_motion()
     {
@@ -306,7 +307,10 @@ pub(super) fn turn_tail<S: TimelineHost>(
     let tracks = fades.filter(|f| live_tracks(s, session, f, live, landing));
     let sources = reply.filter(|_| !interrupted).and_then(|i| sources_of(s, t, i));
     let (y, height) = geometry(t, reply, sources.is_some(), interrupted, detail.tail);
-    let lane_h = if reply.is_none() && !interrupted && !drawn && hint_absent { 0.0 } else { height };
+    // Collapse layout height as soon as a live thought row takes over so `TurnTail` shrinks on the
+    // same frame the incoming `th-` row grows instead of holding `height` during the `Working` exit
+    // fade; `drawn` still keeps `status_pair` mounted until the fade settles.
+    let lane_h = if reply.is_none() && !interrupted && (!drawn || state.thought_row) && hint_absent { 0.0 } else { height };
     let copy_id = t.messages[reply.unwrap_or(anchor)].id();
     let footer = settled::footer(s, p, t, reply, sources.as_ref(), interrupted, state.copy, true, tracks, state.mask, y);
     let lane = el().w_full().h(lane_h).frame_motion(INSTANT).opacity_motion(INSTANT)
