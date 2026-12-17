@@ -126,5 +126,6 @@ pub fn button(s: &App, p: &Pal) -> El {
                 }
             });
         })
-        .child(icon(&ic::SLIDERS, 14.0).color(if open { p.icon } else { p.icon_muted }))
+        // 15 pt: the sliders glyph then spans the same width as the rows' 14 pt activity ring.
+        .child(icon(&ic::SLIDERS, 15.0).color(if open { p.icon } else { p.icon_muted }))
 }
