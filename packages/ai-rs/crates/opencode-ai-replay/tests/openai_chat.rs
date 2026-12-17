@@ -402,3 +402,36 @@ async fn stream_emits_raw_events_when_include_raw_is_enabled() {
     assert!(saw_finish);
     transport.assert_exhausted();
 }
+
+#[test]
+fn system_updates_capability_emits_standalone_system_message() {
+    let client = Client::default();
+    let model = opencode::OpenCode::from_env()
+        .api_key("test")
+        .model("deepseek-v4.1-flash");
+    let step1 = client
+        .compile_request(&Request::messages(
+            model.clone(),
+            vec![Message::user("Before.")],
+        ))
+        .unwrap();
+    let step2 = client
+        .compile_request(&Request::messages(
+            model,
+            vec![
+                Message::user("Before."),
+                Message::system("New instructions."),
+                Message::assistant_text("After."),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(step2.body["messages"][0], step1.body["messages"][0]);
+    assert_eq!(
+        step2.body["messages"],
+        json!([
+            { "role": "user", "content": "Before." },
+            { "role": "system", "content": "New instructions." },
+            { "role": "assistant", "content": "After.", "reasoning_content": "" }
+        ])
+    );
+}

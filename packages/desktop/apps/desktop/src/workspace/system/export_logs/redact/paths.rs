@@ -26,6 +26,8 @@ fn is_fs_path_delim(b: u8) -> bool {
         )
 }
 
+const MAX_QUOTED_PATH_SCAN: usize = 4096;
+
 #[inline]
 fn is_path_key_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
@@ -327,7 +329,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             continue;
         }
 
-        // 2. Bare Windows drive path: `D:\anomalyco\rune-wt\foo\bar.rs`, `label:D:\...`, or `D:/...`.
+        // 2. Bare Windows drive path: `D:\org\repo\file.rs`, `label:D:\...`, or `D:/...`.
         if bytes[i].is_ascii_alphabetic()
             && is_word_boundary_before(bytes, i)
             && bytes.get(i + 1) == Some(&b':')
@@ -335,19 +337,37 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
         {
             let end = scan_fs_path(bytes, i, true);
             let raw = &input[i..end];
-            if !is_scrubbed_win_user_path(raw) && raw.len() > 3 {
-                let replacement = format_redacted_path(raw, true);
+            if let Some(after_user) = strip_scrubbed_win_user_prefix(raw) {
+                let subpath = after_user.trim_start_matches(['/', '\\']);
+                if !subpath.is_empty() && !is_allowlisted_home_subpath(subpath) {
+                    out.push_str(&input[copy_from..i]);
+                    out.push_str(&format_home_redacted_path(subpath));
+                    copy_from = end;
+                }
+            } else if raw.len() > 3 {
                 out.push_str(&input[copy_from..i]);
-                out.push_str(&replacement);
-                i = end;
-                copy_from = i;
-                continue;
+                out.push_str(&format_redacted_path(raw, true));
+                copy_from = end;
             }
             i = end;
             continue;
         }
 
-        // 3. Bare Windows UNC path: `\\server\share\...` or `\\\\server\\share\\...`.
+        // 3. Scrubbed user-home path (`<HOME>/...`, `/Users/<USER>/...`, `\home\<USER>\...`,
+        //    single or escaped backslashes): collapse unless inside an allowlisted OpenCode dir.
+        if matches!(bytes[i], b'<' | b'/' | b'\\')
+            && let Some((end, replacement)) = match_scrubbed_home_path(input, bytes, i)
+        {
+            if let Some(replacement) = replacement {
+                out.push_str(&input[copy_from..i]);
+                out.push_str(&replacement);
+                copy_from = end;
+            }
+            i = end;
+            continue;
+        }
+
+        // 4. Bare Windows UNC path: `\\server\share\...` or `\\\\server\\share\\...`.
         if bytes[i] == b'\\'
             && (i == 0 || !matches!(bytes[i - 1], b'\\' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'))
             && let Some(end) = match_unc_path(bytes, i)
@@ -360,7 +380,7 @@ pub(super) fn scrub_non_home_paths(input: &str) -> String {
             continue;
         }
 
-        // 4. Bare Unix absolute non-home path: `/opt/...`, `/var/...`, `/srv/...`, `/mnt/...`, etc.
+        // 5. Bare Unix absolute non-home path: `/opt/...`, `/var/...`, `/srv/...`, `/mnt/...`, etc.
         if bytes[i] == b'/'
             && (i == 0 || is_unix_path_before(bytes[i - 1]))
             && let Some(end) = match_unix_non_home_path(bytes, i)
@@ -412,16 +432,39 @@ fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usiz
     while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
         p += 1;
     }
-    let val_start = if bytes.get(p).is_some_and(|b| matches!(b, b'"' | b'\'')) { p + 1 } else { p };
+    let quote = bytes.get(p).copied().filter(|b| matches!(b, b'"' | b'\''));
+    let val_start = if quote.is_some() { p + 1 } else { p };
     if val_start >= bytes.len() || !starts_like_fs_path(bytes, val_start) {
         return None;
     }
-    let val_end = scan_fs_path(bytes, val_start, true);
+    let val_end = quote
+        .and_then(|q| scan_quoted_fs_path(bytes, val_start, q))
+        .unwrap_or_else(|| scan_fs_path(bytes, val_start, true));
     let raw = &input[val_start..val_end];
     if raw.is_empty() || raw == "<path>" || !looks_like_fs_path(raw) {
         return None;
     }
     Some((val_start, val_end, keep_file))
+}
+
+fn scan_quoted_fs_path(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    let cap = (start + MAX_QUOTED_PATH_SCAN).min(bytes.len());
+    let mut j = start;
+    while j < cap {
+        let b = bytes[j];
+        if b == b'\\' && j + 1 < cap && (bytes[j + 1] == quote || bytes[j + 1] == b'\\') {
+            j += 2;
+            continue;
+        }
+        if b == quote {
+            return Some(j);
+        }
+        if matches!(b, b'\r' | b'\n') {
+            return None;
+        }
+        j += next_char_len(bytes, j);
+    }
+    None
 }
 
 /// O(1) prefix check before scanning a path KV value so pathological inputs like `dir=dir=dir=...`
@@ -461,6 +504,13 @@ fn scan_fs_path(bytes: &[u8], start: usize, allow_drive_colon: bool) -> usize {
             if !is_drive {
                 break;
             }
+        } else if b == b' '
+            && j > start
+            && !matches!(bytes[j - 1], b'\\' | b'/' | b' ' | b'>')
+            && let Some(sep) = scan_spaced_path_segment(bytes, j)
+        {
+            j = sep;
+            continue;
         } else if is_fs_path_delim(b) {
             break;
         }
@@ -472,13 +522,164 @@ fn scan_fs_path(bytes: &[u8], start: usize, allow_drive_colon: bool) -> usize {
     j
 }
 
-fn is_scrubbed_win_user_path(raw: &str) -> bool {
-    let tail = raw.get(2..).unwrap_or("");
-    let lower = tail.to_ascii_lowercase();
-    lower.starts_with("\\users\\<user>")
-        || lower.starts_with("/users/<user>")
-        || lower.starts_with("\\\\users\\\\<user>")
-        || lower.starts_with("\\\\\\\\users\\\\\\\\<user>")
+/// Bounded `O(1)` lookahead allowing a single space inside a directory component (plus optional
+/// ` (x86)`) only when it terminates directly at a path separator.
+fn scan_spaced_path_segment(bytes: &[u8], space_at: usize) -> Option<usize> {
+    let mut p = space_at + 1;
+    let cap = (p + 48).min(bytes.len());
+    while p < cap
+        && (bytes[p].is_ascii_alphanumeric()
+            || matches!(bytes[p], b'.' | b'_' | b'(' | b')' | b'-'))
+    {
+        p += 1;
+    }
+    if p == space_at + 1 {
+        return None;
+    }
+    if bytes.get(p..p + 6).is_some_and(|s| s.eq_ignore_ascii_case(b" (x86)")) {
+        p += 6;
+    }
+    match bytes.get(p) {
+        Some(&b'/') => Some(p),
+        Some(&b'\\') if !matches!(bytes.get(p + 1), Some(b'"' | b'\'')) => Some(p),
+        _ => None,
+    }
+}
+
+const SLASH_USER_PREFIXES: &[&[u8]] = &[b"/Users/<USER>", b"/home/<USER>"];
+const BACKSLASH_USER_PREFIXES: &[&[u8]] = &[
+    br"\\\\Users\\\\<USER>",
+    br"\\\\home\\\\<USER>",
+    br"\\Users\\<USER>",
+    br"\\home\\<USER>",
+    br"\/Users\/<USER>",
+    br"\/home\/<USER>",
+    br"\Users\<USER>",
+    br"\home\<USER>",
+];
+
+fn match_ci_prefix(bytes: &[u8], prefixes: &[&[u8]]) -> Option<usize> {
+    for &pb in prefixes {
+        if bytes.len() >= pb.len() && bytes[..pb.len()].eq_ignore_ascii_case(pb) {
+            return Some(pb.len());
+        }
+    }
+    None
+}
+
+#[inline]
+fn matches_app_prefix(seg: &str, prefix: &str) -> bool {
+    let (sb, pb) = (seg.as_bytes(), prefix.as_bytes());
+    sb.len() >= pb.len()
+        && sb[..pb.len()].eq_ignore_ascii_case(pb)
+        && matches!(sb.get(pb.len()), None | Some(b'.' | b'-'))
+}
+
+fn strip_scrubbed_win_user_prefix(raw: &str) -> Option<&str> {
+    let tail = raw.get(2..)?.as_bytes();
+    let len = match_ci_prefix(tail, SLASH_USER_PREFIXES)
+        .or_else(|| match_ci_prefix(tail, BACKSLASH_USER_PREFIXES))?;
+    let rest = &raw[2 + len..];
+    (rest.is_empty() || rest.starts_with(['/', '\\'])).then_some(rest)
+}
+
+fn match_scrubbed_home_path(
+    input: &str,
+    bytes: &[u8],
+    start: usize,
+) -> Option<(usize, Option<String>)> {
+    let prefix_len = match bytes[start] {
+        b'<' if bytes[start..].starts_with(b"<HOME>") => 6,
+        b'/' if start == 0 || is_unix_path_before(bytes[start - 1]) => {
+            match_ci_prefix(&bytes[start..], SLASH_USER_PREFIXES)?
+        }
+        b'\\'
+            if start == 0
+                || !matches!(bytes[start - 1], b'\\' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9') =>
+        {
+            match_ci_prefix(&bytes[start..], BACKSLASH_USER_PREFIXES)?
+        }
+        _ => return None,
+    };
+    let after_prefix = start + prefix_len;
+    if !matches!(bytes.get(after_prefix), Some(b'/' | b'\\')) {
+        return Some((after_prefix, None));
+    }
+    let end = scan_fs_path(bytes, start, false);
+    let subpath = input[after_prefix..end].trim_start_matches(['/', '\\']);
+    let replacement = (!subpath.is_empty() && !is_allowlisted_home_subpath(subpath))
+        .then(|| format_home_redacted_path(subpath));
+    Some((end, replacement))
+}
+
+fn is_allowlisted_home_subpath(subpath: &str) -> bool {
+    const APP_IDS: &[&str] = &[
+        "opencode",
+        "rune-opencode",
+        "opencode-rune",
+        "co.anomaly.opencode",
+        "ai.opencode.desktop",
+        "anomaly.opencode-rune",
+    ];
+    if subpath.split(['/', '\\']).any(|s| s == "..") {
+        return false;
+    }
+    let mut segs = subpath.split(['/', '\\']).filter(|s| !s.is_empty());
+    let Some(s0) = segs.next() else {
+        return false;
+    };
+    let is_app = |seg: &str| APP_IDS.iter().any(|p| matches_app_prefix(seg, p));
+    let matched_root = if matches_app_prefix(s0, ".opencode") {
+        true
+    } else if let Some(s1) = segs.next() {
+        if (s0.eq_ignore_ascii_case(".config") || s0.eq_ignore_ascii_case(".cache")) && is_app(s1) {
+            true
+        } else if let Some(s2) = segs.next() {
+            let valid_parent = (s0.eq_ignore_ascii_case(".local")
+                && (s1.eq_ignore_ascii_case("share") || s1.eq_ignore_ascii_case("state")))
+                || (s0.eq_ignore_ascii_case("appdata")
+                    && (s1.eq_ignore_ascii_case("roaming") || s1.eq_ignore_ascii_case("local")))
+                || (s0.eq_ignore_ascii_case("library")
+                    && ["application support", "caches", "logs", "preferences"]
+                        .iter()
+                        .any(|d| s1.eq_ignore_ascii_case(d)));
+            valid_parent && is_app(s2)
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    matched_root && is_allowlisted_app_tail(segs)
+}
+
+fn is_allowlisted_app_tail<'a>(mut rest: impl Iterator<Item = &'a str>) -> bool {
+    let Some(first) = rest.next() else {
+        return true;
+    };
+    if first.eq_ignore_ascii_case("cache") {
+        // `dirs::updates()` places Windows updates under `<LocalAppData>/<app>/Cache/Updates`.
+        let Some(second) = rest.next() else {
+            return true;
+        };
+        if !second.eq_ignore_ascii_case("updates") {
+            return is_safe_filename(second) && rest.next().is_none();
+        }
+    } else if first.eq_ignore_ascii_case("opencode") {
+        if !rest.next().is_some_and(|s| s.eq_ignore_ascii_case("log")) {
+            return false;
+        }
+    } else if !["log", "logs", "caches", "updates", "bin"]
+        .iter()
+        .any(|d| first.eq_ignore_ascii_case(d))
+    {
+        return false;
+    }
+    rest.next().is_none_or(|leaf| is_safe_filename(leaf) && rest.next().is_none())
+}
+
+fn format_home_redacted_path(subpath: &str) -> String {
+    format!("<HOME>/{}", format_redacted_path(subpath, true))
 }
 
 fn match_unc_path(bytes: &[u8], start: usize) -> Option<usize> {

@@ -10,6 +10,7 @@ import { ConfigModel } from "@opencode/schema/config/model"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { ConfigToolOutput } from "@opencode/schema/config/tool-output"
+import { ConfigWarming } from "@opencode/schema/config/warming"
 import { Connection } from "@opencode/schema/connection"
 import { IntegrationID } from "@opencode/schema/integration-id"
 import { Permission } from "@opencode/schema/permission"
@@ -75,6 +76,7 @@ export const Remote = Schema.Struct({
   compaction: lenient(ConfigCompaction.Info),
   tool_output: lenient(ConfigToolOutput.Info),
   media: lenient(ConfigMedia.Info),
+  warming: lenient(ConfigWarming.Warming),
   // Built-in agent overrides and the workspace's own agents. An agent this version can't parse drops only that agent.
   agents: lenient(Schema.Record(Schema.String, RemoteAgent.pipe(Schema.catchDecoding(() => Effect.succeedNone)))),
   mcp: Config.Info.fields.mcp,
@@ -128,8 +130,9 @@ export function suppliers(entries: readonly Entry[]) {
 
 /**
  * Builds an integration document from the allow-listed keys of a remote config: providers, the default model and agent,
- * agents, compaction, tool output and media limits, remote MCP servers, policies, and the web search selection. A remote
- * source can never load plugins, run commands, loosen permissions, or change any other local behavior through config.
+ * agents, compaction, tool output and media limits, session warming, remote MCP servers, policies, and the web search
+ * selection. A remote source can never load plugins, run commands, loosen permissions, or change any other local behavior
+ * through config.
  */
 export function make(input: {
   readonly integrationID: IntegrationID
@@ -180,6 +183,7 @@ export function make(input: {
       compaction: input.info.compaction,
       tool_output: input.info.tool_output,
       media: input.info.media,
+      warming: input.info.warming,
       agents:
         input.info.agents &&
         Object.fromEntries(

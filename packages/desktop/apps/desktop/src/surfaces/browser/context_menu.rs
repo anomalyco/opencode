@@ -114,7 +114,7 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
         && !tab.prompts.agent_driven
         && matches!(tab.context, browser_pane::ContextKind::Default);
     let captured_opener = app.browser_context_for_opener(tab_id);
-    let captured_sid = app.browser_tab_session(tab_id).map(str::to_owned);
+    let captured_owner = app.browser_tab_owner(tab_id).map(|(k, s)| (k.clone(), s.to_owned()));
     let captured_external_link_ok = info
         .link_url
         .as_deref()
@@ -254,8 +254,12 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
                         _ => true,
                     };
                     if proxy_ok {
-                        let sid = s.browser_tab_session(tab_id).map(str::to_owned).or_else(|| captured_sid.clone());
-                        s.open_new_browser_tab_beside(sid.as_deref(), &url, tab_id, true, ctx, driver);
+                        let owner = s.browser_tab_owner(tab_id).map(|(k, sid)| (k.clone(), sid.to_owned())).or_else(|| captured_owner.clone());
+                        s.open_new_browser_tab_beside_for(
+                            owner.as_ref().map(|(k, _)| k),
+                            owner.as_ref().map(|(_, sid)| sid.as_str()),
+                            &url, tab_id, true, ctx, driver,
+                        );
                     }
                 }
             }
@@ -286,8 +290,12 @@ fn open_page_menu(app: &mut App, tab_id: u64, info: PageContextMenu, tx: &mut Tx
                         _ => true,
                     };
                     if proxy_ok {
-                        let sid = s.browser_tab_session(tab_id).map(str::to_owned).or_else(|| captured_sid.clone());
-                        s.open_new_browser_tab_beside(sid.as_deref(), &url, tab_id, true, ctx, driver);
+                        let owner = s.browser_tab_owner(tab_id).map(|(k, sid)| (k.clone(), sid.to_owned())).or_else(|| captured_owner.clone());
+                        s.open_new_browser_tab_beside_for(
+                            owner.as_ref().map(|(k, _)| k),
+                            owner.as_ref().map(|(_, sid)| sid.as_str()),
+                            &url, tab_id, true, ctx, driver,
+                        );
                     }
                 }
             }

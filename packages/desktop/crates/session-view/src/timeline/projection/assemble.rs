@@ -167,6 +167,7 @@ pub(in crate::timeline) fn shifted(r: &RowSpec, by: usize) -> RowSpec {
         | PendingNotice(..)
         | CompactionQueued(_)
         | TurnDivider(_)
+        | ForkOrigin(_)
         | UserImages { .. } => {}
     }
     r
@@ -266,6 +267,7 @@ fn is_active_tail_row(r: &RowSpec, t: &Transcript) -> bool {
         RowContent::User { .. }
         | RowContent::Notice { .. }
         | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_)
         | RowContent::TurnFooter { .. }
         | RowContent::UserImages { .. }
         | RowContent::TurnDiff { .. } => false,

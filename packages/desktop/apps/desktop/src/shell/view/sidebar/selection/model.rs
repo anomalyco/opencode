@@ -14,9 +14,7 @@ use crate::tabs::pins::{self, PinRef};
 /// How a selectable row pins or unpins its session.
 #[derive(Clone, Debug)]
 pub(crate) enum PinTarget {
-    /// `Organize::Recent`: stored in `project_state.recent.pins` (`${server}\0${id}`).
-    Recent(String),
-    /// Consolidated / New Navigation / Inbox: stored in `navigation.pins` (`PinRef`).
+    /// Stored in `navigation.pins` (`PinRef`).
     Nav(PinRef),
 }
 
@@ -29,9 +27,7 @@ pub(crate) struct SelectablePin {
 /// How a selectable row hides its session.
 #[derive(Clone, Debug)]
 pub(crate) enum HideAction {
-    /// `Organize::Recent` / Consolidated List: `session.preferences.hidden`.
-    Recent { server: ServerKey, session_id: String },
-    /// New Navigation: hide until the session has newer activity.
+    /// Hide until the session has newer activity.
     UntilReply { server: ServerKey, session_id: String, uid: String, activity: i64 },
 }
 
@@ -125,19 +121,6 @@ fn push_pinned_area(s: &App, push: &mut impl FnMut(SelectableItem)) {
     }
 }
 
-fn push_tab_uids(s: &App, uids: impl IntoIterator<Item = String>, current: Option<&str>, push: &mut impl FnMut(SelectableItem)) {
-    for uid in uids {
-        if let Some(tab) = s.tab(&uid) { push(tab_item(tab, current)); }
-    }
-}
-
-fn active_root_id(s: &App, here: &ServerKey) -> Option<String> {
-    match &*s.route {
-        crate::Route::Session { id, server } if *server == *here && !s.settings_open() => Some(s.root_of(id).to_owned()),
-        _ => None,
-    }
-}
-
 fn lookup_session<'a>(s: &'a App, here: &ServerKey, server: &ServerKey, id: &str) -> Option<&'a opencode_kit::model::SessionInfo> {
     (server == here).then(|| s.session(id).or_else(|| s.inbox_archived().iter().find(|a| a.id == id))).flatten()
 }
@@ -156,28 +139,9 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
     };
 
     match surface {
-        // Rune's own Sidebar sections mode has its dedicated multi-select + ⌘G bar; mobile drawer
-        // has no desktop multi-select.
-        NavSurface::Sections | NavSurface::ConsolidatedSections | NavSurface::Narrow => {}
-        NavSurface::PlainTabs => {
-            for tab in s.tabs.iter().filter(|t| s.tab_in_strip(t)) {
-                push(tab_item(tab, current_tab.as_deref()));
-            }
-        }
-        NavSurface::TabGroups => {
-            let uids = crate::tabs::groups::visible_uids(s)
-                .unwrap_or_else(|| s.tabs.iter().filter(|t| s.tab_in_strip(t)).map(crate::tabs::Tab::uid).collect());
-            push_tab_uids(s, uids, current_tab.as_deref(), &mut push);
-        }
-        NavSurface::ConsolidatedTabs => {
-            push_pinned_area(s, &mut push);
-            let rest_uids: Vec<String> = match crate::tabs::auto_groups::groups(s) {
-                Some(groups) => crate::tabs::auto_groups::visible_uids(&groups, &s.tabs),
-                None => s.tabs.iter().filter(|t| s.tab_in_strip(t) && !pins::holds(s, t)).map(crate::tabs::Tab::uid).collect(),
-            };
-            push_tab_uids(s, rest_uids, current_tab.as_deref(), &mut push);
-        }
-        NavSurface::NewNavTabs => {
+        // The mobile drawer has no desktop multi-select.
+        NavSurface::Narrow => {}
+        NavSurface::Tabs => {
             push_pinned_area(s, &mut push);
             for uid in crate::shell::navigation::tabs::visible_uids(s) {
                 if let Some(tab) = s.tab(&uid) && !pins::holds(s, tab) {
@@ -185,83 +149,7 @@ pub(crate) fn collect_items(s: &App) -> Vec<SelectableItem> {
                 }
             }
         }
-        NavSurface::Customize => {
-            for entry in super::super::customized::visible_entries(s) {
-                push(SelectableItem {
-                    server: entry.session_id.is_some().then_some(entry.server),
-                    session_id: entry.session_id,
-                    tab_uid: entry.tab_uid,
-                    archivable: entry.archivable,
-                    ..SelectableItem::base(entry.key, entry.active)
-                });
-            }
-        }
-        NavSurface::Recent => {
-            let here = crate::servers::runtime::active(s).clone();
-            let (draft_uids, pinned_ids, recent_ids) = super::super::recent::recent_entries(s);
-            let active_id = active_root_id(s, &here);
-            push_tab_uids(s, draft_uids, current_tab.as_deref(), &mut push);
-            for (is_pinned, ids) in [(true, pinned_ids), (false, recent_ids)] {
-                for id in ids {
-                    let rkey = super::super::state::key(here.as_str(), &id);
-                    let active = active_id.as_deref() == Some(id.as_str());
-                    push(SelectableItem {
-                        server: Some(here.clone()),
-                        session_id: Some(id.clone()),
-                        can_mute: true,
-                        pin: Some(SelectablePin { pinned: is_pinned, target: PinTarget::Recent(rkey.clone()) }),
-                        hide: Some(HideAction::Recent { server: here.clone(), session_id: id }),
-                        ..SelectableItem::base(format!("recent:{rkey}"), active)
-                    });
-                }
-            }
-        }
-        NavSurface::ConsolidatedList => {
-            let here = crate::servers::runtime::active(s).clone();
-            let (draft_uids, recent_ids) = super::super::recent::consolidated_entries(s);
-            let active_id = active_root_id(s, &here);
-            push_tab_uids(s, draft_uids, current_tab.as_deref(), &mut push);
-            push_pinned_area(s, &mut push);
-            for id in recent_ids {
-                let rkey = super::super::state::key(here.as_str(), &id);
-                let pin_ref = PinRef::new(here.clone(), id.clone());
-                let pinned = pins::state(s).doc.is_pinned(&pin_ref);
-                let active = active_id.as_deref() == Some(id.as_str());
-                push(SelectableItem {
-                    server: Some(here.clone()),
-                    session_id: Some(id.clone()),
-                    can_mute: true,
-                    pin: Some(SelectablePin { pinned, target: PinTarget::Nav(pin_ref) }),
-                    hide: Some(HideAction::Recent { server: here.clone(), session_id: id }),
-                    ..SelectableItem::base(format!("recent:{rkey}"), active)
-                });
-            }
-        }
-        NavSurface::Inbox => {
-            use crate::session::inbox::order::{Folds, Group};
-            let ui = s.kernel.slots.get(&crate::restore::RESTORE).inbox;
-            let folds = Folds::from(ui);
-            let order = s.inbox_order();
-            let groups = match ui.working_placement {
-                crate::restore::WorkingPlacement::Inline => [Group::Current, Group::Needs, Group::Recent, Group::Working, Group::Archived],
-                crate::restore::WorkingPlacement::Shelf => [Group::Current, Group::Needs, Group::Recent, Group::Archived, Group::Working],
-            };
-            for group in groups {
-                for idx in order.shows(group, folds) {
-                    let row = &order.rows[idx];
-                    let Some(entry) = s.inbox_entry_of(&row.server, &row.id) else { continue };
-                    let ekey = entry.key();
-                    push(SelectableItem {
-                        server: Some(row.server.clone()),
-                        session_id: Some(row.id.clone()),
-                        archived: Some(entry.session.is_archived()),
-                        inbox_key: Some(ekey.clone()),
-                        ..SelectableItem::base(format!("inbox:{ekey}"), s.inbox_selected(&entry))
-                    });
-                }
-            }
-        }
-        NavSurface::NewNavSessions => {
+        NavSurface::Sessions => {
             use crate::shell::navigation::model::{Row, SectionKind};
             let (_, view) = crate::shell::navigation::cached_view(s);
             let running_at_bottom = s.settings.new_navigation.running_at_bottom;

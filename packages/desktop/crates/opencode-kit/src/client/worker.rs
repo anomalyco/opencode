@@ -366,7 +366,8 @@ pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (Queue<
     let (req_tx, write_tx) = spawn_workers(&server, &inbox_tx, &wake);
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(e) = start_events(&server, idle, &inbox_tx, &wake) {
-        eprintln!("opencode-kit: couldn't start opencode-events task: {e}");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
     }
     #[cfg(target_arch = "wasm32")]
     read_events(&server, idle, &inbox_tx, &wake);
@@ -722,7 +723,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         // A 404 miss (deleted, another server's) says so quietly; transient failures stay silent.
                         Request::Lookup(id) => match server.fetch_session(&id) {
                             Ok(info) => send(Incoming::Info(info)),
-                            Err(e) if e.status() == Some(404) => send(Incoming::LookupMissing(id)),
+                            Err(e) if e.is_session_not_found() => send(Incoming::LookupMissing(id)),
                             Err(_) => true,
                         },
                         Request::Active { epoch } => send(match server.active_sessions() {
@@ -737,7 +738,10 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                             };
                             send(Incoming::Pending { session, directory, epoch, permissions, forms })
                         }
-                        Request::Worktrees { project, root } => send_res(server.worktrees(&project, &root).map(|(directories, managed)| Incoming::Worktrees { project, directories, managed })),
+                        Request::Worktrees { project, root } => send(match server.worktrees(&project, &root) {
+                            Ok((directories, managed)) => Incoming::Worktrees { project, directories, managed },
+                            Err(error) => Incoming::WorktreesFailed { project, error },
+                        }),
                         Request::Branches { directory, search, generation } => { let result = server.branches(&directory, &search); send(Incoming::Branches { directory, search, generation, result }) }
                         Request::Inbox { session: id, since } => { let result = server.read_media_refs(&format!("/api/session/{id}/inbox")).map(|v| list(&v)); send(Incoming::Inbox { session: id, since, result }) }
                         // As Desktop's family sync, a failed read leaves the family as it was.

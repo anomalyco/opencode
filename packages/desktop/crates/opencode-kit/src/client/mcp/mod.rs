@@ -14,7 +14,7 @@ use rune_core::Waker;
 use rune_core::time::Instant;
 use serde_json::{Value, json};
 
-use crate::client::{Server, encode_component};
+use crate::client::{Server, encode_component, ws_base_and_query};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
@@ -349,18 +349,13 @@ impl Drop for ClientMcp {
 impl Server {
     /// Builds the `ws://` or `wss://` upgrade URL for `/api/experimental/client-mcp`.
     pub fn client_mcp_url(&self, directory: &str, name: &str) -> String {
-        let (base_no_query, existing_query) = match self.base.split_once('?') {
-            Some((b, q)) => (b.trim_end_matches('/'), q),
-            None => (self.base.trim_end_matches('/'), ""),
-        };
-        let ws_base = if let Some(rest) = base_no_query.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = base_no_query.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else if base_no_query.starts_with("ws://") || base_no_query.starts_with("wss://") {
-            base_no_query.to_owned()
-        } else {
-            format!("ws://{base_no_query}")
+        let (ws_base, existing_query) = match ws_base_and_query(&self.base) {
+            Ok(parts) => parts,
+            Err(_) => {
+                let without_frag = self.base.trim().split('#').next().unwrap_or("");
+                let (raw_base, query) = without_frag.split_once('?').unwrap_or((without_frag, ""));
+                (format!("ws://{}", raw_base.trim_end_matches('/')), query)
+            }
         };
         let mut params = Vec::with_capacity(3);
         if !existing_query.is_empty() {

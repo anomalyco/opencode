@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Επικόλληση {{count}} γραμμών στο τερματικό;",
   "rune.terminal.paste.titleOne": "Επικόλληση χαρακτήρων ελέγχου στο τερματικό;",
   "rune.textRendering.default.mac": "Προεπιλογή (εξομάλυνση άκρων)",
+  "rune.tips.mobile.description": "Χρησιμοποιήστε το OpenCode στο κινητό σας από οπουδήποτε στον κόσμο.",
+  "rune.tips.mobile.title": "Συνεχίστε στο κινητό σας",
   "rune.toast.renameFailed": "Δεν ήταν δυνατή η μετονομασία της συνεδρίας",
   "rune.toast.renameNoAnswer": "Ο διακομιστής δεν επιβεβαίωσε εγκαίρως τον νέο τίτλο, οπότε επανήλθε ο τίτλος που αποδέχτηκε τελευταίο. Δοκιμάστε ξανά σε λίγο.",
   "rune.tool.failed": "Το {{tool}} απέτυχε",

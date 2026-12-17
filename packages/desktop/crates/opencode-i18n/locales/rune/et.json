@@ -243,6 +243,8 @@
   "rune.terminal.paste.title": "Kas kleepida terminali {{count}} rida?",
   "rune.terminal.paste.titleOne": "Kas kleepida terminali juhtmärgid?",
   "rune.textRendering.default.mac": "Vaikimisi (silutud servad)",
+  "rune.tips.mobile.description": "Kasuta OpenCode’i oma telefonis kõikjal maailmas.",
+  "rune.tips.mobile.title": "Jätka telefonis",
   "rune.toast.renameFailed": "Seansi ümbernimetamine nurjus",
   "rune.toast.renameNoAnswer": "Server ei kinnitanud uut pealkirja õigel ajal, seega taastati viimati vastu võetud pealkiri. Proovi hetke pärast uuesti.",
   "rune.tool.failed": "{{tool}} nurjus",

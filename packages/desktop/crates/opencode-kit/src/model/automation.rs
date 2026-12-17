@@ -159,7 +159,7 @@ pub fn parse_automation(v: &Value) -> Option<AutomationInfo> {
     })
 }
 
-fn parse_trigger(v: &Value) -> Option<AutomationTrigger> {
+pub(super) fn parse_trigger(v: &Value) -> Option<AutomationTrigger> {
     let tz = v.get("tz").and_then(Value::as_str).map(str::to_owned);
     match v.get("type")?.as_str()? {
         "at" => Some(AutomationTrigger::At { at: v.get("at")?.as_str()?.to_owned(), tz }),

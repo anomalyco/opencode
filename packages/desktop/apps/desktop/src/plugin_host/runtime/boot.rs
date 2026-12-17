@@ -45,7 +45,7 @@ pub fn boot_builtin(app: &mut App, id: &str) {
         }
     }
     stores::begin();
-    if let Some(found) = sources::builtins().into_iter().find(|f| f.manifest.id == id) {
+    if let Some(found) = sources::builtin_by_id(id) {
         adopt_one(app, found, None, None);
     }
 }
@@ -164,7 +164,7 @@ pub(super) fn save_record(app: &App, id: &str, then: Option<SaveRecordCallback>)
         "{} enabled={} trusted={}",
         who,
         record.enabled.is_none(),
-        record.trusted.as_deref().map_or("none", |h| &h[..h.len().min(12)])
+        record.trusted.as_deref().map_or("none", |h| &h[..h.floor_char_boundary(12)])
     );
     eprintln!("plugins: record saving: {line}");
     crate::storage::plugin_record(

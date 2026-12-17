@@ -60,7 +60,7 @@ impl App {
                 }
             }
             if ty == "agent.updated" {
-                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+                self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             }
         }
         if matches!(ty, "credential.updated" | "credential.switched" | "integration.updated") {
@@ -81,22 +81,25 @@ impl App {
             // Refresh composer slash commands on both location-scoped and locationless deferred
             // plugin registrations (`packages/client/src/solid/data.ts:1522-1540`, `opencode#66813`).
             self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, loc);
+            crate::automations::source::invalidate_commands(self, &server, loc, false);
             changed = true;
         }
         if ty == "skill.updated" {
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             crate::settings::pages::extensions::on_skill_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
             changed = true;
         }
         if ty == "reference.updated" {
             // `packages/client/src/solid/data.ts:1569-1571`
-            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc);
+            self.kernel.slots.get_mut(&crate::mentions::MENTIONS).invalidate_catalog(&server, loc, crate::servers::runtime::same_peer_key);
             changed = true;
         }
         if ty == "config.updated" {
+            self.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.invalidate(&server, None);
             crate::settings::pages::extensions::on_config_updated(self);
             crate::settings::pages::project_extensions::on_updated(self, loc);
+            crate::automations::source::invalidate_commands(self, &server, None, true);
         }
         if ty == "env_secret.updated" {
             crate::settings::pages::secrets::on_updated(self);

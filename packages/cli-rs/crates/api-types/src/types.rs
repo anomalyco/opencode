@@ -5873,6 +5873,8 @@ pub struct ModelInfoExperimental {
     pub speed: Option<ModelSpeed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub promotion: Option<ModelPromotion>,
+    #[serde(rename = "defaultVariant", default, skip_serializing_if = "Option::is_none")]
+    pub default_variant: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6063,6 +6065,13 @@ pub struct ExperimentalGenerateSpeechInput {
     pub instructions: Option<String>,
 }
 
+literal_enum! {
+ExperimentalGenerateTranscriptionInputTimestamps {
+    Segment => "segment",
+    Word => "word",
+}
+}
+
 /// Input of `Client::experimental_generate_transcription`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalGenerateTranscriptionInput {
@@ -6070,6 +6079,16 @@ pub struct ExperimentalGenerateTranscriptionInput {
     pub audio: GenerateFile,
     pub language: Option<String>,
     pub prompt: Option<String>,
+    pub timestamps: Option<ExperimentalGenerateTranscriptionInputTimestamps>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct GenerateTranscriptionTiming {
+    pub text: String,
+    #[serde(rename = "startSeconds", serialize_with = "crate::ser::number")]
+    pub start_seconds: f64,
+    #[serde(rename = "endSeconds", serialize_with = "crate::ser::number")]
+    pub end_seconds: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6079,6 +6098,10 @@ pub struct GenerateTranscriptionResult {
     pub language: Option<String>,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segments: Option<Vec<GenerateTranscriptionTiming>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<GenerateTranscriptionTiming>>,
     #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
     pub cost: Option<MoneyUSD>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9416,6 +9439,8 @@ pub struct JobShell {
     #[serde(rename = "shellID")]
     pub shell_id: String,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -13341,6 +13366,9 @@ pub struct ExperimentalSpaceUnsubscribeInput {
     pub spaces: Vec<SpaceName>,
 }
 
+/// Output of `Client::experimental_location_scratch`.
+pub type ExperimentalLocationScratchOutput = LocationPublicRef;
+
 /// Input of `Client::shell_list`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ShellListInput {
@@ -14467,6 +14495,22 @@ pub struct ConfigProviderSettings {
     pub extra: IndexMap<String, Option<serde_json::Value>>,
 }
 
+literal_enum! {
+/// `Config.Provider.DiscoveryFormat`
+ConfigProviderDiscoveryFormat {
+    Openai => "openai",
+    Openrouter => "openrouter",
+    Litellm => "litellm",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigEntryDocumentInfoProvidersValueDiscovery {
+    pub format: ConfigProviderDiscoveryFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigModelSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14680,6 +14724,8 @@ pub struct ConfigEntryDocumentInfoProvidersValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<ConfigEntryDocumentInfoProvidersValueDiscovery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<IndexMap<String, ConfigEntryDocumentInfoProvidersValueModelsValue>>,
 }
 
@@ -14890,6 +14936,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_vm: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all_flags: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<bool>,
@@ -14909,6 +14957,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_wait: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_join: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode_repl: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14930,8 +14980,6 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_limits: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_tools: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlite_fts: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portkey: Option<bool>,
@@ -14945,6 +14993,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub rich_media: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_apps: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_project: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

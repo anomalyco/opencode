@@ -89,8 +89,9 @@ pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Opt
     let list = worktrees(s, selected.as_deref());
     let empty = list.is_empty();
     let active = s.active_session_directory();
+    let server = s.active_server_key();
     let n = list.len();
-    let closing = |w: &Worktree| s.settings_pages().worktrees.delete.row(&w.key()).1;
+    let closing = |w: &Worktree| s.settings_pages().worktrees.delete.row(&server, &w.key()).1;
     let rows: Vec<El> = list
         .iter()
         .enumerate()
@@ -144,8 +145,8 @@ fn pick_bulk_delete(s: &mut dyn SettingsHost, picked: Option<&str>, unused: &[Ta
 
 fn toolbar<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, list: &[Worktree], active: Option<String>, filter: Option<Option<&str>>) -> El {
     let busy = s.settings_pages().worktrees.delete.busy();
-    let all: Vec<Target> = list.iter().map(Worktree::target).collect();
-    let unused: Vec<Target> = list.iter().filter(|w| sessions_in(s, &w.dir).is_empty()).map(Worktree::target).collect();
+    let all: Vec<Target> = list.iter().map(|w| w.target(s)).collect();
+    let unused: Vec<Target> = list.iter().filter(|w| sessions_in(s, &w.dir).is_empty()).map(|w| w.target(s)).collect();
     let open = s.popup().open_at("settings-workspaces-more");
     let dots = row()
         .key("settings-workspaces-more")
@@ -205,8 +206,9 @@ fn open_delete_one(s: &mut dyn SettingsHost, active: Option<String>, target: Tar
 
 fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active: Option<&str>, followed: bool, divided: bool, filtered: bool) -> El {
     let linked = sessions_in(s, &w.dir);
+    let server = s.active_server_key();
     let machine = &s.settings_pages().worktrees.delete;
-    let (deleting, collapsing) = machine.row(&w.key());
+    let (deleting, collapsing) = machine.row(&server, &w.key());
     let busy = machine.busy();
     let base = path::basename(&w.dir).to_owned();
     let parent = w.dir.strip_suffix(&base).unwrap_or_default().to_owned();
@@ -221,7 +223,7 @@ fn worktree_row<H: SettingsHost + 'static>(s: &H, p: &Pal, w: &Worktree, active:
         .radius(4.0)
         .focus_default(p)
         .child(icon(&ic::OUTLINE_TRASH, 16.0).color(p.icon_muted));
-    let target = w.target();
+    let target = w.target(s);
     let active_dir = active.map(str::to_owned);
     let delete = if busy {
         delete.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed)

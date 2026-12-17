@@ -174,6 +174,7 @@ impl ParsedFrame<'_> {
         match self {
             Self::Delta(delta) => OwnedDelta::from_borrowed(delta).into_incoming(),
             Self::StepStreamed(step) => Incoming::StepStreamed(StreamStep {
+                event_created: step.event_created,
                 session_id: step.session_id.into_owned(),
                 assistant_message_id: step.assistant_message_id.into_owned(),
                 location: step.location.map(owned_location),
@@ -528,6 +529,13 @@ fn parse_payload_value(payload: &str) -> Result<Option<Incoming>, WireError> {
         || matches!(ty.as_str(), "session.created" | "permission.asked" | "form.created" | "session.archived" | "session.unarchived")
     {
         data["eventCreated"] = v["created"].clone();
+    }
+    // Match the server's step boundaries, including streamed frames that miss the fast path.
+    if matches!(ty.as_str(), "session.step.first-token" | "session.step.streamed")
+        && let Some(created) = v.get("created").and_then(framing::created_ms)
+        && data.is_object()
+    {
+        data["eventCreated"] = created.into();
     }
     // The location an event is about (a branch change's folder, the location `location.shutdown`
     // evicted, a location-scoped catalog update).

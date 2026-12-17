@@ -271,7 +271,7 @@ fn code_area_on<H: FilesHost + PopupHost + 'static>(
             },
             diagram: &|drawing, find| {
                 let marks = find.painter(p);
-                drawing.view::<H>(session_id, path, p, |id| marks(drawing, id))
+                drawing.view::<H>(s, session_id, path, p, |id| marks(drawing, id))
             },
             image_stage: &|img| image::stage(s, p, img),
             video_stage: &|v| video::stage(s, p, session_id, path, v),

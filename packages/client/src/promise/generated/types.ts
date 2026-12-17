@@ -273,6 +273,8 @@ export type GenerateUsage = { input?: number; output?: number }
 
 export type GenerateNative = { [x: string]: JsonValue }
 
+export type GenerateTranscriptionTiming = { text: string; startSeconds: number; endSeconds: number }
+
 export type GenerateVideoID = string
 
 export type BlobMetadata = { [x: string]: JsonValue }
@@ -532,6 +534,8 @@ export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
+
+export type ConfigProviderDiscoveryFormat = "openai" | "openrouter" | "litellm"
 
 export type ConfigModelReasoning =
   | { supported: false }
@@ -960,6 +964,8 @@ export type GenerateTranscriptionResult = {
   text: string
   language?: string
   duration?: number
+  segments?: Array<GenerateTranscriptionTiming>
+  words?: Array<GenerateTranscriptionTiming>
   cost?: MoneyUSD
   tokens?: GenerateUsage
   native?: GenerateNative
@@ -1172,6 +1178,7 @@ export type JobShell = {
   progress?: JobProgress
   shellID: string
   command: string
+  persistent?: boolean
 }
 
 export type JobSubagent = {
@@ -2891,7 +2898,7 @@ export type ModelInfo = {
   body?: { [x: string]: any }
   capabilities: ModelCapabilities
   variants: Array<ModelVariant>
-  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion }
+  experimental?: { speed?: ModelSpeed; promotion?: ModelPromotion; defaultVariant?: string }
   time: { released: number }
   cost: Array<ModelCost>
   status: "alpha" | "beta" | "deprecated" | "active"
@@ -3103,6 +3110,7 @@ export type ConfigEntry =
             headers?: { [x: string]: string }
             body?: { [x: string]: JsonValue }
             identity?: string
+            discovery?: { format: ConfigProviderDiscoveryFormat; path?: string }
             models?: {
               [x: string]: {
                 modelID?: string
@@ -3160,6 +3168,7 @@ export type ConfigEntry =
         experimental?: {
           portable_shell_scanner?: boolean
           codemode_vm?: boolean
+          session_tools?: boolean
           all_flags?: boolean
           todo?: boolean
           media_blob?: boolean
@@ -3170,6 +3179,7 @@ export type ConfigEntry =
           model_speeds?: boolean
           full_codemode?: boolean
           codemode_wait?: boolean
+          subagent_join?: boolean
           codemode_repl?: boolean
           codemode_shell_timeout?: boolean
           codemode_agents?: boolean
@@ -3180,7 +3190,6 @@ export type ConfigEntry =
           idle_compaction?: boolean
           compaction_jobs?: boolean
           compaction_limits?: boolean
-          session_tools?: boolean
           sqlite_fts?: boolean
           portkey?: boolean
           bifrost?: boolean
@@ -3188,6 +3197,7 @@ export type ConfigEntry =
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
+          no_project?: boolean
           sidebar_multi_select?: boolean
           env_secrets?: boolean
           video_generate?:
@@ -4773,6 +4783,7 @@ export type ExperimentalGenerateTranscriptionInput = {
   readonly audio: { readonly data: string; readonly mime: string; readonly name?: string }
   readonly language?: string | undefined
   readonly prompt?: string | undefined
+  readonly timestamps?: "segment" | "word" | undefined
 }
 
 export type ExperimentalGenerateTranscriptionOutput = GenerateTranscriptionResponse["data"]
@@ -5778,6 +5789,8 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
+
+export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

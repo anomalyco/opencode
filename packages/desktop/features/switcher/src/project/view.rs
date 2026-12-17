@@ -2,17 +2,24 @@
 //! `<Dialog size="large" fit>` on `bg-base` with `--v2-elevation-overlay` and 12 pt corners.
 
 use opencode_i18n::t;
+use opencode_search::query::{Highlight, Lit};
 use opencode_ui::dialog as dlg;
 use opencode_ui::focus::FocusExt as _;
 use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
-use opencode_ui::style::UI;
+use opencode_ui::style::{UI, hover_reveal};
 use opencode_ui::widgets::DialogSize;
 use rune::{Cx, Direction, El, PointerEvent, Tx, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
 use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, active, branches, rows, servers};
+
+static DASHED_SQUARE: rune::Icon = rune::Icon {
+    name: "dashed-square",
+    view: 16.0,
+    body: r#"<path d="M4 2.5H2.5V4 M6.5 2.5H9.5 M12 2.5H13.5V4 M13.5 6.5V9.5 M13.5 12V13.5H12 M9.5 13.5H6.5 M4 13.5H2.5V12 M2.5 9.5V6.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 /// The dialog (`<Dialog size="large" fit>`, `new-session/location/dialog.tsx`): large, on bg-base
 /// with `--v2-elevation-overlay` and 12 pt corners, as tall as it needs up to the size's height,
@@ -69,6 +76,7 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
         list = list.child(dlg::compact_empty_box(p, "project-switcher-empty", (!waiting).then(|| t!("palette.empty"))));
         content_h += dlg::COMPACT_EMPTY_H;
     }
+    let numbered = host.offers_scratch();
     let mut shown_other_heading = false;
     for (idx, r) in list_rows.iter().enumerate() {
         if !q.is_empty() && open.mode == StepMode::Projects && r.section == "Other projects" && !shown_other_heading {
@@ -85,7 +93,19 @@ pub fn view<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El
             content_h += 7.0;
         }
         let checked = current.is_some_and(|dir| matches!(&r.kind, RowKind::Worktree { directory, .. } if same_dir(directory, dir)));
-        list = list.child(draw_row(s, p, r, lit.as_deref() == Some(r.key.as_str()), q, w).children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
+        let shortcut = match r.kind {
+            RowKind::Project { .. } if numbered => Bind::TABS.get(idx).copied(),
+            RowKind::NoProject => Some(Bind::NoProject),
+            RowKind::Add => Some(Bind::OpenProject),
+            _ => None,
+        };
+        let active = lit.as_deref() == Some(r.key.as_str());
+        let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
+        // The default first highlight isn't a keyboard choice.
+        let keyboard = matches!(&open.active, Highlight::Chosen { key, by: Lit::Keys } if key == &r.key);
+        let line = draw_row(s, p, r, active, q, w, numbered && !keyboard)
+            .children(shortcut.map(|bind| keycap::chord(p, bind.keycaps(), KeycapSize::Md, tone)));
+        list = list.child(line.children(checked.then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))));
         content_h += 34.0;
     }
     content_h -= 2.0;
@@ -129,7 +149,7 @@ fn same_dir(a: &str, b: &str) -> bool {
 /// A row (`palette-menu-row` at `data-size="compact"`, `dialog.css:97-121`): 28 tall, 6 in, 6 pt
 /// corners, the hover overlay while lit; its glyph, then its title (13 at 530) and its folder
 /// or description in faint, both cut with an ellipsis, and a chevron where it steps in.
-fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, active: bool, q: &str, w: f32) -> El {
+fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, active: bool, q: &str, w: f32, reveal_on_hover: bool) -> El {
     let host: &dyn ProjectSwitcherHost = s;
     let key = r.key.clone();
     let hover = r.key.clone();
@@ -142,21 +162,14 @@ fn draw_row<H: ProjectSwitcherHost + 'static>(s: &H, p: &Pal, r: &SwitcherRow, a
         .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| super::row_pointer_move(s, &hover, ev, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| super::choose(s, &key, tx));
     match &r.kind {
-        RowKind::Add if multi => {
-            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
-            line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
-                .child(drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx)))
-        }
-        RowKind::Add => {
-            let tone = if active { KeycapTone::Selected } else { KeycapTone::Row };
-            line.child(keycap::chord(p, Bind::OpenProject.keycaps(), KeycapSize::Md, tone))
-        }
+        RowKind::Add => line.children(multi.then(|| drill(p, "psw-drill-servers", t!("session.new.location.servers"), |s: &mut H, tx: &mut Tx| super::choose(s, "+add", tx)))),
         RowKind::Other { .. } => line.child(drill(p, "psw-drill-other", t!("session.new.location.otherProjects"), |s: &mut H, tx: &mut Tx| super::choose(s, "other", tx))),
         RowKind::Project { id, drillable: true, server, .. } => {
             let (pid, server, key) = (id.clone(), server.clone(), r.key.clone());
-            line.child(drill(p, &format!("psw-drill-{id}"), t!("session.new.location.worktrees"), move |s: &mut H, tx: &mut Tx| {
+            let button = drill(p, &format!("psw-drill-{id}"), t!("session.new.location.worktrees"), move |s: &mut H, tx: &mut Tx| {
                 super::drill_server_worktrees(s, server.clone(), &pid, key.clone(), tx)
-            }))
+            });
+            line.hover_group().child(if reveal_on_hover { hover_reveal(button) } else { button })
         }
         _ => line,
     }
@@ -212,6 +225,10 @@ fn row_main(s: &dyn ProjectSwitcherHost, p: &Pal, r: &SwitcherRow, q: &str, w: f
             .child(icon(&ic::MENU, 16.0).color(p.icon_muted))
             .child(title.shrink().min_w(0.0))
             .child(text(count.to_string()).font(UI.features("\"tnum\"")).color(p.faint)),
+        RowKind::NoProject => main
+            .child(icon(&DASHED_SQUARE, 16.0).color(p.icon_muted))
+            .child(title.shrink().min_w(0.0))
+            .children(s.draft_dir().is_some_and(opencode_kit::path::is_scratch).then(|| icon(&ic::CHECK, 16.0).color(p.icon_muted))),
         RowKind::Add => main.child(icon(&ic::PLUS, 16.0).color(p.icon_muted)).child(title.shrink().min_w(0.0)),
     }
 }

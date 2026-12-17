@@ -133,11 +133,7 @@ pub async fn run(input: Input) -> Result<(), String> {
         consumer: RefCell::default(),
         render,
     });
-    let result = run.clone().settle(stream).await;
-    if let Some(consumer) = run.consumer.borrow_mut().take() {
-        consumer.abort();
-    }
-    result
+    run.clone().settle(stream).await
 }
 
 /// Parses an event for `Run::consume`. Text and reasoning deltas, most of a reply, reach no branch there, so
@@ -161,6 +157,15 @@ fn parse(event: Result<Box<RawValue>, ApiError>) -> Option<Result<Value, ApiErro
 
 impl Run {
     async fn settle(self: Rc<Self>, stream: Events) -> Result<(), String> {
+        let result = self.clone().settle_run(stream).await;
+        if let Some(consumer) = self.consumer.borrow_mut().take() {
+            consumer.abort();
+        }
+        self.cancel_persistent_shells().await;
+        result
+    }
+
+    async fn settle_run(self: Rc<Self>, stream: Events) -> Result<(), String> {
         // The lifecycle keeps running after an abort, as the TS promise does, so an admission in flight
         // still completes and cancellation can see it.
         let lifecycle = tokio::task::spawn_local(self.clone().lifecycle(stream));
@@ -469,9 +474,13 @@ impl Run {
             Err(ApiError::UnsupportedContentType(_)) => json!([]),
             Err(error) => return Err(error.error_message()),
         };
+        // A persistent shell outlives the task on purpose; waiting on it would keep the run open forever.
         let running: Vec<Value> = array(&jobs)
             .iter()
-            .filter(|job| job["time"]["started"].as_f64().is_some_and(|started| started >= since))
+            .filter(|job| {
+                job["time"]["started"].as_f64().is_some_and(|started| started >= since)
+                    && !(text(&job["kind"]) == "shell" && job["persistent"].as_bool() == Some(true))
+            })
             .cloned()
             .collect();
         for job in &running {
@@ -493,13 +502,37 @@ impl Run {
                 return Ok(Some(running));
             }
         }
+        // Only tracked sessions wake this wait. An older child may itself be waiting for this run to exit.
         let active = self.data(Client::session_active_call()).await.map_err(|error| error.error_message())?;
-        for session in active.as_object().into_iter().flat_map(|active| active.keys()) {
-            if self.owns(session).await {
-                return Ok(Some(running));
-            }
-        }
-        Ok(None)
+        Ok(sessions.iter().any(|session| active.get(session).is_some()).then_some(running))
+    }
+
+    // Persistent shells outlive the turn by design; stop this run's remaining ones before the process exits.
+    async fn cancel_persistent_shells(&self) {
+        let Admission::Admitted(since) = *self.admission.borrow() else { return };
+        let input = ExperimentalJobListInput {
+            session_id: Some(SessionID(self.input.session_id.clone())),
+            descendants: Some(true),
+            ..Default::default()
+        };
+        let Ok(jobs) = self.data(Client::experimental_job_list_call(&input)).await else { return };
+        let client = &self.input.client;
+        join_all(
+            array(&jobs)
+                .iter()
+                .filter_map(|job| {
+                    let started = job["time"]["started"].as_f64()?;
+                    (started >= since && text(&job["kind"]) == "shell" && job["persistent"].as_bool() == Some(true))
+                        .then(|| text(&job["id"]).to_owned())
+                })
+                .map(|id| {
+                    let input = ExperimentalJobCancelInput { id };
+                    async move {
+                        let _ = client.experimental_job_cancel(&input).await;
+                    }
+                }),
+        )
+        .await;
     }
 
     fn add_job_session(&self, session: &str) {
@@ -1128,6 +1161,7 @@ fn part_id(event_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opencode_api::memory::Route;
 
     fn idle(id: &str, outcome: &str, error: Option<Value>) -> Value {
         json_object! { "id": id, "type": "idle", "outcome": outcome, "error"?: error }
@@ -1266,6 +1300,248 @@ mod tests {
                     "/api/session/ses_1/permission/per_req/reply".into(),
                     Some(json!({ "decision": "reject", "message": PERMISSION_REJECTED_FEEDBACK })),
                 ),
+            ]
+        );
+    }
+
+    fn test_run(
+        client: Client,
+        session_id: &str,
+        message_id: &str,
+        admission: Admission,
+        signal: watch::Receiver<bool>,
+    ) -> Rc<Run> {
+        Rc::new(Run {
+            input: Input {
+                client,
+                session_id: session_id.to_owned(),
+                directory: "/project".into(),
+                message: String::new(),
+                files: Vec::new(),
+                agent: None,
+                model: None,
+                thinking: false,
+                json: false,
+                auto: false,
+                standalone: false,
+                signal,
+                exit: Rc::new(Cell::new(0)),
+            },
+            message_id: message_id.to_owned(),
+            phase: Cell::new(Phase::Running),
+            promoted: Cell::new(false),
+            admission: watch::channel(admission).0,
+            failure: RefCell::default(),
+            outcomes: RefCell::default(),
+            job_sessions: RefCell::new(vec![session_id.to_owned()]),
+            ended: watch::channel(Ok(0)).0,
+            owned: RefCell::new(HashMap::from([(session_id.to_owned(), true)])),
+            consumer: RefCell::default(),
+            render: Renderer {
+                session_id: session_id.to_owned(),
+                directory: "/project".into(),
+                json: false,
+                thinking: false,
+                starts: RefCell::default(),
+                tools: RefCell::default(),
+                steps: RefCell::default(),
+                printed: RefCell::default(),
+            },
+        })
+    }
+
+    fn run_for_background(client: Client, session_id: &str, since: f64) -> Rc<Run> {
+        let (_tx, signal) = watch::channel(false);
+        test_run(client, session_id, "msg_1", Admission::Admitted(since), signal)
+    }
+
+    #[test]
+    fn persistent_shells_do_not_hold_a_run_open() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::{Memory, Route};
+
+        let routes = |jobs: Value| {
+            Memory::new(vec![
+                Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+                Route::json("GET", "/api/session/:session/inbox", 200, &json!({ "data": [] })),
+                Route::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+            ])
+        };
+        let persistent = json!({
+            "kind": "shell",
+            "id": "sh_serve",
+            "sessionID": "ses_1",
+            "status": "running",
+            "shellID": "sh_serve",
+            "command": "bun dev",
+            "persistent": true,
+            "time": { "started": 2.0 }
+        });
+        let non_persistent = json!({
+            "kind": "shell",
+            "id": "sh_train",
+            "sessionID": "ses_1",
+            "status": "running",
+            "shellID": "sh_train",
+            "command": "python train.py",
+            "time": { "started": 2.0 }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+
+        let client =
+            Client::with_transport("http://opencode.local", Arc::new(routes(json!([persistent.clone()])))).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        assert_eq!(runtime.block_on(run.background()).unwrap(), None);
+
+        let client =
+            Client::with_transport("http://opencode.local", Arc::new(routes(json!([persistent, non_persistent]))))
+                .unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let pending = runtime.block_on(run.background()).unwrap().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0]["id"], "sh_train");
+    }
+
+    fn shell_job(id: &str, session: &str, started: f64, persistent: bool) -> Value {
+        json!({
+            "kind": "shell",
+            "id": id,
+            "sessionID": session,
+            "status": "running",
+            "shellID": id,
+            "command": "bun dev",
+            "persistent": persistent,
+            "time": { "started": started }
+        })
+    }
+
+    fn cancelled_paths(memory: &opencode_api::memory::Memory) -> Vec<String> {
+        let mut paths: Vec<_> = memory
+            .requests()
+            .into_iter()
+            .filter(|request| request.method == "POST" && request.path.ends_with("/cancel"))
+            .map(|request| request.path)
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn settle_routes(jobs: Value) -> Vec<Route> {
+        vec![
+            Route::json(
+                "POST",
+                "/api/session/:session/prompt",
+                200,
+                &json!({ "data": { "time": { "created": 1.0 } } }),
+            ),
+            Route::body("POST", "/api/experimental/session/:session/wait", 204, None, ""),
+            Route::json(
+                "GET",
+                "/api/session/:session/message",
+                200,
+                &json!({ "data": [
+                    { "id": "msg_idle", "type": "idle", "outcome": "succeeded", "time": { "created": 5 } },
+                    { "id": "msg_1", "type": "user", "text": "hello", "time": { "created": 1 } }
+                ] }),
+            ),
+            Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+            Route::json("GET", "/api/session/:session/inbox", 200, &json!({ "data": [] })),
+            Route::json("GET", "/api/session/active", 200, &json!({ "data": {} })),
+            Route::body("POST", "/api/experimental/job/:id/cancel", 204, None, ""),
+        ]
+    }
+
+    #[test]
+    fn persistent_shell_cleanup_cancels_only_this_runs_shells_in_its_tree() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::{Memory, Route};
+
+        let jobs = json!([
+            shell_job("sh_old", "ses_1", 0.0, true),
+            shell_job("sh_serve", "ses_1", 2.0, true),
+            shell_job("sh_child_serve", "ses_child", 2.0, true),
+            shell_job("sh_train", "ses_1", 2.0, false),
+        ]);
+        let memory = Memory::new(vec![
+            Route::json("GET", "/api/experimental/job", 200, &json!({ "data": jobs })),
+            Route::body("POST", "/api/experimental/job/:id/cancel", 204, None, ""),
+        ]);
+        let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
+        let run = run_for_background(client, "ses_1", 1.0);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(run.cancel_persistent_shells());
+        assert_eq!(
+            cancelled_paths(&memory),
+            vec![
+                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
+                "/api/experimental/job/sh_serve/cancel".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_normal_exit_cancels_persistent_shells_including_descendants() {
+        use std::sync::Arc;
+
+        use opencode_api::memory::Memory;
+
+        let jobs =
+            json!([shell_job("sh_serve", "ses_1", 2.0, true), shell_job("sh_child_serve", "ses_child", 2.0, true),]);
+        let memory = Memory::new(settle_routes(jobs));
+        let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
+        let (_tx, signal) = watch::channel(false);
+        let run = test_run(client, "ses_1", "msg_1", Admission::Admitted(1.0), signal);
+        let stream: Events = Box::pin(futures_util::stream::pending::<Result<Value, ApiError>>());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            run.clone().settle(stream).await.unwrap();
+        });
+        assert_eq!(
+            cancelled_paths(&memory),
+            vec![
+                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
+                "/api/experimental/job/sh_serve/cancel".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_aborted_run_cancels_persistent_shells_including_descendants() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use opencode_api::memory::Memory;
+
+        let jobs =
+            json!([shell_job("sh_serve", "ses_1", 2.0, true), shell_job("sh_child_serve", "ses_child", 2.0, true),]);
+        let mut routes = settle_routes(jobs);
+        let wait = routes.remove(1);
+        routes.insert(1, wait.held());
+        let memory = Memory::new(routes);
+        let client = Client::with_transport("http://opencode.local", Arc::new(memory.clone())).unwrap();
+        let (abort, signal) = watch::channel(false);
+        let run = test_run(client, "ses_1", "msg_1", Admission::Admitted(1.0), signal);
+        let stream: Events = Box::pin(futures_util::stream::pending::<Result<Value, ApiError>>());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let task = tokio::task::spawn_local({
+                let run = run.clone();
+                async move { run.settle(stream).await }
+            });
+            while !memory.requests().iter().any(|request| request.method == "POST" && request.path.ends_with("/wait")) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            abort.send_replace(true);
+            memory.release("/api/experimental/session/:session/wait");
+            task.await.unwrap().unwrap();
+        });
+        assert_eq!(
+            cancelled_paths(&memory),
+            vec![
+                "/api/experimental/job/sh_child_serve/cancel".to_owned(),
+                "/api/experimental/job/sh_serve/cancel".to_owned(),
             ]
         );
     }

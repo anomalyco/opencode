@@ -15,7 +15,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::Launcher;
+use crate::{APPS, Launcher};
 
 /// A console process (`subl.exe`, CLI shims) starts without flashing a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -55,6 +55,9 @@ impl Launcher for Win {
                 start(Command::new("explorer.exe").arg(&clean))
             }
             Some(app) => {
+                if !APPS.iter().any(|a| a.open_with == app) {
+                    return Err("Unknown external application".into());
+                }
                 let exe = resolve(app, |k| std::env::var_os(k)).ok_or_else(|| format!("{app} isn't installed"))?;
                 if harness_log::record("openIn", &[("path", &clean), ("app", app)]) {
                     return Ok(());

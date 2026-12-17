@@ -26,7 +26,7 @@ use serde_json::Value;
 use session_view::palette::Pal;
 
 use crate::panels::SessionPane;
-use crate::{App, Source};
+use crate::{App, Route, Source};
 
 pub(crate) static FILES: Slot<FilesPane> = Slot::new();
 
@@ -43,7 +43,6 @@ impl FilesHost for App {
         fn open_in_path(&self, rel: &str) -> Option<String>;
         fn side_open(&self) -> bool;
         fn active_file_tab(&self) -> Option<(String, Option<String>)>;
-        fn try_open_artifact_link(&mut self, sid: &str, href: &str) -> bool;
         fn ensure_session_review(&mut self, sid: &str);
     }
     crate::kernel::forward_self_to!(crate::open_in =>
@@ -62,6 +61,70 @@ impl FilesHost for App {
         fn forget_pdf_session(&mut self, sid: &str) = forget_session;
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
+
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        match &*self.route {
+            Route::Session { server, id }
+                if !self.live()
+                    || crate::servers::runtime::same_peer_key(
+                        server,
+                        crate::servers::runtime::active(self),
+                    ) =>
+            {
+                Some(id.as_str())
+            }
+            _ => None,
+        }
+    }
+
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let srv = self.live_server_ref()?;
+        if let Some(info) = self.session_untracked(sid) {
+            return (!info.directory.is_empty())
+                .then(|| (srv.base.clone(), info.directory.as_str().to_owned()));
+        }
+        let active = self.checkout.active_untracked();
+        let mut found: Option<(&opencode_kit::servers::ServerKey, Option<String>)> = None;
+        for key in self.checkout.keys_untracked_ref().skip(1) {
+            if crate::servers::runtime::same_peer_key(key, active) {
+                continue;
+            }
+            let Some(dir) = self
+                .checkout
+                .with_parked_nav(key, |link, _, _, _, _| {
+                    link.with_home_data(|_, sessions, _, _, _| {
+                        sessions.iter().find(|s| s.id == sid).map(|s| s.directory.as_str().to_owned())
+                    })
+                })
+                .flatten()
+                .flatten()
+            else {
+                continue;
+            };
+            if let Some((prev, _)) = &found {
+                if !crate::servers::runtime::same_peer_key(prev, key) {
+                    return None;
+                }
+                continue;
+            }
+            found = Some((key, (!dir.is_empty()).then_some(dir)));
+        }
+        let (key, Some(dir)) = found? else { return None };
+        #[cfg(not(target_arch = "wasm32"))]
+        let base = crate::servers::runtime::live_server_for_key(self, key)?.base;
+        #[cfg(target_arch = "wasm32")]
+        let base = {
+            if crate::servers::runtime::signed_out(key) {
+                return None;
+            }
+            crate::servers::runtime::listed()
+                .into_iter()
+                .find(|l| l.key == *key && !l.signed_out)
+                .map(|l| l.server.base)
+                .or_else(|| key.is_sidecar().then(crate::servers::runtime::own_server).flatten().map(|s| s.base))?
+        };
+        Some((base, dir))
+    }
 
     fn session_physical_directory(&self, sid: &str) -> Option<String> {
         let dir = self.session_directory(sid).filter(|d| !d.is_empty()).unwrap_or_else(|| self.draft_dir());
@@ -111,17 +174,50 @@ impl FilesHost for App {
     fn markdown_pictures(&self) -> Option<Pictures> {
         // A tracked read: the store is touched as its pictures land and decode
         // (`composer_input.attach`), so a file that draws images builds again.
-        let store = self.composer_ext.attach.store.markdown.clone();
+        let media = &self.composer_ext.attach.store;
+        let store = media.markdown.clone();
         Some(Pictures {
             version: store.version(),
             read: std::rc::Rc::new(move |directory, src| store.image(directory, src)),
+            viewing: media.viewing.as_ref().map(|v| v.id().to_owned()),
+            flight: session_view::images::viewer::flight(self),
         })
+    }
+
+    fn open_markdown_image(
+        &mut self,
+        id: &str,
+        name: &str,
+        directory: Option<&str>,
+        src: &str,
+        image: rune::Image,
+        tx: &mut Tx,
+    ) {
+        session_view::images::viewer::open_markdown_image(self, id, name, directory, src, image, None, tx);
+    }
+
+    fn open_diagram_id(&self) -> Option<u64> {
+        self.timeline_fx.diagram.open_file_id()
+    }
+
+    fn open_diagram(
+        &mut self,
+        id: u64,
+        source: std::rc::Rc<str>,
+        style: std::rc::Rc<rune_kit::MarkdownStyle>,
+        tx: &mut Tx,
+    ) {
+        crate::diagram::open_file(self, id, source, style, tx);
     }
 
     fn fixture_root(&self) -> Option<&Value> {
         matches!(*self.source, Source::Fixture)
             .then_some(&*self.fixture_run.fixture)
             .filter(|v| !v.is_null())
+    }
+
+    fn web_link_menu(&mut self, url: &str, press: rune::PointerPress, tx: &mut Tx) -> bool {
+        reply::web_menu(self, url, crate::surfaces::browser::links::LinkSource::FileViewer, press, tx)
     }
 
     fn route_web_link(&mut self, sid: Option<&str>, url: &str, from_file: bool, tx: &mut Tx) {
@@ -455,6 +551,29 @@ impl FilesHost for App {
             .get(sid)
             .and_then(|sr| sr.meta.iter().find(|m| m.path == path))
             .map(|m| m.status)
+    }
+
+    fn on_markdown_selection_change(&mut self, sid: &str, path: &str, scroll_key: &str, selection: MarkdownSelection<'_>, tx: &mut Tx) {
+        let update = match selection {
+            MarkdownSelection::Cleared => crate::quote::SelectionUpdate::Cleared,
+            MarkdownSelection::Dragging => crate::quote::SelectionUpdate::Dragging,
+            MarkdownSelection::Selected { text, truncated, backward, ident, marks } => {
+                crate::quote::SelectionUpdate::Selected { text, truncated, backward, ident, marks }
+            }
+        };
+        crate::quote::markdown_selection_changed(self, sid, path, scroll_key, update, tx);
+    }
+
+    fn can_quote_markdown_selection(&self, sid: &str, path: &str, selected: &str) -> bool {
+        crate::quote::QuoteHost::quote_session(self) == Some(sid)
+            && crate::quote::QuoteHost::markdown_quote_visible(self, sid, path)
+            && crate::quote::can_quote(self, selected)
+    }
+
+    fn quote_markdown_selection(&mut self, sid: &str, path: &str, selected: &str, tx: &mut Tx) {
+        if self.can_quote_markdown_selection(sid, path, selected) {
+            crate::quote::quote_selected_from(self, selected, crate::quote::file_source(path), false, None, tx);
+        }
     }
 }
 

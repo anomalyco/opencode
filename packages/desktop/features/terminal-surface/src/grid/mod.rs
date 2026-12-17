@@ -39,7 +39,6 @@ use self::shell::{
     finish_canvas_layer, finish_viewport, marks_a11y_el, on_screen_focus_change, pane_shell,
     resolve_pane_state, screen_a11y_shell, scrollbar_empty_el, scrollbar_island_snapshot,
 };
-use crate::mount::TextDrag;
 use crate::{TerminalSurfaceHost, TerminalTab, find};
 
 /// The terminal's pane, which owns its keys while the screen in it has focus.
@@ -336,7 +335,7 @@ fn prepare_viewport(
     };
     // Quote: a settled selection offers to go into the composer, under its last line (above
     // when that's the screen's bottom), as Desktop's `TerminalQuote` does.
-    let quote_pos = matches!(tab.drag.get(), TextDrag::Idle)
+    let quote_pos = (!tab.drag.get().is_selecting())
         .then(|| {
             let selected = tab.session.selected_text()?;
             host.can_quote_terminal_selection(&selected)
@@ -369,7 +368,7 @@ fn prepare_viewport(
         .pt(PAD_Y)
         .pb(PAD_Y)
         .cursor(Cursor::Text)
-        .pointer_buttons([PointerButton::Middle]);
+        .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
     ViewportPrep {
         input,
         text_input,

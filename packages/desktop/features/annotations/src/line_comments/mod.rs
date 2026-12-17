@@ -55,8 +55,34 @@ pub type SavedCommentsLoaded = Box<dyn FnOnce(Vec<(String, String)>) + Send>;
 pub trait LineCommentsHost: QuoteHost + opencode_kernel::AppEnv {
     /// Line-comments state (tracked read).
     fn line_comments(&self) -> &LineComments;
+    /// Line-comments state without registering a reactive read (for poll/tick gates).
+    fn line_comments_untracked(&self) -> &LineComments {
+        self.line_comments()
+    }
     /// Line-comments state (tracked write — callers only invoke when mutating).
     fn line_comments_mut(&mut self) -> &mut LineComments;
+
+    /// Active server key for stamping newly constructed [`Spot`] values (empty when unscoped).
+    fn comment_server(&self) -> String {
+        String::new()
+    }
+
+    /// Whether two serialized comment server keys refer to the same server peer.
+    fn same_comment_server(&self, a: &str, b: &str) -> bool {
+        a == b
+    }
+
+    /// Whether `spot` belongs to the currently active server (unscoped spots match).
+    fn spot_on_active_server(&self, spot: &Spot) -> bool {
+        spot.server.is_empty() || self.same_comment_server(&spot.server, &self.comment_server())
+    }
+
+    /// Whether the shared viewer for `spot` currently holds a selection on a different file, so
+    /// passive resync avoids clobbering it.
+    fn view_selection_on_other_file(&self, spot: &Spot) -> bool {
+        let _ = spot;
+        false
+    }
 
     /// The lines currently highlighted in the code or diff viewer at `spot`.
     fn view_selection(&self, spot: &Spot) -> Option<Range> {
@@ -165,6 +191,7 @@ impl Surface {
 /// Where a comment box stands: a session's file in a view.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Spot {
+    pub server: String,
     pub session: String,
     pub surface: Surface,
     pub path: String,
@@ -175,7 +202,7 @@ impl Spot {
     pub fn field_key(&self) -> String {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
-        (self.surface as u8, &self.path).hash(&mut h);
+        (&self.server, self.surface as u8, &self.path).hash(&mut h);
         format!("line-comment-field-{:016x}", h.finish())
     }
 }
@@ -227,7 +254,12 @@ impl LineComments {
     /// selection toolbar offers, and persistence queues.
     pub fn estimated_bytes(&self) -> usize {
         use std::mem::size_of;
-        let spot_b = |s: &Spot| s.session.capacity().saturating_add(s.path.capacity());
+        let spot_b = |s: &Spot| {
+            s.server
+                .capacity()
+                .saturating_add(s.session.capacity())
+                .saturating_add(s.path.capacity())
+        };
         let mention_b = |m: &crate::quote::comment::Mention| match m {
             crate::quote::comment::Mention::Idle => 0,
             crate::quote::comment::Mention::Dismissed { query, .. } => query.capacity(),

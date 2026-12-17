@@ -131,6 +131,7 @@ pub struct OverlayRegistration<S> {
     pub on_dismiss: Option<OverlayDismissFn<S>>,
     pub on_key: Option<OverlayKeyFn<S>>,
     pub render: Option<OverlayRenderFn<S>>,
+    pub(super) dismiss_only: bool,
 }
 
 impl<S> Clone for OverlayRegistration<S> {
@@ -144,6 +145,7 @@ impl<S> Clone for OverlayRegistration<S> {
             on_dismiss: self.on_dismiss,
             on_key: self.on_key,
             render: self.render,
+            dismiss_only: self.dismiss_only,
         }
     }
 }
@@ -161,6 +163,7 @@ impl<S> OverlayRegistration<S> {
             on_dismiss: None,
             on_key: None,
             render: None,
+            dismiss_only: false,
         }
     }
 
@@ -182,6 +185,7 @@ impl<S> OverlayRegistration<S> {
             on_dismiss,
             on_key,
             render: Some(render),
+            dismiss_only: false,
         }
     }
 
@@ -385,8 +389,19 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Registers a full overlay descriptor. Duplicate IDs panic on [`Self::resolve`].
-    pub fn register_overlay(&mut self, reg: OverlayRegistration<S>) {
+    pub fn register_overlay(&mut self, mut reg: OverlayRegistration<S>) {
+        reg.dismiss_only = false;
         let table = self.table_mut();
+        if let Some(existing) = table
+            .pending_overlays
+            .iter_mut()
+            .find(|entry| entry.id == reg.id && entry.dismiss_only)
+        {
+            reg.on_dismiss = existing.on_dismiss.or(reg.on_dismiss);
+            *existing = reg;
+            table.resolved = false;
+            return;
+        }
         table.pending_overlays.push(reg);
         table.resolved = false;
     }
@@ -406,7 +421,9 @@ impl<S> OverlayDispatcher<S> {
             table.resolved = false;
             return;
         }
-        table.pending_overlays.push(OverlayRegistration::new(id).with_dismiss(on_dismiss));
+        let mut reg = OverlayRegistration::new(id).with_dismiss(on_dismiss);
+        reg.dismiss_only = true;
+        table.pending_overlays.push(reg);
         table.resolved = false;
     }
 
@@ -547,7 +564,7 @@ impl<S> OverlayDispatcher<S> {
     }
 
     /// Applies overlay dismissal effects to `state` and `tx`: restores recorded focus via
-    /// `tx.focus(...)` and invokes any registered dismiss callback. Returns `true` if any
+    /// `tx.return_focus(...)` and invokes any registered dismiss callback. Returns `true` if any
     /// dismissal effect was processed.
     pub fn apply_effects(&self, effects: &[OverlayEffect], state: &mut S, tx: &mut rune::Tx) -> bool {
         let mut dismissed = false;
@@ -555,7 +572,7 @@ impl<S> OverlayDispatcher<S> {
             if let OverlayEffect::Dismissed { id, restore_focus } = effect {
                 dismissed = true;
                 if let Some(focus) = restore_focus {
-                    tx.focus(focus.clone(), tx.focus_visible());
+                    tx.return_focus(focus.clone(), tx.focus_visible());
                 }
                 self.dispatch(id, state, tx);
             }

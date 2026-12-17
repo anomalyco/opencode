@@ -355,6 +355,7 @@ import type {
   ExperimentalSpaceUnsubscribeInput,
   ExperimentalSpaceUnsubscribeOutput,
   ExperimentalSpaceResetOutput,
+  ExperimentalLocationScratchOutput,
   ShellListInput,
   ShellListOutput,
   ShellCreateInput,
@@ -1367,6 +1368,7 @@ export function make(options: ClientOptions) {
                 audio: input["audio"],
                 language: input["language"],
                 prompt: input["prompt"],
+                timestamps: input["timestamps"],
               },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 422, 502, 503],
@@ -2392,6 +2394,19 @@ export function make(options: ClientOptions) {
               successStatus: 204,
               declaredStatuses: [400, 401],
               empty: true,
+            },
+            requestOptions,
+          ),
+      },
+      location: {
+        scratch: (requestOptions?: RequestOptions) =>
+          request<ExperimentalLocationScratchOutput>(
+            {
+              method: "POST",
+              path: `/api/experimental/location/scratch`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 404, 503],
+              empty: false,
             },
             requestOptions,
           ),

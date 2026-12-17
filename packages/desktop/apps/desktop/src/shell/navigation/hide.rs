@@ -1,7 +1,7 @@
 //! Hide-until-reply tracking and automatic resurfacing on reply
 //! (`packages/app/src/shell/navigation/hide.ts`, `opencode#67795`).
 
-use super::view_model::{NavSession, Status, collect_input};
+use super::view_model::{NavSession, Status};
 use crate::{App, Route};
 
 /// The agent replied after `hidden_at`: a request arrived, or activity moved on and it is no longer working.
@@ -16,10 +16,16 @@ pub fn is_hidden_until_reply(session: &NavSession, hidden_at: Option<i64>) -> bo
 
 /// Clears `hiddenUntilReply` for sessions that have replied and marks them unread unless selected.
 pub fn prune_replied(s: &mut App) -> bool {
-    if !s.settings.new_navigation_enabled() || !crate::session_menu::preferences::has_hidden_until_reply() {
+    if !crate::session_menu::preferences::has_hidden_until_reply() {
         return false;
     }
-    let input = collect_input(s);
+    let stamp = super::reply_prune_stamp(s);
+    let nav = s.kernel.slots.untracked(&super::NEW_NAV);
+    if nav.reply_prune_stamp.get() == Some(stamp) {
+        return false;
+    }
+    nav.reply_prune_stamp.set(Some(stamp));
+    let input = super::cached_or_collect_input(s);
     let mut resurfaced = Vec::new();
     for ses in &input.sessions {
         if let Some(at) = ses.hidden_at
@@ -42,5 +48,7 @@ pub fn prune_replied(s: &mut App) -> bool {
             crate::session_menu::unread::set(s, &srv, &id, true);
         }
     }
+    let next_stamp = super::reply_prune_stamp(s);
+    s.kernel.slots.untracked(&super::NEW_NAV).reply_prune_stamp.set(Some(next_stamp));
     true
 }

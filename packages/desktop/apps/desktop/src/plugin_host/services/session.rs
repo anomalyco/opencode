@@ -19,7 +19,7 @@ use rune::Tx;
 pub(crate) use super::session_peer::{live_server, resolve_server_key};
 pub use super::session_peer::{model_version, models_version};
 pub(super) use super::session_peer::session_status_for;
-use super::session_peer::{build_models, build_servers, build_theme, peer_session_value, push_peer_sessions};
+use super::session_peer::{build_models, build_servers, build_theme, distinct_other_listed_keys, peer_session_value, push_peer_sessions};
 use super::{
     Data, HostCtx, JsError, JsResult, JsVal, Val, arg_str, arg_val, call_fn_val,
     lazy_signals, method, spec_half, with_app,
@@ -47,7 +47,7 @@ impl sessions_binding::Service for SessionsHost {
     fn get(&self, ctx: &mut HostCtx<'_>, id: String, server: Option<String>) -> JsResult<Encoded<Option<spec::Session>>> {
         with_app("Sessions.Get", |app| {
             let active = crate::servers::runtime::active(app);
-            if let Some(key) = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key).filter(|k| k != active) {
+            if let Some(key) = server.as_deref().filter(|s| !s.is_empty()).map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 peer_session_value(ctx, app, &key, &id).map(Encoded::Ready)
@@ -81,12 +81,10 @@ impl sessions_binding::Service for SessionsHost {
                 cx::read(Dep::Servers);
                 cx::read(Dep::AllSessions);
                 push_active(ctx, &mut items)?;
-                for listed in crate::servers::runtime::listed() {
-                    if !listed.signed_out && listed.key != active {
-                        push_peer_sessions(ctx, &mut items, &listed.key, dir_filter)?;
-                    }
+                for key in distinct_other_listed_keys(&active) {
+                    push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
                 }
-            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| *k != active) {
+            } else if let Some(key) = srv_opt.map(resolve_server_key).filter(|k| !crate::servers::runtime::same_peer_key(k, &active)) {
                 cx::read(Dep::Servers);
                 cx::read(Dep::PeerSessions(key.clone()));
                 push_peer_sessions(ctx, &mut items, &key, dir_filter)?;
@@ -117,7 +115,7 @@ impl sessions_binding::Service for SessionsHost {
             for tab in app.tabs.iter().filter(|t| t.kind == crate::tabs::TabKind::Session) {
                 // A tab of another server is what the window last read of it (its title and folder,
                 // its mark): the window works with one server at a time.
-                if tab.server == active {
+                if crate::servers::runtime::same_peer_key(&tab.server, &active) {
                     if let Some(v) = session_value(ctx, app, &tab.id)?.as_some() {
                         items.push(v);
                     }
@@ -158,9 +156,17 @@ pub(crate) struct UsageInputs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CachedAt { Found(usize), Empty, Compacted(usize) }
 
+/// Resolved context usage lookup, distinguishing a post-compaction window from an empty one.
+#[derive(Clone, Copy)]
+pub(crate) enum UsageLookup<'a> { Measured(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens), Compacted, Empty }
+
 impl CachedAt {
-    fn found(self) -> Option<usize> {
-        match self { Self::Found(at) => Some(at), Self::Empty | Self::Compacted(_) => None }
+    fn resolve(self, t: &opencode_kit::model::Transcript) -> UsageLookup<'_> {
+        match self {
+            Self::Found(i) => session_view::usage::at(t, i).map_or(UsageLookup::Empty, |(a, k)| UsageLookup::Measured(a, k)),
+            Self::Compacted(_) => UsageLookup::Compacted,
+            Self::Empty => UsageLookup::Empty,
+        }
     }
 }
 
@@ -193,7 +199,17 @@ pub(crate) fn last_usage_for<'a>(
     info: &'a opencode_kit::model::SessionInfo,
     t: Option<&'a opencode_kit::model::Transcript>,
 ) -> Option<(&'a opencode_kit::model::Assistant, opencode_kit::model::Tokens)> {
-    let t = t?;
+    if let UsageLookup::Measured(a, k) = usage_lookup_for(app, info, t) { Some((a, k)) } else { None }
+}
+
+/// Session `info`'s step whose tokens fill the context window (`session_view::usage`),
+/// or whether a completed compaction cleared the window without a newer measured reply.
+pub(crate) fn usage_lookup_for<'a>(
+    app: &'a App,
+    info: &'a opencode_kit::model::SessionInfo,
+    t: Option<&'a opencode_kit::model::Transcript>,
+) -> UsageLookup<'a> {
+    let Some(t) = t else { return UsageLookup::Empty };
     let id = info.id.as_str();
     let server = crate::servers::runtime::active(app);
     let transcripts = Stamp(rune::Tracked::id(&app.transcripts), app.own_transcript_version(id));
@@ -203,7 +219,7 @@ pub(crate) fn last_usage_for<'a>(
     if let Some((_, cached)) = last_usage.borrow().get(id).filter(|(k, _)| {
         &k.server == server && k.transcripts == transcripts && k.window == window && k.revert.as_deref() == revert
     }) {
-        return session_view::usage::at(t, cached.found()?);
+        return cached.resolve(t);
     }
     let held = |m: &str| app.holds(id, m);
     let mut cache = last_usage.borrow_mut();
@@ -237,7 +253,7 @@ pub(crate) fn last_usage_for<'a>(
         next
     };
     drop(cache);
-    session_view::usage::at(t, cached.found()?)
+    cached.resolve(t)
 }
 
 /// Session `info`'s project ID as Desktop's `MountedSession.project` resolves it
@@ -362,12 +378,16 @@ fn messages_version_for(
 ) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     info.revert().hash(&mut h);
+    let usage_state: u8 = if last.is_some() { 2 } else { u8::from(matches!(usage_lookup_for(app, info, t), UsageLookup::Compacted)) };
+    usage_state.hash(&mut h);
     if let Some(t) = t {
         t.total_message_count().hash(&mut h);
         if let Some(m) = t.messages.last() {
             m.id().hash(&mut h);
-            if let opencode_kit::model::Message::Assistant(a) = m {
-                a.completed.hash(&mut h);
+            match m {
+                opencode_kit::model::Message::Assistant(a) => a.completed.hash(&mut h),
+                opencode_kit::model::Message::Compaction(c) => std::mem::discriminant(&c.status).hash(&mut h),
+                _ => {}
             }
         }
         if let Some((a, k)) = last {
@@ -384,7 +404,7 @@ fn messages_version_for(
 }
 
 /// Session `id` as a `Session` record, kept per VM while its version and the server hold.
-fn session_value(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<TypedVal<Option<spec::Session>>> {
+pub(super) fn session_value(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsResult<TypedVal<Option<spec::Session>>> {
     let mut h = std::hash::DefaultHasher::new();
     (session_version(app, id), &app.server_key()).hash(&mut h);
     TypedVal::snapshot(

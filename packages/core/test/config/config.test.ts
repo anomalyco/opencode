@@ -91,13 +91,14 @@ const tool = (effect: "allow" | "deny") => ({ action: "tool.use", resource: "she
 
 const decodeRemote = Schema.decodeUnknownSync(ConfigIntegration.Remote)
 // The settings an integration's config may change, as it would send them, and as a person would set them instead.
-const remoteSettings = ["model", "default_agent", "compaction", "tool_output", "media"] as const
+const remoteSettings = ["model", "default_agent", "compaction", "tool_output", "media", "warming"] as const
 const consoleSettings = {
   model: "remote/console",
   default_agent: "console",
   compaction: { auto: false, buffer: "20%" },
   tool_output: { max_lines: 100 },
   media: { image: { max_width: 512 } },
+  warming: { interval: "auto", duration: "1 hour" },
 }
 const userSettings = {
   model: "remote/project",
@@ -105,6 +106,7 @@ const userSettings = {
   compaction: { auto: true },
   tool_output: { max_lines: 5000 },
   media: { image: { max_width: 2048 } },
+  warming: false,
 }
 
 const provider = {
@@ -721,6 +723,7 @@ describe("Config", () => {
       compaction: { buffer: "100%" },
       tool_output: { max_lines: -1 },
       media: { image: { max_width: "wide" } },
+      warming: { duration: "soon" },
     }
     for (const [key, value] of Object.entries(invalid)) {
       expect(decodeRemote({ ...valid, [key]: value })).toEqual(

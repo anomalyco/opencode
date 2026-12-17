@@ -125,7 +125,7 @@ pub(super) enum ReadEffect {
 
 /// Which sessions' pending requests this connection has read (`sync.run`'s done keys), the
 /// tabs waiting out their response-gated stagger or retry backoff, and SSE arrival epochs.
-pub(super) type StatusPollStamp = ([u64; 10], [u64; 9], u8, bool);
+pub(super) type StatusPollStamp = ([u64; 11], [u64; 9], u8, bool);
 
 /// Cached poll stamp paired with the earliest future timer deadline (`None` when quiet or
 /// waiting on an in-flight background read) so settled idle ticks skip scanning `sessions`.

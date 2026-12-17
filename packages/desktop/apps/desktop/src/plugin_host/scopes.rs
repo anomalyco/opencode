@@ -7,8 +7,10 @@
 //! isolated plugin (for example `goal` in `Composer`) never busts unrelated Titlebar, Sidebar,
 //! Session, Header, or Panels `region_with` caches.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_plugin_spec::{ContributionKind, MenuName, SlotName};
 
@@ -37,6 +39,13 @@ const MASK_PAGE_SLOTS: u8 = 1 << 6;
 const MASK_WINDOW_SLOTS: u8 = 1 << 7;
 const MASK_ALL: u8 = 0xFF;
 
+struct ScopeIndexEntry {
+    plugins_id: u64,
+    plugins_ver: u64,
+    contrib_epoch: u64,
+    by_scope: [Option<Rc<[usize]>>; SCOPE_COUNT],
+}
+
 thread_local! {
     static SCOPE_EPOCHS: [Cell<u64>; SCOPE_COUNT] = const {
         [
@@ -51,6 +60,48 @@ thread_local! {
     static PAGE_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
     static WINDOW_SLOTS_EPOCH: Cell<u64> = const { Cell::new(0) };
     static COMPOSER_PILL_CONTRIB_EPOCH: Cell<u64> = const { Cell::new(0) };
+    static SCOPE_INDEX: RefCell<VecDeque<ScopeIndexEntry>> = const { RefCell::new(VecDeque::new()) };
+}
+
+fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
+    const CAP: usize = 4;
+    let plugins_id = rune::Tracked::id(&app.plugins);
+    let plugins_ver = rune::Tracked::version(&app.plugins);
+    let contrib_epoch = super::contrib::epoch();
+    SCOPE_INDEX.with_borrow_mut(|entries| {
+        if let Some(pos) = entries.iter().position(|e| {
+            e.plugins_id == plugins_id && e.plugins_ver == plugins_ver && e.contrib_epoch == contrib_epoch
+        }) {
+            return entries[pos].by_scope[scope as usize].clone();
+        }
+        let plugins = rune::Tracked::untracked(&app.plugins);
+        let mut lists: [Vec<usize>; SCOPE_COUNT] = [const { Vec::new() }; SCOPE_COUNT];
+        for (idx, p) in plugins.list.iter().enumerate() {
+            let mask = contribs_mask(&p.half.contribs.borrow());
+            for (s, list) in lists.iter_mut().enumerate() {
+                if (mask & (1u8 << s)) != 0 {
+                    list.push(idx);
+                }
+            }
+        }
+        let next = ScopeIndexEntry {
+            plugins_id,
+            plugins_ver,
+            contrib_epoch,
+            by_scope: lists.map(|list| (!list.is_empty()).then(|| Rc::from(list))),
+        };
+        let pos = if let Some(pos) = entries.iter().position(|e| e.plugins_id == plugins_id) {
+            entries[pos] = next;
+            pos
+        } else {
+            if entries.len() >= CAP {
+                entries.pop_front();
+            }
+            entries.push_back(next);
+            entries.len() - 1
+        };
+        entries[pos].by_scope[scope as usize].clone()
+    })
 }
 
 fn bump_mask(mask: u8) {
@@ -279,6 +330,16 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     if include_titlebar_hover {
         (&plugins.titlebar_hover, &plugins.titlebar_focus, &plugins.titlebar_popovers, ui::titlebar_pill::overlay_owner(plugins), ui::titlebar_pill::attention_version(app)).hash(&mut h);
     }
+    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
+        // Always hash the updater's native progress pill and browser/PWA update pill even when
+        // zero plugins match this scope so updater pills remain reactive.
+        crate::updater::progress_pill(app).hash(&mut h);
+        crate::updater::web_update_pill(app).hash(&mut h);
+    }
+    let indices = scope_indices(app, scope);
+    if scope != SurfaceScope::Panels && indices.is_none() {
+        return h.finish();
+    }
     let active_sid = app.active_session_id();
     let shown_sid = active_sid.and_then(|id| app.displayed_session(id));
     let panel_sid = (scope == SurfaceScope::Panels).then(|| active_sid.map(|id| app.panel_root(id))).flatten();
@@ -290,63 +351,58 @@ fn surfaces_version_for(app: &App, scope: SurfaceScope, include_titlebar_hover: 
     // (`contribs`, `reads`, `panel_answers`, `panel_listed`, `titlebar_answers`): both can call
     // `app.side_width` -> `panels::wide` -> `panels::answer` (`borrow_mut()`s `panel_answers`).
     let mut dedup = panels::DepDeduper::new([active_sid, shown_sid, panel_sid, shown_panel_sid]);
-    for p in plugins.list.iter() {
-        let c = p.half.contribs.borrow();
-        if !plugin_in_scope(&c, scope) {
-            continue;
+    if let Some(indices) = indices {
+        for &idx in indices.iter() {
+            let Some(p) = plugins.list.get(idx) else { continue };
+            let c = p.half.contribs.borrow();
+            has_titlebar |= !c.titlebar_items.is_empty();
+            let has_titlebar_here = matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar)
+                && !c.titlebar_items.is_empty();
+            let has_dynamic_panel_meta = scope == SurfaceScope::Panels
+                && (c.panels.iter().any(|panel| {
+                    panel.f("list").is_some()
+                        || panel.f("tabTitle").is_some()
+                        || panel.f("enabled").is_some()
+                        || panel.f("closedTab").is_some()
+                        || panel.f("label").is_some()
+                        || panel.f("isWide").is_some()
+                }) || c.menu_items.iter().any(|m| m.spec.menu == MenuName::SessionPanel));
+            let reads = p.half.reads.borrow();
+            let mut matched_scoped_read = false;
+            for (key, deps) in reads.iter() {
+                if !surface_key_in_scope(key, scope) {
+                    continue;
+                }
+                if let Some(active) = active_sid
+                    && let Some(sid) = feature::surface_key_session(key, &c)
+                    && sid != active
+                    && Some(sid) != shown_sid
+                    && Some(sid) != panel_sid
+                    && Some(sid) != shown_panel_sid
+                {
+                    continue;
+                }
+                matched_scoped_read = true;
+                for dep in deps {
+                    dedup.hash_dep(app, plugins, dep, &mut h);
+                }
+            }
+            let hash_surface_ver =
+                has_titlebar_here || has_dynamic_panel_meta || reads.is_empty() || matched_scoped_read;
+            (
+                p.half.id.as_ref(),
+                p.life.listed(),
+                p.running(),
+                p.half.adopted_vm.get(),
+                hash_surface_ver.then(|| p.half.surface_version(p.script())),
+            )
+                .hash(&mut h);
         }
-        has_titlebar |= !c.titlebar_items.is_empty();
-        let has_titlebar_here = matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar)
-            && !c.titlebar_items.is_empty();
-        let has_dynamic_panel_meta = scope == SurfaceScope::Panels
-            && (c.panels.iter().any(|panel| {
-                panel.f("list").is_some()
-                    || panel.f("tabTitle").is_some()
-                    || panel.f("enabled").is_some()
-                    || panel.f("closedTab").is_some()
-                    || panel.f("label").is_some()
-                    || panel.f("isWide").is_some()
-            }) || c.menu_items.iter().any(|m| m.spec.menu == MenuName::SessionPanel));
-        let reads = p.half.reads.borrow();
-        let mut matched_scoped_read = false;
-        for (key, deps) in reads.iter() {
-            if !surface_key_in_scope(key, scope) {
-                continue;
-            }
-            if let Some(active) = active_sid
-                && let Some(sid) = feature::surface_key_session(key, &c)
-                && sid != active
-                && Some(sid) != shown_sid
-                && Some(sid) != panel_sid
-                && Some(sid) != shown_panel_sid
-            {
-                continue;
-            }
-            matched_scoped_read = true;
-            for dep in deps {
-                dedup.hash_dep(app, plugins, dep, &mut h);
-            }
-        }
-        let hash_surface_ver =
-            has_titlebar_here || has_dynamic_panel_meta || reads.is_empty() || matched_scoped_read;
-        (
-            p.half.id.as_ref(),
-            p.life.listed(),
-            p.running(),
-            p.half.adopted_vm.get(),
-            hash_surface_ver.then(|| p.half.surface_version(p.script())),
-        )
-            .hash(&mut h);
     }
     if scope == SurfaceScope::Panels {
         panels::hash_cached_deps(app, plugins, &mut dedup, &mut h);
     }
 
-    if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) {
-        // The updater's native progress pill and browser/PWA update pill.
-        crate::updater::progress_pill(app).hash(&mut h);
-        crate::updater::web_update_pill(app).hash(&mut h);
-    }
     if matches!(scope, SurfaceScope::Titlebar | SurfaceScope::Sidebar) && has_titlebar {
         let answers = plugins.titlebar_answers.borrow();
         if answers.is_empty() {

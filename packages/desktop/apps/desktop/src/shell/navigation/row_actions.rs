@@ -124,6 +124,7 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
             .hover(p.layer2)
             .on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
+                let before = (*s.route).clone();
                 match act {
                     RowAction::Archive => match archive_act {
                         ArchiveAction::Unarchive => {
@@ -154,6 +155,7 @@ pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], al
                         crate::session_menu::preferences::hide_until_reply(s, &srv, &id, live);
                     }
                 }
+                super::archive::animate_unless_switched(s, &before, tx);
             })
             .child(icon(glyph, 13.0).color(p.icon_muted));
         bar = bar.child(btn);
@@ -234,7 +236,9 @@ pub(super) fn open_session_menu(
         s.kernel.slots.get_mut(&crate::session_menu::MENUS).on = None;
         tx.instant();
         let Some(picked) = picked else { return };
+        let before = (*s.route).clone();
         if groups::run_group_menu(s, &key, picked, tx) {
+            super::archive::animate_unless_switched(s, &before, tx);
             return;
         }
         match picked {
@@ -276,5 +280,6 @@ pub(super) fn open_session_menu(
             "delete" => s.ask_delete_on(&srv, &sid),
             other => crate::session_menu::run(s, &target, other, tx),
         }
+        super::archive::animate_unless_switched(s, &before, tx);
     });
 }

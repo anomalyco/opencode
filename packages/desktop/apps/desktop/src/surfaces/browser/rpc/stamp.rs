@@ -19,8 +19,6 @@ pub(super) use poll::{
 
 /// Bit in [`ReconcileStamp::flags`] tracking `app.stops.active_sync.synced()`.
 const FLAG_ACTIVE_SYNC: u8 = 1 << 4;
-/// Bit in [`ReconcileStamp::flags`] tracking `TabLayout::Inbox`.
-const FLAG_INBOX_LAYOUT: u8 = 1 << 5;
 
 #[inline]
 fn cell<T>(t: &Tracked<T>) -> (u64, u64) {
@@ -292,9 +290,9 @@ fn live_browser_tabs_stamp(app: &App, st: &BrowserRpcState) -> (u64, u32) {
         (0, 0)
     } else {
         let (mut xor, mut count) = (0u64, 0u32);
-        for (sid, ids) in &browser.session_tabs {
+        for ((srv, sid), ids) in &browser.session_tabs {
             if super::comes_back::has_live_non_private_tab(browser, ids) {
-                xor ^= hash_str(sid);
+                xor ^= hash_pair(srv.as_str(), sid.as_str());
                 count = count.wrapping_add(1);
             }
         }
@@ -312,12 +310,7 @@ pub(super) fn reconcile_stamp(app: &App, st: &BrowserRpcState) -> ReconcileStamp
         | (u8::from(host.engine_remote_proxy()) << 1)
         | (u8::from(host.message_waker().is_some()) << 2)
         | (u8::from(app.persists()) << 3)
-        | if Tracked::untracked(&app.stops).active_sync.synced() { FLAG_ACTIVE_SYNC } else { 0 }
-        | if Tracked::untracked(&app.layout).motion.target() == crate::layout_state::TabLayout::Inbox {
-            FLAG_INBOX_LAYOUT
-        } else {
-            0
-        };
+        | if Tracked::untracked(&app.stops).active_sync.synced() { FLAG_ACTIVE_SYNC } else { 0 };
     ReconcileStamp {
         rpc_ver,
         active_server_hash: hash_str(crate::servers::runtime::active(app).as_str()),

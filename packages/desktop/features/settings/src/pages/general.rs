@@ -15,13 +15,9 @@ use rune::{Color, El, Tx, col, row, text};
 
 use super::{header_with, page_with};
 use crate::host::SettingsHost;
-use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::types::{DockPlacement, TabLayout, TerminalMarkShell};
-use crate::{Choice as _, FollowUp, Navigation, QuestionSubmitKey, Settings, StartIn, TabGrouping, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, setting_at, switch};
-
-fn proto_tabs(st: &Settings, _: &dyn SettingsHost) -> bool {
-    st.navigation_prototype() && st.navigation() == Navigation::Tabs
-}
+use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription};
+use crate::types::{DockPlacement, TerminalMarkShell};
+use crate::{Choice as _, FollowUp, QuestionSubmitKey, Settings, StartIn, TitlebarPosition, Worktree, change_settings, list, set_terminal_placement, setting, switch};
 
 fn is_macos(_: &Settings, _: &dyn SettingsHost) -> bool {
     cfg!(target_os = "macos")
@@ -118,31 +114,6 @@ const fn gen_select(
     PreferenceRow::select(PreferencePage::General, PreferenceKey::new(target, control), title, description, options, current, write)
 }
 
-/// Legacy Consolidated navigation prototype select rows (`interface-mode.tsx:42-52`).
-pub(crate) const PROTO_PREFERENCES: &[PreferenceRow] = &[
-    gen_select(
-        "settings-tab-position",
-        "settings-tab-position",
-        key!("settings.general.row.tabPosition.title"),
-        RowDescription::None,
-        |_| map_options(&[TabLayout::Horizontal, TabLayout::Vertical], TabLayout::name, TabLayout::label),
-        ChoiceCurrent::Static(|s| s.tab_position().name()),
-        ChoiceWrite::Host(|s, id, tx| s.set_tab_layout(TabLayout::parse(Some(id)), tx)),
-    )
-    .keywords("top side tabs position vertical horizontal")
-    .visible(proto_tabs),
-    gen_choice::<TabGrouping>(
-        "settings-tab-grouping",
-        "settings-tab-grouping",
-        key!("settings.general.row.tabGrouping.title"),
-        RowDescription::None,
-        |s| s.tab_grouping().name(),
-        |x, id| x.tab_grouping = TabGrouping::parse(Some(id)),
-    )
-    .keywords("group tabs project server none")
-    .visible(proto_tabs),
-];
-
 /// Primary General section switch and choice rows in rendered order.
 pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_select(
@@ -201,8 +172,19 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
     #[cfg(not(target_arch = "wasm32"))]
     gen_switch_host("settings-keep-service-running", "keep-service-running-switch", key!("settings.general.row.keepServiceRunning.title"), key!("settings.general.row.keepServiceRunning.description"), |s| s.keep_service_running, |s, on| s.set_keep_service_running(on))
-        .keywords("background service server quit exit close tray stop")
+        .keywords("background service server quit exit close stop")
         .omit_search_description(),
+    #[cfg(windows)]
+    gen_switch(
+        "settings-close-to-tray",
+        "close-to-tray-switch",
+        key!("rune.settings.general.row.closeToTray.title"),
+        key!("rune.settings.general.row.closeToTray.description"),
+        |s| s.close_to_tray,
+        |x, on| x.close_to_tray = on,
+    )
+    .keywords("close minimize hide tray background taskbar notification area windows")
+    .omit_search_description(),
     gen_switch("settings-mobile-diff-wrap", "mobile-diff-wrap-switch", key!("plugin.review.settings.wrapLines.title"), key!("plugin.review.settings.wrapLines.description"), |s| s.mobile_diff_wrap, |x, on| x.mobile_diff_wrap = on)
         .keywords("diff wrap lines")
         .omit_search_description(),
@@ -218,30 +200,6 @@ pub(crate) const TAIL_PREFERENCES: &[PreferenceRow] = &[
         .visible(is_macos)
         .omit_search_description(),
 ];
-
-#[inline(never)]
-fn interface_mode_row(p: &Pal, control: El) -> (&'static str, El) {
-    ("settings-tab-layout", setting_at(p, "settings-tab-layout", t!("settings.general.row.interfaceMode.title"), t!("settings.general.row.interfaceMode.description"), control, false))
-}
-
-#[inline(never)]
-fn navigation_mode_row(p: &Pal, control: El) -> (&'static str, El) {
-    ("settings-navigation", setting_at(p, "settings-navigation", t!("settings.general.row.navigation.title"), t!("settings.general.row.navigation.description"), control, false))
-}
-
-#[inline(never)]
-fn interface_rows<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<(&'static str, El)> {
-    let st = s.settings();
-    if st.new_navigation_enabled() {
-        return super::sidebar_nav::rows(s, p);
-    }
-    if !st.navigation_prototype() {
-        return vec![interface_mode_row(p, crate::mode_card::interface_control(s, p))];
-    }
-    let mut rows = vec![navigation_mode_row(p, crate::mode_card::navigation_control(s, p))];
-    preferences::push_rows(s, p, PROTO_PREFERENCES, &mut rows);
-    rows
-}
 
 #[inline(never)]
 fn terminal_placement_row(p: &Pal, control: El) -> (&'static str, El) {
@@ -278,7 +236,7 @@ fn general_section_frame(s: &dyn SettingsHost, p: &Pal, rows: Vec<(&str, El)>) -
 
 #[inline(never)]
 fn build_general_section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let mut rows = interface_rows(s, p);
+    let mut rows = super::sidebar_nav::rows(s, p);
     preferences::push_rows(s, p, MAIN_PREFERENCES, &mut rows);
     rows.push(terminal_placement_row(p, placement(s, p)));
     preferences::push_rows(s, p, TAIL_PREFERENCES, &mut rows);
@@ -315,13 +273,11 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         opencode_ui::scroller::device_scale().to_bits(),
         (opencode_ui::style::touch_controls(), opencode_ui::style::hover_none(), opencode_ui::style::settled_software()),
     );
-    let visible_servers = s.settings().new_navigation_enabled().then(|| super::sidebar_nav::visible_server_count(s));
     let general_inputs = (
         shared_inputs,
         s.narrow(),
         s.server_directory(),
         opencode_ui::keymap::overrides::version(),
-        visible_servers,
     );
     // Isolate native Preferences and Timeline sections from contributed plugin sections so
     // background plugin updates (e.g. `plugin:updater`) rebuild only their own small card.

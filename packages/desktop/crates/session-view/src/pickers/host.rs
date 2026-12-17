@@ -120,7 +120,7 @@ pub trait PickerHost: ComposerHost {
         let info = self.picker_running();
         let agent = pk.effective_agent(info.as_ref().map_or("", |i| i.agent.as_str()), self.picker_agent_enabled()).to_owned();
         if let Some(model) = info.map(|i| i.model).filter(|m| !m.id.is_empty()) {
-            return Selection { model, agent, effort: Effort::Chosen };
+            return self.with_inherited(Selection { model, agent, effort: Effort::Chosen });
         }
         let model = pk
             .catalog
@@ -128,6 +128,7 @@ pub trait PickerHost: ComposerHost {
             .get(&agent)
             .filter(|m| !pk.models_loaded() || pk.is_model_available(m))
             .cloned()
+            .map(|m| pk.with_remembered_speed(m))
             .or_else(|| self.picker_fallback_model())
             .unwrap_or_default();
         self.with_inherited(Selection { model, agent, effort: Effort::Inherited })
@@ -144,7 +145,16 @@ pub trait PickerHost: ComposerHost {
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
     /// `variant.current`).
     fn with_inherited(&self, pick: Selection) -> Selection {
-        self.pickers().resolve_selection(pick)
+        let mut pick = self.pickers().resolve_selection(pick);
+        // Only the Model favorites composer turns an implicit effort into a concrete choice.
+        // The classic picker (including provider-filtered opens) keeps its Default entry.
+        if opencode_kit::model::is_default_effort(&pick.model.variant)
+            && self.picker_uses_presets()
+            && let Some(level) = self.pickers().catalog.models.find_key(&pick.model.key()).and_then(|m| m.starting_effort())
+        {
+            level.clone_into(&mut pick.model.variant);
+        }
+        pick
     }
 
     /// What the next prompt switches the session to (`packages/app/src/composer/submit.ts`
@@ -202,6 +212,10 @@ pub trait PickerHost: ComposerHost {
             ),
             Kind::Effort => {
                 let variants = pk.catalog.models.iter().find(|m| m.id() == selection.model.id && m.provider() == selection.model.provider);
+                if self.picker_uses_presets() {
+                    let levels = variants.into_iter().flat_map(|m| m.effort_levels());
+                    return PickerItems::from_vec(levels.map(|v| Item::new(v.to_owned(), effort_label(v))).collect());
+                }
                 PickerItems::from_vec(
                     std::iter::once(Item::new("default", opencode_i18n::t!("common.default")))
                         .chain(variants.into_iter().flat_map(|m| &m.variants).map(|v| Item::new(v.clone(), effort_label(v))))
@@ -479,7 +493,12 @@ pub trait PickerHost: ComposerHost {
         if items.is_empty() { return; }
         let cur = self.picker_current(kind);
         let at = items.iter().position(|i| i.key == cur);
-        let next = items[cycle(items.len(), at, if backwards { -1 } else { 1 })].key.clone();
+        let next = if kind == Kind::Effort && at.is_none() && !backwards && self.picker_uses_presets() {
+            0
+        } else {
+            cycle(items.len(), at, if backwards { -1 } else { 1 })
+        };
+        let next = items[next].key.clone();
         self.apply_selection_for(kind, &next);
     }
 }

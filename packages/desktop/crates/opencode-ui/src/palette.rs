@@ -395,7 +395,7 @@ pub fn token(dark: bool, name: &str) -> Option<Color> {
     })
 }
 
-/// Parses a theme [`serde_json::Value`] via [`Theme::from_value`], rejecting non-ASCII `#...`
+/// Parses a theme [`serde_json::Value`] via [`Theme::from_json`], rejecting non-ASCII `#...`
 /// tokens so older `rune-core::color::hex` slices on 3-byte UTF-8 sequences can never panic on
 /// corrupt themes.
 pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<Theme, String> {
@@ -406,7 +406,7 @@ pub(crate) fn parse_theme_value(v: &serde_json::Value, dark: bool) -> Result<The
             return Err(format!("theme: non-ASCII hex value for {section}.{k}"));
         }
     }
-    Theme::from_value(v, dark)
+    Theme::from_json(&v.to_string(), dark)
 }
 
 fn default_theme(dark: bool) -> Option<Theme> {
@@ -420,11 +420,13 @@ fn load_theme(theme: usize, dark: bool) -> Option<(Theme, bool)> {
         match parse_theme_value(&v, dark) {
             Ok(t) => return Some((t, false)),
             Err(err) => {
-                eprintln!("opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default");
+                use std::io::Write as _;
+                writeln!(std::io::stderr(), "opencode-ui: warning=malformed_theme_json theme={theme} dark={dark} error={err:?} fallback=default").ok();
             }
         }
     } else if theme > 0 {
-        eprintln!("opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default");
+        use std::io::Write as _;
+        writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_json theme={theme} dark={dark} fallback=default").ok();
     }
     default_theme(dark).map(|t| (t, true))
 }
@@ -450,7 +452,7 @@ fn resolve_color(t: &Theme, fallback: &OnceCell<Option<Theme>>, dark: bool, name
     if let Some(c) = fallback.get_or_init(|| default_theme(dark)).as_ref().and_then(|d| d.try_color(name)) {
         return c;
     }
-    eprintln!("opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral");
+    { use std::io::Write as _; writeln!(std::io::stderr(), "opencode-ui: warning=missing_theme_token token={name:?} dark={dark} fallback=neutral").ok(); }
     if dark { Color::WHITE } else { Color::BLACK }
 }
 

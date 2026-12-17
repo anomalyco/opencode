@@ -406,46 +406,79 @@ pub(super) fn reload_or_wake(app: &mut App, host_id: u64, ignore_cache: bool) ->
     Ok(())
 }
 
+fn has_active_tab_rpc(att: &SessionAttachment, tab_id: u64) -> bool {
+    att.active_commands.iter().any(|c| c.target_host_tab() == tab_id)
+        || att
+            .trace_recording
+            .as_ref()
+            .is_some_and(|r| r.host_id == tab_id && r.auto_stopped.is_none())
+        || att
+            .cpu_started
+            .get(&tab_id)
+            .is_some_and(|r| r.auto_stopped.is_none())
+        || att.heap_chunks.contains_key(&tab_id)
+}
+
+/// Returns `true` if `tab_id` itself currently has active agent RPC work or live trace/CPU/heap
+/// profiling, without consulting any server checkout's session state or ancestry.
+fn is_tab_rpc_busy(app: &App, tab_id: u64) -> bool {
+    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
+    st.active_trace_host == Some(tab_id)
+        || st.router.owners_of(tab_id).iter().any(|owner| {
+            st.sessions
+                .get(&owner.key)
+                .is_some_and(|att| att.generation == owner.generation && has_active_tab_rpc(att, tab_id))
+        })
+}
+
+/// Whether `sid` or any descendant sub-agent on `srv` is currently busy (active or parked),
+/// mirroring `App::subtree_busy` without swapping checkouts.
+fn session_or_subtree_busy_on(
+    app: &App,
+    active_srv: &opencode_kit::servers::ServerKey,
+    srv: &opencode_kit::servers::ServerKey,
+    sid: &str,
+) -> bool {
+    if srv == active_srv {
+        return app.session_busy(sid) || app.subtree_busy(sid);
+    }
+    if super::super::reconcile::parked_session_busy(app, srv, sid) {
+        return true;
+    }
+    crate::servers::runtime::with_parked_browser_rpc_data(app, srv, |_, running, inboxes, pending, _| {
+        let descends = |x: &str| x != sid && crate::session_state::ancestors_any_on(app, srv, x, |a| a == sid);
+        if running.iter().any(|x| descends(x))
+            || inboxes.iter().any(|(x, inbox)| super::super::comes_back::inbox_has_work(inbox) && descends(x))
+        {
+            return true;
+        }
+        let is_perm = |p: &opencode_kit::model::Pending| matches!(p, opencode_kit::model::Pending::Permission { .. });
+        pending.iter().any(is_perm) && {
+            let root = crate::session_state::tab_root_of(app, srv, sid);
+            pending.iter().any(|p| is_perm(p) && crate::session_state::tab_root_of(app, srv, p.session()) == root)
+        }
+    })
+    .unwrap_or(false)
+}
+
 /// Returns `true` if `tab_id` or its owning session currently has active agent RPC work,
 /// live trace/CPU/heap profiling, or a busy agent turn (O(1) via `EventRouter`).
 pub fn is_tab_or_session_busy(app: &App, tab_id: u64) -> bool {
     let active_srv = crate::servers::runtime::active(app);
-    if let Some(sid) = app.browser_tab_session(tab_id) {
-        let srv = app.browser_server_for_session(Some(sid));
-        let busy = if srv == *active_srv {
-            app.session_busy(sid) || app.subtree_busy(sid)
-        } else {
-            super::super::reconcile::session_busy_on(app, &srv, sid)
-                || super::super::reconcile::parked_session_busy(app, &srv, sid)
-        };
-        if busy {
-            return true;
-        }
-    }
-    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
-    if st.active_trace_host == Some(tab_id) {
+    if let Some((srv, sid)) = app.browser_tab_owner(tab_id)
+        && session_or_subtree_busy_on(app, active_srv, srv, sid)
+    {
         return true;
     }
+    if is_tab_rpc_busy(app, tab_id) {
+        return true;
+    }
+    let st = app.kernel.slots.untracked(&super::super::BROWSER_RPC);
     st.router.owners_of(tab_id).iter().any(|owner| {
         st.sessions.get(&owner.key).is_some_and(|att| {
-            let session_busy = if att.server_key == *active_srv {
-                app.session_busy(&att.session_id) || app.subtree_busy(&att.session_id)
-            } else {
-                super::super::reconcile::session_busy_on(app, &att.server_key, &att.session_id)
-                    || super::super::reconcile::parked_session_busy(app, &att.server_key, &att.session_id)
-            };
             att.generation == owner.generation
-                && (att.active_commands.iter().any(|c| c.target_host_tab() == tab_id)
-                    || att
-                        .trace_recording
-                        .as_ref()
-                        .is_some_and(|r| r.host_id == tab_id && r.auto_stopped.is_none())
-                    || att
-                        .cpu_started
-                        .get(&tab_id)
-                        .is_some_and(|r| r.auto_stopped.is_none())
-                    || att.heap_chunks.contains_key(&tab_id)
-                    || (att.host_to_wire.contains_key(&tab_id) && session_busy))
+                && att.host_to_wire.contains_key(&tab_id)
+                && session_or_subtree_busy_on(app, active_srv, &att.server_key, &att.session_id)
         })
     })
 }

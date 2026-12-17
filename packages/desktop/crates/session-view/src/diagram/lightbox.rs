@@ -5,10 +5,11 @@
 //! the window, sized to fit; closing springs it back there before it goes. Mouse wheels, pinches,
 //! trackpad scrolls and drags move or zoom it at once, on the fingers.
 
+use opencode_ui::widgets::file_diagram_key;
 use rune::{Cx, Drag, El, Phase as Pointer, Spring, SpringPair, Transition, Tx, WheelEvent, el};
 use rune_kit::image_zoom::math::wheel_zoom_factor;
 
-use super::{Gesture, Open, Phase};
+use super::{Gesture, Open, Origin, Phase};
 use crate::TimelineHost;
 use crate::palette::Pal;
 
@@ -235,16 +236,19 @@ pub fn view<S: TimelineHost>(s: &S, p: &Pal, cx: &Cx<S>) -> Vec<El> {
     let Some(o) = &s.diagrams().open else { return Vec::new() };
     let shell = cx.layout("zoomed").or_else(|| cx.layout("window")).unwrap_or([0.0, 0.0, 1280.0, 820.0]);
     let win = [shell[2], shell[3]];
-    let Some(drawing) = rune_kit::mermaid::drawing(&o.seen.source, &o.seen.style, room(win)[0]) else { return Vec::new() };
+    let Some(drawing) = rune_kit::mermaid::drawing(&o.drawing.source, &o.drawing.style, room(win)[0]) else { return Vec::new() };
     let fit = Fit { k: fit_scale(win, drawing.size), win, size: drawing.size };
     s.diagrams().fit.set(fit);
-    let (card, k) = match o.phase {
-        Phase::Open => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
-        // Over its card in the reply, the drawing fitted inside it.
-        Phase::Opening | Phase::Closing { .. } => {
-            let [x, y, w, h] = o.seen.rect;
-            ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size))
-        }
+    // Read the card at both ends of the flight. Rune keeps its layout across
+    // rebuilds but doesn't fire layout callbacks again for an unchanged rect.
+    let target = match (o.phase, o.origin) {
+        (Phase::Open, _) => None,
+        (_, Origin::Reply(id)) => s.diagrams().seen.get(&id).map(|v| v.rect),
+        (_, Origin::File(id)) => cx.window_layout(&file_diagram_key(id)),
+    };
+    let (card, k) = match target {
+        Some([x, y, w, h]) => ([x - shell[0], y - shell[1], w, h], contain([w, h], drawing.size)),
+        None => (fit.card(o.zoom, o.pan), fit.place(o.zoom, o.pan).0),
     };
     let inset = |i: usize| (card[2 + i] - k * drawing.size[i]) / 2.0;
     let spring = flight(s);

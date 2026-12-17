@@ -13,7 +13,6 @@ pub mod host;
 pub mod import;
 pub mod jobs;
 pub mod remote_picker;
-pub mod sidebar;
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -40,6 +39,8 @@ pub const REMOTE_PICKER_OVERLAY_ID: &str = "dialog.remote_picker";
 /// Window-scoped project/sidebar UI state (everything except per-server `used` project IDs).
 #[derive(Default)]
 pub struct ProjectsInner {
+    /// The folder whose registration owns the draft's location lookup.
+    registration: Registration,
     /// Whether Home's compact project filter popover is open.
     pub home_menu_open: bool,
     /// The narrow Home's projects dropdown's width: its popover takes it (`sameWidth`).
@@ -53,10 +54,37 @@ pub struct ProjectsInner {
     pub organize_collapsed: bool,
     pub organize_expanded: HashSet<String>,
     pub organize_order: BTreeMap<String, Vec<String>>,
-    /// The Customize sidebar's view, filters and Show more counts (`sidebar-customized.tsx`).
-    pub customize: sidebar::Customize,
-    /// The Recent sidebar's pins and Show more count (`recent-sessions.tsx`).
-    pub recent: sidebar::Recent,
+}
+
+#[derive(Default)]
+enum Registration {
+    #[default]
+    Idle,
+    Opening { server: ServerKey, directory: String },
+}
+
+enum RegistrationEvent<'a> {
+    Started { server: ServerKey, directory: String },
+    Finished { server: ServerKey, requested: &'a str },
+}
+
+impl ProjectsInner {
+    pub fn registering(&self, key: &ServerKey, dir: &str) -> bool {
+        matches!(&self.registration, Registration::Opening { server, directory } if server == key && path::same(directory, dir))
+    }
+
+    fn step_registration(&mut self, event: RegistrationEvent<'_>) {
+        match event {
+            RegistrationEvent::Started { server, directory } => self.registration = Registration::Opening { server, directory },
+            RegistrationEvent::Finished { server, requested } if self.registering(&server, requested) => self.registration = Registration::Idle,
+            RegistrationEvent::Finished { .. } => {}
+        }
+    }
+}
+
+pub fn registration_finished(host: &mut dyn ProjectsHost, requested: &str) {
+    let server = host.active_server();
+    host.project_state_mut().step_registration(RegistrationEvent::Finished { server, requested });
 }
 
 /// Per-server `used` project IDs and window-scoped sidebar/Home project state, split into two
@@ -299,18 +327,39 @@ pub fn other_projects(host: &dyn ProjectsHost) -> Vec<&Project> {
         .collect()
 }
 
+/// Returns Home's active checkout directory on `server` when it matches `project` or one of its
+/// known secondary checkouts/sandboxes (comparing by `same_directory_key`).
+fn selected_checkout_for_project(host: &dyn ProjectsHost, server: &ServerKey, project: &Project) -> Option<String> {
+    let sel = home::selection(host);
+    if sel.server.as_ref() != Some(server) {
+        return None;
+    }
+    let selected_dir = sel.directory?;
+    let sel_key = opencode_servers::home::same_directory_key(&selected_dir);
+    if opencode_servers::home::same_directory_key(&project.directory) == sel_key
+        || host.has_worktree_at(project, path::trim(selected_dir.trim()))
+        || opencode_kit::project::project_sandboxes(&project.id)
+            .iter()
+            .any(|d| opencode_servers::home::same_directory_key(d) == sel_key)
+    {
+        return Some(selected_dir);
+    }
+    None
+}
+
 /// Removes project `id` from this client's used list (`HomeProjects` Close); the server keeps it.
-/// Clears Home's selection back to all projects on the active server if the hidden project was
-/// selected.
+/// Clears Home's selection back to all projects on the active server if the hidden project (or one
+/// of its secondary checkouts) was selected.
 pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
-    let dir = host.project(id).map(|p| opencode_servers::home::same_directory_key(&p.directory));
     let active_server = host.active_server();
-    let was_selected = dir.as_deref().is_some_and(|d| {
-        let sel = home::selection(host);
-        sel.server.as_ref() == Some(&active_server)
-            && sel.directory.as_deref().is_some_and(|sd| opencode_servers::home::same_directory_key(sd) == d)
-    });
+    let (dir, was_selected) = {
+        let h: &dyn ProjectsHost = host;
+        let project = h.project(id);
+        let dir = project.map(|p| opencode_servers::home::same_directory_key(&p.directory));
+        let was_selected = project.is_some_and(|p| selected_checkout_for_project(h, &active_server, p).is_some());
+        (dir, was_selected)
+    };
     let drop_ids: HashSet<String> = host
         .projects()
         .iter()
@@ -339,7 +388,12 @@ pub fn hide_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
 pub fn toggle_home_project(host: &mut dyn ProjectsHost, id: &str, tx: &mut Tx) {
     tx.instant();
     let server = host.active_server();
-    if let Some(dir) = host.project(id).map(|p| p.directory.clone()) {
+    let dir = {
+        let h: &dyn ProjectsHost = host;
+        h.project(id)
+            .map(|p| selected_checkout_for_project(h, &server, p).unwrap_or_else(|| p.directory.clone()))
+    };
+    if let Some(dir) = dir {
         home::toggle(host, &server, &dir);
     }
     host.project_state_mut().home_menu_open = false;
@@ -356,7 +410,14 @@ pub fn clear_home_project(host: &mut dyn ProjectsHost, tx: &mut Tx) {
 /// Resolves the project that owns `dir`: exact root or worktree sandbox first, then longest
 /// containing project root.
 pub fn project_at<'a>(host: &'a dyn ProjectsHost, dir: &str) -> Option<&'a Project> {
-    project_exactly_at(host, dir, "").or_else(|| project_containing(host, dir))
+    if path::is_scratch(dir) { return None; }
+    project_exactly_at(host, dir, "").or_else(|| {
+        // An explicitly chosen nested repo shouldn't briefly wear its parent's name.
+        if host.project_state().state_untracked().registering(&host.active_server(), dir) {
+            return None;
+        }
+        project_containing(host, dir)
+    })
 }
 
 /// Resolves a session's project (`projectForSession` in Desktop): a project rooted exactly at
@@ -373,6 +434,7 @@ pub fn project_for_session<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo) -> O
 /// (`packages/app/src/session/model.ts:129-135`, `session-identity-header.tsx:131-135`,
 /// `opencode#67144`): a `"global"` project only matches when its root equals `dir`.
 pub fn project_for_session_in<'a>(host: &'a dyn ProjectsHost, s: &SessionInfo, dir: &str) -> Option<&'a Project> {
+    if s.project.starts_with("scratch-") || path::is_scratch(dir) { return None; }
     let by_id = || (!s.project.is_empty() && s.project != "global").then(|| host.project(&s.project)).flatten();
     project_exactly_at(host, dir, &s.project)
         .or_else(by_id)
@@ -422,6 +484,7 @@ fn open_project_dialog_mode(host: &mut dyn ProjectsHost, stay_in_settings: bool,
     let title: String = opencode_i18n::t!("command.project.open").into();
     let target = server.clone();
     let on_pick: remote_picker::OnPick = Rc::new(move |h, dir, tx| {
+        tx.instant();
         if h.active_server() != target {
             h.switch_server(&target);
         }
@@ -457,7 +520,9 @@ pub fn try_open_project_dir(host: &mut dyn ProjectsHost, raw_dir: &str, start_se
     }
     host.set_draft_dir(dir.clone());
     if host.is_live() && !host.is_stage() {
-        if host.write_server(Write::OpenProject { directory: dir, start_session }) {
+        if host.write_server(Write::OpenProject { directory: dir.clone(), start_session }) {
+            let server = host.active_server();
+            host.project_state_mut().step_registration(RegistrationEvent::Started { server, directory: dir });
             host.set_status("Opening project…".into());
             return true;
         }
@@ -492,6 +557,7 @@ pub fn apply_project_opened(
     tx: &mut Tx,
 ) {
     tx.instant();
+    registration_finished(host, requested);
     *host.projects_mut() = projects;
     let dir = clean_dir(if location.directory.is_empty() { &location.project_directory } else { &location.directory });
     let root = clean_dir(if location.canonical.is_empty() { &dir } else { &location.canonical });
@@ -503,14 +569,32 @@ pub fn apply_project_opened(
     } else {
         ensure_local_project(host, if root == "/" { &dir } else { &root }, Some(&location.project_id))
     };
-    if !dir.is_empty() {
+    // Register secondary checkouts (e.g. a second clone sharing the same Git project ID) on the
+    // project's checkout root rather than collapsing them onto the canonical primary worktree.
+    let checkout_root = if location.project_id != "global" && project_id != "global" {
+        let proj_dir = clean_dir(&location.project_directory);
+        if proj_dir.is_empty() || proj_dir == "/" { dir.clone() } else { proj_dir }
+    } else {
+        dir.clone()
+    };
+    if !dir.is_empty()
+        && !checkout_root.is_empty()
+        && host
+            .project(&project_id)
+            .is_some_and(|p| !path::same(path::trim(&p.directory), path::trim(&checkout_root)))
+    {
+        opencode_kit::project::add_project_sandbox(&project_id, checkout_root.clone());
+    }
+    // The picker already installed the draft. Only adopt a canonicalized path if the
+    // user is still on that folder; a late reply mustn't reset a later choice.
+    if !dir.is_empty() && dir != requested && path::same(host.draft_dir(), requested) {
         host.set_draft_dir(dir.clone());
     }
     let resolved = host
         .project(&project_id)
         .map_or_else(|| if root == "/" { dir.clone() } else { root.clone() }, |p| p.directory.clone());
     touch_project(host, &project_id);
-    home::note_project_opened(host, requested, &dir, &resolved, tx);
+    home::note_project_opened(host, requested, &checkout_root, &resolved, tx);
     let server_label = host
         .live_server()
         .map(|s| s.base.trim_start_matches("http://").to_owned())

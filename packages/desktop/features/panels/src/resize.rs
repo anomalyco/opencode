@@ -166,7 +166,7 @@ impl SlotMotion {
 }
 
 /// Per-window `Live<f32>` layout-dimension handles bound via `El::live_width` / `El::live_height`
-/// during resize drags. The side slot and header spacer also move on `SIDE_SPRING`.
+/// during resize drags. The side slot, header spacer, and bottom dock also move on `SIDE_SPRING`.
 #[derive(Clone)]
 pub struct PanelLiveSizes {
     /// Outer `side-region` slot width (`w + 8.0` while open).
@@ -186,6 +186,8 @@ pub struct PanelLiveSizes {
     pub split_h: rune::Live<f32>,
     /// Outer `bottom-dock` height (`h + 16.0` while open).
     pub bottom_dock_h: rune::Live<f32>,
+    /// Per-window flight state machine for `bottom_dock_h`.
+    pub(crate) bottom_motion: std::rc::Rc<SlotMotion>,
     /// Inner `bottom-panel` card height (`h`).
     pub bottom_h: rune::Live<f32>,
     /// Reserved bottom spacer height above the bottom dock (`h + 8.0` while open).
@@ -203,6 +205,7 @@ impl Default for PanelLiveSizes {
             side_w: rune::Live::new(0.0),
             split_h: rune::Live::new(0.0),
             bottom_dock_h: rune::Live::new(0.0),
+            bottom_motion: SlotMotion::new(0.0),
             bottom_h: rune::Live::new(0.0),
             bottom_reserve_h: rune::Live::new(0.0),
         }

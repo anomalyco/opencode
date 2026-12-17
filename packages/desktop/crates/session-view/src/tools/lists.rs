@@ -15,7 +15,7 @@ const LINKS: usize = 10;
 /// Whether session `session`'s clamped timeline column is strictly narrower than `threshold`.
 /// Compares inside `layout_with` so row/tool memos invalidate only on the single pixel where
 /// overflow flips instead of on every 1 px drag step below `content_w + sides`.
-fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
+pub(crate) fn column_layout<S: TimelineHost, R: Copy + PartialEq + 'static>(
     s: &S,
     session: &str,
     map: impl Fn(f32) -> R + Copy + 'static,
@@ -193,7 +193,7 @@ fn webfetch_link_face(p: &Pal, url: &str) -> El {
 /// 40% underline that brightens to full ink on hover, and no external arrow icon.
 fn webfetch_link<S: TimelineHost>(p: &Pal, url: &str) -> El {
     let to = url.to_owned();
-    webfetch_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); })
+    link_menu::<S>(webfetch_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), url)
 }
 
 #[inline(never)]
@@ -211,7 +211,15 @@ fn search_link_face(p: &Pal, url: &str) -> El {
 /// the pointer, with the way-out icon then too.
 fn link<S: TimelineHost>(p: &Pal, url: &str) -> El {
     let to = url.to_owned();
-    search_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); })
+    link_menu::<S>(search_link_face(p, url).on_press(move |s: &mut S, tx: &mut Tx| { tx.instant(); s.open_link(&to, tx); }), url)
+}
+
+/// `e`, a link to `url`, opens the host's link menu on a right-click.
+fn link_menu<S: TimelineHost>(e: El, url: &str) -> El {
+    let to = url.to_owned();
+    e.on_secondary_press(move |s: &mut S, press: rune::PointerPress, tx: &mut Tx| {
+        let _ = s.reply_link_menu(&to, press, tx);
+    })
 }
 
 /// A web search: "{Provider} Web Search" and its query; open, the links it found. It opens once

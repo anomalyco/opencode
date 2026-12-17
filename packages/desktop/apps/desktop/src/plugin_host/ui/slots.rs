@@ -70,21 +70,48 @@ pub fn has_running_slot(app: &App, at: SlotName) -> bool {
         .any(|(_, p)| p.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at))
 }
 
-/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`).
-pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
-    let plugins = rune::Tracked::untracked(&app.plugins);
-    let prefix = format!("slot:{}:", at.as_str());
-    let mut h = std::hash::DefaultHasher::new();
-    (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, &prefix)).hash(&mut h);
-    for (_, pl) in plugins.listed() {
-        if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
-        (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
-        for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(&prefix)) {
-            key.hash(&mut h);
-            for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+#[inline]
+fn with_slot_prefix<R>(at: SlotName, f: impl FnOnce(&str) -> R) -> R {
+    const HEAD: &str = "slot:";
+    let name = at.as_str();
+    let len = HEAD.len() + name.len() + 1;
+    if len <= 96 {
+        let mut buf = [0u8; 96];
+        buf[..HEAD.len()].copy_from_slice(HEAD.as_bytes());
+        buf[HEAD.len()..HEAD.len() + name.len()].copy_from_slice(name.as_bytes());
+        buf[HEAD.len() + name.len()] = b':';
+        if let Ok(prefix) = std::str::from_utf8(&buf[..len]) {
+            return f(prefix);
         }
     }
-    h.finish()
+    let mut owned = String::with_capacity(len);
+    owned.push_str(HEAD);
+    owned.push_str(name);
+    owned.push(':');
+    f(&owned)
+}
+
+/// Scoped surface version for a single page-level slot (`home.main`, `new-session.composer.after`):
+/// `0` when no listed plugin contributes `at`, matching `message_footer_version` with zero heap
+/// prefix allocation.
+pub(crate) fn slot_surfaces_version(app: &App, at: SlotName) -> u64 {
+    if !has_slot(app, at) {
+        return 0;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    with_slot_prefix(at, |prefix| {
+        let mut h = std::hash::DefaultHasher::new();
+        (slot_scope_epoch(at), opencode_i18n::locale().id(), *app.appearance_state.reduced_motion, super::tooltip::slot_version(app, prefix)).hash(&mut h);
+        for (_, pl) in plugins.listed() {
+            if !pl.half.contribs.borrow().slots.iter().any(|s| s.spec.at == at) { continue; }
+            (pl.half.id.as_ref(), pl.running(), pl.half.adopted_vm.get(), pl.half.surface_version(pl.script())).hash(&mut h);
+            for (key, deps) in pl.half.reads.borrow().iter().filter(|(k, _)| k.starts_with(prefix)) {
+                key.hash(&mut h);
+                for dep in deps { hash_dep_scoped(app, plugins, dep, &mut h); }
+            }
+        }
+        h.finish().max(1)
+    })
 }
 
 /// Scoped memo version for `session.message.footer` rows: `0` when no plugin registers that slot

@@ -49,6 +49,12 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenPanel { panel, session, instance, pane, background, mode, instant } => {
             let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
+            if !app.side_tab_on_active_server(&key) {
+                return;
+            }
+            let root = app.panel_root(&sid).to_owned();
+            let is_foreground = app.panel_session_id() == Some(root.as_str());
+            let quiet = background || !is_foreground;
             let target_pane = pane.map(resolved_session_pane);
             let run_open = |app: &mut App| {
                 use opencode_plugin_spec::OpenPanelMode as M;
@@ -60,33 +66,59 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
                         crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, m == M::Preview, false);
                     }
                 };
-                if background { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
+                if quiet { crate::panels::keeping_keyboard(app, open_it); } else { open_it(app); }
             };
-            show_pane_action(app, tx, instant, run_open);
-            if key == "review:changes" {
-                crate::plugin_host::native::diff::open_review(app, &sid);
-            } else if key == crate::files::data::OPEN_TAB_KEY {
-                crate::plugin_host::native::files::on_open_picker(app, &sid, background);
+            if is_foreground {
+                show_pane_action(app, tx, instant, run_open);
+                if instant {
+                    crate::panels::hydrate_reopened_split_review(app);
+                }
+            } else {
+                run_open(app);
+                if instant {
+                    tx.instant();
+                }
+            }
+            if key == crate::files::data::OPEN_TAB_KEY {
+                crate::plugin_host::native::files::on_open_picker(app, &root, quiet);
             }
         }
         Request::TogglePanel { panel, session, instance, pane, instant } => {
-            let Some(active) = app.active_session_id().map(str::to_owned) else { return };
-            let session = session.unwrap_or(active);
+            let Some(sid) = session.or_else(|| app.active_session_id().map(str::to_owned)) else { return };
             let Some(key) = validated_panel_key(app, plugin, &panel, instance.as_deref()) else { return };
-            let covered_by_new_tab = app.kernel.slots.get(&crate::panels::SIDE).sessions.get(&session).is_some_and(|st| {
-                let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
-                crate::panels::state::shown_new_tab(app, &session, p, Some(&key)).is_some()
-            });
-            if app.tab_state(&session, &key) == 3 && !covered_by_new_tab {
-                app.close_side_tab(&key, tx);
-                finish_instant(app, tx, instant);
+            if !app.side_tab_on_active_server(&key) {
+                return;
+            }
+            let root = app.panel_root(&sid).to_owned();
+            let is_foreground = app.panel_session_id() == Some(root.as_str());
+            let covered_by_new_tab = is_foreground
+                && app.kernel.slots.get(&crate::panels::SIDE).sessions.get(&root).is_some_and(|st| {
+                    let p = crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, &key);
+                    crate::panels::state::shown_new_tab(app, &root, p, Some(&key)).is_some()
+                });
+            if app.tab_state(&root, &key) == 3 && !covered_by_new_tab {
+                crate::panels::close_side_tab_for_session(app, &root, &key, is_foreground, tx);
+                if is_foreground {
+                    finish_instant(app, tx, instant);
+                } else if instant {
+                    tx.instant();
+                }
             } else {
                 let target_pane = pane.map(resolved_session_pane);
-                show_pane_action(app, tx, instant, |app| {
-                    crate::panels::open_side_tab_for_session(app, &session, &key, target_pane, false, false);
-                });
-                if key == "review:changes" {
-                    crate::plugin_host::native::diff::open_review(app, &session);
+                if is_foreground {
+                    show_pane_action(app, tx, instant, |app| {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    });
+                    if instant {
+                        crate::panels::hydrate_reopened_split_review(app);
+                    }
+                } else {
+                    crate::panels::keeping_keyboard(app, |app| {
+                        crate::panels::open_side_tab_for_session(app, &sid, &key, target_pane, false, false);
+                    });
+                    if instant {
+                        tx.instant();
+                    }
                 }
             }
         }
@@ -282,6 +314,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
             (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
+            // Session details' Automations list opens the page on one automation.
+            (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
             (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },
@@ -441,18 +475,24 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         #[cfg(not(target_arch = "wasm32"))]
         Request::Embed(action) => crate::plugin_host::native::embeds::apply_action(app, plugin, action, tx),
         Request::Window(action) => crate::plugin_host::aux_windows::apply_action(app, plugin, action, tx),
-        Request::ScrollToMessage { session_id, message_id, highlight } => {
-            services::timeline::scroll_to_message(app, session_id, message_id, highlight, tx);
+        Request::ScrollToMessage { server, session_id, message_id, highlight } => {
+            services::timeline::scroll_to_message(app, server, session_id, message_id, highlight, tx);
         }
         Request::Announce { message, assertive } => {
             let region = if assertive { rune::LiveRegion::Assertive } else { rune::LiveRegion::Polite };
             app.kernel.slots.get_mut(&crate::speech::SPEECH).say(message, region);
         }
-        Request::ComposerGhostText { vm, text, kind } => {
-            let route_key = services::composer_state::current_route_key(app);
+        Request::ComposerGhostText { vm, text, kind, route_key } => {
+            if !services::composer_state::route_key_matches(app, &route_key) {
+                return;
+            }
             let event = match text {
                 Some(text) => services::composer_state::GhostEvent::Set {
-                    plugin: plugin.to_string(), vm, text, kind, route_key,
+                    plugin: plugin.to_string(),
+                    vm,
+                    text,
+                    kind,
+                    route_key: services::composer_state::current_route_key(app),
                 },
                 None => services::composer_state::GhostEvent::Clear { plugin: plugin.to_string() },
             };
@@ -465,10 +505,10 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::ComposerUpdateAttachment { id, patch } => services::composer_state::apply_update_attachment(app, plugin, id, patch, tx),
         Request::ComposerDetachAttachment { id } => services::composer_state::apply_detach_attachment(app, plugin, id, tx),
         Request::ComposerSendAttachment { id } => services::composer_state::apply_send_attachment(app, plugin, id, tx),
-        Request::CommentAdd { sid, id, spec } => services::comments::apply_add(app, sid, id, spec, tx),
-        Request::CommentUpdate { sid, id, comment } => services::comments::apply_update(app, sid, id, comment, tx),
-        Request::CommentRemove { sid, id } => services::comments::apply_remove(app, sid, id, tx),
-        Request::CommentSetFocused { sid, id } => services::comments::apply_set_focused(app, sid, id, tx),
+        Request::CommentAdd { server, sid, id, spec } => services::comments::apply_add(app, server, sid, id, spec, tx),
+        Request::CommentUpdate { server, sid, id, comment } => services::comments::apply_update(app, server, sid, id, comment, tx),
+        Request::CommentRemove { server, sid, id } => services::comments::apply_remove(app, server, sid, id, tx),
+        Request::CommentSetFocused { server, sid, id } => services::comments::apply_set_focused(app, server, sid, id, tx),
         Request::CustomDiffFlush => crate::plugin_host::native::custom_diff::flush_pending(app),
         Request::CustomDiffFocus { id, path } => {
             tx.instant();

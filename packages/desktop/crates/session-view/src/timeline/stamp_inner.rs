@@ -30,6 +30,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) assistive: bool,
     pub(super) springing: bool,
     pub(super) transcript_media: bool,
+    pub(super) sources_enabled: bool,
     pub(super) has_more_above: bool,
     pub(super) dynamic_hash: u64,
     pub(super) sticky: f32,
@@ -98,7 +99,7 @@ pub(super) fn build_row_ctx(
     let experiments_ver = crate::experiments::version_key(k);
     let table_knobs = TableKnobs::read(k, inp.reduced_motion, inp.render_tier);
     let (sources_enabled, sources_icons) = (
-        k.get(&crate::knobs::SOURCES_ENABLED) > 0.5,
+        inp.sources_enabled,
         k.get(&crate::knobs::SOURCES_ICONS) > 0.5,
     );
     let media_cfg = crate::media::Config::read(inp.transcript_media, k).stamp();

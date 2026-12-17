@@ -30,8 +30,8 @@ impl Notes {
         Rc::new(Notes { session: session.to_owned(), surface })
     }
 
-    fn spot(&self, path: &str) -> Spot {
-        Spot { session: self.session.clone(), surface: self.surface, path: path.to_owned() }
+    fn spot(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
+        Spot { server: host.comment_server(), session: self.session.clone(), surface: self.surface, path: path.to_owned() }
     }
 }
 
@@ -47,7 +47,7 @@ fn text_selection_impl(
         selection::Event::Press
     } else if let Some((path, range, backward)) = selected {
         selection::Event::Release(
-            selection::Offer { spot: notes.spot(path), range, viewer: viewer.to_owned(), backward },
+            selection::Offer { spot: notes.spot(host, path), range, viewer: viewer.to_owned(), backward },
             tx.clock(),
         )
     } else {
@@ -70,7 +70,7 @@ fn commented_impl(notes: &Notes, host: &dyn LineCommentsHost, path: &str, side: 
 }
 
 fn handoff_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: Handoff, tx: &mut Tx) {
-    let spot = notes.spot(path);
+    let spot = notes.spot(host, path);
     match h {
         Handoff::Selected(r) => line_comment(host, &spot, Event::LineSelected(r), tx),
         Handoff::Ended(r) => line_comment(host, &spot, Event::SelectionEnded(r), tx),
@@ -91,7 +91,7 @@ fn handoff_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: H
 }
 
 fn plus_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
-    let spot = notes.spot(path);
+    let spot = notes.spot(host, path);
     let current = host.line_comments().mode(&spot).gutter_selected();
     let range = current.filter(|r| r.contains(line, side)).unwrap_or(Range::line(line, side));
     line_comment(host, &spot, Event::DraftOpened(range), tx);
@@ -136,7 +136,7 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
     }
 
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
-        super::view::annotations::<H>(s, p, &self.spot(path), side, line)
+        super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
     }
 
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
@@ -194,39 +194,46 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
 /// lines selected in a view that lost them to a reload.
 pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let now = tx.clock();
-    let pending: Vec<(String, focus::Target, rune::machine::Attempt, f64)> = host
-        .line_comments()
-        .sessions
-        .iter()
-        .filter_map(|(sid, c)| Some((sid.clone(), c.focus.target()?.clone(), c.focus.deadline()?.0, c.focus.deadline()?.1)))
-        .collect();
-    for (sid, target, attempt, due) in pending {
-        if now + 1e-3 >= due {
+    if host.line_comments_untracked().sessions.values().any(|c| c.focus.target().is_some()) {
+        let now = tx.clock();
+        let pending: Vec<(String, focus::Target, rune::machine::Attempt, f64)> = host
+            .line_comments_untracked()
+            .sessions
+            .iter()
+            .filter_map(|(sid, c)| Some((sid.clone(), c.focus.target()?.clone(), c.focus.deadline()?.0, c.focus.deadline()?.1)))
+            .collect();
+        for (sid, target, attempt, due) in pending {
+            if now + 1e-3 >= due {
+                let lc = host.line_comments_mut();
+                if let Some(c) = lc.sessions.get_mut(&sid) {
+                    drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                }
+                changed = true;
+                continue;
+            }
+            let Some(surface) = host.showing_surface(&sid, &target.file) else { continue };
+            let Some(range) = host
+                .line_comments_untracked()
+                .session(&sid)
+                .and_then(|c| c.list.iter().find(|c| c.id == target.id))
+                .map(|c| c.selection)
+            else {
+                continue;
+            };
+            let spot = Spot {
+                server: host.comment_server(),
+                session: sid.clone(),
+                surface,
+                path: target.file.clone(),
+            };
+            line_comment(host, &spot, Event::CommentFocused { id: target.id.clone(), range }, tx);
+            host.scroll_to_lines(&spot, range, tx);
             let lc = host.line_comments_mut();
             if let Some(c) = lc.sessions.get_mut(&sid) {
-                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
             }
             changed = true;
-            continue;
         }
-        let Some(surface) = host.showing_surface(&sid, &target.file) else { continue };
-        let Some(range) = host
-            .line_comments()
-            .session(&sid)
-            .and_then(|c| c.list.iter().find(|c| c.id == target.id))
-            .map(|c| c.selection)
-        else {
-            continue;
-        };
-        let spot = Spot { session: sid.clone(), surface, path: target.file.clone() };
-        line_comment(host, &spot, Event::CommentFocused { id: target.id.clone(), range }, tx);
-        host.scroll_to_lines(&spot, range, tx);
-        let lc = host.line_comments_mut();
-        if let Some(c) = lc.sessions.get_mut(&sid) {
-            drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
-        }
-        changed = true;
     }
     resync(host);
     changed
@@ -235,19 +242,38 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
 /// A view that reloaded its lines (a changed diff, a reread file) shows the mode's lines again,
 /// as Desktop hands its viewer `selectedLines` on every render.
 fn resync(host: &mut dyn LineCommentsHost) {
-    let wanted: Vec<(Spot, Range)> = host
-        .line_comments()
-        .sessions
-        .iter()
-        .flat_map(|(sid, c)| {
-            c.modes.iter().flat_map(move |(surface, m)| {
-                m.iter().filter_map(move |(path, mode)| {
-                    Some((Spot { session: sid.clone(), surface: *surface, path: path.clone() }, mode.selected()?))
-                })
-            })
-        })
-        .collect();
+    let any = host.line_comments_untracked().sessions.values().any(|c| {
+        c.modes
+            .values()
+            .flat_map(|m| m.values())
+            .any(|mode| mode.selected().is_some())
+    });
+    if !any {
+        return;
+    }
+    let mut server: Option<String> = None;
+    let mut wanted = Vec::new();
+    {
+        let ro: &dyn LineCommentsHost = &*host;
+        for (sid, c) in &ro.line_comments_untracked().sessions {
+            for (&surface, m) in &c.modes {
+                for (path, mode) in m {
+                    let Some(range) = mode.selected() else { continue };
+                    if surface == Surface::Review
+                        && ro.showing_surface(sid, path) != Some(Surface::Review)
+                    {
+                        continue;
+                    }
+                    let server = server.get_or_insert_with(|| ro.comment_server()).clone();
+                    wanted.push((Spot { server, session: sid.clone(), surface, path: path.clone() }, range));
+                }
+            }
+        }
+    }
     for (spot, range) in wanted {
+        if spot.surface == Surface::Review && host.view_selection_on_other_file(&spot) {
+            continue;
+        }
         if host.view_selection(&spot) != Some(range) {
             host.set_view_selection(&spot, Some(range));
         }
@@ -280,6 +306,12 @@ pub fn scroll_code_doc(doc: &mut CodeDocState, session: &str, path: &str, range:
 /// Reads the highlighted line range of a [`DiffDocState`] in [`Range`] form.
 pub fn diff_doc_selection(diffs: &DiffDocState) -> Option<Range> {
     diffs.selection().map(diff_range)
+}
+
+/// Reads the highlighted line range of a [`DiffDocState`] for `path` in [`Range`] form.
+pub fn diff_doc_file_selection(diffs: &DiffDocState, path: &str) -> Option<Range> {
+    let file = diffs.file_index(path)?;
+    diffs.selection().filter(|s| s.file == file).map(diff_range)
 }
 
 /// Applies `range` to a [`DiffDocState`]'s selection for file `path`.

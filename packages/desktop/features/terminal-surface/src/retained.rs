@@ -298,6 +298,11 @@ impl TabRetained {
         let stamp = compute_outer_stamp(tab, snap, ime_pos, a11y_active);
         if prev_mouse != (stamp.flags & MOUSE_FLAGS_MASK) {
             self.last_mouse_cell.set(None);
+            if (stamp.flags & FLAG_MOUSE_TRACKING) == 0
+                && tab.drag.get().reporting_button().is_some()
+            {
+                tab.drag.set(TextDrag::Idle);
+            }
         }
         self.last_outer.set(Some(stamp));
         self.last_scrollbar.set(snap.scrollbar);
@@ -373,7 +378,7 @@ pub(crate) fn compute_outer_stamp(
     let find_counts = find_open
         .then(|| snap.find.as_ref().map(|f| (f.total, f.selected)))
         .flatten();
-    let quote_corner = if matches!(tab.drag.get(), TextDrag::Idle) {
+    let quote_corner = if !tab.drag.get().is_selecting() {
         crate::grid::selection_corner(snap)
     } else {
         None
@@ -440,7 +445,7 @@ pub(crate) fn compute_outer_stamp(
 pub fn outer_shell_stamp(tab: &TerminalTab) -> OuterShellStamp {
     let ime_pos = tab.retained.rendered_ime_pos();
     let a11y = tab.retained.a11y_active.get();
-    let drag_idle = matches!(tab.drag.get(), TextDrag::Idle);
+    let drag_idle = !tab.drag.get().is_selecting();
     let a11y_hover = if a11y {
         tab.hover.get()
     } else {

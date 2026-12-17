@@ -1,5 +1,6 @@
 //! Sidecar connection and multi-tab state, including the Rune frame handle for each tab.
 
+mod audio;
 mod bytes;
 mod ids;
 mod input;
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{KeyEvent, Waker};
+use rune::{KeyEvent, Tx, Waker};
 use serde_json::Value;
 
 use crate::frame::{self, TabSurface};
@@ -104,6 +105,7 @@ pub struct BrowserTab {
     pub title: String,
     pub loading: bool,
     pub audible: bool,
+    pub audio: crate::audio::TabAudio,
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub zoom: f64,
@@ -290,7 +292,7 @@ pub struct BrowserHost {
     pub(crate) waker: Option<Waker>,
     /// What the engine's messages wake, when the app gave one (set_message_waker).
     pub(crate) message_waker: Option<Waker>,
-    shell_shortcut: Option<fn(&KeyEvent) -> bool>,
+    shell_shortcut: Option<fn(&KeyEvent, &Tx) -> bool>,
     pub(crate) socket_override: Option<PathBuf>,
     #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub(crate) profile_dir: Option<PathBuf>,
@@ -333,6 +335,7 @@ pub struct BrowserHost {
     pub(crate) remote_proxies: HashMap<String, RemoteProxyConfig>,
     pub(crate) site_permissions: crate::prompts::SitePermissions,
     pub(crate) site_zoom: SiteZoom,
+    pub(crate) audio_prefs: crate::audio::AudioPrefs,
     pub(crate) keep_engine: bool,
     /// The scheme pages draw in: 0 not given yet, 1 light, 2 dark.
     color_scheme: std::sync::atomic::AtomicU8,
@@ -440,6 +443,7 @@ impl BrowserHost {
             remote_proxies: HashMap::new(),
             site_permissions: crate::prompts::SitePermissions::default(),
             site_zoom: SiteZoom::default(),
+            audio_prefs: Default::default(),
             keep_engine: false,
             color_scheme: std::sync::atomic::AtomicU8::new(0),
             render_tier: std::sync::atomic::AtomicU8::new(0),
@@ -587,7 +591,7 @@ impl BrowserHost {
         self.caps.preview()
     }
 
-    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent) -> bool) {
+    pub fn set_shell_shortcut(&mut self, check: fn(&KeyEvent, &Tx) -> bool) {
         self.shell_shortcut = Some(check);
     }
 

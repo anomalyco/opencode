@@ -221,6 +221,26 @@ impl States {
             .map(|(id, _)| id)
     }
 
+    /// Retrying sessions on `server` whose resolution would transition at `now`:
+    /// `(id, true)` for `ResolutionEvent::Known`, `(id, false)` for `ResolutionEvent::Tick`.
+    fn due_transitions(
+        &self,
+        server: &str,
+        now: f64,
+        mut is_known: impl FnMut(&str) -> bool,
+    ) -> Vec<(String, bool)> {
+        let mut due = Vec::new();
+        for (id, entry) in self.0.get(server).into_iter().flatten() {
+            let known = match entry.resolution {
+                Resolution::Resolving { .. } | Resolution::Unreachable if is_known(id) => true,
+                Resolution::Resolving { since } if now - since >= TIMEOUT => false,
+                _ => continue,
+            };
+            due.push((id.clone(), known));
+        }
+        due
+    }
+
     /// Non-swapping O(1) tri-state readiness probe for parked servers (`session_state::poll`).
     pub(crate) fn parked_readiness(
         &self,
@@ -253,7 +273,7 @@ fn server(s: &App) -> ServerId { crate::launch::window_server(s).unwrap_or_defau
 /// or `open_mentioned`) that the server has never confirmed (`created == 0 && updated == 0`)
 /// and that holds no loaded messages or pending start.
 fn is_unconfirmed_stub(s: &App, id: &str) -> bool {
-    s.live()
+    matches!(rune::Tracked::untracked(&s.source), crate::Source::Live { .. })
         && !rune::Tracked::untracked(&s.queue.starts).has(id)
         && rune::Tracked::untracked(&s.transcripts).get(id).is_none_or(|t| t.messages.is_empty())
         && s.session_untracked(id).is_some_and(|i| i.created == 0 && i.updated == 0)
@@ -325,9 +345,24 @@ fn off_checkout_ancestors(s: &App, srv: &ServerKey, id: &str) -> Vec<String> {
         }
         chain
     };
-    crate::servers::runtime::peer(srv)
-        .and_then(|peer| peer.with_data(|sessions, _, _| walk(sessions)))
-        .unwrap_or_else(|| walk(&[]))
+    let via_peer = crate::servers::runtime::peer(srv)
+        .and_then(|peer| peer.with_data(|sessions, _, _| walk(sessions)));
+    #[cfg(not(target_arch = "wasm32"))]
+    let via_peer = via_peer.or_else(|| {
+        crate::servers::runtime::with_parked_session_data(s, srv, |sessions, _| walk(sessions))
+    });
+    via_peer.unwrap_or_else(|| walk(&[]))
+}
+
+/// Whether `id` or any of its ancestors on `srv` satisfies `pred` without swapping checkouts.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn ancestors_any_on(s: &App, srv: &ServerKey, id: &str, pred: impl FnMut(&str) -> bool) -> bool {
+    if srv == crate::servers::runtime::active(s) {
+        ancestors_here(s, id).any(pred)
+    } else {
+        let mut pred = pred;
+        off_checkout_ancestors(s, srv, id).iter().any(|a| pred(a.as_str()))
+    }
 }
 
 pub fn note_parent(s: &mut App, id: &str, parent: &str) {
@@ -481,15 +516,16 @@ pub fn reconnected(s: &mut App, tx: &mut Tx) {
 /// `poll`: a resolving session its info or page reached is ready; one that waited too long can't
 /// be reached.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let key = crate::servers::runtime::active(s).as_str();
-    if s.services.session_states.retrying(key).next().is_none() {
+    let key = s.checkout.active_untracked().as_str();
+    let now = *s.clock;
+    let due = rune::Tracked::untracked(&s.services.session_states)
+        .due_transitions(key, now, |id| s.session_untracked(id).is_some() && !is_unconfirmed_stub(s, id));
+    if due.is_empty() {
         return false;
     }
-    let (srv, now) = (server(s), *s.clock);
-    let resolving: Vec<String> = s.services.session_states.retrying(&srv).cloned().collect();
+    let srv = server(s);
     let mut changed = false;
-    for id in resolving {
-        let known = s.session(&id).is_some() && !is_unconfirmed_stub(s, &id);
+    for (id, known) in due {
         let parent = known.then(|| direct_parent(s, &srv, &id)).flatten();
         let event = if known { ResolutionEvent::Known } else { ResolutionEvent::Tick { now } };
         let effects = s.services.session_states.apply(&srv, &id, parent.as_deref(), event);

@@ -36,6 +36,7 @@ pub(super) fn refit(s: &mut App) -> bool {
         with_server(s, &key, peer::leave_server);
         s.checkout.slot.parked.retain(|(k, ..)| *k != key);
         s.checkout.state_untracked().snap_stamps.forget(&key);
+        let _ = super::snap::prune_closed_for_server(s, &key);
         s.launch.forget(key.as_str());
         s.services.server_links.forget(key.as_str());
         s.forget_server_caches(&key, &old_base);

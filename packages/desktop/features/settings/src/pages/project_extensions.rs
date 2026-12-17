@@ -8,6 +8,7 @@
 use opencode_i18n::t;
 use opencode_kit::integration::{McpServer, McpStatus};
 use opencode_kit::model::{ConsoleMcp, Project, SkillInfo};
+use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use rune::{El, Icon, TextStyle, Tx, col, icon, row, text};
@@ -47,6 +48,7 @@ pub type SkillPairs = (Vec<SkillInfo>, Vec<SkillInfo>);
 
 #[derive(Default)]
 pub struct State {
+    pub server: Option<ServerKey>,
     pub dir: String,
     pub tab: Tab,
     /// "Shared with all projects" unfolded.
@@ -79,13 +81,18 @@ impl State {
 
 /// Reads the folder's and the server's extensions.
 pub fn load(s: &mut dyn SettingsHost, dir: &str) {
-    if s.settings_pages().project.extensions.dir != dir {
-        s.settings_pages_mut().project.extensions = State { dir: dir.to_owned(), ..State::default() };
+    let server = s.active_server_key();
+    let st = &s.settings_pages().project.extensions;
+    if st.server.as_ref() != Some(&server) || st.dir != dir {
+        s.settings_pages_mut().project.extensions = State { server: Some(server.clone()), dir: dir.to_owned(), ..State::default() };
     }
     s.sync_mcp("");
     s.sync_mcp(dir);
     s.sync_catalogs(Some(dir));
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadProjectExtensions { dir: dir.to_owned() }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::LoadProjectExtensions { server, dir: dir.to_owned() },
+    });
 }
 
 /// Refreshes project extensions when `plugin.updated` or `config.updated` arrives for this folder.
@@ -101,8 +108,15 @@ pub fn on_updated(s: &mut dyn SettingsHost, event_dir: Option<&str>) {
     {
         return;
     }
+    let server = s.active_server_key();
+    if s.settings_pages().project.server.as_ref() != Some(&server) {
+        return;
+    }
     let dir = dir.clone();
-    s.spawn_job(SettingsJob::ActiveServer(SettingsRequest::LoadProjectExtensions { dir }));
+    s.spawn_job(SettingsJob::ForServer {
+        server: server.clone(),
+        request: SettingsRequest::LoadProjectExtensions { server, dir },
+    });
 }
 
 /// The language servers a configuration's documents name, a later document's entry over an

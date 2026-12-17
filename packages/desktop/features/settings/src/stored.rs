@@ -18,16 +18,14 @@ const RUNE: &str = "rune.settings";
 const LANGUAGE: &str = "language";
 
 /// The flat keys kept in `settings.v3`, and where: (flat key, v3 section, v3 key).
-const SHARED: [(&str, &str, &str); 33] = [
+const SHARED: [(&str, &str, &str); 28] = [
     ("showAgentPicker", "general", "showCustomAgents"),
     ("modelRoles", "general", "modelRoles"),
-    ("tabGroups", "general", "tabGroups"),
     ("foldUserMessages", "general", "foldUserMessages"),
     ("questionComposer", "general", "questionComposer"),
     ("transcriptMedia", "general", "transcriptMedia"),
     ("modelPresets", "general", "modelPresets"),
     ("sharedSidePanel", "general", "sharedSidePanel"),
-    ("sidebarOrganize", "general", "sidebarOrganize"),
     ("mobileTitlebarPosition", "general", "mobileTitlebarPosition"),
     ("mobileDiffWrap", "general", "mobileDiffWrap"),
     ("followUpBehavior", "general", "followUpBehavior"),
@@ -37,10 +35,7 @@ const SHARED: [(&str, &str, &str); 33] = [
     ("backgroundActivity", "general", "backgroundActivity"),
     ("showTurnDiffs", "general", "showTurnDiffs"),
     ("wrapCodeBlocks", "general", "wrapCodeBlocks"),
-    ("tabLayout", "appearance", "tabLayout"),
-    ("navigation", "appearance", "navigation"),
     ("newNavigation", "", "navigation"),
-    ("tabGrouping", "appearance", "tabGrouping"),
     ("reduceMotion", "appearance", "reduceMotion"),
     ("uiFont", "appearance", "sans"),
     ("codeFont", "appearance", "mono"),
@@ -115,19 +110,7 @@ fn flat(mut rune: Value, v3: Option<&Value>, language: Option<&Value>) -> Value 
                 }
                 // Desktop's "" is its default font: the flat form's default is no name.
                 None if matches!(flat, "uiFont" | "codeFont") && value.as_str() == Some("") => {}
-                // Recover a `NavigationSettings` object an earlier build misplaced in `appearance.navigation`.
-                None if flat == "navigation" && value.is_object() => {
-                    map.insert("newNavigation".to_owned(), value.clone());
-                }
-                None if flat == "newNavigation" => {
-                    let active_or_seeded = |v: &Value| {
-                        v["enabled"].as_bool() == Some(true) || v["seeded"].as_bool() == Some(true)
-                    };
-                    let keep_recovered = map.get("newNavigation").is_some_and(|r| active_or_seeded(r) && !active_or_seeded(value));
-                    if value.is_object() && !keep_recovered {
-                        map.insert(flat.to_owned(), value.clone());
-                    }
-                }
+                None if flat == "newNavigation" && !value.is_object() => {}
                 None => {
                     map.insert(flat.to_owned(), value.clone());
                 }

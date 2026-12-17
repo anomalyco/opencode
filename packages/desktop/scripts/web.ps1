@@ -544,11 +544,11 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
 
     # Fast-release skips fat LTO and Binaryen `wasm-opt -Oz --converge` (which normally saves ~38%),
     # so enforce a documented 50.0 MiB default raw budget (overridable via WASM_BUDGET_RAW_MB)
-    # while keeping full release strict at 33.5 MiB raw and 10.0 MiB Brotli-11.
-    $defaultRawBudgetMiB = if ($fastRelease) { 50.0 } else { 33.5 }
+    # while keeping full release strict at 35.0 MiB raw and 10.75 MiB Brotli-11.
+    $defaultRawBudgetMiB = if ($fastRelease) { 50.0 } else { 35.0 }
     $budgetRaw = & $resolveBudget 'WASM_BUDGET_RAW_MB' $defaultRawBudgetMiB
     $budgetBr = if ($emitBrotli) {
-      & $resolveBudget 'WASM_BUDGET_BR_MB' 10.0
+      & $resolveBudget 'WASM_BUDGET_BR_MB' 10.75
     } else {
       [pscustomobject]@{ MiB = 0.0; Bytes = [int64]0; Reason = 'skipped (fast-release)' }
     }

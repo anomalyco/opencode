@@ -14,13 +14,61 @@ pub(super) mod touch;
 pub(super) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
-pub(crate) use dock::COMPOSER_EDITOR_REGION;
+pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
 pub(super) use dock::{
-    composer, composer_dock_hash, composer_dock_with, composer_launch_token, selected_model_badge,
+    composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
+    composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
 };
+
+thread_local! {
+    /// Set while building a stamped composer body (`dock::composer` / `dock::composer_retained`)
+    /// so `App`'s attachment-queue `ComposerHost` getters do not subscribe the enclosing
+    /// `region_with` to the window-wide `queue_tracked()` cell, while every external caller
+    /// (`ready`, `stopping`, `touch::bar`, and unstamped `composer_in`) stays tracked.
+    static ATTACH_QUEUE_UNTRACKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[must_use]
+struct AttachQueueUntrackedGuard(bool);
+
+impl AttachQueueUntrackedGuard {
+    #[inline]
+    fn enter() -> Self {
+        Self(ATTACH_QUEUE_UNTRACKED.replace(true))
+    }
+}
+
+impl Drop for AttachQueueUntrackedGuard {
+    #[inline]
+    fn drop(&mut self) {
+        ATTACH_QUEUE_UNTRACKED.set(self.0);
+    }
+}
+
+#[inline]
+fn attach_queue_untracked() -> bool {
+    ATTACH_QUEUE_UNTRACKED.get()
+}
+
+#[inline]
+fn attach_queue(app: &App) -> &crate::attachments::AttachQueue {
+    let cell = app.composer_ext.attach.queue_tracked();
+    if attach_queue_untracked() {
+        rune::Tracked::untracked(cell)
+    } else {
+        std::ops::Deref::deref(cell)
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Composer and status bar
+
+fn sidebar_shows_draft_title(s: &App) -> bool {
+    use crate::tabs::actions::NavSurface;
+    s.shows_sidebar()
+        && (*rune::Tracked::untracked(&s.sidebar_open) || s.peek_state().shown())
+        && s.nav_surface() == NavSurface::Sessions
+}
 
 fn composer_on_change_guards(s: &App) -> (u64, u64, u64, u64, u64, u64, u64) {
     let slots = &s.kernel.slots;
@@ -102,6 +150,12 @@ impl session_view::dock::DockHost for App {
             crate::settings::QuestionSubmitKey::ModEnter => session_view::dock::question::SubmitKey::ModEnter,
         }
     }
+    fn dock_permission_menu(&self, id: &str, trigger: El) -> El {
+        crate::permission::menu_button(self, id, trigger)
+    }
+    fn dock_automation_schedule(&self, trigger: &opencode_kit::model::AutomationTrigger) -> String {
+        crate::automations::format::pending_trigger_label(trigger)
+    }
     fn dock_reply_permission(&mut self, id: &str, decision: &str) {
         self.reply_permission(id, decision);
     }
@@ -118,7 +172,11 @@ impl session_view::dock::DockHost for App {
         self.pending.iter().any(|p| p.id() == id)
     }
     fn dock_busy(&self, id: &str) -> bool {
-        self.kernel.slots.get(&crate::permission::PERMISSION_SENT).busy(id)
+        self.kernel
+            .slots
+            .get(&crate::permission::PERMISSION_SENT)
+            .for_server(self.checkout.active_untracked())
+            .busy(id)
     }
     fn dock_refocus(&self) -> bool {
         self.subagent_page().is_none()
@@ -191,7 +249,7 @@ impl ComposerHost for App {
         crate::stop::press(self, tx);
     }
     fn composer_attachments(&self) -> &[Attachment] {
-        &self.composer_ext.attach.files
+        &attach_queue(self).files
     }
     fn composer_queue_card_key(&self, file: &str) -> Option<String> {
         Some(self.kernel.slots.untracked(&crate::queue::QUEUE_OPS).next_card_key(file))
@@ -328,7 +386,7 @@ impl ComposerHost for App {
         self.pick_attachment(tx);
     }
     fn composer_path_attachments(&self) -> &[PathAttachment] {
-        &self.composer_ext.attach.paths
+        &attach_queue(self).paths
     }
     fn composer_remove_path_attachment(&mut self, path: &str) {
         self.composer_ext.attach.paths.retain(|f| f.path != path);
@@ -337,13 +395,30 @@ impl ComposerHost for App {
         self.suggest_edited();
     }
     fn composer_uploading(&self) -> Vec<(String, String, u32)> {
-        self.composer_ext.attach.upload_cards().map(|u| (u.id.clone(), u.name.clone(), u.percent())).collect()
+        let (server, route) = if attach_queue_untracked() {
+            (self.checkout.active_untracked(), rune::Tracked::untracked(&self.route))
+        } else {
+            (crate::servers::runtime::active(self), &*self.route)
+        };
+        let draft = match route {
+            Route::Session { id, .. } | Route::Draft(id) => Some(id.as_str()),
+            Route::Home | Route::Automations => None,
+        };
+        attach_queue(self)
+            .upload_cards_for(server, draft)
+            .map(|u| (u.id.clone(), u.name.clone(), u.percent()))
+            .collect()
     }
     fn composer_cancel_upload(&mut self, id: &str) {
         self.cancel_upload(id);
     }
     fn composer_quote_chips(&self, p: &Pal) -> Vec<El> {
-        crate::quote_cards::chips(self, p).into_iter().chain(crate::add_selection::chips(self, p)).collect()
+        let mut chips = crate::quote_cards::chips(self, p);
+        if !attach_queue(self).context.is_empty() {
+            let _paused = attach_queue_untracked().then(rune::tracked::Paused::new);
+            chips.extend(crate::add_selection::chips(self, p));
+        }
+        chips
     }
     fn composer_secret_chips(&self, p: &Pal) -> Vec<El> {
         crate::session::composer::secrets::chips(self, p)
@@ -440,11 +515,42 @@ impl ComposerHost for App {
             && composer_on_change_guards(self) == before
             && !self.kernel.slots.untracked(&crate::suggestions::SUGGEST).state.is_open()
             && let Some(slot) = self.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION)
-            && slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self))
-            && let Some(token) = slot.region.mount_token()
         {
-            tx.retained_only(token);
-            tx.request_poll();
+            let (token, sidebar_token) = match rune::Tracked::untracked(&self.route) {
+                Route::Session { .. }
+                    if slot.last_chrome_stamp.get() == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    (slot.region.mount_token(), None)
+                }
+                Route::Draft(_)
+                    if !self.settings_open()
+                        && !super::draft::egg_live(self)
+                        && slot.last_draft_chrome_stamp.get()
+                            == Some(dock::composer_chrome_stamp_hash(self)) =>
+                {
+                    if sidebar_shows_draft_title(self)
+                        && slot.last_draft_title_hash.get() != Some(dock::draft_title_hash(self))
+                    {
+                        match (slot.draft_region.mount_token(), slot.sidebar_draft_region.mount_token()) {
+                            (Some(draft), Some(sidebar)) => (Some(draft), Some(sidebar)),
+                            _ => (None, None),
+                        }
+                    } else {
+                        (slot.draft_region.mount_token(), None)
+                    }
+                }
+                _ => (None, None),
+            };
+            if let Some(token) = token {
+                tx.retained_only(token);
+                if let Some(sidebar) = sidebar_token {
+                    tx.invalidate_region(sidebar);
+                }
+                self.arm_composer_draft_persist(tx);
+                if crate::plugin_host::services::composer_state::has_composer_text_observers(self) {
+                    tx.request_poll();
+                }
+            }
         }
     }
     fn composer_set_hovered(&mut self, hovered: bool) {

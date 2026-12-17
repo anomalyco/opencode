@@ -179,7 +179,19 @@ export const TranscriptionRequest = Schema.Struct({
   prompt: Schema.String.pipe(optional).annotate(
     description("Context that guides the transcript, such as names and terms it contains"),
   ),
+  timestamps: Schema.Literals(["segment", "word"])
+    .pipe(optional)
+    .annotate(
+      description("Return segment or word times with the text; unset returns text only. Fails on models without them"),
+    ),
 }).annotate({ identifier: "Generate.TranscriptionRequest" })
+
+export interface TranscriptionTiming extends Schema.Schema.Type<typeof TranscriptionTiming> {}
+export const TranscriptionTiming = Schema.Struct({
+  text: Schema.String,
+  startSeconds: Schema.Finite,
+  endSeconds: Schema.Finite,
+}).annotate({ identifier: "Generate.TranscriptionTiming" })
 
 export interface TranscriptionResult extends Schema.Schema.Type<typeof TranscriptionResult> {}
 export const TranscriptionResult = Schema.Struct({
@@ -188,6 +200,12 @@ export const TranscriptionResult = Schema.Struct({
     description("Language as the provider detected or echoed it, lowercased but not normalized (en, english)"),
   ),
   duration: Schema.Finite.pipe(optional).annotate(description("Length of the audio in seconds")),
+  segments: Schema.Array(TranscriptionTiming)
+    .pipe(optional)
+    .annotate(description("Timed stretches of the transcript, when the model returns them")),
+  words: Schema.Array(TranscriptionTiming)
+    .pipe(optional)
+    .annotate(description("Timed words of the transcript, when the model returns them")),
   cost: Money.USD.pipe(optional),
   tokens: Usage.pipe(optional),
   native: Native.pipe(optional),

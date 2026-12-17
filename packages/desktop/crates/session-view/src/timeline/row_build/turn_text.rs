@@ -33,7 +33,7 @@ impl RowSpec {
                     return (detail.tail + crate::working::LANE_TEXT_TOP) * 0.5;
                 }
                 Some(RowContent::Pending { .. } | RowContent::PendingFooter | RowContent::TurnDiff { .. }
-                    | RowContent::CompactionQueued(_) | RowContent::Gap { .. }) => continue,
+                    | RowContent::CompactionQueued(_) | RowContent::ForkOrigin(_) | RowContent::Gap { .. }) => continue,
                 _ => break,
             }
         }
@@ -91,7 +91,7 @@ impl RowSpec {
         let (message, prompt) = (t.messages[mi].id(), prompt_dir(t, mi));
         let stream_key = super::stream_key::for_text_part(s, &t.session, message, part, &self.key, shown_body.len(), full_len, streaming, proof);
         let facts = reply_facts(shown_body, stream_key.map(|k| k.epoch));
-        let media_skip = if !streaming && s.transcript_media() && body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK))
+        let media_skip = if !streaming && s.transcript_media() && (body_scan.map_or_else(|| shown_body.contains('`'), |sc| sc.has(FLAG_TICK)) || s.reply_index(&t.session).is_some_and(|i| i.contains(message)))
             && crate::media::Config::read(true, s.knobs()).dedupe == crate::media::Dedupe::Tools {
             crate::media::turn::turn_tool_media(&t.messages[crate::media::turn::turn_range(t, mi)], s.timeline_detail())
         } else { Vec::new() };
@@ -172,7 +172,7 @@ impl RowSpec {
                 && body_scan.has(FLAG_FENCE)
                 && body.with_str(|b| scan_may_have_ui(body_scan, true, paced_slice.map_or(b, |n| &b[..n])))))
             && s.code_block_lang("ui");
-        let dw = if ui_on { crate::genui::width(s).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width(s).to_bits() } else { 0 };
+        let dw = if ui_on { crate::genui::width_for(s, Some(&t.session)).to_bits() } else if body_scan.has(FLAG_MERMAID) { crate::genui::diagram_width_for(s, Some(&t.session)).to_bits() } else { 0 };
         let line = (ctx.experiments_ver, paced);
         let has_fence = body_scan.has(FLAG_FENCE);
         let copied = has_fence.then(|| crate::copied::stamp(s));
@@ -199,7 +199,7 @@ impl RowSpec {
         let code = (!streaming && body_scan.has(FLAG_TICK)).then(|| s.code_links_version(&t.session));
         let videos = (!streaming && body_scan.has(FLAG_VIDEO))
             .then(|| (s.media_store().videos.version(), s.session_directory(&t.session)));
-        let inline_media = (!streaming && s.transcript_media() && body_scan.has(FLAG_TICK))
+        let inline_media = (!streaming && s.transcript_media() && (body_scan.has(FLAG_TICK) || s.reply_index(&t.session).is_some_and(|i| i.contains(t.messages[message].id()))))
             .then(|| crate::media::turn::text_media_stamp(s, t, message, ctx.media_cfg, ctx.detail));
         let ver = (
             cx.base,

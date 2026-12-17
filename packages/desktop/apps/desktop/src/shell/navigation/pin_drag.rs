@@ -1,4 +1,4 @@
-//! Reordering pinned sessions in New navigation's Pinned section, by dragging a row or with Move
+//! Reordering the pinned sessions at the top of New navigation's list, by dragging a row or with Move
 //! up / Move down in its menu.
 //!
 //! Rune-only on purpose: official New navigation has no way to reorder pins

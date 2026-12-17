@@ -493,10 +493,11 @@ fn render_diff_band(
             .collect();
         line_start = line_end + 1;
         let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let clean = rune_kit::diff::strip_ansi(line);
         let header = ["@@", "diff ", "index ", "--- ", "+++ "]
             .iter()
-            .any(|pre| line.starts_with(pre));
-        let (row_fill, ink): (Option<Color>, Color) = match line.as_bytes().first() {
+            .any(|pre| clean.starts_with(pre));
+        let (row_fill, ink): (Option<Color>, Color) = match clean.as_bytes().first() {
             _ if header => (None, p.muted),
             Some(b'+') => (Some(p.diff.add_row), p.text),
             Some(b'-') => (Some(p.diff.del_row), p.text),

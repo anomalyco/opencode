@@ -30,7 +30,7 @@ export const OnHolding = EffectContext.Reference<Effect.Effect<void>>("@opencode
 })
 
 const description =
-  "Pause until a background job you started finishes. Call it only when you have no other work. It returns as soon as a job finishes, with that job's result, when a message from the user arrives, or right away if nothing is running. After about 4.5 minutes it returns with the jobs still running and how long each has run; call it again to keep waiting. A result returned here isn't sent again as a <background-result>."
+  "Pause until a background job you started finishes. Call it only when you have no other work. It returns as soon as a job finishes, with that job's result, when a user message or automation arrives, or right away if nothing is running. After about 4.5 minutes it returns with the jobs still running and how long each has run; call it again to keep waiting. A result returned here isn't sent again as a <background-result>."
 
 export const Input = Schema.Struct({})
 
@@ -54,8 +54,16 @@ const jobLabel = (item: JobList.Item): string => {
   return `video: ${item.path}`
 }
 
-const isUserSteer = (item: Pick<SessionInbox.Info, "type" | "delivery">) =>
-  item.type === "user" && item.delivery === "steer"
+type Steer = "user_message" | "automation"
+type WakeReason = "job" | Steer | "timeout"
+
+function interrupt(items: readonly SessionInbox.Item[]): Steer | undefined {
+  for (const item of items) {
+    if (item.delivery !== "steer") continue
+    if (item.type === "user") return "user_message"
+    if (item.type === "synthetic" && item.payload.metadata?.source === "automation") return "automation"
+  }
+}
 
 const extractBackgroundBody = (text: string): string => {
   const match = /^<background-result\b[^>]*>\n?([\s\S]*?)\n?<\/background-result>$/u.exec(text.trim())
@@ -134,20 +142,20 @@ export const Plugin = {
                 const sessionID = context.sessionID
                 const capMs = yield* MaxWaitMs
 
-                // Subscribe before reading the inbox so a user message cannot arrive in the gap.
-                const userArrived = yield* Deferred.make<void>()
+                // Subscribe before reading the inbox so a steer cannot arrive in the gap.
+                const arrived = yield* Deferred.make<Steer>()
                 const readInbox = sessions.inbox(sessionID).pipe(Effect.orElseSucceed(() => [] as SessionInbox.Info[]))
                 yield* bus.subscribe([SessionEvent.InboxEnqueued, SessionEvent.InboxDeliveryChanged]).pipe(
                   Stream.runForEach(
                     Effect.fnUntraced(function* (event) {
                       if (event.data.sessionID !== sessionID) return
-                      if (event.type === SessionEvent.InboxEnqueued.type) {
-                        if (!isUserSteer(event.data.item)) return
-                      } else {
-                        // Delivery changes don't include the item type. Only a pending user steer can interrupt.
-                        if (event.data.delivery !== "steer" || !(yield* readInbox).some(isUserSteer)) return
-                      }
-                      yield* Deferred.succeed(userArrived, undefined)
+                      // Delivery changes carry no payload, so check the promoted inbox items.
+                      if (event.type === SessionEvent.InboxDeliveryChanged.type && event.data.delivery !== "steer")
+                        return
+                      const reason = interrupt(
+                        event.type === SessionEvent.InboxEnqueued.type ? [event.data.item] : yield* readInbox,
+                      )
+                      if (reason) yield* Deferred.succeed(arrived, reason)
                     }),
                   ),
                   Effect.forkScoped({ startImmediately: true }),
@@ -157,7 +165,7 @@ export const Plugin = {
                   Effect.map((all) => all.filter((item) => item.sessionID === sessionID)),
                 )
                 const respond = (
-                  wokeBy: "job" | "user_message" | "timeout",
+                  wokeBy: WakeReason,
                   finished: ReadonlyArray<FinishedEntry> = [],
                   unclaimed: ReadonlyArray<FinishedEntry> = [],
                 ) =>
@@ -179,7 +187,8 @@ export const Plugin = {
                 const inboxItems = yield* readInbox
 
                 // Queued prompts stay parked until idle, so waking for one would interrupt every subsequent wait.
-                if (inboxItems.some(isUserSteer)) return yield* respond("user_message")
+                const reason = interrupt(inboxItems)
+                if (reason) return yield* respond(reason)
 
                 // Results already queued for this session are returned here, and their queued copies cancelled, so
                 // the same result does not arrive a second time as a <background-result> message.
@@ -221,7 +230,7 @@ export const Plugin = {
                 if (runningIds.length === 0) return { output: "No background jobs are currently running." }
 
                 const onHolding = yield* OnHolding
-                let wokeBy: "job" | "user_message" | "timeout" = "job"
+                let wokeBy: WakeReason = "job"
                 const waitUntil = Effect.gen(function* () {
                   // The hold is registered by the time this runs inside `collect`, before any job can deliver.
                   yield* onHolding
@@ -232,7 +241,7 @@ export const Plugin = {
                   wokeBy = yield* Effect.raceFirst(
                     Effect.raceAll(runningIds.map((id) => jobs.wait({ id }))).pipe(Effect.as("job" as const)),
                     Effect.raceFirst(
-                      Deferred.await(userArrived).pipe(Effect.as("user_message" as const)),
+                      Deferred.await(arrived),
                       Effect.sleep(Duration.millis(capMs)).pipe(Effect.as("timeout" as const)),
                     ),
                   )
@@ -273,7 +282,7 @@ export const Plugin = {
 
 const render = Effect.fnUntraced(function* (input: {
   readonly toolOutput: ToolOutput.Interface
-  readonly wokeBy: "job" | "user_message" | "timeout"
+  readonly wokeBy: WakeReason
   readonly timeoutMs: number
   readonly finished: ReadonlyArray<FinishedEntry>
   readonly unclaimed: ReadonlyArray<FinishedEntry>
@@ -284,6 +293,8 @@ const render = Effect.fnUntraced(function* (input: {
 
   if (input.wokeBy === "user_message") {
     sections.push("Wait ended early because a user message arrived.")
+  } else if (input.wokeBy === "automation") {
+    sections.push("Wait ended early because an automation arrived.")
   } else if (input.wokeBy === "timeout" && input.finished.length === 0 && input.unclaimed.length === 0) {
     sections.push(`Wait timed out after ${formatElapsed(input.timeoutMs)} with no jobs finished.`)
   }

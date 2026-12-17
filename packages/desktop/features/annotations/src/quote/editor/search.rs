@@ -9,7 +9,10 @@ use super::super::comment;
 /// Replaces a mention `token` in `draft` with `@path `.
 pub fn insert_mention(draft: &mut TextEdit, path: &str, token: &comment::Token) {
     let text = format!("@{path} ");
-    draft.set_selection(token.start, token.end);
+    let len = draft.text.len();
+    let start = draft.text.floor_char_boundary(token.start.min(len));
+    let end = draft.text.floor_char_boundary(token.end.min(len)).max(start);
+    draft.set_selection(start, end);
     draft.insert(&text);
 }
 

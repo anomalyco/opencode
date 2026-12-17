@@ -380,6 +380,10 @@ pub fn encoded(f: &rune::FrameEncoded) {
     if f.outcome() == rune::FrameOutcome::Drawn { FRAME.with(|x| *x.borrow_mut() = Some((f.at(), f.update_ms(), f.encode_ms()))); }
 }
 
+fn duration_from_secs_clamped(secs: f64) -> Duration {
+    if secs > 0.0 { Duration::try_from_secs_f64(secs).unwrap_or(Duration::MAX) } else { Duration::ZERO }
+}
+
 /// After a drawn frame: `shown` is the session on screen with its messages, if any. Ends
 /// `session.open` on the first that paints the opening session, then times the older page's.
 pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant, Option<f64>, Option<f64>)) {
@@ -387,9 +391,10 @@ pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant,
         let end = Instant::now();
         drop(FIRST_FRAME.set((end, shown.map(|(id, _)| id.to_owned()), shown.map_or(0, |(_, rows)| rows))));
         if std::env::var_os("OPENCODE_RUNE_LAUNCH_REPORT").is_some() {
-            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { eprintln!("{name} {:.2}", ms(b - a)); }
+            use std::io::Write as _;
+            for &(name, a, b) in PHASES.lock().unwrap_or_else(|e| e.into_inner()).iter() { writeln!(std::io::stderr(), "{name} {:.2}", ms(b - a)).ok(); }
             let launched = LAUNCHED.get().copied().unwrap_or(end);
-            eprintln!("FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched));
+            writeln!(std::io::stderr(), "FIRST_FRAME rows={} main_ms={:.2}", shown.map_or(0, |(_, rows)| rows), ms(end - launched)).ok();
         }
     }
     PAINTED.with(|p| {
@@ -404,9 +409,12 @@ pub fn drawn(shown: Option<(&str, usize)>, (at, update_ms, encode_ms): (Instant,
             OpenEffect::EndRoot { root, outcome, rows, at } => end_root(root, outcome, rows, at),
             OpenEffect::RecordFrame { ctx, name, rows } => {
                 let (update, encode) = (update_ms.unwrap_or(0.0), encode_ms.unwrap_or(0.0));
-                let start = at.checked_sub(Duration::from_secs_f64((update + encode) / 1000.0)).unwrap_or(at);
+                let total = duration_from_secs_clamped((update + encode) / 1000.0);
+                let layout = duration_from_secs_clamped(update / 1000.0);
+                let start = at.checked_sub(total).unwrap_or(at);
+                let layout_end = start.checked_add(layout).unwrap_or(at).min(at);
                 let span = Span::child(ctx, name).at(to_otlp(start)).attr("rows", rows as i64).attr("update_ms", update).attr("encode_ms", encode);
-                record(span.ctx(), "layout", (start, start + Duration::from_secs_f64(update / 1000.0)), vec![("rows", (rows as i64).into())]);
+                record(span.ctx(), "layout", (start, layout_end), vec![("rows", (rows as i64).into())]);
                 span.end_at(to_otlp(at));
             }
             OpenEffect::RecordPage { .. } | OpenEffect::RecordCommit { .. } => {}
