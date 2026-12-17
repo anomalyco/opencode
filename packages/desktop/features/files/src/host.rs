@@ -129,6 +129,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Working directory of session `sid`, if loaded.
     fn session_directory(&self, sid: &str) -> Option<&str>;
+    /// Active session ID only when the routed session belongs to the currently checked-out server
+    /// (outside live mode, equivalent to [`opencode_kernel::AppEnv::active_session_id`]).
+    fn checked_out_active_session_id(&self) -> Option<&str> {
+        self.active_session_id()
+    }
+    /// Live `(server_base, directory)` for session `sid`, checking the checked-out server first
+    /// and then unambiguous parked server halves (`None` when absent, empty, or ambiguous).
+    fn session_live_dir_key(&self, sid: &str) -> Option<(String, String)> {
+        let base = self.live_server()?.base.clone();
+        let dir = self.session_directory(sid).filter(|d| !d.is_empty())?;
+        Some((base, dir.to_owned()))
+    }
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter
     /// for local servers so symlinked/junction-aliased workspaces work without re-resolving
     /// aliases later). On remote servers, returns the remote directory unchanged.

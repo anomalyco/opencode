@@ -147,9 +147,9 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
     // releasing any matching in-flight load/refresh slot so the tree can never stick on Loading.
     if let Some(ref batch_key) = batch.dir_key {
         let current_key = host
-            .live_server()
-            .zip(host.session_directory(&batch.session_id).filter(|d| !d.is_empty()))
-            .map(|(srv, dir)| DirKey::live(&srv.base, dir));
+            .session_live_dir_key(&batch.session_id)
+            .filter(|(base, dir)| !base.is_empty() && !dir.is_empty())
+            .map(|(base, dir)| DirKey::live(&base, &dir));
         if current_key.as_ref() != Some(batch_key) {
             let (rel_load, rel_ref) = host.files().sessions.get(&batch.session_id).map_or((false, false), |ws| (
                 !batch.is_refresh && has_root && batch.generation != 0
@@ -162,6 +162,7 @@ pub(crate) fn apply_dir_batch(host: &mut dyn FilesHost, batch: DirBatch, tx: &mu
                 if rel_ref { ws.tree_refresh.step(TreeRefreshEvent::Cancel); }
             }
             if rel_load && current_key.is_some()
+                && host.checked_out_active_session_id() == Some(batch.session_id.as_str())
                 && host.files_tree_shown_session().as_deref() == Some(batch.session_id.as_str())
             {
                 crate::ops::ensure_workspace_files(host, &batch.session_id);

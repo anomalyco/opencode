@@ -10,16 +10,33 @@ use crate::{FilesHost, code_paths, content, data, image, links, ops, trace};
 /// a later change already outdated isn't shown at all: the next read is on its way.
 pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &mut Tx) -> bool {
     let (sid, path) = (landed.sid.clone(), landed.path.clone());
-    let again = match host.files_mut().reads.land(&landed) {
-        content::ReadEffect::Show => None,
-        content::ReadEffect::ShowThenStart { attempt } => Some(attempt),
-        _ => {
-            opencode_code_view::drop_off_ui(landed);
-            return false;
-        }
+    let (server_base, again) = {
+        let pane = host.files_mut();
+        let server_base = pane.read_servers.remove(&landed.attempt);
+        crate::shrink_if_empty(&mut pane.read_servers);
+        let again = match pane.reads.land(&landed) {
+            content::ReadEffect::Show => None,
+            content::ReadEffect::ShowThenStart { attempt } => Some(attempt),
+            _ => {
+                opencode_code_view::drop_off_ui(landed);
+                return false;
+            }
+        };
+        (server_base, again)
     };
     if let Some(attempt) = again {
-        ops::start_read(host, &sid, &path, attempt);
+        let same_server = server_base
+            .as_deref()
+            .is_some_and(|base| crate::watch::matches_live_server(host, base));
+        if host.checked_out_active_session_id() == Some(sid.as_str()) && same_server {
+            ops::start_read(host, &sid, &path, attempt);
+        } else {
+            // `ShowThenStart` already transitioned `reads` to `Reading`; clear first so `outdate`
+            // records `Stale` instead of leaving an unspawned attempt wedged in `Reading`.
+            let reads = &mut host.files_mut().reads;
+            reads.clear(&sid, &path);
+            reads.outdate(&sid, &path);
+        }
     }
     let body = landed.body;
     // An evicted *raster* only keeps a `Binary` stub doc, so a failed reload must show the error
