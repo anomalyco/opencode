@@ -57,6 +57,8 @@ import {
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import * as transcript from "./transcript"
+import { omitFileData } from "./transcript"
 
 export type DataSessionStatus = "idle" | "running"
 /**
@@ -199,14 +201,6 @@ function optimisticFiles(files: SessionPromptInput["files"]) {
     return [item]
   })
   return items?.length ? items : undefined
-}
-
-// Keeps an empty `data:<mime>;base64,` URI so the item still says what it was. It is built from `mime` because any
-// slice of the original URI is a V8 sliced string that keeps the whole payload alive.
-function omitFileData(content: [ToolContent, ...ToolContent[]]): [ToolContent, ...ToolContent[]] {
-  const omit = (item: ToolContent): ToolContent =>
-    item.type === "file" && item.uri.startsWith("data:") ? { ...item, uri: `data:${item.mime};base64,` } : item
-  return [omit(content[0]), ...content.slice(1).map(omit)]
 }
 
 const hasFileData = (part: Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]) =>
@@ -632,11 +626,7 @@ export function createData(config: CreateDataInput) {
         }),
       )
     },
-    append(messages: SessionMessageInfo[], index: Map<string, number>, item: SessionMessageInfo) {
-      if (index.has(item.id)) return
-      index.set(item.id, messages.length)
-      messages.push(item)
-    },
+    append: transcript.append,
     insert(sessionID: string, item: SessionMessageInfo) {
       message.update(sessionID, (draft, index) => message.append(draft, index, item))
     },
@@ -672,28 +662,11 @@ export function createData(config: CreateDataInput) {
         if (reasoning) fn(reasoning)
       })
     },
-    activeAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant" && !item.time.completed)
-      return item?.type === "assistant" ? item : undefined
-    },
-    latestAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant")
-      return item?.type === "assistant" ? item : undefined
-    },
-    shell(messages: SessionMessageInfo[], shellID: string) {
-      const item = messages.findLast((item) => item.type === "shell" && item.shellID === shellID)
-      return item?.type === "shell" ? item : undefined
-    },
-    compaction(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "compaction" && item.status === "running")
-      return item?.type === "compaction" ? item : undefined
-    },
-    reindex(messages: SessionMessageInfo[], index: Map<string, number>, start: number) {
-      for (let position = start; position < messages.length; position++) {
-        const item = messages[position]
-        if (item) index.set(item.id, position)
-      }
-    },
+    activeAssistant: transcript.activeAssistant,
+    latestAssistant: transcript.latestAssistant,
+    shell: transcript.shell,
+    compaction: transcript.compaction,
+    reindex: transcript.reindex,
   }
 
   function index(sessionID: string) {
