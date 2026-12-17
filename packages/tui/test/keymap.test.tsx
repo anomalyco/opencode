@@ -4,7 +4,8 @@ import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { createSignal } from "solid-js"
+import { createSignal, onCleanup } from "solid-js"
+import { TERMINAL_ESCAPE_COMMANDS } from "../src/component/terminal-pane"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
@@ -330,6 +331,101 @@ test("unmatched leader sequences do not type into the focused input", async () =
     app.mockInput.typeText("z")
     expect(input.plainText).toBe("probe-z")
     expect(calls).toEqual(["leader"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("matchesCommand lets active single-key terminal escape bindings pass through", async () => {
+  const info: Info = {}
+  const service: Interface = {
+    get: async () => info,
+    update: async (update) => {
+      update(info)
+      return info
+    },
+  }
+  const calls: string[] = []
+  const swallowed: string[] = []
+  const [layerEnabled, setLayerEnabled] = createSignal(true)
+  let config!: ReturnType<typeof useConfig>
+
+  function Harness() {
+    config = useConfig()
+    const keymap = Keymap.use()
+    const leader = Keymap.useLeaderActive()
+    Keymap.createLayer(() => ({
+      mode: "global",
+      enabled: layerEnabled,
+      commands: [
+        { id: "terminal.toggle", run: () => void calls.push("terminal.toggle") },
+        { id: "session.sidebar.toggle", run: () => void calls.push("session.sidebar.toggle") },
+        { id: "diff.open", run: () => void calls.push("diff.open") },
+      ],
+    }))
+    const off = keymap.intercept(
+      "key",
+      ({ event }) => {
+        if (keymap.isLeader(event) || leader() || keymap.matchesCommand(event, TERMINAL_ESCAPE_COMMANDS)) return
+        event.preventDefault()
+        event.stopPropagation()
+        swallowed.push(
+          [event.ctrl && "ctrl", event.shift && "shift", event.super && "super", event.name].filter(Boolean).join("+"),
+        )
+      },
+      { priority: 100 },
+    )
+    onCleanup(off)
+    return <box />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()} service={service}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5, kittyKeyboard: true },
+  )
+  try {
+    app.mockInput.pressKey("`", { ctrl: true })
+    app.mockInput.pressKey("b", { ctrl: true, shift: true })
+    app.mockInput.pressKey("b", { super: true, shift: true })
+    app.mockInput.pressKey("r", { ctrl: true, shift: true })
+    app.mockInput.pressKey("r", { super: true, shift: true })
+    // Leader sequence still escapes, while bare second stroke and unrelated Ctrl keys stay swallowed.
+    app.mockInput.pressKey("t")
+    app.mockInput.pressKey("c", { ctrl: true })
+    app.mockInput.pressKey("r", { ctrl: true })
+    app.mockInput.pressKey("x", { ctrl: true })
+    app.mockInput.pressKey("t")
+
+    expect(calls).toEqual([
+      "terminal.toggle",
+      "session.sidebar.toggle",
+      "session.sidebar.toggle",
+      "diff.open",
+      "diff.open",
+      "terminal.toggle",
+    ])
+    expect(swallowed).toEqual(["t", "ctrl+c", "ctrl+r"])
+
+    // Disabled layers stop matching.
+    setLayerEnabled(false)
+    app.mockInput.pressKey("`", { ctrl: true })
+    expect(swallowed.at(-1)).toBe("ctrl+`")
+    setLayerEnabled(true)
+
+    // User overrides replace the defaults.
+    await config.update((draft) => {
+      draft.keybinds = { "terminal.toggle": "f12" }
+    })
+    app.mockInput.pressKey("`", { ctrl: true })
+    app.mockInput.pressKey("F12")
+    expect(swallowed.at(-1)).toBe("ctrl+`")
+    expect(calls.at(-1)).toBe("terminal.toggle")
   } finally {
     app.renderer.destroy()
   }

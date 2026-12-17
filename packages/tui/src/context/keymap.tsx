@@ -198,6 +198,8 @@ export interface Keymap {
   intercept: OpenTuiKeymap["intercept"]
   /** Returns whether an event matches the configured leader key. */
   isLeader(event: KeyEvent): boolean
+  /** Returns whether an event matches an active single-key binding for any listed command. */
+  matchesCommand(event: KeyEvent, commands: readonly string[]): boolean
 }
 
 function use(): Keymap {
@@ -218,6 +220,17 @@ function use(): Keymap {
     },
     intercept: value.keymap.intercept.bind(value.keymap),
     isLeader,
+    matchesCommand(event, commands) {
+      for (const bindings of value.keymap.getCommandBindings({ visibility: "active", commands }).values()) {
+        for (const binding of bindings) {
+          if (binding.event !== "press" || binding.sequence.length !== 1) continue
+          const part = binding.sequence[0]
+          if (!part || part.patternName) continue
+          if (value.keymap.createKeyMatcher(part.stroke)(event)) return true
+        }
+      }
+      return false
+    },
   }
 }
 

@@ -18,6 +18,9 @@ declare module "@opentui/solid" {
 
 extend({ embeddedTerminal: EmbeddedTerminalRenderable })
 
+// Single-key panel toggle aliases escape the focused terminal so they can close or switch away from it.
+export const TERMINAL_ESCAPE_COMMANDS = ["terminal.toggle", "session.sidebar.toggle", "diff.open"] as const
+
 type TerminalSize = { cols: number; rows: number }
 type StreamItem =
   | { type: "output"; data: Uint8Array }
@@ -147,7 +150,7 @@ export function TerminalPane(props: {
     "key",
     ({ event }) => {
       if (!terminal?.focused) return
-      if (keymap.isLeader(event) || leader()) return
+      if (keymap.isLeader(event) || leader() || keymap.matchesCommand(event, TERMINAL_ESCAPE_COMMANDS)) return
       event.preventDefault()
       event.stopPropagation()
       terminal.handleKeyPress(event)
