@@ -109,32 +109,20 @@ pub(crate) fn menu_button(s: &App, id: &str, trigger: rune::El) -> rune::El {
 }
 
 fn open_menu(s: &mut App, id: &str, tx: &mut rune::Tx) {
+    use crate::popup::{Align, Item, Menu};
     use opencode_i18n::t;
-    let options = [("once", t!("ui.permission.allowOnce")), ("always", t!("ui.permission.allowAlways"))];
-    let menu = crate::popup::Menu::picker(t!("rune.permission.options"), options, "always")
+    let menu = Menu::new(t!("rune.permission.options"))
+        .item(Item::new("once", t!("ui.permission.allowOnce")))
         .above()
+        .align(Align::End)
         .gap(6.0)
-        .width(280.0)
         .tag(format!("{MENU_TAG}{id}"));
     let id = id.to_owned();
-    // A drawn menu can show the proposed rules, including on platforms with native menus.
     crate::popup::open_drawn(s, menu, MENU_KEY, tx, move |s, picked, tx| {
         if let Some(decision) = picked && s.dock_face_str() == Some(&id) {
             session_view::dock::permission::decide(s, &id, decision, tx);
         }
     });
-}
-
-pub(crate) fn rule_footer(s: &App, p: &crate::palette::Pal, id: &str) -> Vec<rune::El> {
-    let Some(Pending::Permission { action, save, .. }) = s.pending.iter().find(|req| req.id() == id) else {
-        return Vec::new();
-    };
-    let preview = session_view::dock::permission::rule_preview(action, save);
-    let lines = rune::text(preview).font(rune::TextStyle::new(12.0, 440.0).lh(18.0)).color(p.muted).wrap_anywhere();
-    let content = rune::col().w_full().px(10.0).py(4.0).child(lines);
-    let scope = opencode_ui::scroller::scroller("perm-rules").always_visible()
-        .build::<App>(p, rune::col().w_full().max_h(120.0), content);
-    vec![scope]
 }
 
 impl PermissionHost for App {

@@ -18,7 +18,7 @@ pub struct PermissionAutomation {
 pub enum Pending {
     /// A tool wants to run: `action` on `resources`. `input` is the tool's arguments as
     /// `key: value` lines, when the request carries them (`metadata.input`, an MCP tool's).
-    /// `save` holds the proposed rules, which can be broader than `resources`, and
+    /// `can_save` reflects a non-empty `save` list (`session-permission-dock.tsx:55`), and
     /// `required` reflects `metadata.required === true` (`opencode#67687`).
     Permission {
         id: String,
@@ -27,7 +27,7 @@ pub enum Pending {
         resources: Vec<String>,
         message: String,
         input: Vec<String>,
-        save: Arc<[String]>,
+        can_save: bool,
         automation: Option<Arc<PermissionAutomation>>,
         required: bool,
     },

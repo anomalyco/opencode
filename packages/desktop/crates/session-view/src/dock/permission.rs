@@ -461,23 +461,6 @@ fn permission_card_frame(
         .child(footer)
 }
 
-/// A saved rule describes future requests, not necessarily the command or path in this card.
-/// Use the server's proposed patterns verbatim for both the button hint and the menu.
-pub fn rule_preview(action: &str, save: &[String]) -> String {
-    let mut label = t!("rune.permission.rule", action = action);
-    // The tooltip is plain text. Isolate each code line so RTL doesn't turn "bun test *" into "* bun test".
-    let rtl = opencode_i18n::direction() == opencode_i18n::Direction::Rtl;
-    for pattern in save {
-        for line in pattern.split('\n') {
-            label.push('\n');
-            if rtl { label.push('\u{2066}'); }
-            label.push_str(line);
-            if rtl { label.push('\u{2069}'); }
-        }
-    }
-    label
-}
-
 /// The approval covers future runs of the named automation rather than a single invocation.
 pub fn automation_question(action: &str) -> String {
     match action {
@@ -554,7 +537,7 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
             resources,
             message,
             input,
-            save,
+            can_save,
             automation,
             ..
         },
@@ -615,13 +598,11 @@ pub fn face<S: DockHost>(s: &S, p: &Pal) -> Option<Vec<El>> {
         }
     };
     let deny = answer("perm-deny", t!("ui.permission.deny"), Variant::Neutral, "reject");
-    let approve = if save.is_empty() {
+    let approve = if !can_save {
         let label = if automation.is_some() { t!("rune.permission.allowAutomation") } else { t!("ui.permission.allowOnce") };
         answer("perm-once", label, Variant::Submit, "once")
     } else {
-        let preview = rule_preview(&action, &save);
-        let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always")
-            .description(preview.clone()).help(preview).help_above();
+        let main = answer("perm-always", t!("ui.permission.allowAlways"), Variant::Submit, "always");
         let arrow = el().size(28.0, 28.0).center().role("button").label_static(t!("rune.permission.options"))
             .fill(p.q.submit)
             .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.q.submit_text));

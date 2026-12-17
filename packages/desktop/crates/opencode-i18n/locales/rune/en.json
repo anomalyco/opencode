@@ -642,7 +642,6 @@
   "rune.permission.queue": "{{current}} of {{total}}",
   "rune.permission.read": "Read this file?",
   "rune.permission.reads": "Read these files?",
-  "rune.permission.rule": "Allow always in this project: {{action}}",
   "rune.permission.search": "Search the web?",
   "rune.permission.secret": "Request this secret?",
   "rune.permission.skill": "Load this skill?",
