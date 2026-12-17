@@ -54,8 +54,8 @@ impl ViewportInput {
         let cw = self.cw_px.max(1) as f32;
         let ch = self.ch_px.max(1) as f32;
         if self.sgr_pixels {
-            let max_x = (f32::from(self.cols_cap) * cw - 0.001).max(0.0);
-            let max_y = (f32::from(self.rows_cap) * ch - 0.001).max(0.0);
+            let max_x = (f32::from(self.cols_cap) * cw).next_down().max(0.0);
+            let max_y = (f32::from(self.rows_cap) * ch).next_down().max(0.0);
             let x = if lx.is_finite() && self.cell_w.is_finite() && self.cell_w > 0.0 {
                 ((lx / self.cell_w) * cw).clamp(0.0, max_x)
             } else {
