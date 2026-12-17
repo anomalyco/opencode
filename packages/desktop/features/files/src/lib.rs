@@ -35,7 +35,7 @@ pub mod watch;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use opencode_code_view::CodeDocState;
-use rune::{Latest, TextEdit, Waker};
+use rune::{TextEdit, Waker};
 use rune_kit::{FileNode, TreeModel};
 
 use data::build_workspace_tree;
@@ -534,7 +534,7 @@ pub(crate) struct DirBatch {
     pub is_refresh: bool,
     pub results: Vec<(String, Option<DirEntries>)>,
 }
-pub(crate) struct FindBatch { pub server_base: String, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
+pub(crate) struct FindBatch { pub dir_key: path_index::DirKey, pub session_id: String, pub seq: u64, pub query: String, pub found: Vec<String> }
 
 pub struct FilesPane {
     pub(crate) replies: code_paths::Replies,
@@ -578,8 +578,8 @@ pub struct FilesPane {
     pub(crate) dir_results: (std::sync::mpsc::Sender<DirBatch>, std::sync::mpsc::Receiver<DirBatch>),
     /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
     pub(crate) pending_dir_batches: std::cell::Cell<usize>,
-    /// Active per-session debounced file-search handles, pruned once settled or forgotten.
-    pub(crate) find_fetches: HashMap<String, Latest<FindBatch>>,
+    /// Active per-session debounced or running file searches, pruned once settled or forgotten.
+    pub(crate) find_fetches: HashMap<String, data::FindFetch>,
     pub(crate) find_seq: u64,
     /// Shared image decoder cache, created lazily and cleared once zero live images remain.
     pub(crate) images: Option<std::sync::Arc<rune::ImageCache>>,
@@ -773,7 +773,7 @@ impl FilesPane {
     pub fn set_waker(&mut self, waker: Waker) {
         opencode_code_view::register_syntax_waker(waker.clone());
         self.reads.set_waker(waker.clone());
-        self.find_fetches.values().for_each(|fetch| fetch.set_waker(waker.clone()));
+        self.update_find_waker(&waker);
         self.waker = Some(waker);
     }
 }

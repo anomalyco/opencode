@@ -423,7 +423,17 @@ impl App {
         self.forget_server_jobs(key);
         self.forget_server_permission_sent(key);
         crate::notifications::forget_server(self, key);
-        if !old_base.is_empty() { crate::terminal::invalidate_terminal_shell(self, Some(old_base)); }
+        if !old_base.is_empty() {
+            crate::terminal::invalidate_terminal_shell(self, Some(old_base));
+            if self
+                .kernel
+                .slots
+                .try_untracked(&crate::files::FILES)
+                .is_some_and(|f| f.has_pending_searches_for(old_base))
+            {
+                self.kernel.slots.get_mut(&crate::files::FILES).forget_server_searches(old_base);
+            }
+        }
         crate::session::meta::flags::connection_replaced(self, key);
         #[cfg(not(target_arch = "wasm32"))]
         crate::surfaces::browser::rpc::on_server_replaced(self, key, old_base);

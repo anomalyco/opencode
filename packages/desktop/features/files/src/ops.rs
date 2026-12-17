@@ -3,12 +3,12 @@
 
 use opencode_code_view::prepared::Prior;
 use opencode_kit::client::Server;
-use rune::{Latest, Tx};
+use rune::Tx;
 use rune::time::Instant;
 
-use crate::data::{fetch_live_dir, fetch_live_find, file_tab_key, load_fixture_workspace};
+use crate::data::{fetch_live_dir, file_tab_key, load_fixture_workspace};
 use crate::{
-    DirBatch, FilesHost, FilesJob, FilesReply, FindBatch, TreeLoadEvent, TreeRefreshEffect,
+    DirBatch, FilesHost, FilesJob, FilesReply, TreeLoadEvent, TreeRefreshEffect,
     TreeRefreshEvent, code_paths, delimited, html, narrow, path_index, video, watch,
 };
 
@@ -55,18 +55,6 @@ impl Drop for DirBatchGuard {
             w();
         }
     }
-}
-
-/// Runs `fetch_live_find` under `catch_unwind` and returns an empty [`FindBatch`] on unwind so a
-/// worker panic still settles the session's [`Latest`] slot and wakes `poll_files`.
-fn run_live_find(srv: Server, directory: String, session_id: String, seq: u64, query: String) -> FindBatch {
-    let server_base = srv.base.clone();
-    let q = query.as_str();
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        fetch_live_find(&srv, &directory, q, 100)
-    }))
-    .unwrap_or_default();
-    FindBatch { server_base, session_id, seq, query, found }
 }
 
 /// Spawns one background task that lists `dirs` in `directory` and delivers a [`DirBatch`].
@@ -749,6 +737,10 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
         return;
     }
     let Some((srv, directory)) = live_server_and_dir(host, &sid) else { return };
+    let server_base = watch::normalize_server_base(&srv.base).to_owned();
+    if server_base.is_empty() {
+        return;
+    }
     let pane = host.files_mut();
     let seq = {
         let ws = pane.sessions.entry(sid.clone()).or_default();
@@ -759,16 +751,19 @@ pub fn request_file_search(host: &mut dyn FilesHost, session_id: &str, query: &s
         ws.search_seq = pane.find_seq;
         pane.find_seq
     };
-    let waker = pane.waker.as_ref();
-    pane.find_fetches
-        .entry(sid.clone())
-        .or_insert_with(|| {
-            waker
-                .cloned()
-                .map_or_else(Latest::default, Latest::new)
-                .debounce(std::time::Duration::from_millis(100))
-        })
-        .request((srv, directory, sid, seq, q), |(srv, dir, sid, seq, q)| {
-            run_live_find(srv, dir, sid, seq, q)
-        });
+    let now = Instant::now();
+    let due = now.checked_add(std::time::Duration::from_millis(100)).unwrap_or(now);
+    let dir_key = path_index::DirKey::live(&srv.base, &directory);
+    pane.find_fetches.insert(
+        sid,
+        crate::data::FindFetch {
+            server_base,
+            dir_key,
+            seq,
+            state: crate::data::FindState::Debouncing { due, server: srv, directory, query: q },
+        },
+    );
+    if let Some(w) = &pane.waker {
+        w();
+    }
 }
