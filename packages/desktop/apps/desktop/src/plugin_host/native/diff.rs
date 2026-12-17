@@ -27,7 +27,8 @@ use super::super::vm::Vmx;
 use super::{opt_str_val, set_str_field};
 use crate::App;
 use crate::review::ChangeMode;
-use state::{files, review_totals, session_review, sources, with_review_mut};
+use state::{files, review_totals, sources};
+pub(super) use state::{session_review, with_review_mut};
 
 pub use keys::key;
 pub use state::status;
@@ -176,8 +177,11 @@ impl binding::Service for DiffServiceHost {
 fn ensure_loaded_for_summary(app: &App, sid: &str) {
     if app.session(sid).is_some() && session_review(app, sid).is_none() {
         let id = sid.to_owned();
+        let expected_base = app.live_server_ref().map(|s| s.base.clone());
         app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-            s.ensure_session_review(&id);
+            if s.live_server_ref().map(|srv| srv.base.as_str()) == expected_base.as_deref() {
+                s.ensure_session_review(&id);
+            }
         }));
     }
 }

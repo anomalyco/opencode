@@ -27,6 +27,10 @@ impl ReviewHost for App {
     }
     crate::kernel::impl_app_spawn_reply_job!(ReviewJob, execute_job, apply_reply);
 
+    fn server_jobs_token(&self) -> Option<std::sync::Weak<()>> {
+        Some(App::server_jobs_token(self))
+    }
+
     fn session_project_root(&self, sid: &str) -> Option<String> {
         let info = self.session(sid)?;
         let dir = info.directory.as_str();
@@ -222,7 +226,25 @@ impl App {
             || rune::Tracked::untracked(&self.workspace_panes.panel_sidebar).is_dragging()
     }
 
+    fn live_review_base(&self) -> Option<&str> {
+        match rune::Tracked::untracked(&self.source) {
+            crate::Source::Live { server, .. } => Some(server.base.as_str()),
+            crate::Source::Fixture => None,
+        }
+    }
+
+    fn has_review_session(&self, sid: &str) -> bool {
+        self.kernel
+            .slots
+            .try_untracked(&REVIEW)
+            .and_then(|r| r.session_for(sid, self.live_review_base()))
+            .is_some()
+    }
+
     pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
+        if !self.has_review_session(sid) {
+            return false;
+        }
         let flight_active = self.review_width_flight_active();
         set_pane_width(self, sid, width, flight_active)
     }
@@ -230,7 +252,7 @@ impl App {
     /// Pre-seeds session `sid`'s `DiffWidthMode` from a settled estimated width without ever
     /// clobbering a pending real `on_layout_tx` measurement.
     pub(crate) fn seed_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        if self.review_width_flight_active() {
+        if self.review_width_flight_active() || !self.has_review_session(sid) {
             return false;
         }
         seed_pane_width(self, sid, width)
@@ -254,12 +276,16 @@ impl App {
             return false;
         }
         let mut changed = false;
-        let active_sid = self.active_session_id().map(str::to_owned);
+        let active_sid = if self.live_review_base().is_none() || self.route_matches_server() {
+            self.active_session_id().map(str::to_owned)
+        } else {
+            None
+        };
         let active_had_deferred = active_sid.as_deref().is_some_and(|sid| {
             self.kernel
                 .slots
                 .try_untracked(&REVIEW)
-                .and_then(|r| r.sessions.get(sid))
+                .and_then(|r| r.session_for(sid, self.live_review_base()))
                 .is_some_and(|sr| sr.deferred_pane_width.get().is_some())
         });
         if self
@@ -280,12 +306,12 @@ impl App {
                         .kernel
                         .slots
                         .try_untracked(&REVIEW)
-                        .and_then(|r| r.sessions.get(&sid))
+                        .and_then(|r| r.session_for(&sid, self.live_review_base()))
                     {
                         sr.seeded_pane_width.set(Some(known_w.to_bits()));
                     }
                 } else {
-                    changed |= seed_pane_width(self, &sid, known_w);
+                    changed |= self.seed_review_pane_width(&sid, known_w);
                 }
             }
         }

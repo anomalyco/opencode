@@ -8,6 +8,7 @@ use rune_kit::diff::DiffMode;
 use rune_psychoscript::NodeArgs;
 
 use super::super::{handle_field, p};
+use super::state::{live_review_base_of, session_review};
 use super::with_review_mut;
 use crate::App;
 use crate::code_view::find_bar::{FindBar, find_bar, over};
@@ -47,7 +48,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         cx::read(Dep::DiffView(sid.clone()));
         let is_bundled_review = cx::rendering().as_deref() == Some("review");
         let review = app.kernel.slots.get(&crate::review::REVIEW);
-        let sr = review.sessions.get(&sid);
+        let sr = review.session_for(&sid, live_review_base_of(&app.source));
         let stale_file = file.as_deref().is_some_and(|path| {
             sr.is_some_and(|sr| sr.diffs.file_index(path).is_some_and(|idx| sr.diffs.only() != Some(idx)))
         });
@@ -95,22 +96,15 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             format!("review-diff-{sid}"),
             move |s: &App| {
                 let review = s.kernel.slots.get(&crate::review::REVIEW);
-                review.sessions.get(&get).map_or(&review.empty_diffs, |r| &r.diffs)
+                review.session_for(&get, live_review_base_of(&s.source)).map_or(&review.empty_diffs, |r| &r.diffs)
             },
             move |s: &mut App| {
-                let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-                match review.sessions.get_mut(&get_mut) {
-                    Some(r) => &mut r.diffs,
-                    None => &mut review.empty_diffs,
-                }
+                let live_base = live_review_base_of(&s.source);
+                s.kernel.slots.get_mut(&crate::review::REVIEW).diffs_for_mut(&get_mut, live_base)
             },
         )
         .file_counts(move |s: &App, _, file| {
-            s.kernel
-                .slots
-                .get(&crate::review::REVIEW)
-                .sessions
-                .get(&counts_sid)
+            session_review(s, &counts_sid)
                 .and_then(|sr| sr.tree.get(file.path()))
                 .and_then(|n| n.data.as_ref())
                 .map_or_else(
@@ -179,7 +173,8 @@ fn sync_session_diff(
     file: Option<&str>,
     clear_when_none: bool,
 ) -> bool {
-    let needs = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(id).is_some_and(|sr| {
+    let live_base = live_review_base_of(rune::Tracked::untracked(&s.source));
+    let needs = s.kernel.slots.untracked(&crate::review::REVIEW).session_for(id, live_base).is_some_and(|sr| {
         sr.diffs.mode() != sr.effective_diff_mode(mode)
             || sr.diffs.expand_mode() != expand
             || match file {
@@ -227,9 +222,6 @@ fn sync_session_diff(
 
 /// Session `sid`'s diff find field.
 fn diff_find_input<'a>(s: &'a mut App, sid: &str) -> &'a mut rune::TextEdit {
-    let review = s.kernel.slots.get_mut(&crate::review::REVIEW);
-    match review.sessions.get_mut(sid) {
-        Some(sr) => &mut sr.diffs.find.input,
-        None => &mut review.empty_diffs.find.input,
-    }
+    let live_base = live_review_base_of(&s.source);
+    &mut s.kernel.slots.get_mut(&crate::review::REVIEW).diffs_for_mut(sid, live_base).find.input
 }

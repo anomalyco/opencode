@@ -68,6 +68,7 @@ pub enum FilesJob {
     /// Checks whether workspace path `target` exists inside `directory` by listing its parent folder.
     CheckCodePath {
         session_id: String,
+        server_base: String,
         doc_path: String,
         code: String,
         directory: String,
@@ -76,6 +77,7 @@ pub enum FilesJob {
     /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
     ResolveCodeLink {
         session_id: String,
+        server_base: String,
         directory: String,
         path: String,
         code: String,
@@ -96,12 +98,15 @@ pub enum ResolvedCodeLink {
 pub enum FilesReply {
     CodePathChecked {
         session_id: String,
+        server_base: String,
+        directory: String,
         doc_path: String,
         code: String,
         exists: bool,
     },
     CodeLinkResolved {
         session_id: String,
+        server_base: String,
         code: String,
         lines: Option<(u32, u32)>,
         target: Option<ResolvedCodeLink>,
@@ -140,6 +145,14 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let base = self.live_server()?.base.clone();
         let dir = self.session_directory(sid).filter(|d| !d.is_empty())?;
         Some((base, dir.to_owned()))
+    }
+    /// Working directory of session `sid` on `server_base`, checking the checked-out server first
+    /// and then parked server halves (`None` when absent or empty).
+    fn session_dir_for_server(&self, sid: &str, server_base: &str) -> Option<String> {
+        let (base, dir) = self.session_live_dir_key(sid)?;
+        (crate::watch::normalize_server_base(&base)
+            == crate::watch::normalize_server_base(server_base))
+        .then_some(dir)
     }
     /// Pinned physical local working directory of session `sid` (resolved once on first encounter
     /// for local servers so symlinked/junction-aliased workspaces work without re-resolving
