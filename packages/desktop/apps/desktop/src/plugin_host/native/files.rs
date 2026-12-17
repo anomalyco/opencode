@@ -602,6 +602,7 @@ pub(crate) fn version_impl(app: &App, session: &str) -> u64 {
         hash_tree_header(w, &mut h);
         hash_path_map(&w.docs, |path, d, eh| {
             hash_doc_state(w, path, d, eh);
+            crate::files::markdown::doc_math_version(w, session, path, d).hash(eh);
             w.preview_cache_state(path).hash(eh);
             w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(eh);
             w.code_paths.get(path).map(|c| c.rev).hash(eh);
@@ -660,7 +661,10 @@ pub(crate) fn doc_version_impl(app: &App, session: &str, path: &str) -> u64 {
     (opencode_ui::style::a11y_active(), plugins.plugin_available(crate::surfaces::browser::PLUGIN)).hash(&mut h);
     let files = app.kernel.slots.get(&crate::files::FILES);
     if let Some(w) = matching_session(app, files, session) {
-        if let Some(d) = w.docs.get(path) { hash_doc_state(w, path, d, &mut h); }
+        if let Some(d) = w.docs.get(path) {
+            hash_doc_state(w, path, d, &mut h);
+            crate::files::markdown::doc_math_version(w, session, path, d).hash(&mut h);
+        }
         (w.doc_evicted(path), w.preview_cache_state(path), crate::surfaces::files::html_pose_doc_stamp(app, session, path)).hash(&mut h);
         w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(&mut h);
         w.code_paths.get(path).map(|c| c.rev).hash(&mut h);

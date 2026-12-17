@@ -199,6 +199,12 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (id, name, directory, src, image, tx);
     }
 
+    /// This window's math client, held while a rendered Markdown preview contains math so
+    /// background rasterizations are not discarded while every other window rests.
+    fn math_client(&self) -> Option<&rune_kit::math::Client> {
+        None
+    }
+
     /// The open file diagram's scoped id. Reply diagrams have no file id.
     fn open_diagram_id(&self) -> Option<u64> {
         None

@@ -339,6 +339,45 @@ pub(super) struct MdSliceOpts<M> {
     pub diagram_shown: Option<u64>,
 }
 
+thread_local! {
+    /// UI-thread `Tracked` cell touched when `session_view::poll_math` reports a finished
+    /// background LaTeX render, so Files Markdown previews containing math invalidate cleanly.
+    static MATH_GEN: rune::Tracked<()> = rune::Tracked::new(());
+}
+
+/// Records that at least one background LaTeX render finished on this thread.
+pub fn note_math_changed() {
+    MATH_GEN.with(rune::Tracked::touch);
+}
+
+/// Subscribes the active memo/region to `MATH_GEN` and returns its current generation.
+#[inline]
+pub(super) fn math_gen_tracked() -> u64 {
+    MATH_GEN.with(|m| {
+        rune::Tracked::token(m).record();
+        rune::Tracked::version(m)
+    })
+}
+
+/// Subscribes the active memo/region to `MATH_GEN` and returns `key`'s per-slice math version.
+#[inline]
+pub(super) fn math_key_version_tracked(key: &str) -> u64 {
+    MATH_GEN.with(|m| rune::Tracked::token(m).record());
+    rune_kit::math::version(key)
+}
+
+/// Math invalidation stamp for `(sid, path)`'s rendered Markdown preview (`0` for non-Markdown
+/// files, source mode, or previews without math). Subscribes the active memo/region to
+/// `MATH_GEN` only when the rendered preview may contain math.
+pub fn doc_math_version(ws: &SessionFiles, sid: &str, path: &str, doc: &CodeDocState) -> u64 {
+    if !is_markdown(path) || !shows_rendered(ws, path) {
+        return 0;
+    }
+    let has_math = cache::peek_math(sid, path, doc.keys_rev, doc.rev, doc.text().len())
+        .unwrap_or_else(|| rune_kit::math::may_have_math(doc.text()));
+    if has_math { math_gen_tracked() } else { 0 }
+}
+
 // Rune accepts case-insensitive Mermaid tags. Subscribe only slices that can contain fences.
 fn shown_diagram(host: &dyn FilesHost, src: &str) -> Option<u64> {
     if src.contains("```") || src.contains("~~~") {
@@ -533,6 +572,9 @@ pub fn rendered<H: FilesHost + 'static>(
             if let Some(v) = view {
                 v.bind_slot(slot.slot_id);
             }
+            if slot.doc.math && let Some(m) = s.math_client() {
+                m.hold();
+            }
             let body = virtualize::build_body::<H>(p, sid, path, shown, paths, &slot, page);
             (body, Some(slot))
         }
@@ -540,6 +582,11 @@ pub fn rendered<H: FilesHost + 'static>(
             if let Some(v) = view {
                 v.bind_slot(eager.slot_id);
             }
+            if eager.math && let Some(m) = s.math_client() {
+                m.hold();
+            }
+            let memo_key = format!("md-body-{sid}-{path}");
+            let math_ver = eager.math.then(|| math_key_version_tracked(&memo_key));
             let find = view.filter(|_| doc.find_open());
             let active = find.map(|v| v.active);
             let find_ver = find.map(|v| (v.applied.clone(), v.matches.len(), v.active));
@@ -550,7 +597,7 @@ pub fn rendered<H: FilesHost + 'static>(
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
             let diagram_shown = shown_diagram(s, doc.text());
             let body = memo(
-                format!("md-body-{sid}-{path}"),
+                memo_key.clone(),
                 (
                     doc.keys_rev,
                     doc.rev,
@@ -563,7 +610,7 @@ pub fn rendered<H: FilesHost + 'static>(
                     paths.map(|c| c.rev),
                     shown,
                     pictures_ver,
-                    diagram_shown,
+                    (diagram_shown, math_ver),
                 ),
                 || {
                     let split = crate::frontmatter::split(doc.text());
@@ -588,24 +635,31 @@ pub fn rendered<H: FilesHost + 'static>(
                         .iter()
                         .map(|h| (h.body_offset as usize, heading_key(&h.slug)))
                         .collect();
-                    let text = build_markdown_slice::<H>(
-                        p,
-                        if page { 768.0 } else { READ_W },
-                        sid,
-                        path,
-                        &base,
-                        &found,
-                        src,
-                        MdSliceOpts {
-                            highlights: marks,
-                            block_keys: hkeys,
-                            inherited_dir: None,
-                            join_outer_selection: false,
-                            pictures,
-                            row: 0,
-                            diagram_shown,
-                        },
-                    )
+                    let build = || {
+                        build_markdown_slice::<H>(
+                            p,
+                            if page { 768.0 } else { READ_W },
+                            sid,
+                            path,
+                            &base,
+                            &found,
+                            src,
+                            MdSliceOpts {
+                                highlights: marks,
+                                block_keys: hkeys,
+                                inherited_dir: None,
+                                join_outer_selection: false,
+                                pictures,
+                                row: 0,
+                                diagram_shown,
+                            },
+                        )
+                    };
+                    let text = if eager.math {
+                        rune_kit::math::collect(&memo_key, build)
+                    } else {
+                        build()
+                    }
                     .key(flat_scope_key(sid, path));
                     // Always wrap `text` so `memo`'s root key never overwrites `flat_scope_key`.
                     match eager.properties.as_deref() {
