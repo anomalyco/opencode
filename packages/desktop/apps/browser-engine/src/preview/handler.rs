@@ -204,6 +204,7 @@ struct LocalReader {
     file: Option<File>,
     /// Reusable 64 KiB scratch buffer owned by the active stream to avoid per-chunk allocations.
     buf: Vec<u8>,
+    start: u64,
     offset: u64,
     remaining: u64,
 }
@@ -237,7 +238,7 @@ enum LocalEffect {
     Open(Box<LocalOpenSpec>),
     OpenResult { ok: bool, notify_denied: bool },
     Skip { file: File, next_offset: u64, skip: u64 },
-    Read { file: File, buf: Vec<u8>, want: usize },
+    Read { file: File, buf: Vec<u8>, want: usize, seek_to: Option<u64> },
     Sync(i64, i32),
 }
 
@@ -263,18 +264,21 @@ fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> Local
                 if revoked || !matches!(phase, LocalPhase::Opening) {
                     return LocalEffect::OpenResult { ok: false, notify_denied: false };
                 }
-                let (status, content_range, advertised_len) =
+                let (status, content_range, advertised_len, start) =
                     match parse_range(range_header.as_deref(), size) {
-                        RangeSpec::Full { length } => (200, None, length),
-                        RangeSpec::Partial { length, content_range, .. } => (206, Some(content_range), length),
-                        RangeSpec::Unsatisfiable { content_range } => (416, Some(content_range), 0),
+                        RangeSpec::Full { length } => (200, None, length, 0),
+                        RangeSpec::Partial { start, length, content_range, .. } => {
+                            (206, Some(content_range), length, start)
+                        }
+                        RangeSpec::Unsatisfiable { content_range } => (416, Some(content_range), 0, 0),
                     };
                 let (mime, charset) = mime_for_path(&verified_rel);
                 let head = LocalHead {
                     status, mime, charset, file_size: size, advertised_len, content_range, head_only,
                 };
-                let body = (!head_only && status != 416)
-                    .then_some(LocalReader { file: Some(file), buf: Vec::new(), offset: 0, remaining: advertised_len });
+                let body = (!head_only && status != 416).then_some(LocalReader {
+                    file: Some(file), buf: Vec::new(), start, offset: 0, remaining: advertised_len,
+                });
                 *phase = LocalPhase::Ready(Box::new(LocalReady { head, body }));
                 LocalEffect::OpenResult { ok: true, notify_denied: false }
             }
@@ -321,7 +325,10 @@ fn step_local(phase: &mut LocalPhase, event: LocalEvent, revoked: bool) -> Local
                     let want = max_len.min(body.remaining).min(LOCAL_READ_CHUNK_MAX as u64) as usize;
                     let Some(file) = body.file.take() else { return LocalEffect::Sync(-2, 0) };
                     let buf = std::mem::take(&mut body.buf);
-                    LocalEffect::Read { file, buf, want }
+                    // CEF calls skip() for explicit starts but goes straight to read() for bytes=-N.
+                    let seek_to = (body.offset < body.start).then_some(body.start);
+                    body.offset = body.offset.max(body.start);
+                    LocalEffect::Read { file, buf, want, seek_to }
                 }
                 LocalPhase::Pending(_) | LocalPhase::Opening | LocalPhase::Failed => LocalEffect::Sync(0, 0),
             }
@@ -436,22 +443,10 @@ wrap_resource_handler! {
         ) {
             let phase = self.state.lock().unwrap();
             let meta = match &*phase {
-                LocalPhase::Ready(r) => {
-                    // Report full file length on 200/206 so CEF's Range bounds check matches the
-                    // file; `read()` immediately returns 0 on HEAD / 416.
-                    let len = if r.head.status == 416 {
-                        0
-                    } else if r.head.head_only {
-                        i64::try_from(r.head.advertised_len).unwrap_or(0)
-                    } else {
-                        i64::try_from(r.head.file_size).unwrap_or(-1)
-                    };
-                    Some(ResponseMeta {
-                        status: r.head.status, mime: r.head.mime, charset: r.head.charset,
-                        content_length: Some(r.head.advertised_len),
-                        content_range: r.head.content_range.as_deref(), response_length: len,
-                    })
-                }
+                LocalPhase::Ready(r) => Some(ResponseMeta {
+                    status: r.head.status, mime: r.head.mime, charset: r.head.charset,
+                    content_length: Some(r.head.advertised_len), content_range: r.head.content_range.as_deref(),
+                }),
                 _ => None,
             };
             apply_response_headers(response, response_length, false, "Not Found", meta);
@@ -496,9 +491,9 @@ wrap_resource_handler! {
                 *out_n = if self.grant.is_revoked() { -2 } else { 0 };
                 return 0;
             }
-            let (file, buf, want) = match step_local_locked(&self.state, LocalEvent::BeginRead(bytes_to_read as u64), false) {
+            let (file, buf, want, seek_to) = match step_local_locked(&self.state, LocalEvent::BeginRead(bytes_to_read as u64), false) {
                 LocalEffect::Sync(bytes, ret) => { *out_n = bytes as i32; return ret; }
-                LocalEffect::Read { file, buf, want } => (file, buf, want),
+                LocalEffect::Read { file, buf, want, seek_to } => (file, buf, want, seek_to),
                 _ => { *out_n = 0; return 0; }
             };
             let Some(cb) = callback.cloned() else { *out_n = -2; return 0; };
@@ -512,6 +507,9 @@ wrap_resource_handler! {
                         buf.resize(want, 0);
                     }
                     let res = loop {
+                        if let Some(offset) = seek_to && let Err(e) = file.seek(SeekFrom::Start(offset)) {
+                            break Err(e);
+                        }
                         match file.read(&mut buf[..want]) {
                             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                             other => break other,
@@ -560,21 +558,9 @@ wrap_resource_handler! {
             _redirect_url: Option<&mut CefString>,
         ) {
             self.proxy.with_head(|head| {
-                let meta = head.map(|h| {
-                    // On 206 Partial Content, report the total resource size (`total_size` parsed
-                    // from `Content-Range`) so CEF's `StreamReaderURLLoader` bounds check passes.
-                    let len = if h.status == 416 {
-                        0
-                    } else if h.status == 206 {
-                        h.total_size.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
-                    } else {
-                        h.content_length.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1)
-                    };
-                    ResponseMeta {
-                        status: h.status as i32, mime: h.mime.as_str(), charset: h.charset.as_deref(),
-                        content_length: h.content_length, content_range: h.content_range.as_deref(),
-                        response_length: len,
-                    }
+                let meta = head.map(|h| ResponseMeta {
+                    status: h.status as i32, mime: h.mime.as_str(), charset: h.charset.as_deref(),
+                    content_length: h.content_length, content_range: h.content_range.as_deref(),
                 });
                 apply_response_headers(response, response_length, self.proxy.grant.is_artifact(), "Error", meta);
             });
@@ -619,7 +605,6 @@ struct ResponseMeta<'a> {
     charset: Option<&'a str>,
     content_length: Option<u64>,
     content_range: Option<&'a str>,
-    response_length: i64,
 }
 
 /// Applies status, MIME, length, and the full preview defense-in-depth response headers to every
@@ -635,7 +620,6 @@ fn apply_response_headers(
     let meta = meta.unwrap_or(ResponseMeta {
         status: 404, mime: "application/octet-stream", charset: None,
         content_length: (fallback_text == "Not Found").then_some(0), content_range: None,
-        response_length: if fallback_text == "Not Found" { 0 } else { -1 },
     });
     let status_text = match meta.status {
         200 => "OK",
@@ -662,5 +646,8 @@ fn apply_response_headers(
     if !is_artifact { set("Accept-Ranges", "bytes"); }
     if let Some(len) = meta.content_length { set("Content-Length", &len.to_string()); }
     if let Some(cr) = meta.content_range { set("Content-Range", cr); }
-    if let Some(len) = response_length { *len = meta.response_length; }
+    // CEF uses this value as Content-Length for open-ended and suffix ranges.
+    if let Some(len) = response_length {
+        *len = meta.content_length.and_then(|n| i64::try_from(n).ok()).unwrap_or(-1);
+    }
 }

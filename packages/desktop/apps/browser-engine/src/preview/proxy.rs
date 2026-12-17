@@ -39,7 +39,6 @@ pub struct ProxyHead {
     pub mime: String,
     pub charset: Option<String>,
     pub content_length: Option<u64>,
-    pub total_size: Option<u64>,
     pub content_range: Option<String>,
     pub range_start: Option<u64>,
 }
@@ -202,31 +201,32 @@ fn validate_head(h: HeadInput<'_>, max_bytes: u64) -> Option<(ProxyHead, RangeSl
     }
     let (mut eff_status, mut eff_cl, mut eff_cr) = (h.status, h.content_length, h.content_range);
     let (mut skip_remaining, mut remaining_to_deliver) = (0u64, None);
-    let (total_size, range_start) = if h.is_artifact {
+    let range_start = if h.is_artifact {
         // Upstream `serve.ts:25`: artifacts require strictly 200 OK.
-        (h.status == 200).then_some((h.content_length, None))?
+        if h.status != 200 { return None; }
+        None
     } else {
         match h.status {
             200 if h.requested_range.is_some() => {
                 // Server ignored `Range:` and answered `200 OK`: slice it into `206` (or `416`)
                 // so CEF's `StreamReaderURLLoader` receives exact requested bytes.
-                let total = h.content_length.filter(|&n| n <= max_bytes)?;
+                let total = h.content_length?;
                 match parse_range(h.requested_range, total) {
                     RangeSpec::Partial { start, length, content_range, .. } => {
                         (eff_status, eff_cl, eff_cr) = (206, Some(length), Some(content_range));
                         if !h.head_only {
                             (skip_remaining, remaining_to_deliver) = (start, Some(length));
                         }
-                        (Some(total), Some(start))
+                        Some(start)
                     }
                     RangeSpec::Unsatisfiable { content_range } => {
                         (eff_status, eff_cl, eff_cr) = (416, Some(0), Some(content_range));
-                        (Some(0), None)
+                        None
                     }
-                    RangeSpec::Full { .. } => (Some(total), None),
+                    RangeSpec::Full { .. } => None,
                 }
             }
-            200 => (h.content_length, None),
+            200 => None,
             206 if h.requested_range.is_some() => {
                 let (start, end, total) =
                     parse_content_range(eff_cr.as_deref()).filter(|t| t.2 <= max_bytes)?;
@@ -242,9 +242,13 @@ fn validate_head(h: HeadInput<'_>, max_bytes: u64) -> Option<(ProxyHead, RangeSl
                 if !h.head_only {
                     remaining_to_deliver = Some(slice_len);
                 }
-                (Some(total), Some(start))
+                Some(start)
             }
-            416 if h.requested_range.is_some() => (Some(0), None),
+            416 if h.requested_range.is_some() => {
+                // The host never forwards a 416 response body.
+                eff_cl = Some(0);
+                None
+            }
             _ => return None,
         }
     };
@@ -257,7 +261,7 @@ fn validate_head(h: HeadInput<'_>, max_bytes: u64) -> Option<(ProxyHead, RangeSl
     };
     Some((
         ProxyHead {
-            status: eff_status, mime, charset, content_length: eff_cl, total_size,
+            status: eff_status, mime, charset, content_length: eff_cl,
             content_range: eff_cr, range_start,
         },
         RangeSlicer {
