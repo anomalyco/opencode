@@ -134,7 +134,7 @@ fn open_list(s: &mut App, play: &mut Play<App>) {
     open_as(s, play, true);
 }
 
-fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
+fn seed(s: &mut App, one_list: bool) {
     s.finish_stream();
     s.settings.model_presets = Some(true);
     s.settings.model_presets_list = Some(one_list);
@@ -169,6 +169,11 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
         let used = ["claude-agent:sonnet", "opencode:gpt-5", "console-z-ai:glm-4.5", "opencode-go:kimi-k2.5"];
         s.composer_ext.pickers.prefs.recent.extend(used.map(str::to_owned));
     }
+}
+
+fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
+    seed(s, one_list);
+    let variant = *s.fixture_run.variant;
     s.composer.focused = false;
     s.open_picker(Kind::Model);
     let mut tx = rune::Tx::default();
@@ -197,4 +202,14 @@ fn open_as(s: &mut App, _: &mut Play<App>, one_list: bool) {
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::composer("Pickers/Model presets", KEYS).variants(VARIANTS),
     Story::composer("Pickers/Model presets, one list", &[replay(open_list)]).variants(LIST_VARIANTS),
+]);
+
+// The same picker in a full fixture session, closed and ready to open from the composer.
+rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
+    ("model-presets", |s| {
+        crate::scenes::open_scene(s);
+        seed(s, true);
+        s.composer_ext.pickers.presets_store.note_speeds();
+        apply_preset(s, &preset("opencode", "gpt-5", "high"));
+    }),
 ]);

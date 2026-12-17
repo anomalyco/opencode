@@ -150,7 +150,19 @@ pub fn adjust_row<S: PickerHost>(
             let mut list = presets_list(s);
             if let Some(slot) = list.get_mut(idx) {
                 *slot = next.clone();
-                s.pickers_mut().presets_store.save(list);
+                // `nextProvider` (packages/app/src/providers/models/preset-menu.tsx)
+                // changes the favorite's model key. Keep the membership list in sync
+                // or presets_list filters the replacement out on the next frame.
+                let pk = s.pickers_mut();
+                if !cur_preset.same_model(&next) {
+                    if !list.iter().any(|p| p.same_model(cur_preset)) && is_favorite_model(pk, cur_preset) {
+                        pk.toggle_favorite_key(&cur_preset.key());
+                    }
+                    if !is_favorite_model(pk, &next) {
+                        pk.toggle_favorite_key(&next.key());
+                    }
+                }
+                pk.presets_store.save(list);
             }
         }
         RowKind::Model => {
@@ -221,7 +233,7 @@ pub fn flip_speed<S: PickerHost>(s: &mut S, apply_now: bool) {
 #[inline(never)]
 fn speed_menu_open_index(pk: &Pickers, row: &Row<'_>) -> Option<usize> {
     let offered = pk.speeds_for(&row.model.key);
-    if offered.len() < 2 {
+    if offered.is_empty() {
         return None;
     }
     let order = ordered_speeds(&offered);
