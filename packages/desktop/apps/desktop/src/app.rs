@@ -297,12 +297,13 @@ impl App {
     fn finish_bootstrap(&mut self, allow_knob_args: bool) {
         appearance::apply_args(self);
         if let Some(layout) = arg("--tab-layout") {
-            // `horizontal` shows Tabs at the top, `vertical` Tabs at the side.
-            self.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-            self.settings.new_navigation.tab_position = match layout_state::TabLayout::parse(Some(&layout)) {
-                layout_state::TabLayout::Horizontal => crate::settings::new_navigation::TabPosition::Top,
-                layout_state::TabLayout::Vertical => crate::settings::new_navigation::TabPosition::Side,
-            };
+            // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
+            use crate::settings::new_navigation::{NavMode, SidebarSort};
+            let side = layout_state::TabLayout::parse(Some(&layout)) == layout_state::TabLayout::Vertical;
+            self.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+            if side {
+                self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
+            }
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
         self.apply_appearance();

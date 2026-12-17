@@ -121,8 +121,7 @@ pub(crate) fn vertical_with_nav(s: &App, p: &Pal, divider: bool, nav_order: &[St
         .role("group")
         .label_static(t!("sidebar.recent.pinned"))
         .w_full()
-        .gap(3.0)
-        .child(super::rows::section_title(p, "pinned-area-title", t!("sidebar.recent.pinned")));
+        .gap(3.0);
     if !divider {
         area = area.pb(16.0);
     }
@@ -531,10 +530,8 @@ fn open_pin_menu(s: &mut App, r: &PinRef, press: rune::PointerPress, tx: &mut Tx
     .flatten();
     let known = copy_sub.is_some();
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(&server, &id);
-    let subagent = crate::servers::runtime::with_server(s, &server, |s| s.session(&id).is_some_and(|i| i.parent.is_some())).unwrap_or(false);
     let mut lines = vec![
         crate::session_menu::Line::Extra(Item::new("rename", t!("common.rename")).enabled(!regenerating)),
-        crate::session_menu::Line::Extra(Item::new("regenerate-title", t!("common.regenerateTitle")).enabled(known && !subagent && !regenerating)),
     ];
     lines.extend(pins::menu_lines(s, &server, &id));
     if let Some(read_line) = read {
@@ -620,8 +617,9 @@ fn open_group_menu(s: &mut App, group_id: &str, at: rune::PopupAnchor, align: ru
 fn seed_tabs_scene(s: &mut App, side: bool) {
     crate::scenes::open_scene(s);
     s.finish_stream();
-    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Tabs;
-    s.settings.new_navigation.tab_position = if side { crate::settings::new_navigation::TabPosition::Side } else { crate::settings::new_navigation::TabPosition::Top };
+    use crate::settings::new_navigation::{NavMode, SidebarSort};
+    s.settings.new_navigation.mode = if side { NavMode::Sessions } else { NavMode::Tabs };
+    s.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
     *s.layout = crate::layout_state::Shell::at_rest(s.settings.effective_tab_layout());
     let server = crate::servers::runtime::active(s).clone();
     let ids: Vec<String> = s.sessions.iter().filter(|i| i.parent.is_none()).take(3).map(|i| i.id.to_string()).collect();

@@ -946,8 +946,6 @@
   "rune.settings.developer.title": "Arendaja",
   "rune.settings.experimental.row.readability.description": "Kitsam tekstiveerg, rahulikum tekstisisene kood ning viimistletud tüpograafia ja tabelivahed.",
   "rune.settings.experimental.row.readability.title": "Parema loetavusega ajajoon",
-  "rune.settings.experimental.row.sidebarSections.description": "Vali ⌘/⇧-klõpsuga mitu külgriba vahekaarti, tee hulgitoiminguid ja rühmita need minimalistlike ahendatavate päiste alla.",
-  "rune.settings.experimental.row.sidebarSections.title": "Külgriba jaotised",
   "rune.settings.experimental.row.snoozeTabs.description": "Paremklõpsa vahekaardil, et see mõneks ajaks kõrvale panna. See tuleb ise tagasi.",
   "rune.settings.experimental.row.snoozeTabs.title": "Vahekaartide edasilükkamine",
   "rune.settings.experimental.row.styledMenus.description": "Kuva menüüd ja kontekstimenüüd macOS-i süsteemimenüüde asemel rakenduse teemas.",

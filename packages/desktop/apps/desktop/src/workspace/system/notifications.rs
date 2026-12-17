@@ -283,7 +283,7 @@ impl NotificationsHost for App {
         self.close_settings();
         crate::servers::runtime::switch(self, server);
         self.open(session_id, tx);
-        if self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions {
+        if self.settings.new_navigation.recent_list() {
             let target = if self.settings.new_navigation.subagents
                 && !self.session(session_id).is_some_and(|i| crate::view::is_automation(&i.title))
             {
@@ -392,7 +392,7 @@ impl App {
             return Some(info.map_or_else(String::new, |s| s.title.to_string()));
         }
         let info = info?;
-        let is_new_nav_sessions = self.settings.new_navigation.mode == crate::settings::new_navigation::NavMode::Sessions;
+        let is_new_nav_sessions = self.settings.new_navigation.recent_list();
         if info.parent.is_some() {
             if !is_new_nav_sessions
                 || !self.settings.new_navigation.subagents

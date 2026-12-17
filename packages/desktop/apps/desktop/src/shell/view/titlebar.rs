@@ -136,7 +136,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
     let nav = row().key("titlebar-nav").gap(2.0).mr(-2.0).center_y()
         .child(home_button(s, p)).child(search_button(p)).child(automations_button(s, p));
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
-    let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s, p);
+    let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
     // Floor-quantize overflowing strip widths to 8 pt steps so the budget never exceeds the
     // real width (or crowds `+` / trailing controls) and most resize ticks stay relayout-only;
     // reject negative widths, and keep width 0 as `Some(0.0)` so tabs shrink instead of jumping to full width.

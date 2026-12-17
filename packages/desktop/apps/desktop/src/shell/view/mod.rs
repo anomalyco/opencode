@@ -300,6 +300,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 s.clear_hover_prefetch(tx);
                 crate::view::home::list::clear_home_hover(s, tx);
                 crate::tab_hints::window_left(s, tx);
+                crate::tabs::sections::window_left(s, tx);
                 if s.kernel.slots.untracked(&crate::panels::SIDE).width_holds.iter().any(|h| !matches!(h, crate::panels::state::StripWidthHold::Released)) {
                     crate::panels::release_strip_width_holds(s);
                 }
