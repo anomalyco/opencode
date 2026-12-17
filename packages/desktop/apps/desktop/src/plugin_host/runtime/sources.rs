@@ -334,13 +334,19 @@ pub fn signals(id: &str) -> &'static [&'static str] {
 /// What a built-in's record (`dormant`) is keyed by: the hash of the files this build carries for
 /// it, or (a debug build, which runs them from the repository) of the files as read. None for a
 /// plugin that isn't built in: those start as they always have.
+/// Whether `tier` participates in cached zero-wake `DormantStore` snapshots (`Tier::Dev` stays live).
+#[inline]
+pub fn supports_dormancy(tier: Tier) -> bool {
+    matches!(tier, Tier::Bundled | Tier::User | Tier::Package | Tier::Override)
+}
+
 pub fn files_hash(id: &str, origin: &Origin, tier: Tier) -> Option<String> {
     let base = match origin {
         #[cfg(not(disk_builtins))]
         Origin::Embedded { .. } => embedded::HASHES.iter().find(|(p, _)| *p == id).map(|(_, h)| (*h).to_owned()),
         #[cfg(disk_builtins)]
         Origin::Embedded { .. } => None,
-        Origin::Dir { files, .. } if tier == Tier::Bundled => Some(content_hash(files)),
+        Origin::Dir { files, .. } if supports_dormancy(tier) => Some(content_hash(files)),
         Origin::Dir { .. } => None,
     }?;
     // The browser plugin registers its MCP tools only on builds with an engine, so an update that

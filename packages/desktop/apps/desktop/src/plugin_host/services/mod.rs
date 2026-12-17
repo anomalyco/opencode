@@ -24,7 +24,6 @@ mod plugins;
 pub mod power;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
-#[cfg(not(target_arch = "wasm32"))]
 mod qr;
 mod secrets;
 pub(crate) mod session;
@@ -158,7 +157,6 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Diagnostics" => diag::build(ctx, vmx, obj)?,
         #[cfg(not(target_arch = "wasm32"))]
         "Power" => power::build(ctx, vmx, obj)?,
-        #[cfg(not(target_arch = "wasm32"))]
         "Qr" => qr::build(ctx, vmx, obj)?,
         #[cfg(not(target_arch = "wasm32"))]
         "Askpass" => askpass::build(ctx, vmx, obj)?,
@@ -435,6 +433,27 @@ pub fn create_editor(
         Ok(Val::UNDEFINED)
     });
     let p = id.clone();
+    method(ctx, obj, "SelectionUtf16", move |ctx, _| {
+        cx::read(Dep::Editor(p.clone(), index));
+        let (start, stop) = super::editors::selection_utf16(&p, index);
+        Ok(record(ctx, 2, |sel| {
+            sel.int("start", start as i64);
+            sel.int("stop", stop as i64);
+        }))
+    });
+    let p = id.clone();
+    method(ctx, obj, "SetSelectionUtf16", move |_, args| {
+        let anchor = arg_i64(args, 0)?;
+        let focus = arg_i64(args, 1)?;
+        let a = usize::try_from(anchor.max(0)).unwrap_or(usize::MAX);
+        let b = usize::try_from(focus.max(0)).unwrap_or(usize::MAX);
+        let changed = super::editors::set_selection_utf16(&p, index, a, b);
+        if changed {
+            cx::ask(&p, cx::Request::Redraw);
+        }
+        Ok(Val::bool(changed))
+    });
+    let p = id.clone();
     method(ctx, obj, "Insert", move |ctx, args| {
         let text = arg_str(ctx, args, 0)?;
         if super::editors::insert(&p, index, &text) {
@@ -524,14 +543,14 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::DiffView(session) => super::native::diff::view_version(app, session).hash(&mut h),
         Dep::DiffMode => (crate::files::split::diff_mode(app) == rune_kit::diff::DiffMode::Split).hash(&mut h),
         Dep::DiffTotals(session) => super::native::diff::totals_version(app, session).hash(&mut h),
-        Dep::DiffTree(session) => super::native::diff::tree_version(app, session).hash(&mut h),
+        Dep::DiffTree(session) => (super::native::diff::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::DiffMeta(session) => super::native::diff::meta_version(app, session).hash(&mut h),
         Dep::NarrowReview(session) => super::native::diff::narrow_version(app, session).hash(&mut h),
         Dep::Files(session) => super::native::files::version(app, session).hash(&mut h),
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
         }
-        Dep::FilesTree(session) => super::native::files::tree_version(app, session).hash(&mut h),
+        Dep::FilesTree(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::FilesDoc(session, path) => {
             super::native::files::doc_version(app, session, path).hash(&mut h)
         }
@@ -543,7 +562,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
             let pane_w = super::native::sidebar::current_panel_width(app);
             let single = super::native::sidebar::PanelSidebar::is_single_pane(pane_w);
             let ps = &app.workspace_panes.panel_sidebar;
-            (ps.review_opened, ps.files_tree_shown, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side).hash(&mut h);
+            (ps.review_opened, ps.files_tree_shown, ps.narrow_pane, single, ps.width.map(f32::to_bits), ps.side, app.kernel.slots.version(&super::native::sidebar::PLUGIN_PANEL_SIDEBARS)).hash(&mut h);
         }
         Dep::Plugin(id) => app
             .plugins

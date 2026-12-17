@@ -332,7 +332,6 @@ impl EncodeData for spec::ProcessOutput {
 }
 
 /// Static property keys for `QrCode` (zero dynamic key interning).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr_code {
     use rune_psychoscript::bridge::Key;
     pub const KEY_SIZE: Key = Key::new("size");
@@ -340,7 +339,6 @@ pub mod qr_code {
     pub const KEY_ICON: Key = Key::new("icon");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::QrCode {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_size = self.size.encode_val(ctx);

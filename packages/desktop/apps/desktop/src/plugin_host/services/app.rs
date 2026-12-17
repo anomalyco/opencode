@@ -183,6 +183,7 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
 
         let v_commit = crate::updater::build_commit().map_or(Val::NULL, |s| ctx.new_str(s));
         ctx.obj_set(obj, app_binding::KEY_COMMIT, v_commit);
+        ctx.obj_set(obj, app_binding::KEY_BETA_NOTES, Val::NULL);
 
         let v_plat = ctx.new_str(if cfg!(target_arch = "wasm32") {
             "web"

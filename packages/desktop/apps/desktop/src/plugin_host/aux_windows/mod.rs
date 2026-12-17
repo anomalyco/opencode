@@ -14,8 +14,9 @@ pub mod machine;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{
-    AUX_HOST, aux_live_scale, aux_render_context, forward_requests, is_aux, parent_app,
-    set_aux_focused_embed,
+    AUX_EDITORS, AUX_HOST, aux_live_scale, aux_render_context, forward_requests,
+    get_or_seed_aux_editor, is_aux, key_aux_editor_to_parent, parent_app, set_aux_focused_embed,
+    submit_aux_editor_to_parent, sync_aux_editor_to_parent,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use machine::{AuxWindowEffect, AuxWindowEvent, AuxWindowPhase, OpenRequest};
@@ -677,7 +678,7 @@ use native::{force_rerender, handle_event, on_os_created};
 mod web;
 #[cfg(target_arch = "wasm32")]
 pub use web::{
-    AUX_HOST, AUX_MANAGER, WindowAction, apply_action, aux_render_context, forward_requests,
+    AUX_EDITORS, AUX_HOST, AUX_MANAGER, WindowAction, apply_action, aux_render_context, forward_requests,
     has_open, hide_all, is_aux, is_open_in, list_version, reap_plugin, show_all,
     version,
 };

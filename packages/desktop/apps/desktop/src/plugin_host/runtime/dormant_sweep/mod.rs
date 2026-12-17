@@ -19,7 +19,7 @@ use super::first_screen::{
     CODE_BLOCK_SCAN_BUDGET_BYTES, messages_have_code_block, needs_file_viewer, record_slot_shown,
 };
 use crate::App;
-use crate::plugin_host::{Life, LifeEvent, Tier, drive};
+use crate::plugin_host::{Life, LifeEvent, drive};
 use activity::{app_half_busy, busy, evict_idle_app_half_compiled, reclaim_orphaned_app_halves};
 pub(super) use activity::{route_on_non_ready_server_cover, source_active};
 pub use settings::wake_settings;
@@ -123,7 +123,7 @@ pub(super) fn sleep_recorded(app: &mut App, id: &str) -> bool {
     let Some(i) = app.plugins.find(id) else { return false };
     let plugins = rune::Tracked::untracked(&app.plugins);
     let p = &plugins.list[i];
-    if p.tier != Tier::Bundled || !matches!(p.life, Life::Running(_)) {
+    if !super::sources::supports_dormancy(p.tier) || !matches!(p.life, Life::Running(_)) {
         return false;
     }
     let Some(hash) = super::sources::files_hash(id, &p.origin, p.tier) else { return false };
@@ -149,7 +149,7 @@ pub fn sleep_unused(app: &mut App) {
         .list
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.tier == Tier::Bundled && matches!(p.life, Life::Running(_)))
+        .filter(|(_, p)| super::sources::supports_dormancy(p.tier) && matches!(p.life, Life::Running(_)))
         .map(|(i, p)| (i, p.manifest.id.clone()))
         .collect();
     for (i, id) in running {
@@ -193,7 +193,7 @@ pub(crate) fn poll_active_sleep(app: &mut App, tx: &Tx) -> bool {
     warmth.retain(|id, _| has_plugin(id));
     let mut eligible: Vec<(usize, String, f64)> = Vec::new();
     for (i, p) in plugins.list.iter().enumerate() {
-        if p.tier != Tier::Bundled || !matches!(p.life, Life::Running(_)) {
+        if !super::sources::supports_dormancy(p.tier) || !matches!(p.life, Life::Running(_)) {
             continue;
         }
         let id = p.manifest.id.as_str();

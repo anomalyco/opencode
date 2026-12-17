@@ -146,7 +146,7 @@
       { "value": "sidebar.section", "since": "1.14", "doc": "Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`." },
       { "value": "sidebar.header", "since": "1.15", "doc": "Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`." },
       { "value": "sidebar.footer", "since": "1.21", "doc": "Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`." },
-      { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`." }
+      { "value": "window.overlay", "since": "1.14", "doc": "A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`." }
     ] },
     { "name": "HostSettingsPage", "rust": true, "doc": "A host settings page a settings page can add a section to.", "values": [
       { "value": "general", "doc": "Settings › General." },
@@ -682,7 +682,9 @@
       { "name": "SelectAll", "kind": "method", "sig": "() -> ()", "doc": "Selects the whole text." },
       { "name": "Focused", "kind": "method", "sig": "() -> boolean", "doc": "The field has keyboard focus." },
       { "name": "Selection", "kind": "method", "sig": "() -> EditorSelection", "since": "1.14", "doc": "The current selection range in 0-based UTF-8 byte offsets." },
-      { "name": "SetSelection", "kind": "method", "sig": "(start: integer, stop: integer) -> ()", "since": "1.14", "doc": "Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets." },
+      { "name": "SetSelection", "kind": "method", "sig": "(start: integer, stop: integer) -> ()", "since": "1.14", "doc": "Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Prefer `SetSelectionUtf16` for JavaScript `String` indices." },
+      { "name": "SelectionUtf16", "kind": "method", "sig": "() -> EditorSelection", "since": "1.22", "doc": "The current selection range in 0-based UTF-16 code-unit offsets (matching JS `String.prototype.slice`)." },
+      { "name": "SetSelectionUtf16", "kind": "method", "sig": "(anchor: integer, focus: integer) -> boolean", "since": "1.22", "doc": "Sets the selection range (or caret when anchor == focus) in 0-based UTF-16 code-unit offsets, clamped to UTF-8 character boundaries. Returns true when changed." },
       { "name": "Insert", "kind": "method", "sig": "(text: string) -> ()", "since": "1.14", "doc": "Inserts text at the current caret or replaces the active selection, recording an undo step." },
       { "name": "Undo", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Undoes the most recent edit." },
       { "name": "Redo", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Redoes the most recently undone edit." },
@@ -1003,7 +1005,7 @@
       { "name": "icon", "type": "IconName?", "since": "1.7", "doc": "An icon in the box before the text, as Desktop's `TextInput` `leadingIcon`: a search field's magnifying glass. The `default` variant only." },
       { "name": "clearable", "type": "boolean?", "since": "1.7", "doc": "A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only." },
       { "name": "focusDown", "type": "string?", "since": "1.7", "doc": "The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only." },
-      { "name": "keys", "type": "{ string }?", "doc": "Keys the field hands to its editor's `KeyPressed` instead of handling them: any of `ArrowUp`, `ArrowDown` and `Escape`." },
+      { "name": "keys", "type": "{ string }?", "doc": "Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`)." },
       { "name": "onSubmit", "type": "UiHandler?", "doc": "Runs on Enter with the text in `event.text`." }
     ] },
     { "name": "UiSegmentedItem", "kind": "record", "rust": true, "doc": "One item of `ui.segmented`.", "fields": [
@@ -1116,13 +1118,19 @@
       { "name": "lineNumbers", "type": "boolean?", "since": "1.15", "doc": "Shows a line-number gutter beside each line. Defaults to false." },
       { "name": "maxLines", "type": "integer?", "since": "1.15", "doc": "Caps visible viewport height to this many lines (scrolling when content exceeds it)." }
     ] },
+    { "name": "MarkdownHighlight", "kind": "record", "doc": "A highlighted source range in `ui.markdown`.", "fields": [
+      { "name": "start", "type": "integer", "since": "1.22", "doc": "0-based inclusive UTF-8 byte start offset (clamped to character boundaries)." },
+      { "name": "end", "type": "integer", "since": "1.22", "doc": "0-based exclusive UTF-8 byte end offset (clamped to character boundaries)." },
+      { "name": "kind", "type": "(\"match\" | \"current\")?", "since": "1.22", "doc": "Highlight style. Defaults to `\"match\"`." }
+    ] },
     { "name": "UiMarkdownProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.", "fields": [
       { "name": "source", "type": "string", "doc": "The Markdown." },
-      { "name": "size", "type": "number?", "doc": "Body font size in points. Defaults to 14." },
+      { "name": "size", "type": "(number | ControlSize)?", "doc": "Body font size in points or preset (`\"small\"` 12/18, `\"normal\"` 13/20, `\"large\"` 14/22). Defaults to 14." },
       { "name": "lineHeight", "type": "number?", "doc": "Body line height in points." },
-      { "name": "highlights", "type": "{ string }?", "doc": "Words to highlight, such as search matches." },
+      { "name": "highlights", "type": "{ string | MarkdownHighlight }?", "doc": "Words or explicit `{ start, end, kind? }` ranges to highlight." },
       { "name": "selectable", "type": "boolean?", "doc": "The user can select and copy it. Defaults to true." },
-      { "name": "streaming", "type": "boolean?", "doc": "The source is still growing: the host keeps the last block open." }
+      { "name": "streaming", "type": "boolean?", "doc": "The source is still growing: the host keeps the last block open." },
+      { "name": "onLink", "type": "UiHandler?", "since": "1.22", "doc": "Intercepts link clicks with `{ href }` before the host opens the link." }
     ] },
     { "name": "UiVirtualListProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.virtualList` props. Native: windowing, the height cache and scroll anchoring stay in the host; The plugin builds only the rows that come into view.", "fields": [
       { "name": "count", "type": "integer", "doc": "How many rows." },
@@ -2513,7 +2521,7 @@
     ] },
     { "name": "PerfAction", "kind": "alias", "type": "\"capture\" | \"clear\"", "doc": "Window capture commands." },
     { "name": "PerfCapture", "kind": "alias", "type": "\"live\" | \"armed\" | \"frozen\"", "doc": "Armed freezes after retaining the first measured drawn frame at or above the work budget." },
-    { "name": "PerfControlResult", "kind": "alias", "type": "\"queued\" | \"invalidAction\" | \"invalidArgument\" | \"noWindow\"", "doc": "Synchronous validation and queue admission. A no-op is still a valid command." },
+    { "name": "PerfControlResult", "kind": "alias", "type": "\"queued\" | \"invalidAction\" | \"invalidArgument\" | \"noWindow\" | \"denied\"", "doc": "Synchronous validation and queue admission. A no-op is still a valid command." },
     { "name": "PerfBin", "kind": "record", "doc": "Half-open measured-work bin in milliseconds. No enclosing bin object means no samples.", "fields": [
       { "name": "lowerMs", "type": "number", "doc": "Inclusive lower bound." },
       { "name": "upperExclusiveMs", "type": "number?", "doc": "Exclusive upper bound. Omitted only for the open-ended overflow bin." }
@@ -2961,7 +2969,7 @@
     { "name": "Power", "halves": ["window", "app"], "rust": true, "capability": "power", "platforms": ["desktop"], "doc": "Display sleep.", "members": [
       { "name": "KeepAwake", "kind": "method", "sig": "(reason: string?) -> PowerLock", "doc": "Keeps the display awake until the lock is released or the plugin goes away." }
     ] },
-    { "name": "Qr", "halves": ["window", "app"], "rust": true, "platforms": ["desktop"], "doc": "QR codes.", "members": [
+    { "name": "Qr", "halves": ["window", "app"], "rust": true, "doc": "QR codes.", "members": [
       { "name": "Encode", "kind": "method", "sig": "(text: string) -> QrCode", "doc": "Encodes text as UTF-8 bytes at low error correction, in the smallest version that fits." }
     ] },
     { "name": "Askpass", "halves": ["app"], "rust": true, "capability": "process", "platforms": ["desktop"], "doc": "Credential prompts from child processes such as `ssh`.", "members": [

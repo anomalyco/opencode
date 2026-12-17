@@ -405,6 +405,9 @@ impl svc_bindings::links::Service for LinksHost {
     }
 
     fn exists(&self, _ctx: &mut HostCtx<'_>, link: spec::Link) -> JsResult<bool> {
+        if let Some(handled) = cx::with_app(|app| super::super::commands::link_handler_exists(app, &link.href)).flatten() {
+            return Ok(handled);
+        }
         if browser_policy::is_raw_unc_href(&link.href) {
             return Ok(false);
         }

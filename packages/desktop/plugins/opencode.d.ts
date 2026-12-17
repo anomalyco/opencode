@@ -797,10 +797,20 @@ interface Editor {
      */
     Selection(): EditorSelection;
     /**
-     * Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets.
+     * Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Prefer `SetSelectionUtf16` for JavaScript `String` indices.
      * @since 1.14
      */
     SetSelection(start: number, stop: number): void;
+    /**
+     * The current selection range in 0-based UTF-16 code-unit offsets (matching JS `String.prototype.slice`).
+     * @since 1.22
+     */
+    SelectionUtf16(): EditorSelection;
+    /**
+     * Sets the selection range (or caret when anchor == focus) in 0-based UTF-16 code-unit offsets, clamped to UTF-8 character boundaries. Returns true when changed.
+     * @since 1.22
+     */
+    SetSelectionUtf16(anchor: number, focus: number): boolean;
     /**
      * Inserts text at the current caret or replaces the active selection, recording an undo step.
      * @since 1.14
@@ -2962,7 +2972,7 @@ interface UiFieldProps {
      * @since 1.7
      */
     focusDown?: string;
-    /** Keys the field hands to its editor's `KeyPressed` instead of handling them: any of `ArrowUp`, `ArrowDown` and `Escape`. */
+    /** Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). */
     keys?: string[];
     /** Runs on Enter with the text in `event.text`. */
     onSubmit?: UiHandler;
@@ -4972,6 +4982,25 @@ interface UiCodeProps {
     maxLines?: number;
 }
 
+/** A highlighted source range in `ui.markdown`. */
+interface MarkdownHighlight {
+    /**
+     * 0-based inclusive UTF-8 byte start offset (clamped to character boundaries).
+     * @since 1.22
+     */
+    start: number;
+    /**
+     * 0-based exclusive UTF-8 byte end offset (clamped to character boundaries).
+     * @since 1.22
+     */
+    end: number;
+    /**
+     * Highlight style. Defaults to `"match"`.
+     * @since 1.22
+     */
+    kind?: "match" | "current";
+}
+
 /** `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host. */
 interface UiMarkdownProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -5046,16 +5075,21 @@ interface UiMarkdownProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** The Markdown. */
     source: string;
-    /** Body font size in points. Defaults to 14. */
-    size?: number;
+    /** Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. */
+    size?: number | ControlSize;
     /** Body line height in points. */
     lineHeight?: number;
-    /** Words to highlight, such as search matches. */
-    highlights?: string[];
+    /** Words or explicit `{ start, end, kind? }` ranges to highlight. */
+    highlights?: (string | MarkdownHighlight)[];
     /** The user can select and copy it. Defaults to true. */
     selectable?: boolean;
     /** The source is still growing: the host keeps the last block open. */
     streaming?: boolean;
+    /**
+     * Intercepts link clicks with `{ href }` before the host opens the link.
+     * @since 1.22
+     */
+    onLink?: UiHandler;
 }
 
 /** `ui.virtualList` props. Native: windowing, the height cache and scroll anchoring stay in the host; The plugin builds only the rows that come into view. */
@@ -9601,7 +9635,7 @@ type PerfAction = "capture" | "clear";
 type PerfCapture = "live" | "armed" | "frozen";
 
 /** Synchronous validation and queue admission. A no-op is still a valid command. */
-type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow";
+type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied";
 
 /** Half-open measured-work bin in milliseconds. No enclosing bin object means no samples. */
 interface PerfBin {
@@ -10944,10 +10978,7 @@ interface PowerService {
     KeepAwake(reason?: string): PowerLock;
 }
 
-/**
- * QR codes. Both halves: `ctx.GetService("Qr")`.
- * @platform desktop
- */
+/** QR codes. Both halves: `ctx.GetService("Qr")`. */
 interface QrService {
     /** Encodes text as UTF-8 bytes at low error correction, in the smallest version that fits. */
     Encode(text: string): QrCode;
@@ -11392,10 +11423,7 @@ interface WindowServices {
      * @platform desktop
      */
     readonly Power: PowerService;
-    /**
-     * QR codes.
-     * @platform desktop
-     */
+    /** QR codes. */
     readonly Qr: QrService;
     /** Images for `ui.image`: loaded from a source or handed over, decoded off the UI thread by the window's image cache (PNG and APNG, JPEG, GIF, WebP, BMP, ICO, AVIF, ICNS and SVG). */
     readonly Images: ImagesService;
@@ -11696,10 +11724,7 @@ interface AppServices {
      * @platform desktop
      */
     readonly Power: PowerService;
-    /**
-     * QR codes.
-     * @platform desktop
-     */
+    /** QR codes. */
     readonly Qr: QrService;
     /**
      * Credential prompts from child processes such as `ssh`.

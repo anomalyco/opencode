@@ -4,6 +4,9 @@
 mod later;
 #[cfg(target_arch = "wasm32")]
 mod page_later;
+mod watch;
+
+pub(super) use watch::refresh_watcher;
 
 pub use later::{ensure_plugin_running, has_more_mobile_views, wake_narrow_tab_panels};
 pub(in crate::plugin_host) use later::{
@@ -21,7 +24,7 @@ pub(crate) use opencode_plugin_runtime::boot::{Boot, BootEffect, BootEvent, Doze
 use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
 
-use super::{app_half, dormant, first_screen, hot, plugin, sources};
+use super::{app_half, dormant, first_screen, plugin, sources};
 use crate::App;
 use crate::plugin_host::{
     Half, Hot, Life, LifeEvent, Plugin, Tier, Trust, contrib, drive, servers, services, stores, tasks,
@@ -261,9 +264,7 @@ fn settle_later(app: &mut App) {
         return;
     }
     for found in app.plugins.boot.take_later() {
-        let hash = (found.tier == Tier::Bundled)
-            .then(|| sources::files_hash(&found.manifest.id, &found.origin, found.tier))
-            .flatten();
+        let hash = sources::files_hash(&found.manifest.id, &found.origin, found.tier);
         match hash.and_then(|h| app.plugins.dormant.record(&found.manifest.id, &h)) {
             Some(record) => adopt_one(app, found, Some(record), None),
             None => app.plugins.boot.push_later(found),
@@ -393,7 +394,7 @@ fn step_one_later(app: &mut App, tx: &mut Tx) {
         return;
     }
     let Some(found) = app.plugins.boot.pop_front_later() else { return };
-    let (id, bundled) = (found.manifest.id.clone(), found.tier == Tier::Bundled);
+    let (id, bundled) = (found.manifest.id.clone(), sources::supports_dormancy(found.tier));
     adopt(app, vec![found]);
     if bundled {
         #[cfg(target_arch = "wasm32")]
@@ -748,37 +749,23 @@ pub(super) fn adopt_one(
     if !matches!(first, LifeEvent::Load) {
         app.plugins.dormant.catch_up.remove(&id);
     }
+    let record = record.or_else(|| {
+        (matches!(first, LifeEvent::Load)
+            && !crate::flag("--plugins-eager")
+            && !crate::headless()
+            && sources::supports_dormancy(app.plugins.list[i].tier)
+            && app.plugins.list[i].tier != Tier::Bundled)
+        .then(|| {
+            let p = &app.plugins.list[i];
+            sources::files_hash(&id, &p.origin, p.tier)
+        })
+        .flatten()
+        .and_then(|h| app.plugins.dormant.record(&id, &h))
+    });
     match (first, record) {
         (LifeEvent::Load, Some(record)) => dormant::doze(app, i, record, background(&id)),
         (first, _) => drive(app, i, first),
     }
-}
-
-/// Rebuilds the folder hot-reload watcher keyed by `plugin_id` over only the live non-refused
-/// non-package owner of each plugin ID (`Tier::Package` directories—including failed reads—are
-/// watched by the coordinator's resync-only watcher in `runtime::sidecar`).
-pub(super) fn refresh_watcher(app: &mut App) {
-    if !(crate::flag("--plugin-hot") || (cfg!(debug_assertions) && !crate::headless())) {
-        app.plugins.watcher = None;
-        return;
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut dirs = Vec::new();
-    for p in &app.plugins.list {
-        if matches!(p.life, Life::Refused(_)) {
-            continue;
-        }
-        if !seen.insert(p.manifest.id.as_str()) {
-            continue;
-        }
-        if p.tier == Tier::Package {
-            continue;
-        }
-        if let Some(dir) = p.origin.dir() {
-            dirs.push((p.manifest.id.clone(), dir.to_owned()));
-        }
-    }
-    app.plugins.watcher = hot::spawn(dirs, app.plugins.waker.clone());
 }
 
 /// Every plugin is in: save-to-reload watches their folders, and `--plugin-index` lists them.

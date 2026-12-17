@@ -196,7 +196,7 @@ pub(crate) struct PsychoscriptEngine {
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
     pub(crate) render_opt_lazy:
         fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
-    pub(crate) window_overlay_slots: fn(&App, &Pal) -> Vec<El>,
+    pub(crate) window_overlay_slots: fn(&App, &Pal, [f32; 2]) -> Vec<El>,
     pub(crate) popover_view: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dialog_view_in: fn(&App, &Pal, &Cx<App>, opencode_plugin_spec::DialogLayer) -> Vec<El>,
     pub(crate) tooltip_overlay: fn(&App, &Pal) -> Vec<El>,

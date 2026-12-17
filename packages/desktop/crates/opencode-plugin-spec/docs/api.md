@@ -579,7 +579,7 @@ Display sleep. Halves: window, app. Requires capability: `"power"`. Desktop only
 
 ### Qr
 
-QR codes. Halves: window, app. Desktop only.
+QR codes. Halves: window, app.
 
 | Member | Type | Description |
 |---|---|---|
@@ -1033,7 +1033,7 @@ A fixed place in the app's shell that a slot fills.
 | `"sidebar.section"` | Rendered as a custom section in the left navigation sidebar. Receives `{ server?, directory? }`. Since 1.14. |
 | `"sidebar.header"` | Compact action area in the left navigation sidebar header. Receives `{ server?, directory? }`. Since 1.15. |
 | `"sidebar.footer"` | Rendered below the session list in the left navigation sidebar, above titlebar items. Receives `{ server?, directory? }`. Since 1.21. |
-| `"window.overlay"` | A full-window overlay layer drawn above window chrome (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId? }`. Since 1.14. |
+| `"window.overlay"` | A full-window overlay layer drawn above window chrome and below modals/lightboxes (for splash screens, HUDs and visual effects). Receives `{ server?, directory?, sessionId?, width?, height? }`. Since 1.14. |
 
 ### HostSettingsPage
 
@@ -2022,7 +2022,9 @@ A host-owned text field's content: typing, IME, selection and undo stay in the h
 | `.SelectAll` | `() => void` | Selects the whole text. |
 | `.Focused` | `() => boolean` | The field has keyboard focus. |
 | `.Selection` | `() => EditorSelection` | The current selection range in 0-based UTF-8 byte offsets. Since 1.14. |
-| `.SetSelection` | `(start: number, stop: number) => void` | Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Since 1.14. |
+| `.SetSelection` | `(start: number, stop: number) => void` | Sets the selection range (or caret when start == stop) in 0-based UTF-8 byte offsets. Prefer `SetSelectionUtf16` for JavaScript `String` indices. Since 1.14. |
+| `.SelectionUtf16` | `() => EditorSelection` | The current selection range in 0-based UTF-16 code-unit offsets (matching JS `String.prototype.slice`). Since 1.22. |
+| `.SetSelectionUtf16` | `(anchor: number, focus: number) => boolean` | Sets the selection range (or caret when anchor == focus) in 0-based UTF-16 code-unit offsets, clamped to UTF-8 character boundaries. Returns true when changed. Since 1.22. |
 | `.Insert` | `(text: string) => void` | Inserts text at the current caret or replaces the active selection, recording an undo step. Since 1.14. |
 | `.Undo` | `() => void` | Undoes the most recent edit. Since 1.14. |
 | `.Redo` | `() => void` | Redoes the most recently undone edit. Since 1.14. |
@@ -2492,7 +2494,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `icon` | `IconName \| undefined` | An icon in the box before the text, as Desktop's `TextInput` `leadingIcon`: a search field's magnifying glass. The `default` variant only. Since 1.7. |
 | `clearable` | `boolean \| undefined` | A Clear button at the box's end that empties the field, as Desktop's `TextInput` `showClearButton`: set it while the field has text. The `default` variant only. Since 1.7. |
 | `focusDown` | `string \| undefined` | The key of the element Down moves the keyboard to from this field, or that element's first focusable control: a list under its search field, as official's site chooser does. The `default` variant only. Since 1.7. |
-| `keys` | `string[] \| undefined` | Keys the field hands to its editor's `KeyPressed` instead of handling them: any of `ArrowUp`, `ArrowDown` and `Escape`. |
+| `keys` | `string[] \| undefined` | Keys or modifier chords the field hands to its editor's `KeyPressed` instead of handling them (e.g. `ArrowUp`, `ArrowDown`, `Escape`, `Tab`, `Shift+Tab`, `Mod+Enter`, `Ctrl+Enter`, `Alt+Enter`, `Mod+S`). |
 | `onSubmit` | `UiHandler \| undefined` | Runs on Enter with the text in `event.text`. |
 
 ### UiSegmentedItem
@@ -2739,6 +2741,16 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | `lineNumbers` | `boolean \| undefined` | Shows a line-number gutter beside each line. Defaults to false. Since 1.15. |
 | `maxLines` | `number \| undefined` | Caps visible viewport height to this many lines (scrolling when content exceeds it). Since 1.15. |
 
+### MarkdownHighlight
+
+A highlighted source range in `ui.markdown`.
+
+| Field | Type | Description |
+|---|---|---|
+| `start` | `number` | 0-based inclusive UTF-8 byte start offset (clamped to character boundaries). Since 1.22. |
+| `end` | `number` | 0-based exclusive UTF-8 byte end offset (clamped to character boundaries). Since 1.22. |
+| `kind` | `"match" \| "current" \| undefined` | Highlight style. Defaults to `"match"`. Since 1.22. |
+
 ### UiMarkdownProps
 
 `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.
@@ -2748,11 +2760,12 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `source` | `string` | The Markdown. |
-| `size` | `number \| undefined` | Body font size in points. Defaults to 14. |
+| `size` | `number \| ControlSize \| undefined` | Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. |
 | `lineHeight` | `number \| undefined` | Body line height in points. |
-| `highlights` | `string[] \| undefined` | Words to highlight, such as search matches. |
+| `highlights` | `(string \| MarkdownHighlight)[] \| undefined` | Words or explicit `{ start, end, kind? }` ranges to highlight. |
 | `selectable` | `boolean \| undefined` | The user can select and copy it. Defaults to true. |
 | `streaming` | `boolean \| undefined` | The source is still growing: the host keeps the last block open. |
+| `onLink` | `UiHandler \| undefined` | Intercepts link clicks with `{ href }` before the host opens the link. Since 1.22. |
 
 ### UiVirtualListProps
 
@@ -5163,7 +5176,7 @@ Armed freezes after retaining the first measured drawn frame at or above the wor
 
 Synchronous validation and queue admission. A no-op is still a valid command.
 
-`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow"`
+`type PerfControlResult = "queued" | "invalidAction" | "invalidArgument" | "noWindow" | "denied"`
 
 ### PerfBin
 

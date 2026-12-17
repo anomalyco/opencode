@@ -173,12 +173,19 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .child(primary)
             .child(location)
     });
+    let draft_pills = match &*s.route {
+        Route::Draft(id) => crate::plugin_host::draft_pill_views(s, p, id),
+        _ => Vec::new(),
+    };
     let after = crate::plugin_host::draft_composer_after_slots(s, p);
     let content = col()
         .key("draft-content")
         .w_full()
         .max_w(880.0)
         .child(crate::egg::view::wordmark(s, p, width, above_h.map(|a| 48.0 + a), p.dark))
+        .children((!draft_pills.is_empty()).then(|| {
+            row().key("activity-lane").w_full().mt(16.0).mb(-24.0).gap(6.0).center_y().children(draft_pills)
+        }))
         .child(wrap)
         .children((!after.is_empty()).then(|| col().key("plugin-draft-composer-after").w_full().mt(12.0).gap(8.0).children(after)));
     let above = match above_h {

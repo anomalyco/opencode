@@ -343,8 +343,7 @@ impl App {
                 rune::Tracked::untracked(&self.tabs)
                     .iter()
                     .find(|t| {
-                        !t.is_draft()
-                            && t.id == session
+                        t.id == session
                             && crate::servers::runtime::same_peer_key(&t.server, active_server)
                     })
                     .map(|t| t.directory.as_str())
@@ -352,6 +351,11 @@ impl App {
             })
             .unwrap_or("")
     }
+}
+
+/// The pills plugins put above the draft composer on `Route::Draft`.
+pub fn draft_pill_views(app: &App, p: &Pal, draft_id: &str) -> Vec<El> {
+    pill_views(app, p, draft_id)
 }
 
 /// The pills plugins put in the composer lane after the app's own (`SessionPluginPills`): their

@@ -523,11 +523,12 @@ pub static UI_LOADER_PROPS: PropsSpec = PropsSpec::new("UiLoaderProps", Some(&UI
 /// `UiMarkdownProps`.
 pub static UI_MARKDOWN_PROPS: PropsSpec = PropsSpec::new("UiMarkdownProps", Some(&UI_LAYOUT_PROPS), &[
     PropSpec::new("source", PropType::String, true),
-    PropSpec::new("size", PropType::Number, false),
+    PropSpec::new("size", PropType::Any, false),
     PropSpec::new("lineHeight", PropType::Number, false),
-    PropSpec::new("highlights", PropType::List("string"), false),
+    PropSpec::new("highlights", PropType::List("string | MarkdownHighlight"), false),
     PropSpec::new("selectable", PropType::Bool, false),
     PropSpec::new("streaming", PropType::Bool, false),
+    PropSpec::new("onLink", PropType::Handler, false),
 ]);
 
 /// `UiMetricProps`.

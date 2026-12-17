@@ -38,7 +38,6 @@ pub mod updater;
 pub mod diagnostics;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod power;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod askpass;
