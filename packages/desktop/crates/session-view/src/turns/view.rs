@@ -188,6 +188,10 @@ fn draw_group<S: TimelineHost>(
         });
         trigger_anchor = Some(anc);
         trigger = tracked;
+    } else {
+        // Match the open header's backing before the first rows slide under it.
+        // Starting transparent lets them show through the heading mid-fold.
+        trigger = trigger.fill(p.bg_base);
     }
     let words = match heading {
         Heading::Activity { activity, script_failed } => activity_words(s, p, session, key, activity, live, *script_failed),
