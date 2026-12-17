@@ -570,6 +570,23 @@ impl BrowserHost {
                 tx.live_only();
             })
             .drawn_rect_into(&drawn_rect)
+            .on_drawn_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
+                if x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5 {
+                    let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
+                    if width_pt.is_finite() && height_pt.is_finite() && sc.is_finite() {
+                        let same = read.is_some_and(|r| {
+                            let host = r(s);
+                            host.tab(tab_id).is_none_or(|t| {
+                                ime::tab_viewport_matches(host, t, ((x, y), z), width_pt, height_pt, sc)
+                            })
+                        });
+                        if !same {
+                            access(s).sync_tab_viewport(tab_id, ((x, y), z), width_pt, height_pt, sc);
+                        }
+                    }
+                }
+                tx.live_only();
+            })
             .on_layout_tx(move |s: &mut S, [x, y, w, h], tx| {
                 let (width_pt, height_pt, sc) = ((w * z).max(1.0), (h * z).max(1.0), scale.max(1.0));
                 if let Some(r) = read {

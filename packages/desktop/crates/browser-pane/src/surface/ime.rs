@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use rune::time::Instant;
@@ -37,8 +38,37 @@ struct HostImeState {
     composing: HashSet<u64>,
     /// Active tab's accumulated `Ctrl/Cmd+wheel` or pinch zoom delta in notch-equivalent steps.
     zoom_wheel: Option<ZoomWheelAccum>,
-    /// Last quiet drawn surface rect `[x, y, w, h]` paired with `(scale, view_zoom)` per tab.
-    drawn_rects: HashMap<u64, (rune::Live<[f32; 4]>, f32, f32)>,
+    /// Coalesced wake firing `BrowserHost::waker` when any `drawn_rects` entry changes.
+    drawn_wake: Option<(usize, Arc<rune::live::Wake>)>,
+    /// Last quiet drawn surface rect `[x, y, w, h]` paired with `(scale, view_zoom, sub)` per tab.
+    drawn_rects: HashMap<u64, (rune::Live<[f32; 4]>, f32, f32, Option<Arc<rune::live::Subscription>>)>,
+}
+
+#[inline]
+fn waker_addr(waker: &rune::Waker) -> usize {
+    Arc::as_ptr(waker).cast::<()>().addr()
+}
+
+fn ensure_drawn_wake(st: &mut HostImeState, waker: &rune::Waker) {
+    let addr = waker_addr(waker);
+    let wake = match &st.drawn_wake {
+        Some((a, wake)) if *a == addr => Arc::clone(wake),
+        _ => {
+            let wake = rune::live::Wake::new(Arc::clone(waker));
+            for (_, _, _, sub) in st.drawn_rects.values_mut() {
+                if let Some(prev) = sub.take() {
+                    prev.active.store(false, Ordering::Release);
+                }
+            }
+            st.drawn_wake = Some((addr, Arc::clone(&wake)));
+            wake
+        }
+    };
+    for (live, _, _, sub) in st.drawn_rects.values_mut() {
+        if sub.is_none() {
+            *sub = Some(live.source.subscribe(&wake));
+        }
+    }
 }
 
 #[inline]
@@ -107,24 +137,45 @@ impl BrowserHost {
         st.anchors.retain(|&id, _| self.tab_alive_for_ime(id));
         st.rects.retain(|&id, _| self.tab_alive_for_ime(id));
         st.composing.retain(|&id| self.tab_alive_for_ime(id));
-        st.drawn_rects.retain(|&id, _| self.tab_alive_for_ime(id));
+        st.drawn_rects.retain(|&id, (_, _, _, sub)| {
+            let alive = self.tab_alive_for_ime(id);
+            if !alive && let Some(s) = sub {
+                s.active.store(false, Ordering::Release);
+            }
+            alive
+        });
+        if st.drawn_rects.is_empty() {
+            st.drawn_wake = None;
+        }
+    }
+
+    fn drawn_wake_needs_sync(&self, st: &HostImeState) -> bool {
+        !st.drawn_rects.is_empty()
+            && self.waker.as_ref().is_some_and(|waker| {
+                st.drawn_wake.as_ref().is_none_or(|(a, _)| *a != waker_addr(waker))
+                    || st.drawn_rects.values().any(|(_, _, _, sub)| sub.is_none())
+            })
     }
 
     pub(super) fn bind_surface_drawn_rect(&self, tab_id: u64, scale: f32, view_zoom: f32) -> rune::Live<[f32; 4]> {
         with_host_ime_mut(self.ime_host_key(), |st| {
             self.prune_stale_ime(st);
-            match st.drawn_rects.get_mut(&tab_id) {
-                Some((live, s, z)) => {
+            let live = match st.drawn_rects.get_mut(&tab_id) {
+                Some((live, s, z, _)) => {
                     *s = scale;
                     *z = view_zoom;
                     live.clone()
                 }
                 None => {
                     let live = rune::Live::new([0.0; 4]);
-                    st.drawn_rects.insert(tab_id, (live.clone(), scale, view_zoom));
+                    st.drawn_rects.insert(tab_id, (live.clone(), scale, view_zoom, None));
                     live
                 }
+            };
+            if let Some(waker) = &self.waker {
+                ensure_drawn_wake(st, waker);
             }
+            live
         })
     }
 
@@ -133,7 +184,7 @@ impl BrowserHost {
         st: &HostImeState,
         tab_id: u64,
     ) -> Option<(u64, f32, f32, f32, f32, f32, f32)> {
-        let (live, scale, view_zoom) = st.drawn_rects.get(&tab_id)?;
+        let (live, scale, view_zoom, _) = st.drawn_rects.get(&tab_id)?;
         let [x, y, w, h] = live.get();
         if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.5 && h > 0.5) {
             return None;
@@ -171,34 +222,50 @@ impl BrowserHost {
     /// Whether any visible tab's latest quiet `drawn_rect_into` bounds differ from its synced
     /// origin, zoom, viewport size, scale, or last sent engine resize.
     pub fn has_unsynced_drawn_viewports(&self) -> bool {
-        if self.visible_tabs.is_empty() {
-            return false;
+        let host_key = self.ime_host_key();
+        let (unsynced, needs_sync) = with_host_ime(host_key, |st| {
+            let Some(st) = st else { return (false, false) };
+            if let Some((_, wake)) = &st.drawn_wake {
+                let _ = wake.take_visible();
+            }
+            let needs_sync = self.drawn_wake_needs_sync(st);
+            let unsynced = !self.visible_tabs.is_empty()
+                && !st.drawn_rects.is_empty()
+                && self
+                    .visible_tabs
+                    .iter()
+                    .any(|&tab_id| self.unsynced_drawn_viewport(st, tab_id).is_some());
+            (unsynced, needs_sync)
+        });
+        if needs_sync && let Some(waker) = &self.waker {
+            with_host_ime_mut(host_key, |st| ensure_drawn_wake(st, waker));
         }
-        with_host_ime(self.ime_host_key(), |st| {
-            let Some(st) = st.filter(|s| !s.drawn_rects.is_empty()) else {
-                return false;
-            };
-            self.visible_tabs
-                .iter()
-                .any(|&tab_id| self.unsynced_drawn_viewport(st, tab_id).is_some())
-        })
+        unsynced
     }
 
     /// Applies any visible tab's unsynced `drawn_rect_into` bounds and dispatches engine resize
     /// messages when the size or scale changed beyond the resize tolerance.
     pub fn reconcile_drawn_viewports(&mut self) -> bool {
-        if self.visible_tabs.is_empty() {
-            return false;
-        }
-        let pending: Vec<_> = with_host_ime(self.ime_host_key(), |st| {
-            let Some(st) = st.filter(|s| !s.drawn_rects.is_empty()) else {
-                return Vec::new();
+        let host_key = self.ime_host_key();
+        let (pending, needs_sync): (Vec<_>, bool) = with_host_ime(host_key, |st| {
+            let Some(st) = st else { return (Vec::new(), false) };
+            if let Some((_, wake)) = &st.drawn_wake {
+                let _ = wake.take_visible();
+            }
+            let needs_sync = self.drawn_wake_needs_sync(st);
+            let pending = if self.visible_tabs.is_empty() || st.drawn_rects.is_empty() {
+                Vec::new()
+            } else {
+                self.visible_tabs
+                    .iter()
+                    .filter_map(|&tab_id| self.unsynced_drawn_viewport(st, tab_id))
+                    .collect()
             };
-            self.visible_tabs
-                .iter()
-                .filter_map(|&tab_id| self.unsynced_drawn_viewport(st, tab_id))
-                .collect()
+            (pending, needs_sync)
         });
+        if needs_sync && let Some(waker) = &self.waker {
+            with_host_ime_mut(host_key, |st| ensure_drawn_wake(st, waker));
+        }
         if pending.is_empty() {
             return false;
         }
@@ -379,7 +446,12 @@ impl BrowserHost {
             st.anchors.remove(&tab_id);
             st.rects.remove(&tab_id);
             st.composing.remove(&tab_id);
-            st.drawn_rects.remove(&tab_id);
+            if let Some((_, _, _, Some(sub))) = st.drawn_rects.remove(&tab_id) {
+                sub.active.store(false, Ordering::Release);
+            }
+            if st.drawn_rects.is_empty() {
+                st.drawn_wake = None;
+            }
             if st.zoom_wheel.is_some_and(|z| z.tab_id == tab_id) {
                 st.zoom_wheel = None;
             }
