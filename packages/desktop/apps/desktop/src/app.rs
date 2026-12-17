@@ -299,12 +299,10 @@ impl App {
         if let Some(layout) = arg("--tab-layout") {
             // `horizontal` shows Tabs, `vertical` the Sidebar sorted by Manual (side tabs).
             use crate::settings::new_navigation::{NavMode, SidebarSort};
+            let nav = &mut self.settings.new_navigation;
             match layout_state::TabLayout::parse(Some(&layout)) {
-                layout_state::TabLayout::Horizontal => self.settings.new_navigation.mode = NavMode::Tabs,
-                layout_state::TabLayout::Vertical => {
-                    self.settings.new_navigation.mode = NavMode::Sessions;
-                    self.settings.new_navigation.sidebar_sort = SidebarSort::Manual;
-                }
+                layout_state::TabLayout::Horizontal => nav.mode = NavMode::Tabs,
+                layout_state::TabLayout::Vertical => { nav.mode = NavMode::Sessions; nav.sidebar_sort = SidebarSort::Manual; }
             }
             *self.layout = layout_state::Shell::at_rest(self.settings.effective_tab_layout());
         }
