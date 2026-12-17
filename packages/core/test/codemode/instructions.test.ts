@@ -118,16 +118,24 @@ describe("CodeModeInstructions", () => {
 
   it.effect("says agent() is gone when the guide drops to llm() only", () =>
     Effect.gen(function* () {
-      const guide = (enabled: boolean, spawn: boolean) => CodeModeAgents.instructions(enabled, spawn)
-      const full = yield* readInitial(guide(true, true))
-      const dropped = yield* readUpdate(guide(true, false), full)
+      const guide = (enabled: boolean, subagents: ReadonlyArray<string>) =>
+        CodeModeAgents.instructions(enabled, subagents)
+      const full = yield* readInitial(guide(true, ["general", "explore"]))
+      const dropped = yield* readUpdate(guide(true, []), full)
       expect(dropped.text).toStartWith(
         "agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n## llm() in Code Mode",
       )
 
+      // Switching to a different subagent set frames the replacement; adding an extra subagent alongside defaults does not churn.
+      expect((yield* readUpdate(guide(true, ["general", "explore", "reviewer"]), full)).changed).toBe(false)
+      const narrowed = yield* readUpdate(guide(true, ["reviewer"]), full)
+      expect(narrowed.text).toStartWith(
+        "Code Mode agent() guidance updated; this replaces the previous guide.\n\n## agent(), agent.start() and llm() in Code Mode",
+      )
+
       // Coming back from no guide at all, there was no agent() to take away.
-      const removed = yield* readUpdate(guide(false, true), full)
-      expect((yield* readUpdate(guide(true, false), removed)).text).toStartWith("## llm() in Code Mode")
+      const removed = yield* readUpdate(guide(false, ["general", "explore"]), full)
+      expect((yield* readUpdate(guide(true, []), removed)).text).toStartWith("## llm() in Code Mode")
     }),
   )
 

@@ -409,14 +409,37 @@ await llm("x", { model: "openai/gpt-5#high" })`,
 })
 
 describe("instructions", () => {
-  test("hides agent() and agent.start() when subagent spawning is denied", async () => {
-    const full = await Effect.runPromise(CodeModeAgents.instructions(true, true)[0]!.read)
-    const llmOnly = await Effect.runPromise(CodeModeAgents.instructions(true, false)[0]!.read)
-    expect(typeof full === "string" && full).toContain("agent.start(")
-    expect(typeof full === "string" && full).toContain("Handles close automatically when `execute` returns")
-    expect(typeof llmOnly === "string" && llmOnly).toContain("llm(")
-    expect(typeof llmOnly === "string" && llmOnly).not.toContain("agent.start(")
-    expect(typeof llmOnly === "string" && llmOnly).not.toContain("await agent(")
+  test("adapts agent() guidance to the available subagents", async () => {
+    const read = (subagents: ReadonlyArray<string>) =>
+      Effect.runPromise(CodeModeAgents.instructions(true, subagents)[0]!.read)
+
+    const full = await read(["general", "explore"])
+    expect(full).toContain('default `"general"`, use `"explore"` for read-only work')
+    expect(full).toContain("await agent(prompt, { schema?, agent?, model?, label?, retries? })")
+    expect(full).toContain("await agent.start({ agent?, model?, label? })")
+    expect(full).toContain("Handles close automatically when `execute` returns")
+    expect(await read(["general", "explore", "reviewer"])).toBe(full)
+
+    const generalOnly = await read(["general"])
+    expect(generalOnly).toContain('(default `"general"`)')
+    expect(generalOnly).not.toContain("explore")
+
+    const exploreOnly = await read(["explore"])
+    expect(exploreOnly).toContain("await agent(prompt, { agent, schema?, model?, label?, retries? })")
+    expect(exploreOnly).toContain('(pass `agent`: `"explore"`)')
+    expect(exploreOnly).not.toContain("general")
+
+    const customOnly = await read(["reviewer", "translator"])
+    expect(customOnly).toContain("await agent(prompt, { agent, schema?, model?, label?, retries? })")
+    expect(customOnly).toContain("await agent.start({ agent, model?, label? })")
+    expect(customOnly).toContain('(pass `agent`: `"reviewer"`, `"translator"`)')
+    expect(customOnly).not.toContain("general")
+    expect(customOnly).not.toContain("explore")
+
+    const llmOnly = await read([])
+    expect(llmOnly).toContain("llm(")
+    expect(llmOnly).not.toContain("agent.start(")
+    expect(llmOnly).not.toContain("await agent(")
   })
 })
 

@@ -238,14 +238,10 @@ export const Plugin = {
         if (!tool) return
         const selected = yield* agents.resolve(event.agent)
         if (!selected) return
-        const available = (yield* agents.list())
-          .filter(
-            (agent) =>
-              agent.mode !== "primary" &&
-              !agent.hidden &&
-              Permission.evaluate(name, agent.id, selected.permissions).effect !== "deny",
-          )
-          .toSorted((a, b) => a.id.localeCompare(b.id))
+        const available = Agent.availableSubagents(
+          yield* agents.list(),
+          Permission.Policy.fromRules(selected.permissions),
+        )
         if (available.length === 0) return
         tool.description = [
           tool.description,

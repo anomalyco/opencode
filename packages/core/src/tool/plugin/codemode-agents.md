@@ -20,7 +20,7 @@ const review = await agent(`Review ${file} for bugs`, { schema: Findings, label:
 Options (anything else is an error):
 
 - `schema`: return a value checked against this schema instead of text. See Schemas.
-- `agent`: the subagent type, default `"general"`. Use `"explore"` for read-only research.
+- `agent`: the subagent type (defaults to `"general"` if available; otherwise pass an available subagent name).
 - `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
 - `label`: a short title for the child session and the progress row.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
@@ -34,7 +34,7 @@ Each child stays readable in history and the UI once closed, but cannot be promp
 Use `agent.start()` when one worker should keep its conversation history across several turns in the same script (for example implement, run tests in the script, and ask the same worker to fix failures):
 
 ```js
-const worker = await agent.start({ agent: "general", label: "fix auth" })
+const worker = await agent.start({ label: "fix auth" })
 try {
   await worker.ask("Implement the fix in src/auth.ts")
   const check = await tools.shell({ command: "bun test test/auth.test.ts" })

@@ -236,17 +236,32 @@ export const node = makeLocationNode({ service: Service, layer, deps: [] })
 /** For runs without the `agents` extension, whose environment still names this service. */
 export const unavailable = Service.of({ register: () => Effect.void, current: Effect.succeed(undefined) })
 
-// prettier-ignore
-const guide = `## agent(), agent.start() and llm() in Code Mode
+export const DEFAULT_AGENT = "general"
+
+const guide = (subagents: ReadonlyArray<string>) => {
+  const hasGeneral = subagents.includes(DEFAULT_AGENT)
+  const hasExplore = subagents.includes("explore")
+  const agentOpts = hasGeneral
+    ? "{ schema?, agent?, model?, label?, retries? }"
+    : "{ agent, schema?, model?, label?, retries? }"
+  const startOpts = hasGeneral ? "{ agent?, model?, label? }" : "{ agent, model?, label? }"
+  const agentHint = hasGeneral
+    ? hasExplore
+      ? `(default \`"${DEFAULT_AGENT}"\`, use \`"explore"\` for read-only work)`
+      : `(default \`"${DEFAULT_AGENT}"\`)`
+    : `(pass \`agent\`: ${subagents.map((id) => `\`"${id}"\``).join(", ")})`
+  // prettier-ignore
+  return `## agent(), agent.start() and llm() in Code Mode
 
 Scripts you run with \`execute\` also have these globals:
-- \`await agent(prompt, { schema?, agent?, model?, label?, retries? })\` starts a subagent (default \`"general"\`, use \`"explore"\` for read-only work) in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
-- \`await agent.start({ agent?, model?, label? })\` starts a reusable worker handle (\`id\`, \`await ask(message, { schema?, retries? })\`, \`await jobs()\`, \`await stop()\`, \`await close()\`). Handles close automatically when \`execute\` returns — put multi-turn \`w.ask()\` calls in the same \`execute\` script; closed workers stay readable in history, not promptable.
+- \`await agent(prompt, ${agentOpts})\` starts a subagent ${agentHint} in its own child session, waits for it, returns its final text or a value checked against \`schema\` (a JSON Schema object), and stops anything it left running.
+- \`await agent.start(${startOpts})\` starts a reusable worker handle (\`id\`, \`await ask(message, { schema?, retries? })\`, \`await jobs()\`, \`await stop()\`, \`await close()\`). Handles close automatically when \`execute\` returns — put multi-turn \`w.ask()\` calls in the same \`execute\` script; closed workers stay readable in history, not promptable.
 - \`await llm(prompt, { schema?, system?, model?, label?, retries? })\` makes one fast model call with no tools and no history (defaults to the model's low variant). Use it whenever the script already has the text to classify, extract, summarize or verify.
 
 For speed, put scouting, per-item pipelining (\`Promise.all(items.map(async (item) => { const a = await ...; const b = a.flagged ? await ... : null; return ... }))\`), and writing final files in ONE \`execute\` call instead of bouncing intermediate results back to the main session between turns. Read small shared files once in the script and include them in prompts instead of having every worker re-read them. \`model\` is \`"providerID/modelID"\` or \`"providerID/modelID#variant"\` (for example a \`#low\` variant for mechanical stages); omit it to inherit. Look ids and variants up with \`tools.opencode.models\`. After any usage/rate limit, no more calls start.
 
 Each \`agent()\` or \`agent.start()\` worker is a full subagent run. Start agents only when the user asks for parallel agents, multi-agent work or a workflow; otherwise describe what a script would do and ask. Load the \`codemode-agents\` skill only if you need advanced multi-stage patterns.`
+}
 
 // prettier-ignore
 const llmOnlyGuide = `## llm() in Code Mode
@@ -258,17 +273,19 @@ const instructionsKey = Instructions.Key.make("core/codemode-agents")
 const instructionsCodec = Schema.toCodecJson(Schema.String)
 
 /** The short guide to agent(), agent.start() and llm(), sent while the session's Code Mode has them. */
-export const instructions = (enabled: boolean, canSpawnAgents = true): Instructions.List =>
+export const instructions = (enabled: boolean, subagents: ReadonlyArray<string>): Instructions.List =>
   Instructions.make({
     key: instructionsKey,
     codec: instructionsCodec,
-    read: Effect.succeed(!enabled ? Instructions.removed : canSpawnAgents ? guide : llmOnlyGuide),
+    read: Effect.succeed(!enabled ? Instructions.removed : subagents.length > 0 ? guide(subagents) : llmOnlyGuide),
     render: {
       initial: (text) => text,
       changed: (previous, current) =>
         current === llmOnlyGuide && previous.startsWith("## agent()")
           ? `agent() and agent.start() are no longer available in Code Mode scripts; llm() still is.\n\n${current}`
-          : current,
+          : previous.startsWith("## agent()") && current.startsWith("## agent()")
+            ? `Code Mode agent() guidance updated; this replaces the previous guide.\n\n${current}`
+            : current,
       removed: () => "agent(), agent.start() and llm() are no longer available in Code Mode scripts.",
     },
   })

@@ -10,6 +10,7 @@ import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
+import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -23,6 +24,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Permission } from "@opencode/core/permission"
 import { Plugin } from "@opencode/core/plugin"
+import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Provider } from "@opencode/core/provider"
@@ -42,6 +44,7 @@ import { VideoID } from "@opencode/schema/generate"
 import { CallID } from "@opencode/schema/tool"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Queue, Ref, Result, Schema, Stream } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
@@ -49,17 +52,23 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { noToolCalls, registerToolPlugin } from "./lib/tool"
+import { agentHost, host } from "./plugin/host"
 import { languageModel } from "../../ai/test/lib/model"
 
 const e2e = testEffect(Layer.empty)
 
-const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>) =>
+const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | undefined>, builtinAgents = false) =>
   makeLocationNode({
     name: "test/codemode-agents-plugins",
     layer: Layer.effectDiscard(
       Effect.gen(function* () {
         const hooks = yield* PluginHooks.Service
         const registry = yield* CodeModeAgents.Service
+        if (builtinAgents) {
+          const agents = yield* Agent.Service
+          yield* AgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) }))
+        }
         yield* registerToolPlugin(SubagentTool.Plugin, {}, (name, callback) => hooks.register("tool", name, callback))
         yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
           session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
@@ -76,7 +85,9 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
       Database.node,
       Environment.node,
       FileAccess.node,
+      FSUtil.node,
       Flag.node,
+      Global.node,
       Job.node,
       Location.node,
       Model.node,
@@ -135,7 +146,15 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
 }
 
 const harness = Effect.fnUntraced(function* (
-  options?: number | { readonly depth?: number; readonly join?: boolean; readonly fullCodemode?: boolean },
+  options?:
+    | number
+    | {
+        readonly depth?: number
+        readonly join?: boolean
+        readonly fullCodemode?: boolean
+        readonly builtinAgents?: boolean
+        readonly agents?: Record<string, unknown>
+      },
 ) {
   const opts = typeof options === "number" ? { depth: options } : (options ?? {})
   const dir = yield* tmpdirScoped()
@@ -143,6 +162,7 @@ const harness = Effect.fnUntraced(function* (
     Bun.write(
       path.join(dir.path, "opencode.json"),
       JSON.stringify({
+        agents: opts.agents,
         experimental: {
           codemode_agents: true,
           subagent_depth: opts.depth,
@@ -165,7 +185,7 @@ const harness = Effect.fnUntraced(function* (
       Database.node.replace(Database.configured({ path: ":memory:" })),
       Global.node.replace(Layer.succeedContext(global)),
       offlineModels,
-      PluginSupervisor.node.replace(pluginSupervisor(captured)),
+      PluginSupervisor.node.replace(pluginSupervisor(captured, opts.builtinAgents === true)),
       LayerNodePlatform.aiClient.replace(Layer.succeedContext(llmContext as Context.Context<AI.Service>)),
       SessionRunnerModel.node.replace(modelLayer),
     ]),
@@ -173,21 +193,23 @@ const harness = Effect.fnUntraced(function* (
   )
   const locations = Context.get(context, LocationServiceMap.Service)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(locations.get(location)))
-  yield* Agent.Service.use((agents) =>
-    agents.transform((editor) => {
-      editor.update(Agent.ID.make("build"), (agent) => {
-        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
-      })
-      editor.update(Agent.ID.make("reviewer"), (agent) => {
-        agent.mode = "subagent"
-        agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
-      })
-      editor.update(Agent.ID.make("readonly"), (agent) => {
-        agent.mode = "subagent"
-        agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
-      })
-    }),
-  ).pipe(Effect.provide(locations.get(location)))
+  if (opts.builtinAgents !== true) {
+    yield* Agent.Service.use((agents) =>
+      agents.transform((editor) => {
+        editor.update(Agent.ID.make("build"), (agent) => {
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        })
+        editor.update(Agent.ID.make("reviewer"), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions.push({ action: "*", resource: "*", effect: "allow" })
+        })
+        editor.update(Agent.ID.make("readonly"), (agent) => {
+          agent.mode = "subagent"
+          agent.permissions.push({ action: "*", resource: "*", effect: "deny" })
+        })
+      }),
+    ).pipe(Effect.provide(locations.get(location)))
+  }
   const sessions = Context.get(context, Session.Service)
   const jobs = Context.get(context, Job.Service)
   const execution = Context.get(context, SessionExecution.Service)
@@ -718,6 +740,75 @@ describe("agent()", () => {
       // The interrupt is not a failed attempt: retries must not prompt the child to start the task again.
       const prompts = yield* h.sessions.messages({ sessionID: Session.ID.make(data.childSessionID), type: "user" })
       expect(prompts).toHaveLength(1)
+    }),
+  )
+
+  e2e.live("falls back to llm-only guide and reports no subagents when general and explore are disabled", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({
+        builtinAgents: true,
+        agents: { general: { disabled: true }, explore: { disabled: true } },
+      })
+      const result = yield* h.run(
+        [
+          `const missingDefault = await agent("Do work").then(() => "", (error) => error.message)`,
+          `const missingExplicit = await agent("Do work", { agent: "explore" }).then(() => "", (error) => error.message)`,
+          `const direct = await llm("Classify")`,
+          `return { missingDefault, missingExplicit, direct }`,
+        ].join("\n"),
+        { build: [TestLLM.text("classified", "llm-ok")] },
+      )
+      expect(JSON.parse(result)).toEqual({
+        missingDefault: 'Default agent "general" is not available. No subagents are available.',
+        missingExplicit: "Unknown agent: explore. No subagents are available.",
+        direct: "classified",
+      })
+      const firstBuild = (yield* h.llm.requests()).find((request) => request.model.id === "build")
+      expect(firstBuild).toBeDefined()
+      if (!firstBuild) return
+      const system = firstBuild.system.map((part) => part.text).join("\n")
+      expect(system).toContain("## llm() in Code Mode")
+      expect(system).not.toContain("## agent(), agent.start() and llm() in Code Mode")
+      expect(system).not.toContain('default `"general"`')
+      expect(system).not.toContain('use `"explore"`')
+    }),
+  )
+
+  e2e.live("lists only allowed visible custom subagents in guide and error when built-in subagents are disabled", () =>
+    Effect.gen(function* () {
+      const h = yield* harness({
+        builtinAgents: true,
+        agents: {
+          build: { permissions: [{ action: "subagent", resource: "denied", effect: "deny" }] },
+          general: { disabled: true },
+          explore: { disabled: true },
+          reviewer: { mode: "subagent" },
+          denied: { mode: "subagent" },
+          secret: { mode: "subagent", hidden: true },
+        },
+      })
+      const result = yield* h.run(
+        [
+          `const missing = await agent("Do work").then(() => "", (error) => error.message)`,
+          `const custom = await agent("Review code", { agent: "reviewer" })`,
+          `return { missing, custom }`,
+        ].join("\n"),
+        { reviewer: [TestLLM.text("looks good", "rev-ok")] },
+      )
+      expect(JSON.parse(result)).toEqual({
+        missing: 'Default agent "general" is not available. Available subagents: reviewer.',
+        custom: "looks good",
+      })
+      const firstBuild = (yield* h.llm.requests()).find((request) => request.model.id === "build")
+      expect(firstBuild).toBeDefined()
+      if (!firstBuild) return
+      const system = firstBuild.system.map((part) => part.text).join("\n")
+      expect(system).toContain("## agent(), agent.start() and llm() in Code Mode")
+      expect(system).toContain('pass `agent`: `"reviewer"`')
+      expect(system).not.toContain('"denied"')
+      expect(system).not.toContain('"secret"')
+      expect(system).not.toContain('default `"general"`')
+      expect(system).not.toContain('use `"explore"`')
     }),
   )
 })

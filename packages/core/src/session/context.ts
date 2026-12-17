@@ -263,6 +263,9 @@ const layer = Layer.effect(
         },
         { concurrency: "unbounded" },
       )
+      const hasCodeModeAgents = codeModeAgents && tools.codeModeCatalog !== undefined
+      const subagents =
+        hasCodeModeAgents && delegate ? Agent.availableSubagents(yield* agents.list(), policy).map((item) => item.id) : []
       return {
         session,
         agent,
@@ -271,7 +274,7 @@ const layer = Layer.effect(
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
           CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
+          CodeModeAgents.instructions(hasCodeModeAgents, subagents),
           loaded.mcp,
           loaded.references,
           loaded.skills,

@@ -38,7 +38,6 @@ import skillContent from "./codemode-agents.md" with { type: "text" }
 /** The tool an agent() child with a schema returns its result through. Only those children see it. */
 const OUTPUT_TOOL = CodeModeAgents.OUTPUT_TOOL
 
-const DEFAULT_AGENT = "general"
 const LLM_ATTEMPTS = 3
 /** Rounds a resumed agent() wait allows its child to consume its own script notices before giving up. */
 const BACKGROUND_ROUNDS = 100
@@ -383,8 +382,24 @@ export const Plugin = {
           return yield* fail(
             `agent() cannot start agents this deep (limit ${depth}). Increase "experimental.subagent_depth" to allow nested agents.`,
           )
-        const info = yield* agents.resolve(input.agent ?? DEFAULT_AGENT)
-        if (info === undefined) return yield* fail(`Unknown agent: ${input.agent ?? DEFAULT_AGENT}`)
+        const info = yield* agents.resolve(input.agent ?? CodeModeAgents.DEFAULT_AGENT)
+        if (info === undefined) {
+          const caller = yield* agents.resolve(execution.agent)
+          const available =
+            caller === undefined
+              ? []
+              : Agent.availableSubagents(
+                  yield* agents.list(),
+                  Permission.Policy.fromRules(caller.permissions, parent.permissions ?? []),
+                ).map((agent) => agent.id)
+          const reason =
+            input.agent === undefined
+              ? `Default agent "${CodeModeAgents.DEFAULT_AGENT}" is not available.`
+              : `Unknown agent: ${input.agent}.`
+          const hint =
+            available.length === 0 ? "No subagents are available." : `Available subagents: ${available.join(", ")}.`
+          return yield* fail(`${reason} ${hint}`)
+        }
         if (info.mode === "primary") return yield* fail(`Agent ${info.id} cannot run as a subagent`)
         yield* permission.assert({
           action: "subagent",

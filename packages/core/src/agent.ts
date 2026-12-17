@@ -4,6 +4,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Array, Context, Effect, Layer, Types } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Bus } from "./bus.js"
+import { PermissionPolicy } from "./permission/policy.js"
 import { State } from "./state.js"
 
 export const ID = Agent.ID
@@ -18,6 +19,16 @@ export const Info = Agent.Info
 export type Info = Agent.Info
 
 export { Event } from "@opencode/schema/agent"
+
+export const availableSubagents = (agents: ReadonlyArray<Info>, policy: PermissionPolicy.Policy) =>
+  agents
+    .filter(
+      (agent) =>
+        agent.mode !== "primary" &&
+        !agent.hidden &&
+        PermissionPolicy.evaluate(policy, "subagent", agent.id).effect !== "deny",
+    )
+    .toSorted((a, b) => a.id.localeCompare(b.id))
 
 export interface Selection {
   readonly id: ID

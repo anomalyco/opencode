@@ -1,5 +1,5 @@
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Exit, Fiber, Layer, Scope, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -221,4 +221,25 @@ describe("Agent", () => {
       expect(Permission.evaluate("subagent", "*", explore?.permissions ?? []).effect).toBe("deny")
     }),
   )
+
+  test("filters availableSubagents by mode, visibility, subagent permission, and sorts by id", () => {
+    const agents = [
+      { ...Agent.Info.default(Agent.ID.make("primary")), mode: "primary" as const },
+      { ...Agent.Info.default(Agent.ID.make("zeta")), mode: "subagent" as const },
+      { ...Agent.Info.default(Agent.ID.make("hidden")), mode: "subagent" as const, hidden: true },
+      { ...Agent.Info.default(Agent.ID.make("denied")), mode: "subagent" as const },
+      { ...Agent.Info.default(Agent.ID.make("alpha")), mode: "all" as const },
+      { ...Agent.Info.default(Agent.ID.make("asked")), mode: "subagent" as const },
+    ]
+    const policy = Permission.Policy.fromRules([
+      { action: "subagent", resource: "*", effect: "allow" },
+      { action: "subagent", resource: "denied", effect: "deny" },
+      { action: "subagent", resource: "asked", effect: "ask" },
+    ])
+    expect(Agent.availableSubagents(agents, policy).map((item) => String(item.id))).toEqual([
+      "alpha",
+      "asked",
+      "zeta",
+    ])
+  })
 })
