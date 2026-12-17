@@ -1739,7 +1739,7 @@
   "session.new.location.servers": "Servers",
   "session.new.location.servers.search": "Search servers",
   "session.new.location.worktrees": "Worktrees",
-  "session.new.project.add": "Add project",
+  "session.new.project.add": "Open folder",
   "session.new.project.new": "New project",
   "session.new.project.other.search": "Search other projects",
   "session.new.project.search": "Search projects",

@@ -199,7 +199,7 @@ pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut
             kind: RowKind::NoProject,
         });
     }
-    out.push(SwitcherRow {
+    out.insert(0, SwitcherRow {
         key: "+add".into(),
         title: t!("session.new.project.add").into(),
         subtitle: String::new(),
