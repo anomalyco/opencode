@@ -50,6 +50,8 @@ enum Poll {
         live: bool,
         instant: bool,
         coalesce: bool,
+        expanded: (u64, u64),
+        thinking: (bool, bool),
         len: usize,
     },
 }
@@ -114,12 +116,12 @@ impl Hold {
             return false;
         }
         drip.get(session).and_then(|s| s.get(message))
-            .is_some_and(|parts| parts.values().any(Drip::draining))
+            .is_some_and(|parts| parts.values().any(|d| !d.reasoning && d.draining()))
     }
 
     pub(crate) fn has_draining(&self, session: &str) -> bool {
         self.drip.borrow().get(session).is_some_and(|messages| {
-            messages.values().any(|parts| parts.values().any(Drip::draining))
+            messages.values().any(|parts| parts.values().any(|d| !d.reasoning && d.draining()))
         })
     }
 
@@ -183,16 +185,19 @@ pub fn poll<S: TimelineHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     poll_outcome(s, now, tx).changed()
 }
 
-fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, coalesce: bool, len: usize) {
+#[allow(clippy::too_many_arguments)]
+fn set_watching(slot: &mut Poll, sid: &str, version: Option<u64>, live: bool, instant: bool, coalesce: bool, expanded: (u64, u64), thinking: (bool, bool), len: usize) {
     match slot {
-        Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, len: plen } if session == sid => {
+        Poll::Watching { session, version: v, live: l, instant: i, coalesce: c, expanded: e, thinking: th, len: plen } if session == sid => {
             *v = version;
             *l = live;
             *i = instant;
             *c = coalesce;
+            *e = expanded;
+            *th = thinking;
             *plen = len;
         }
-        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, coalesce, len },
+        _ => *slot = Poll::Watching { session: sid.to_owned(), version, live, instant, coalesce, expanded, thinking, len },
     }
 }
 

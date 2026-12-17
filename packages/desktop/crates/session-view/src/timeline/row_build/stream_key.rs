@@ -9,7 +9,7 @@ use std::rc::Rc;
 use opencode_kit::model::{Message, TextAppendProof, Transcript};
 use rune_kit::markdown::StreamSourceKey;
 
-use super::super::row_height::{TextScan, text_scan};
+use super::super::row_height::{TextScan, reply_facts, text_scan, text_scan_prefix};
 use crate::TimelineHost;
 use crate::style::ThoughtStreamMeta;
 
@@ -84,30 +84,52 @@ pub(in crate::timeline) fn reasoning_scan_and_meta<S: TimelineHost>(
     row_key: &str,
     body: &str,
     streaming: bool,
+    fade: f32,
+    paced_allowed: bool,
 ) -> (TextScan, ThoughtStreamMeta) {
     let part_gen = match t.messages.get(mi) {
         Some(Message::Assistant(a)) => a.part_gen(pi),
         Some(Message::Note { step, .. }) => step.part_gen(pi),
         _ => None,
     };
+    let (raw_paced, raw_reveal) = if streaming && paced_allowed {
+        s.line_hold().presentation(&t.session, msg_id, pi, fade)
+    } else {
+        (None, 0.0)
+    };
+    let full_len = body.len();
+    let paced = raw_paced.filter(|&n| body.is_char_boundary(n));
+    let shown_body = paced.map_or(body, |n| &body[..n]);
+    let reveal = if paced.is_some() { raw_reveal } else if streaming { fade } else { 0.0 };
     let proof = t.reasoning_append_proof(mi, pi);
-    let scan = text_scan(part_gen, proof, body, streaming);
+    let scan = if shown_body.len() < full_len {
+        text_scan_prefix(None, proof, shown_body, full_len)
+            .unwrap_or_else(|| text_scan(None, None, shown_body, false))
+    } else {
+        text_scan(part_gen, proof, shown_body, streaming)
+    };
     let stream_key = for_text_part(
         s,
         &t.session,
         msg_id,
         pi,
         row_key,
-        body.len(),
-        body.len(),
+        shown_body.len(),
+        full_len,
         streaming,
         proof,
     );
+    let facts = (streaming && paced_allowed)
+        .then(|| reply_facts(shown_body, stream_key.map(|k| k.epoch)));
     (
         scan,
         ThoughtStreamMeta {
             stream_key,
             hints: Some(scan.markdown_hints()),
+            paced,
+            reveal,
+            release_floor: facts.as_ref().is_some_and(|f| f.release_floor),
+            trim: facts.map_or(0.0, |f| f.trim),
         },
     )
 }
