@@ -432,11 +432,14 @@ export function Prompt(props: PromptProps) {
   }
 
   const restorePrompt = usePromptRestore()
-  // Interrupting before the model has answered with text or a tool call takes the prompt back, as /undo does: the
-  // likeliest reason to stop that early is to reword what was just sent. A draft or a pending prompt means the user
-  // has moved on to something else, so those keep the plain interrupt.
+  // Interrupting before the model has answered with text or a tool call takes the prompt back, as /undo does,
+  // unless the session disables it: the likeliest reason to stop that early is to reword what was just sent. A draft
+  // or a pending prompt means the user has moved on to something else, so those keep the plain interrupt.
   async function interrupt(sessionID: string) {
-    const takeBack = !store.prompt.text.trim() && data.session.pending.list(sessionID).length === 0
+    const takeBack =
+      config.session.interrupt_behavior === "undo" &&
+      !store.prompt.text.trim() &&
+      data.session.pending.list(sessionID).length === 0
     const result = await client.api.session.interrupt({ sessionID, resume: true })
     // A repeated press finds the execution already stopping and reports nothing interrupted.
     if (!takeBack || !result.interrupted) return

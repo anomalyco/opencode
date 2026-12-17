@@ -3,6 +3,7 @@ import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
 import { takeDraft } from "../src/component/prompt/draft-stash"
 import { waitForHighlightedFrame } from "./fixture/frame"
+import type { Config } from "../src/config"
 
 const session = {
   id: "ses_interrupt_undo",
@@ -21,7 +22,7 @@ const REVERT = `POST /api/session/${session.id}/revert/stage`
 const COMMIT = `POST /api/session/${session.id}/revert/commit`
 
 /** Opens a running session whose last prompt got `content` back so far, and interrupts it. `calls` logs what that sent. */
-async function interrupt(input: { content: unknown[]; draft?: string }) {
+async function interrupt(input: { content: unknown[]; draft?: string; config?: Config.Info }) {
   // Drafts are stashed per tab for the whole process, so an earlier test or test file would prefill the composer.
   for (const id of [undefined, session.id]) takeDraft(id)
   const calls: string[] = []
@@ -34,7 +35,7 @@ async function interrupt(input: { content: unknown[]; draft?: string }) {
   const app = await createAppFixture({
     width: 100,
     height: 30,
-    config: { animations: false, tabs: { enabled: false } },
+    config: { animations: false, tabs: { enabled: false }, ...input.config },
     args: { sessionID: session.id },
     fetch: async (url, request) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
@@ -80,6 +81,17 @@ test("interrupting before the model answers with text or a tool call takes the p
   await app.waitForFrame((frame) => shown(frame) === 2)
   await app.waitForFrame(() => app.calls.length === 4)
   expect(app.calls).toEqual([INTERRUPT, WAIT, REVERT, COMMIT])
+}, 20000)
+
+test("stopping with interrupt_behavior stop leaves the prompt in the transcript", async () => {
+  await using app = await interrupt({
+    content: [{ type: "reasoning", text: "Thinking it over" }],
+    config: { session: { interrupt_behavior: "stop" } },
+  })
+
+  await app.waitForFrame(() => app.calls.length === 1)
+  expect(shown(await app.waitForFrame(() => true))).toBe(1)
+  expect(app.calls).toEqual([INTERRUPT])
 }, 20000)
 
 test.each([
