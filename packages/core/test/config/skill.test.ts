@@ -606,4 +606,53 @@ describe("ConfigSkillPlugin.Plugin", () => {
       ),
     ),
   )
+
+  it.effect("keeps compatibility watches when a root reports changes that leave its skills directory alone", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const claude = path.join(tmp.path, ".claude")
+          const skills = path.join(claude, "skills")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(skills, "review"), { recursive: true })
+            await write(skills, "review", "Review")
+          })
+          const service = yield* Skill.Service
+          const configTest = yield* Config.Test
+          const watcher = yield* Watcher.Test
+          let reloads = 0
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
+            host({
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          )
+          yield* drain
+          const subscriptions = yield* watcher.subscriptions()
+
+          // FSEvents rescan notices surface as updates for the root itself.
+          yield* configTest.emitChange({ type: "update", path: claude })
+          yield* configTest.emitChange({ type: "update", path: path.join(claude, "settings.json") })
+          yield* drain
+          expect(reloads).toBe(0)
+          expect(yield* watcher.subscriptions()).toEqual(subscriptions)
+
+          yield* Effect.promise(() => fs.rm(skills, { recursive: true }))
+          yield* configTest.emitChange({ type: "delete", path: skills })
+          yield* advance(() => reloads === 1)
+          expect(yield* service.list()).toEqual([])
+        }).pipe(
+          Effect.provide(
+            Config.testLayer([new Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })], {
+              claude: [AbsolutePath.make(path.join(tmp.path, ".claude"))],
+              agents: [],
+            }),
+          ),
+        ),
+      ),
+    ),
+  )
 })
