@@ -12,15 +12,12 @@
 //! live stream from the app's own microphone, which also sends the words so far). Hex pastes nothing,
 //! so the composer keeps its focus. An installed Hex that isn't running starts on the press.
 //!
-//! The mic shows while Hex is there (on Windows always, so a press without Hex offers its
-//! download). Headless runs, scenes, fixtures, and the storybook use a fake Hex unless `SEER_HEX`
-//! names an endpoint file, so they never open the microphone.
+//! The mic shows only while Hex is present (and the dictation shortcut is ignored when it isn't).
+//! Headless runs, scenes, fixtures, and the storybook use a fake Hex unless `SEER_HEX` names an
+//! endpoint file, so they never open the microphone.
 //!
-//! Where Hex is costs the UI thread nothing, as Hex's own SDK does it (`connect()` reads the
-//! endpoint file when it connects): a press's thread finds Hex (`hex_client::dictate`). Only where
-//! the mic hides without Hex (off Windows) does the window need to know sooner; there the
-//! composer's first toolbar starts a watcher on Hex's folder, whose thread looks once and again
-//! only when the folder changes.
+//! Where Hex is costs the UI thread nothing: the composer's first toolbar starts a watcher on Hex's
+//! folder, whose thread checks once and again only when the folder changes.
 
 #![forbid(unsafe_code)]
 
@@ -311,10 +308,9 @@ impl Dictation {
             && self.backend.get().is_some_and(|b| b.watch(None) != self.presence)
     }
 
-    /// The mic shows while Hex is there, or always where a press offers its download.
+    /// The mic shows while Hex is present or a recording is active.
     pub(crate) fn shows_mic(&self, backend: &Backend) -> bool {
-        hex_client::MIC_WITHOUT_HEX
-            || self.active()
+        self.active()
             || matches!(backend, Backend::Fake)
             || self.presence.is_some_and(|p| p != Presence::Missing)
     }
@@ -553,6 +549,9 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
+        if !host.dictation().shows_mic(resolve_backend(&*host)) {
+            return false;
+        }
         if !tx.key_repeat() {
             tx.follow_edge();
             let now = tx.clock();
