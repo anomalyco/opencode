@@ -619,6 +619,7 @@ impl Restore {
         clock: f64,
         force_deferred: bool,
         can_drop_boot_preview: Option<&dyn Fn(&ServerKey) -> bool>,
+        same_server: impl Fn(&ServerKey, &ServerKey) -> bool,
     ) -> bool {
         let maintenance = can_drop_boot_preview.is_some() || force_deferred;
         let stale_boot = can_drop_boot_preview.is_some_and(|can_drop| {
@@ -631,7 +632,7 @@ impl Restore {
         stale_boot
             || self
                 .copies
-                .has_trimmable_deferred(current_route, clock, force_deferred)
+                .has_trimmable_deferred(current_route, clock, force_deferred, same_server)
             || (maintenance && self.has_trimmable_drafts())
     }
 

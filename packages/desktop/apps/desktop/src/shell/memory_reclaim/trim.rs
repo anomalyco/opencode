@@ -431,7 +431,7 @@ fn trim_restore(s: &mut App, mode: SweepMode) {
                 Route::Session { server, id } => Some((server, id.as_str())),
                 _ => None,
             };
-            r.has_trimmable(current, clock, force_deferred, boot_gate)
+            r.has_trimmable(current, clock, force_deferred, boot_gate, crate::servers::runtime::same_peer_key)
         })
     };
     if has_work {

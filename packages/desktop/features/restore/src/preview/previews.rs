@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use opencode_kit::servers::ServerKey;
 
@@ -25,10 +25,6 @@ fn preview_key(host: &dyn RestoreHost, server: &str, id: &str) -> PreviewKey {
 /// and `<normalized_server>\n<id>` for every other server.
 pub(super) fn older_entry_key(server: &ServerKey, id: &str) -> String {
     if server.is_sidecar() { id.to_owned() } else { format!("{}\n{id}", server.as_str()) }
-}
-
-fn parse_older_key(key: &str) -> (&str, &str) {
-    key.split_once('\n').unwrap_or((ServerKey::SIDECAR, key))
 }
 
 fn same_server_str(host: &dyn RestoreHost, a: &str, b: &ServerKey) -> bool {
@@ -75,7 +71,6 @@ impl KeptPreview {
 }
 
 pub(super) struct EncodedPreview {
-    pub(super) seq: u64,
     pub(super) server: String,
     pub(super) id: String,
     pub(super) stamp: u64,
@@ -87,8 +82,8 @@ pub(super) struct EncodedPreview {
 }
 
 pub(super) enum WorkerOutcome {
-    Finished(EncodedPreview),
-    Aborted { server: String, id: String, seq: u64 },
+    Finished(EncodedPreview, Weak<()>),
+    Aborted { server: String, id: String, token: Weak<()> },
 }
 
 /// RAII guard moved into off-UI preview jobs so dropped, stranded, or panicking workers clear
@@ -96,7 +91,7 @@ pub(super) enum WorkerOutcome {
 pub(super) struct EncodeGuard {
     pub(super) server: String,
     pub(super) id: String,
-    pub(super) seq: u64,
+    pub(super) token: Weak<()>,
     pub(super) completed: bool,
     pub(super) outcomes: Arc<Mutex<Vec<WorkerOutcome>>>,
     pub(super) has_outcomes: Arc<AtomicBool>,
@@ -112,7 +107,8 @@ impl EncodeGuard {
 
     pub(super) fn finish(mut self, ep: EncodedPreview) {
         self.completed = true;
-        self.push(WorkerOutcome::Finished(ep));
+        let token = std::mem::take(&mut self.token);
+        self.push(WorkerOutcome::Finished(ep, token));
     }
 }
 
@@ -121,26 +117,31 @@ impl Drop for EncodeGuard {
         if !self.completed {
             let server = std::mem::take(&mut self.server);
             let id = std::mem::take(&mut self.id);
-            self.push(WorkerOutcome::Aborted { server, id, seq: self.seq });
+            let token = std::mem::take(&mut self.token);
+            self.push(WorkerOutcome::Aborted { server, id, token });
         }
     }
 }
 
+fn is_live_token(current: &Arc<()>, candidate: &Weak<()>) -> bool {
+    candidate.upgrade().is_some_and(|tok| Arc::ptr_eq(current, &tok))
+}
+
 /// Explicit per-session state machine for off-UI preview encoding (`Idle` entries are removed
-/// from `PreviewsInner::encoding` so the map stays empty at rest).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// from `PreviewsInner::encoding` so the map stays empty at rest). Each active encode owns a sole
+/// `Arc<()>` token; workers hold `Weak<()>` so superseded completions reject without global counters.
+#[derive(Debug, Default)]
 pub(super) enum PreviewEncodeState {
     #[default]
     Idle,
-    Encoding { seq: u64, stamp: u64, turn: Option<usize> },
+    Encoding { token: Arc<()>, stamp: u64, turn: Option<usize> },
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum PreviewEncodeEvent {
-    Start { seq: u64, stamp: u64, turn: Option<usize> },
+    Start { token: Arc<()>, stamp: u64, turn: Option<usize> },
     Cancel,
-    Finished { seq: u64 },
-    Aborted { seq: u64 },
+    Finished { token: Weak<()> },
+    Aborted { token: Weak<()> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,10 +154,10 @@ impl PreviewEncodeState {
 
     fn step(&mut self, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         match (&*self, event) {
-            (_, PreviewEncodeEvent::Start { seq, stamp, turn }) => { *self = Self::Encoding { seq, stamp, turn }; PreviewEncodeEffect::None }
+            (_, PreviewEncodeEvent::Start { token, stamp, turn }) => { *self = Self::Encoding { token, stamp, turn }; PreviewEncodeEffect::None }
             (_, PreviewEncodeEvent::Cancel) => { *self = Self::Idle; PreviewEncodeEffect::None }
-            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Finished { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::Accept }
-            (Self::Encoding { seq: cur, .. }, PreviewEncodeEvent::Aborted { seq }) if *cur == seq => { *self = Self::Idle; PreviewEncodeEffect::None }
+            (Self::Encoding { token, .. }, PreviewEncodeEvent::Finished { token: cand }) if is_live_token(token, &cand) => { *self = Self::Idle; PreviewEncodeEffect::Accept }
+            (Self::Encoding { token, .. }, PreviewEncodeEvent::Aborted { token: cand }) if is_live_token(token, &cand) => { *self = Self::Idle; PreviewEncodeEffect::None }
             _ => PreviewEncodeEffect::None,
         }
     }
@@ -164,18 +165,11 @@ impl PreviewEncodeState {
 
 #[derive(Default)]
 struct PreviewsInner {
-    kept: HashMap<PreviewKey, (KeptPreview, u64)>,
-    next_seq: u64,
+    kept: HashMap<PreviewKey, KeptPreview>,
     encoding: HashMap<PreviewKey, PreviewEncodeState>,
-    last_boot_taken: Option<(ServerKey, String)>,
 }
 
 impl PreviewsInner {
-    fn bump_seq(&mut self) -> u64 {
-        self.next_seq = self.next_seq.wrapping_add(1).max(1);
-        self.next_seq
-    }
-
     fn step_encode(&mut self, key: PreviewKey, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         match event {
             PreviewEncodeEvent::Start { .. } => self.encoding.entry(key).or_default().step(event),
@@ -183,7 +177,7 @@ impl PreviewsInner {
                 if self.encoding.is_empty() { return PreviewEncodeEffect::None; }
                 let Some(state) = self.encoding.get_mut(&key) else { return PreviewEncodeEffect::None };
                 let effect = state.step(other);
-                if *state == PreviewEncodeState::Idle { self.encoding.remove(&key); }
+                if matches!(*state, PreviewEncodeState::Idle) { self.encoding.remove(&key); }
                 effect
             }
         }
@@ -201,65 +195,51 @@ pub struct Previews {
 }
 
 impl Previews {
-    fn collect_alias_encoding(&self, host: &dyn RestoreHost, canonical: &ServerKey, id: &str) -> Vec<PreviewKey> {
-        let inner = self.inner.borrow();
-        if inner.encoding.is_empty() { return Vec::new(); }
-        inner.encoding.keys()
-            .filter(|(s, i)| i.as_str() == id && s.as_str() != canonical.as_str() && same_server_str(host, s, canonical))
-            .cloned()
-            .collect()
+    /// Re-keys any `wasm32` alias encode entries for `id` onto their canonical key; if the
+    /// canonical key already has an active encode or kept preview, drops the alias (invalidating
+    /// its `Weak<()>` token) so stale alias work cannot overwrite or cancel newer canonical work.
+    fn consolidate_encoding(&self, host: &dyn RestoreHost, id: &str) {
+        let moves: Vec<(PreviewKey, PreviewKey)> = {
+            let inner = self.inner.borrow();
+            if inner.encoding.is_empty() { return; }
+            inner.encoding.keys()
+                .filter(|(_, i)| i.as_str() == id)
+                .filter_map(|k| {
+                    let norm = normalize_server(host, &k.0);
+                    (norm.as_str() != k.0.as_str()).then(|| (k.clone(), (norm.as_str().to_owned(), k.1.clone())))
+                })
+                .collect()
+        };
+        if moves.is_empty() { return; }
+        let mut inner = self.inner.borrow_mut();
+        for (raw, canonical) in moves {
+            let Some(state) = inner.encoding.remove(&raw) else { continue };
+            if !inner.encoding.contains_key(&canonical) && !inner.kept.contains_key(&canonical) {
+                inner.encoding.insert(canonical, state);
+            }
+        }
     }
 
     pub(super) fn get(&self, host: &dyn RestoreHost, server: &str, id: &str) -> Option<KeptPreview> {
         if self.inner.borrow().kept.is_empty() { return None; }
         let key = preview_key(host, server, id);
-        self.inner.borrow().kept.get(&key).map(|entry| entry.0)
+        self.inner.borrow().kept.get(&key).copied()
     }
     pub(super) fn len(&self) -> usize { self.inner.borrow().kept.len() }
     pub(super) fn cancel_pending(&self, host: &dyn RestoreHost, server: &str, id: &str) {
         if self.inner.borrow().encoding.is_empty() { return; }
-        let norm = normalize_server(host, server);
-        let stale = self.collect_alias_encoding(host, &norm, id);
-        let key = (norm.as_str().to_owned(), id.to_owned());
-        let mut inner = self.inner.borrow_mut();
-        for k in stale { inner.encoding.remove(&k); }
-        if key.0.as_str() != server {
-            inner.encoding.remove(&(server.to_owned(), id.to_owned()));
-        }
-        inner.step_encode(key, PreviewEncodeEvent::Cancel);
+        self.consolidate_encoding(host, id);
+        let key = preview_key(host, server, id);
+        self.inner.borrow_mut().step_encode(key, PreviewEncodeEvent::Cancel);
     }
     pub(super) fn step_outcome(&self, host: &dyn RestoreHost, server: &str, id: &str, event: PreviewEncodeEvent) -> PreviewEncodeEffect {
         if self.inner.borrow().encoding.is_empty() { return PreviewEncodeEffect::None; }
-        let norm = normalize_server(host, server);
-        let is_alias = norm.as_str() != server;
-        let key = (norm.as_str().to_owned(), id.to_owned());
-        let mut inner = self.inner.borrow_mut();
-        if inner.encoding.contains_key(&key) {
-            let effect = inner.step_encode(key, event);
-            if is_alias {
-                inner.encoding.remove(&(server.to_owned(), id.to_owned()));
-            }
-            if effect == PreviewEncodeEffect::Accept && !inner.encoding.is_empty() {
-                drop(inner);
-                let stale = self.collect_alias_encoding(host, &norm, id);
-                if !stale.is_empty() {
-                    let mut inner = self.inner.borrow_mut();
-                    for k in stale { inner.encoding.remove(&k); }
-                }
-            }
-            return effect;
-        }
-        if !is_alias { return PreviewEncodeEffect::None; }
-        let raw = (server.to_owned(), id.to_owned());
-        let superseded = match (inner.kept.get(&key), inner.encoding.get(&raw)) {
-            (Some(kept), Some(PreviewEncodeState::Encoding { seq, .. })) => kept.1 >= *seq,
-            _ => false,
-        };
-        if superseded {
-            inner.encoding.remove(&raw);
+        if matches!(&event, PreviewEncodeEvent::Finished { token } | PreviewEncodeEvent::Aborted { token } if token.strong_count() == 0) {
             return PreviewEncodeEffect::None;
         }
-        inner.step_encode(raw, event)
+        self.consolidate_encoding(host, id);
+        let key = preview_key(host, server, id);
+        self.inner.borrow_mut().step_encode(key, event)
     }
 
     pub(super) fn is_encoding(&self, host: &dyn RestoreHost, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> bool {
@@ -269,41 +249,22 @@ impl Previews {
     }
 
     pub(super) fn insert_kept(&self, host: &dyn RestoreHost, server: &str, id: String, kept: KeptPreview) {
-        let norm = normalize_server(host, server);
-        let stale = self.collect_alias_encoding(host, &norm, &id);
-        let key = (norm.as_str().to_owned(), id);
+        self.consolidate_encoding(host, &id);
+        let key = (normalize_server(host, server).as_str().to_owned(), id);
         let mut inner = self.inner.borrow_mut();
         if !inner.encoding.is_empty() {
-            for k in stale { inner.encoding.remove(&k); }
-            if norm.as_str() != server {
-                inner.encoding.remove(&(server.to_owned(), key.1.clone()));
-            }
             inner.step_encode(key.clone(), PreviewEncodeEvent::Cancel);
         }
-        let seq = inner.bump_seq();
-        inner.kept.insert(key, (kept, seq));
+        inner.kept.insert(key, kept);
     }
 
-    pub(super) fn note_boot_taken(&self, server: ServerKey, id: String) {
-        self.inner.borrow_mut().last_boot_taken = Some((server, id));
-    }
-
-    pub(super) fn take_last_boot_server(&self, id: &str) -> Option<ServerKey> {
-        self.inner.borrow_mut().last_boot_taken.take().filter(|(_, taken)| taken == id).map(|(s, _)| s)
-    }
-
-    pub(super) fn start_encode(&self, host: &dyn RestoreHost, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> (u64, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
-        let norm = normalize_server(host, server);
-        let stale = self.collect_alias_encoding(host, &norm, id);
-        let key = (norm.as_str().to_owned(), id.to_owned());
-        let mut inner = self.inner.borrow_mut();
-        for k in stale { inner.encoding.remove(&k); }
-        if key.0.as_str() != server && !inner.encoding.is_empty() {
-            inner.encoding.remove(&(server.to_owned(), id.to_owned()));
-        }
-        let seq = inner.bump_seq();
-        inner.step_encode(key, PreviewEncodeEvent::Start { seq, stamp, turn });
-        (seq, self.outcomes.clone(), self.has_outcomes.clone())
+    pub(super) fn start_encode(&self, host: &dyn RestoreHost, server: &str, id: &str, stamp: u64, turn: Option<usize>) -> (Weak<()>, Arc<Mutex<Vec<WorkerOutcome>>>, Arc<AtomicBool>) {
+        self.consolidate_encoding(host, id);
+        let key = preview_key(host, server, id);
+        let token = Arc::new(());
+        let weak = Arc::downgrade(&token);
+        self.inner.borrow_mut().step_encode(key, PreviewEncodeEvent::Start { token, stamp, turn });
+        (weak, self.outcomes.clone(), self.has_outcomes.clone())
     }
 
     pub(super) fn retain_open(&self, keep_server: &ServerKey, keep_id: &str, tabs: &[(ServerKey, String)], same: &dyn Fn(&str, &ServerKey) -> bool) {
@@ -311,7 +272,7 @@ impl Previews {
     }
 
     pub(super) fn mark_closed_pruned(&self, keep_server: &ServerKey, keep_id: &str, tabs: &[(ServerKey, String)], same: &dyn Fn(&str, &ServerKey) -> bool) {
-        for ((srv, id), (entry, _)) in &mut self.inner.borrow_mut().kept {
+        for ((srv, id), entry) in &mut self.inner.borrow_mut().kept {
             if entry.older == KeptOlder::Persisted(true) && !is_open_tab(srv, id, keep_server, keep_id, tabs, same) {
                 entry.older = KeptOlder::Pruned;
             }
@@ -322,20 +283,17 @@ impl Previews {
         let mut total = 0usize;
         if let Ok(inner) = self.inner.try_borrow() {
             total = total
-                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<(KeptPreview, u64)>() + 1))
+                .saturating_add(inner.kept.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<KeptPreview>() + 1))
                 .saturating_add(inner.encoding.capacity().saturating_mul(size_of::<PreviewKey>() + size_of::<PreviewEncodeState>() + 1));
             for (srv, id) in inner.kept.keys().chain(inner.encoding.keys()) {
                 total = total.saturating_add(srv.capacity()).saturating_add(id.capacity());
-            }
-            if let Some((_, id)) = &inner.last_boot_taken {
-                total = total.saturating_add(id.capacity());
             }
         }
         if let Ok(outcomes) = self.outcomes.try_lock() {
             total = total.saturating_add(outcomes.capacity().saturating_mul(size_of::<WorkerOutcome>()));
             for item in outcomes.iter() {
                 match item {
-                    WorkerOutcome::Finished(ep) => total = total.saturating_add(ep.server.capacity()).saturating_add(ep.id.capacity()).saturating_add(ep.bytes.capacity()),
+                    WorkerOutcome::Finished(ep, _) => total = total.saturating_add(ep.server.capacity()).saturating_add(ep.id.capacity()).saturating_add(ep.bytes.capacity()),
                     WorkerOutcome::Aborted { server, id, .. } => total = total.saturating_add(server.capacity()).saturating_add(id.capacity()),
                 }
             }
@@ -344,7 +302,8 @@ impl Previews {
     }
 }
 
-/// Prunes closed-tab `Previews` entries (above 64) and refreshes the global `older_key` map.
+/// Prunes closed-tab `Previews` entries (above 64) and refreshes the global `older_key` map,
+/// preserving unambiguous pre-upgrade bare-`id` rows for remote tabs until written scoped.
 pub(super) fn prune_after_commit(
     host: &mut dyn RestoreHost,
     server: &str,
@@ -367,11 +326,37 @@ pub(super) fn prune_after_commit(
         let entry_key = older_entry_key(&keep_server, id);
         let keep_srv = keep_server.as_str();
         host.storage_update_json(crate::GLOBAL, older_key, &mut |map| {
-            map.retain(|k, _| {
-                let (srv, sid) = parse_older_key(k);
-                if sid == id && srv == keep_srv { return older && k == entry_key.as_str(); }
-                tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
-            });
+            let to_remove: Vec<String> = {
+                let keep_bare = |sid: &str| -> bool {
+                    let mut remote_owner: Option<&str> = None;
+                    let mut ambiguous = false;
+                    for (ts, ti) in &tabs {
+                        if ti.as_str() != sid { continue; }
+                        if ts.is_sidecar() { return sid != id || !keep_server.is_sidecar() || older; }
+                        match remote_owner {
+                            None => remote_owner = Some(ts.as_str()),
+                            Some(prev) if prev != ts.as_str() => ambiguous = true,
+                            Some(_) => {}
+                        }
+                    }
+                    if ambiguous || (sid == id && !keep_server.is_sidecar()) { return false; }
+                    remote_owner.is_some_and(|srv| !map.contains_key(&format!("{srv}\n{sid}")))
+                };
+                map.keys()
+                    .filter(|k| {
+                        if let Some((srv, sid)) = k.split_once('\n') {
+                            if sid == id && srv == keep_srv { return !older; }
+                            !tabs.iter().any(|(ts, ti)| ti.as_str() == sid && ts.as_str() == srv)
+                        } else if k.as_str() == id && keep_server.is_sidecar() {
+                            !older
+                        } else {
+                            !keep_bare(k.as_str())
+                        }
+                    })
+                    .cloned()
+                    .collect()
+            };
+            for k in to_remove { map.remove(&k); }
             if older { map.insert(entry_key.clone(), true.into()); }
         });
     }
