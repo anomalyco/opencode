@@ -437,15 +437,22 @@ pub(super) fn hover_session(s: &mut App, id: &str, inside: bool, tx: &mut Tx) ->
 /// `createAltHold`: while Alt is held on Desktop, every Home row and search result shows its
 /// worktree and branch, and their branches load (`alt-hold.ts`, `onRevealLocations`).
 pub(crate) fn home_modifiers(s: &mut App, mods: rune::Mods, tx: &mut Tx) {
-    *s.kernel.slots.get_mut(&crate::attachments::SHIFT_HELD) = mods.shift;
-    *s.kernel.slots.get_mut(&crate::attachments::ALT_HELD) = mods.alt && !mods.cmd && !mods.ctrl && !mods.shift;
+    if *s.kernel.slots.untracked(&crate::attachments::SHIFT_HELD) != mods.shift {
+        *s.kernel.slots.get_mut(&crate::attachments::SHIFT_HELD) = mods.shift;
+    }
+    let alt_only = mods.alt && !mods.cmd && !mods.ctrl && !mods.shift;
+    if *s.kernel.slots.untracked(&crate::attachments::ALT_HELD) != alt_only {
+        *s.kernel.slots.get_mut(&crate::attachments::ALT_HELD) = alt_only;
+    }
     // The quote comment editor shows its alternate send while Mod is held, and tab avatars show
     // 1..9 shortcut numbers after holding Mod alone for 400 ms (#63089).
     let quote = crate::quote::editor::modifiers(s, mods, tx);
     let line_comment = crate::line_comments::modifiers(s, mods, tx);
     #[cfg(not(target_arch = "wasm32"))]
     let browser_comment = {
-        s.workspace_panes.browser.shift_held = mods.shift;
+        if rune::Tracked::untracked(&s.workspace_panes.browser).shift_held != mods.shift {
+            s.workspace_panes.browser.shift_held = mods.shift;
+        }
         crate::surfaces::browser::comment::modifiers(s, mods, tx)
     };
     #[cfg(target_arch = "wasm32")]

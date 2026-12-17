@@ -385,6 +385,23 @@ pub fn close(host: &mut dyn McpHost, tx: &mut Tx) {
     host.auto_focus_composer(tx);
 }
 
+/// Closes the open sign-in dialog when its server is removed or its connection is replaced.
+/// Permanent removal drops the dialog without spawning jobs on the removed server; connection
+/// replacement closes through [`close`] so the modal is never stranded with dropped timers.
+pub(crate) fn close_for_server(host: &mut dyn McpHost, permanent: bool, tx: &mut Tx) {
+    if permanent {
+        if host.mcp_untracked().is_none_or(|m| m.sign_in.is_none()) {
+            return;
+        }
+        tx.instant();
+        host.mcp_mut().sign_in = None;
+        host.on_overlay_closed(SIGN_IN_OVERLAY_ID);
+        host.auto_focus_composer(tx);
+    } else {
+        close(host, tx);
+    }
+}
+
 /// Continue: sends the pasted URL, or asks for one.
 pub fn submit(host: &mut dyn McpHost, tx: &mut Tx) {
     let Some((server, attempt)) = host.mcp().sign_in.as_ref().map(|x| (x.server.clone(), x.attempt.clone())) else { return };

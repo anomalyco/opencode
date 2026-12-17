@@ -24,6 +24,14 @@ impl McpHost for App {
         self.kernel.slots.get_mut(&MCP)
     }
 
+    fn mcp_untracked(&self) -> Option<&Mcp> {
+        self.kernel.slots.try_untracked(&MCP)
+    }
+
+    fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
+    }
+
     fn active_server(&self) -> ServerKey {
         crate::servers::runtime::active(self).clone()
     }
@@ -38,7 +46,13 @@ impl McpHost for App {
 
     fn active_directory(&self) -> String {
         match &*self.route {
-            crate::Route::Session { id, .. } => self.session(id).map(|s| s.directory.clone()).unwrap_or_default(),
+            crate::Route::Session { server, id }
+                if !self.live()
+                    || crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self)) =>
+            {
+                self.session(id).map(|s| s.directory.clone()).unwrap_or_default()
+            }
+            crate::Route::Session { .. } => String::new(),
             _ => self.draft_dir().to_owned(),
         }
     }
