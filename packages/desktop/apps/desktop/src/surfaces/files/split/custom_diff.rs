@@ -22,6 +22,7 @@ pub(crate) struct PendingCustomDiff {
     pub(crate) vm: u64,
     pub(crate) file_diffs: Vec<FileDiff>,
     pub(crate) active_path: Option<String>,
+    pub(crate) focused_path: Option<String>,
     pub(crate) input_bytes: usize,
     pub(crate) approx_bytes: usize,
     pub(crate) stamp: u64,
@@ -30,6 +31,9 @@ pub(crate) struct PendingCustomDiff {
 #[derive(Default)]
 pub(super) struct PendingCustomDiffStore {
     entries: RefCell<Vec<PendingCustomDiff>>,
+    /// Handles whose pending payload was discarded when `workspace_code` failed to load:
+    /// `(plugin, id, vm)`, capped at `MAX_DOCS_PER_PLUGIN` per plugin so retries never report them `"ready"`.
+    failed: RefCell<Vec<(String, u64, u64)>>,
 }
 
 impl PendingCustomDiffStore {
@@ -41,6 +45,51 @@ impl PendingCustomDiffStore {
     pub(super) fn take_all(&self) -> Vec<PendingCustomDiff> {
         std::mem::take(&mut *self.entries.borrow_mut())
     }
+
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) fn mark_all_failed(&self) {
+        let dropped = std::mem::take(&mut *self.entries.borrow_mut());
+        if dropped.is_empty() { return; }
+        let mut failed = self.failed.borrow_mut();
+        for item in dropped {
+            failed.retain(|(p, id, _)| !(p == &item.plugin && *id == item.id));
+            while failed.iter().filter(|(p, _, _)| p == &item.plugin).count() >= MAX_DOCS_PER_PLUGIN {
+                if let Some(idx) = failed.iter().position(|(p, _, _)| p == &item.plugin) {
+                    failed.remove(idx);
+                } else {
+                    break;
+                }
+            }
+            failed.push((item.plugin, item.id, item.vm));
+        }
+    }
+}
+
+pub(crate) fn is_failed_custom_diff(app: &App, plugin: &str, id: u64) -> bool {
+    app.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT).is_some_and(|st| {
+        st.pending_custom_diffs.failed.borrow().iter().any(|(p, i, _)| p == plugin && *i == id)
+    })
+}
+
+fn clear_failed_entry(app: &App, mut drop_if: impl FnMut(&str, u64, u64) -> bool) {
+    let Some(st) = app.kernel.slots.try_untracked(&WORKSPACE_CODE_SPLIT) else { return; };
+    let mut failed = st.pending_custom_diffs.failed.borrow_mut();
+    let before = failed.len();
+    failed.retain(|(p, id, vm)| !drop_if(p, *id, *vm));
+    if failed.len() != before && failed.is_empty() { failed.shrink_to_fit(); }
+}
+
+/// Renders an explicit themed error state for a custom diff handle discarded on split-load failure.
+pub(crate) fn render_custom_diff_failed(p: &session_view::palette::Pal, id: u64) -> rune::El {
+    use rune::{col, text};
+    col()
+        .key(format!("custom-diff-failed-{id}"))
+        .w_full().h_full().grow(1.0).shrink().min_h(0.0).center().padding(16.0).fill(p.bg_base)
+        .child(
+            col().w_full().max_w(360.0).padding(18.0).gap(8.0).radius(10.0).fill(p.layer1).border(0.5, p.border_muted)
+                .child(text("Couldn't load Diff").font(crate::widgets::BODY_MED).color(p.text).wrap().w_full())
+                .child(text("This diff could not be loaded. Recreate or reopen it to try again.").font(crate::widgets::BODY).color(p.muted).wrap().w_full()),
+        )
 }
 
 fn shrink_slack(entries: &mut Vec<PendingCustomDiff>) {
@@ -75,6 +124,7 @@ pub(crate) fn insert_pending_custom_diff(app: &App, item: PendingCustomDiff) -> 
         return Err("custom diff plugin limit exceeded".to_owned());
     }
     let plugin = item.plugin.clone();
+    clear_failed_entry(app, |p, i, _| p == plugin && i == item.id);
     let incoming = item.approx_bytes;
     let evicted_ids = with_store(app, |cell| {
         let mut list = cell.borrow_mut();
@@ -111,6 +161,7 @@ pub(crate) fn insert_pending_custom_diff(app: &App, item: PendingCustomDiff) -> 
 }
 
 pub(crate) fn reap_pending_custom_diffs(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
+    clear_failed_entry(app, |p, _, vm| p == plugin && Some(vm) != keep_vm);
     let removed = with_store(app, |cell| {
         let mut list = cell.borrow_mut();
         let mut out = Vec::new();
@@ -133,6 +184,7 @@ pub(crate) fn reap_pending_custom_diffs(app: &mut App, plugin: &str, keep_vm: Op
 }
 
 pub(crate) fn close_pending_custom_diff(app: &mut App, plugin: &str, id: u64) {
+    clear_failed_entry(app, |p, i, _| p == plugin && i == id);
     let removed = with_store(app, |cell| {
         let mut list = cell.borrow_mut();
         let Some(idx) = list.iter().position(|e| e.plugin == plugin && e.id == id) else { return false; };
@@ -153,6 +205,7 @@ pub(crate) fn focus_pending_custom_diff(app: &App, plugin: &str, id: u64, path: 
         let Some(e) = list.iter_mut().find(|e| e.plugin == plugin && e.id == id) else { return false; };
         if e.file_diffs.iter().any(|f| f.path() == path) {
             e.active_path = Some(path.to_owned());
+            e.focused_path = Some(path.to_owned());
             e.stamp = e.stamp.wrapping_add(1);
         }
         true

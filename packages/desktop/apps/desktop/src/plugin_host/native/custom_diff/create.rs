@@ -207,7 +207,7 @@ fn create_custom_diff(vmx: &Rc<Vmx>, file_diffs: Vec<FileDiff>, input_bytes: usi
         crate::files::split::insert_pending_custom_diff(
             app,
             crate::files::split::PendingCustomDiff {
-                id, plugin, vm, file_diffs, active_path, input_bytes, approx_bytes, stamp: 1,
+                id, plugin, vm, file_diffs, active_path, focused_path: None, input_bytes, approx_bytes, stamp: 1,
             },
         )
         .map_err(JsError::runtime)

@@ -23,6 +23,9 @@ pub fn view(app: &App, a: &mut NodeArgs, id: u64, plugin: Option<&str>) -> Resul
         expand: a.get("expand").is_some().then(|| if a.flag("expand") { ExpandMode::Expand } else { ExpandMode::Collapse }),
         file: a.string("file").map(str::to_owned),
     };
+    if crate::files::split::is_failed_custom_diff(app, plugin, id) {
+        return Ok(crate::files::split::render_custom_diff_failed(&pal, id));
+    }
     if let Some(m) = crate::files::split::ready_module(app) {
         return (m.custom_diff_view)(app, &pal, args);
     }

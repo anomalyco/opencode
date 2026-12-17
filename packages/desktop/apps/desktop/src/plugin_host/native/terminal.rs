@@ -43,9 +43,9 @@ impl binding::Service for TerminalServiceHost {
                 .map_err(JsError::runtime)?;
             let id = info.id.clone();
             let owner = sid.clone();
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&sid));
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                tx.instant();
-                s.adopt_terminal(&owner, info);
+                if origin.matches_target_session(s, &owner) { tx.instant(); s.adopt_terminal(&owner, info); }
             }));
             Ok((sid, id))
         })?;
@@ -93,9 +93,10 @@ impl binding::Service for TerminalServiceHost {
     fn new(&self, _ctx: &mut HostCtx<'_>, session_id: Option<String>) -> JsResult<()> {
         // The terminal's pane opens on SIDE_SPRING; `show_pane_tab` lands a tab switch at once.
         with_app("Terminal.New", |app| {
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, session_id.as_deref());
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if session_id.as_deref().is_none_or(|id| s.active_session_id() == Some(id)) {
-                    s.create_terminal_tab(None, tx);
+                if origin.matches_foreground(s) && session_id.as_deref().is_none_or(|id| s.active_session_id() == Some(id)) {
+                    crate::terminal::split::create_tab_with_origin(s, None, origin, tx);
                 }
             }));
             Ok(())
@@ -104,23 +105,23 @@ impl binding::Service for TerminalServiceHost {
 
     fn toggle(&self, _ctx: &mut HostCtx<'_>) -> JsResult<()> {
         with_app("Terminal.Toggle", |app| {
-            app.later(Box::new(|s: &mut App, tx: &mut Tx| {
-                s.toggle_terminal(tx);
+            let origin = crate::surfaces::split::ActionOrigin::capture(app);
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if origin.matches_foreground(s) {
+                    crate::terminal::split::toggle_with_origin(s, origin, tx);
+                }
             }));
             Ok(())
         })
     }
 
-    fn select(
-        &self,
-        _ctx: &mut HostCtx<'_>,
-        session_id: String,
-        id: String,
-        focus: bool,
-    ) -> JsResult<()> {
+    fn select(&self, _ctx: &mut HostCtx<'_>, session_id: String, id: String, focus: bool) -> JsResult<()> {
         with_app("Terminal.Select", |app| {
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&session_id));
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                s.select_session_terminal(&session_id, &id, focus)
+                if origin.matches_target_session(s, &session_id) {
+                    crate::terminal::split::select_session_with_origin(s, &session_id, &id, focus, origin);
+                }
             }));
             Ok(())
         })
@@ -134,12 +135,18 @@ impl binding::Service for TerminalServiceHost {
         done: TypedCompleter<spec::TerminalOpened>,
     ) -> JsResult<()> {
         with_app("Terminal.OpenAsync", |app| {
+            let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&session_id));
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                if !origin.matches_target_session(s, &session_id) {
+                    done.reject("Terminal request cancelled: session or server changed");
+                    return;
+                }
                 tx.instant();
-                crate::terminal::split::open_async(
+                crate::terminal::split::open_async_with_origin(
                     s,
                     session_id,
                     new_terminal.unwrap_or(false),
+                    origin,
                     tx,
                     Box::new(move |res| match res {
                         Ok((id, placement)) => done.resolve(spec::TerminalOpened { id, placement }),

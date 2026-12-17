@@ -417,10 +417,10 @@ fn init_state_impl(
     if let Some(mode) = diff_mode { s.kernel.slots.get_mut(&REVIEW).diff_mode = mode; }
     if let Some(expand) = expand_mode { s.kernel.slots.get_mut(&REVIEW).expand_mode = expand; }
     for item in pending_custom {
-        let (plugin, id, active) = (item.plugin.clone(), item.id, item.active_path);
+        let (plugin, id, focused) = (item.plugin.clone(), item.id, item.focused_path);
         let _ = custom_diff::create_impl(s, item.plugin, item.vm, item.id, item.file_diffs, item.input_bytes);
         custom_diff::flush_pending_impl(s);
-        if let Some(path) = active { custom_diff::focus_path_impl(s, &plugin, id, &path); }
+        if let Some(path) = focused { custom_diff::focus_path_impl(s, &plugin, id, &path); }
     }
     files_feat::link_tip::prepare(s);
 }

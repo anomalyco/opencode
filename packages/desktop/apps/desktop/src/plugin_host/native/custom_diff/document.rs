@@ -63,16 +63,19 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
     method(ctx, obj, "Status", move |ctx, _| {
         cx::read(Dep::CustomDiff(id));
         let st = with_app("DiffDocument.Status", |app| {
+            if crate::files::split::is_failed_custom_diff(app, &p_st, id) { return Ok("error"); }
             if crate::files::split::ready_module(app).is_some() { return Ok("ready"); }
-            if crate::files::split::is_failed(app) { return Ok("error"); }
             if crate::files::split::has_pending_custom_diff(app, &p_st, id) { return Ok("loading"); }
+            if crate::files::split::is_failed(app) { return Ok("error"); }
             Ok("ready")
         })?;
         Ok(ctx.new_str(st))
     });
-    method(ctx, obj, "Error", |ctx, _| {
+    let p_err = plugin.clone();
+    method(ctx, obj, "Error", move |ctx, _| {
         let err = with_app("DiffDocument.Error", |app| {
-            Ok(crate::files::split::is_failed(app).then_some("Diff viewer failed to load"))
+            let failed = crate::files::split::is_failed_custom_diff(app, &p_err, id) || crate::files::split::is_failed(app);
+            Ok(failed.then_some("Diff viewer failed to load"))
         })?;
         Ok(opt_str_val(ctx, err))
     });

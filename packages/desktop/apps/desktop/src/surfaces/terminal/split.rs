@@ -327,8 +327,11 @@ pub(crate) fn on_tab_closing(s: &mut App, sid: &str, id: &str) {
     });
     let should_queue = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT)
         .is_some_and(|st| st.phase.is_requested() || st.pending_persisted_server.is_some());
-    if should_queue {
-        let origin = ActionOrigin::capture(s);
+    let dup = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(|st| {
+        st.pending.iter().any(|a| matches!(a, PendingTerminalAction::CloseSessionTab { sid: s0, id: i0, .. } if s0 == sid && i0 == id))
+    });
+    if should_queue && !dup {
+        let origin = ActionOrigin::capture_for_session(s, Some(sid));
         let evicted = push_bounded(
             &mut s.kernel.slots.get_or_default_mut_untracked(&TERMINAL_SURFACE_SPLIT).pending,
             PendingTerminalAction::CloseSessionTab { origin, sid: sid.to_owned(), id: id.to_owned() },
@@ -373,12 +376,16 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 (changed || became_ready, Outcome::Ready { became_ready, module, persisted, conns, actions })
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 let newly_failed = st.phase != LoadPhase::Failed { stale } || !st.pending.is_empty();
-                st.phase = LoadPhase::Failed { stale };
-                let dropped: Vec<_> = st.pending.drain(..).collect();
-                let had_explicit = dropped.iter().any(PendingTerminalAction::is_explicit_user);
-                let show_toast = had_explicit && !st.failure_toast_shown;
-                if show_toast { st.failure_toast_shown = true; }
-                (changed || newly_failed, Outcome::Failed { stale, show_toast, dropped })
+                if !newly_failed {
+                    (changed, Outcome::Pending)
+                } else {
+                    st.phase = LoadPhase::Failed { stale };
+                    let dropped: Vec<_> = st.pending.drain(..).collect();
+                    let had_explicit = dropped.iter().any(PendingTerminalAction::is_explicit_user);
+                    let show_toast = had_explicit && !st.failure_toast_shown;
+                    if show_toast { st.failure_toast_shown = true; }
+                    (true, Outcome::Failed { stale, show_toast, dropped })
+                }
             } else {
                 // Prune any queued actions whose server token already expired while downloading.
                 let mut i = 0;
@@ -527,16 +534,16 @@ pub(crate) fn terminal_waker(s: &App) -> Waker {
     rune::Tracked::untracked(&s.waker).clone().unwrap_or_else(|| Arc::new(|| {}))
 }
 
-pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
+pub(crate) fn toggle(s: &mut App, tx: &mut Tx) { toggle_with_origin(s, ActionOrigin::capture(s), tx); }
+pub(crate) fn toggle_with_origin(s: &mut App, origin: ActionOrigin, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.toggle_terminal)(s, tx); return; }
     if retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0 { return; }
-    let origin = ActionOrigin::capture(s);
     request_load_inner(s, Some(PendingTerminalAction::Toggle { origin }), true, Some(tx));
 }
 
-pub(crate) fn create_tab(s: &mut App, pane: Option<SessionPane>, tx: &mut Tx) {
+pub(crate) fn create_tab(s: &mut App, pane: Option<SessionPane>, tx: &mut Tx) { create_tab_with_origin(s, pane, ActionOrigin::capture(s), tx); }
+pub(crate) fn create_tab_with_origin(s: &mut App, pane: Option<SessionPane>, origin: ActionOrigin, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.create_terminal_tab)(s, pane, tx); return; }
-    let origin = ActionOrigin::capture(s);
     request_load_inner(s, Some(PendingTerminalAction::CreateTab { origin, pane }), true, Some(tx));
 }
 
@@ -546,24 +553,22 @@ pub(crate) fn first_terminal(s: &mut App, tx: &mut Tx) {
     request_load_inner(s, Some(PendingTerminalAction::FirstTerminal { origin }), true, Some(tx));
 }
 
-pub(crate) fn select_session(s: &mut App, sid: &str, id: &str, focus: bool) {
+pub(crate) fn select_session_with_origin(s: &mut App, sid: &str, id: &str, focus: bool, origin: ActionOrigin) {
     if let Some(m) = ready_module(s) { (m.select_session_terminal)(s, sid, id, focus); return; }
-    let origin = ActionOrigin::capture(s);
     request_load_inner(s, Some(PendingTerminalAction::Select { origin, sid: sid.to_owned(), id: id.to_owned(), focus }), true, None);
 }
 
-pub(crate) fn open_async(s: &mut App, sid: String, new_terminal: bool, tx: &mut Tx, done: OpenAsyncCallback) {
+pub(crate) fn open_async_with_origin(s: &mut App, sid: String, new_terminal: bool, origin: ActionOrigin, tx: &mut Tx, done: OpenAsyncCallback) {
     if let Some(m) = ready_module(s) {
         done(Ok(((m.open_terminal_for_session)(s, &sid, new_terminal), s.dock_placement().name().to_owned())));
         return;
     }
-    let origin = ActionOrigin::capture(s);
     request_load_inner(s, Some(PendingTerminalAction::OpenAsync { origin, sid, new_terminal, done }), true, Some(tx));
 }
 
 pub(crate) fn adopt(s: &mut App, sid: &str, info: PersistentPtyInfo) {
     if let Some(m) = ready_module(s) { (m.adopt_terminal)(s, sid, info); return; }
-    let origin = ActionOrigin::capture(s);
+    let origin = ActionOrigin::capture_for_session(s, Some(sid));
     request_load_inner(s, Some(PendingTerminalAction::Adopt { origin, sid: sid.to_owned(), info }), false, None);
 }
 
@@ -602,7 +607,10 @@ pub(crate) fn close_tab(s: &mut App, wk: &str, id: &str, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.close_terminal_tab)(s, wk, id, tx); return; }
     let should_queue = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT)
         .is_some_and(|st| st.phase.is_requested() || st.pending_persisted_server.is_some());
-    if should_queue {
+    let dup = s.kernel.slots.try_untracked(&TERMINAL_SURFACE_SPLIT).is_some_and(|st| {
+        st.pending.iter().any(|a| matches!(a, PendingTerminalAction::CloseTab { ws_key: w0, id: i0, .. } if w0 == wk && i0 == id))
+    });
+    if should_queue && !dup {
         let origin = ActionOrigin::capture(s);
         let evicted = push_bounded(
             &mut s.kernel.slots.get_or_default_mut_untracked(&TERMINAL_SURFACE_SPLIT).pending,

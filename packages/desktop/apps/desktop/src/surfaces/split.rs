@@ -69,18 +69,21 @@ pub(crate) struct ActionOrigin {
     pub(crate) server: Option<ServerKey>,
     base: Option<String>,
     token: Weak<()>,
-    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     route: Route,
-    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     pub(crate) session: Option<String>,
-    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
     directory: Option<String>,
-    #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
+    target_session: Option<String>,
+    target_known: bool,
+    target_directory: Option<String>,
     nav_index: usize,
 }
 
 impl ActionOrigin {
     pub(crate) fn capture(app: &App) -> Self {
+        Self::capture_for_session(app, None)
+    }
+
+    pub(crate) fn capture_for_session(app: &App, target_sid: Option<&str>) -> Self {
         let base = match rune::Tracked::untracked(&app.source) {
             Source::Live { server, .. } => Some(server.base.clone()),
             Source::Fixture => None,
@@ -91,11 +94,14 @@ impl ActionOrigin {
             Route::Session { id, .. } => Some(id.clone()),
             _ => None,
         };
-        let directory = session
-            .as_deref()
-            .and_then(|sid| app.session_untracked(sid))
-            .map(|i| i.directory.as_str().to_owned())
-            .filter(|d| !d.is_empty());
+        let dir_of = |sid: &str| {
+            app.session_untracked(sid)
+                .map(|i| i.directory.as_str().to_owned())
+                .filter(|d| !d.is_empty())
+        };
+        let directory = session.as_deref().and_then(dir_of);
+        let target_known = target_sid.is_some_and(|sid| app.session_untracked(sid).is_some());
+        let target_directory = target_sid.and_then(dir_of);
         Self {
             server,
             base,
@@ -103,6 +109,9 @@ impl ActionOrigin {
             route,
             session,
             directory,
+            target_session: target_sid.map(str::to_owned),
+            target_known,
+            target_directory,
             nav_index: app.nav.index(),
         }
     }
@@ -131,20 +140,29 @@ impl ActionOrigin {
         }
     }
 
-    /// True when `matches_server` holds and an explicitly targeted session `sid` has not moved directories.
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    /// True when `matches_server` holds and an explicitly targeted session `sid` (even if not
+    /// currently foreground) still exists and has not moved directories.
     pub(crate) fn matches_target_session(&self, app: &App, sid: &str) -> bool {
         if !self.matches_server(app) {
             return false;
         }
-        if self.session.as_deref() == Some(sid) && let Some(orig_dir) = self.directory.as_deref() {
-            return app.session_untracked(sid).is_none_or(|i| i.directory.as_str() == orig_dir);
+        let (known, orig_dir) = if self.target_session.as_deref() == Some(sid) {
+            (self.target_known, self.target_directory.as_deref())
+        } else if self.session.as_deref() == Some(sid) {
+            (self.directory.is_some(), self.directory.as_deref())
+        } else {
+            (false, None)
+        };
+        if let Some(dir) = orig_dir {
+            return app.session_untracked(sid).is_some_and(|i| i.directory.as_str() == dir);
+        }
+        if known {
+            return app.session_untracked(sid).is_some();
         }
         true
     }
 
     /// True when the user is still on the exact same server, route, session, directory, and navigation step.
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     pub(crate) fn matches_foreground(&self, app: &App) -> bool {
         if !self.matches_server(app) || app.settings_open() || app.nav.index() != self.nav_index {
             return false;
@@ -153,7 +171,7 @@ impl ActionOrigin {
             return false;
         }
         if let (Some(sid), Some(orig_dir)) = (self.session.as_deref(), self.directory.as_deref()) {
-            return app.session_untracked(sid).is_none_or(|i| i.directory.as_str() == orig_dir);
+            return app.session_untracked(sid).is_some_and(|i| i.directory.as_str() == orig_dir);
         }
         true
     }

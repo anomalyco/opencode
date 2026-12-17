@@ -18,7 +18,8 @@ mod vtable;
 
 pub(crate) use self::custom_diff::{
     PendingCustomDiff, close_pending_custom_diff, focus_pending_custom_diff,
-    has_pending_custom_diff, insert_pending_custom_diff, pending_custom_diff_active,
+    has_pending_custom_diff, insert_pending_custom_diff, is_failed_custom_diff,
+    pending_custom_diff_active, render_custom_diff_failed,
     pending_custom_diff_files, pending_custom_diff_paths, pending_custom_diff_stamp,
     pending_custom_diff_totals, pending_custom_diff_version, pending_custom_diff_watched_stamp,
     reap_pending_custom_diffs,
@@ -418,14 +419,18 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             } else if let Some(stale) = slot_failed_stale(&st.slot) {
                 let had_pending = !st.pending.is_empty() || !st.pending_custom_diffs.is_empty();
                 let newly_failed = st.phase != LoadPhase::Failed { stale } || had_pending;
-                st.phase = LoadPhase::Failed { stale };
-                let dropped: Vec<_> = st.pending.drain(..).collect();
-                let _ = st.pending_custom_diffs.take_all();
-                let had_explicit = dropped.iter().any(PendingWorkspaceAction::is_explicit_user);
-                let show_toast = had_explicit && !st.failure_toast_shown;
-                if show_toast { st.failure_toast_shown = true; }
-                let full_bump = st.needs_full_bump.replace(false);
-                (changed || newly_failed, Outcome::Failed { stale, show_toast, full_bump })
+                if !newly_failed {
+                    (changed, Outcome::Pending)
+                } else {
+                    st.phase = LoadPhase::Failed { stale };
+                    let dropped: Vec<_> = st.pending.drain(..).collect();
+                    st.pending_custom_diffs.mark_all_failed();
+                    let had_explicit = dropped.iter().any(PendingWorkspaceAction::is_explicit_user);
+                    let show_toast = had_explicit && !st.failure_toast_shown;
+                    if show_toast { st.failure_toast_shown = true; }
+                    let full_bump = st.needs_full_bump.replace(false);
+                    (true, Outcome::Failed { stale, show_toast, full_bump })
+                }
             } else {
                 st.pending.retain(|a| a.origin().is_none_or(|o| o.token_alive()));
                 st.clear_requested_if_idle();
@@ -446,10 +451,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     if full_bump { crate::plugin_host::bump(); } else { crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels); }
                 } else if !pending_custom.is_empty() {
                     for item in pending_custom {
-                        let (plugin, id, active) = (item.plugin.clone(), item.id, item.active_path);
+                        let (plugin, id, focused) = (item.plugin.clone(), item.id, item.focused_path);
                         let _ = (m.custom_diff_create)(s, item.plugin, item.vm, item.id, item.file_diffs, item.input_bytes);
                         (m.custom_diff_flush)(s);
-                        if let Some(path) = active { (m.custom_diff_focus)(s, &plugin, id, &path); }
+                        if let Some(path) = focused { (m.custom_diff_focus)(s, &plugin, id, &path); }
                     }
                 }
                 let drained = !actions.is_empty();

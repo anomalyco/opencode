@@ -397,7 +397,6 @@ impl TerminalSurfaceHost for App {
 }
 
 impl App {
-    pub(crate) fn select_session_terminal(&mut self, sid: &str, id: &str, focus: bool) { split::select_session(self, sid, id, focus); }
     pub(crate) fn live_terminals(&self) -> Option<(Server, bool)> { split::live_terminals(self) }
     #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
     pub(crate) fn terminal_dark(&self) -> bool { terminal_dark(self) }
