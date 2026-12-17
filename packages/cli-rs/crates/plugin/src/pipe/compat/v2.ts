@@ -1360,7 +1360,7 @@ export function context(base: Base, carrier: Carrier) {
     ...(options.sessionID ? { session: options.sessionID } : {}),
   })
 
-  const root = {
+  const root: Json = {
     add() {},
     remove() {},
     insertBefore() {},
@@ -1368,6 +1368,8 @@ export function context(base: Base, carrier: Carrier) {
     findDescendantById: () => undefined,
     requestRender: () => invalidate(),
   }
+  // The root never emits (`layout-changed` and the rest), but a listener on it must not throw, as the renderer's own.
+  for (const name of EMITTER) root[name] = () => root
   const renderer = new Proxy(
     {
       requestRender: () => invalidate(),
