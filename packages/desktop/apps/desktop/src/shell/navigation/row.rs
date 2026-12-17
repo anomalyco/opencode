@@ -23,6 +23,44 @@ use nesting::{Nesting, guides, nesting_of, row_start, stem};
 
 pub(super) const ROW_GAP: f32 = 2.0;
 
+/// Returns `(show_project, show_server)` for a compact session row's second-line subtitle.
+#[inline]
+fn compact_subtitle_parts(
+    show_project: bool,
+    show_server: bool,
+    project_name: &str,
+    servers_multi: bool,
+    under_project: bool,
+    under_server: bool,
+) -> (bool, bool) {
+    (
+        show_project && !under_project && !project_name.is_empty(),
+        show_server && servers_multi && !under_server,
+    )
+}
+
+/// Whether `row` shows a compact second-line subtitle (`"project · server"`).
+#[inline]
+pub(super) fn has_compact_subtitle(
+    row: &Row,
+    show_project: bool,
+    show_server: bool,
+    servers_multi: bool,
+    under_project: bool,
+    under_server: bool,
+) -> bool {
+    let Row::Session(sr) = row else { return false };
+    let (project, server) = compact_subtitle_parts(
+        show_project,
+        show_server,
+        &sr.session.project_name,
+        servers_multi,
+        under_project,
+        under_server,
+    );
+    project || server
+}
+
 /// Dual-layer zero-rebuild hover swap (`sidebar.rs` `action_row` / `sections/row.rs` pattern):
 /// `rest` stays in flow at full width to drive row height; `hovered` overlays inset by
 /// `end_clear` so truncation shifts left of the action bar without rebuilds or layout shifts.
@@ -300,8 +338,16 @@ fn render_session_row(
     // Compact rows' second line: "project · server", each part as the sidebar's menu turns it on.
     let subtitle = (!detailed).then(|| {
         let nav = &s.settings.new_navigation;
-        let project = (nav.show_project && !under_project && !info.project_name.is_empty()).then(|| info.project_name.to_string());
-        let server = (nav.show_server && servers_multi && !under_server).then(|| items::server_name(s, servers, &info.server));
+        let (show_project, show_server) = compact_subtitle_parts(
+            nav.show_project,
+            nav.show_server,
+            &info.project_name,
+            servers_multi,
+            under_project,
+            under_server,
+        );
+        let project = show_project.then(|| info.project_name.to_string());
+        let server = show_server.then(|| items::server_name(s, servers, &info.server));
         match (project, server) {
             (Some(p), Some(sv)) => Some(format!("{p} · {sv}")),
             (p, sv) => p.or(sv),
@@ -560,7 +606,7 @@ fn render_session_row(
     let next = sr.more.first().map(|m| m.depth).or(next_depth).unwrap_or(0);
     el().w_full()
         .child(row_el)
-        .children(guides(p, nesting, sr.depth, next, if detailed { 8.0 } else { 6.0 }))
+        .children(guides(p, nesting, sr.depth, next, if detailed || subtitle.is_some() { 8.0 } else { 6.0 }))
         .children(stem_top.map(|top| stem(p, nesting, sr.depth, top)))
 }
 
