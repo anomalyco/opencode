@@ -135,7 +135,7 @@ fn titlebar_pills(app: &App, p: &Pal, vertical: bool) -> Vec<El> {
                     let show = pl.half.contribs.borrow().titlebar_items.get(idx).and_then(|t| t.f("show").cloned());
                     let Some(show) = show else { continue };
                     let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, &[]).ok()));
-                    let value: Option<opencode_plugin_spec::TitlebarItemView> = raw.and_then(|d| d.decode().ok());
+                    let value: Option<opencode_plugin_spec::TitlebarItemView> = raw.and_then(|d| opencode_plugin_runtime::js::decode_data(&d).ok());
                     let reads_popover = deps.iter().any(|d| matches!(d, cx::Dep::Popover(..)));
                     let entry = CachedView { vm, version: view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Titlebar), 0, &deps), deps, value: value.clone() };
                     let mut cache = plugins.titlebar_answers.borrow_mut();
@@ -216,7 +216,7 @@ pub(in crate::plugin_host::ui) fn cached_composer_pill(
     let show = get_show()?;
     let props = map([("sessionId", Data::String(session.to_owned())), ("directory", Data::String(directory.to_owned()))]);
     let (raw, deps) = cx::recording(|| cx::enter(app, || script.eval_fn(&show, std::slice::from_ref(&props)).ok()));
-    let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| d.decode().ok());
+    let value: Option<opencode_plugin_spec::ComposerPillView> = raw.and_then(|d| opencode_plugin_runtime::js::decode_data(&d).ok());
     let ver = view_stamp(app, &pl.half, script, scope_epoch(SurfaceScope::Composer), dir_h, &deps);
     let entry = CachedView { vm, version: ver, deps, value: value.clone() };
     crate::plugin_host::services::timeline::invalidate_reader_cache();

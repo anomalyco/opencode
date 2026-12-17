@@ -201,7 +201,7 @@ fn start_capture(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer, v
         CaptureConfig::default()
     } else {
         let spec: opencode_plugin_spec::AudioCaptureOptions =
-            Data::from_val(ctx, raw_opts).decode().map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
+            js::decode_data(&Data::from_val(ctx, raw_opts)).map_err(|e| JsError::runtime(format!("AudioCaptureOptions: {e}")))?;
         CaptureConfig::from_spec(spec)
     };
     let vm = current_vm(vmx);

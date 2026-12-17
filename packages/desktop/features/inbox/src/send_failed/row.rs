@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use opencode_kit::client::{FileInput, Inline, Prompt};
+use opencode_kit::json::__serde::de::Deserialize;
 use opencode_kit::model::Attachment;
 use opencode_storage::chunk::blob_id;
 use opencode_storage::{OutboxAttachment, OutboxEntry, OutboxPut, OutboxRow, OutboxUpdate};
@@ -240,7 +241,7 @@ pub fn sent(entry: OutboxEntry) -> Sent {
                 m.remove("blobPrefix");
             }
         }
-        let mut p: Prompt = serde_json::from_value(v).ok()?;
+        let mut p = Prompt::deserialize(&v).ok()?;
         for (f, i) in p.files.iter_mut().zip(inline) {
             f.inline = i;
         }

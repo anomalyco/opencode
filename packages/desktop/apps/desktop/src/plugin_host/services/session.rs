@@ -529,8 +529,7 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
         let opts: spec::ServerResourceOptions = if opts_val.is_nullish() {
             Default::default()
         } else {
-            Data::from_val(ctx, opts_val)
-                .decode()
+            opencode_plugin_runtime::js::decode_data(&Data::from_val(ctx, opts_val))
                 .map_err(|e| JsError::runtime(format!("ServerResourceOptions: {e}")))?
         };
         let explicit_server = opts.server.filter(|s| !s.is_empty());
