@@ -65,12 +65,6 @@ impl SplitTableMeta {
     }
 }
 
-/// Per-table `rune_kit::math` collector key used to invalidate cached `TablePlan` geometry when
-/// inline math inside any cell finishes rasterizing.
-pub(super) fn math_key(pane_tag: u64, table_idx: u16) -> String {
-    format!("md-tbl-{pane_tag:016x}-{table_idx}")
-}
-
 /// Emits split header + body-row [`RowEntry`] items for a tall top-level `Block::Table`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_push_split_table(
@@ -393,8 +387,9 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
         }
         _ => (0..0, 0),
     };
-    let table_math_key = table.has_math().then(|| math_key(vdoc.pane_tag, table_idx));
-    let table_math_ver = table_math_key.as_deref().map_or(0, rune_kit::math::version);
+    // `build_table_plan` computes geometry without polling inline math (cells poll math during
+    // `render_header` / `render_body_row`), so key math-bearing tables directly on `MATH_GEN`.
+    let table_math_ver = if table.has_math() { super::math_gen_tracked() } else { 0 };
     let mut sh = DefaultHasher::new();
     (layout_stamp, f_stamp, table_math_ver).hash(&mut sh);
     let plan_stamp = sh.finish();
@@ -433,23 +428,17 @@ pub(super) fn render_piece<H: FilesHost + 'static>(
                 .len()
                 .saturating_mul(4)
                 .saturating_add((table.body_rows as usize).saturating_mul(64));
-            let build = || {
-                build_table_plan::<H>(
-                    p,
-                    read_w,
-                    sid,
-                    path,
-                    base,
-                    found,
-                    render_src,
-                    shifted_matches,
-                    table.inherited_dir(),
-                )
-            };
-            let Some(built) = (match table_math_key.as_deref() {
-                Some(key) => rune_kit::math::collect(key, build),
-                None => build(),
-            }) else {
+            let Some(built) = build_table_plan::<H>(
+                p,
+                read_w,
+                sid,
+                path,
+                base,
+                found,
+                render_src,
+                shifted_matches,
+                table.inherited_dir(),
+            ) else {
                 return el();
             };
             if cache

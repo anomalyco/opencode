@@ -336,27 +336,17 @@ fn prepare_virtual_row(
     let diagram_shown = row_slice.and_then(|slice| super::shown_diagram(host, slice));
     let row_memo_key = vdoc.row_key(row_idx);
     let (collect_math, math_stamp) = if !vdoc.math {
-        (false, (0u64, 0u64))
+        (false, 0u64)
     } else if let Some((table_idx, _)) = row_meta.table_piece() {
-        if vdoc
+        let has_math = vdoc
             .split_tables
             .get(table_idx as usize)
-            .is_some_and(super::tables::SplitTableMeta::has_math)
-        {
-            let tkey = super::tables::math_key(vdoc.pane_tag, table_idx);
-            let tver = super::math_key_version_tracked(&tkey);
-            let piece_math = body_str
-                .and_then(|body| body.get(row_meta.src_range()))
-                .is_some_and(rune_kit::math::may_have_math);
-            let rver = if piece_math { super::math_key_version_tracked(&row_memo_key) } else { 0 };
-            (piece_math, (tver, rver))
-        } else {
-            (false, (0u64, 0u64))
-        }
+            .is_some_and(super::tables::SplitTableMeta::has_math);
+        (false, if has_math { super::math_gen_tracked() } else { 0 })
     } else if row_slice.is_some_and(rune_kit::math::may_have_math) {
-        (true, (0u64, super::math_key_version_tracked(&row_memo_key)))
+        (true, super::math_key_version_tracked(&row_memo_key))
     } else {
-        (false, (0u64, 0u64))
+        (false, 0u64)
     };
     let mut h = DefaultHasher::new();
     (
@@ -503,28 +493,21 @@ fn render_virtual_row<H: FilesHost + 'static>(
             };
             let find_view = ws.md.get(&ctx.path).filter(|_| doc.find_open());
             if let Some((table_idx, ordinal)) = prep.row_meta.table_piece() {
-                let build = || {
-                    super::tables::render_piece::<H>(
-                        &ctx.pal,
-                        ctx.read_w,
-                        &ctx.sid,
-                        &ctx.path,
-                        &ctx.base,
-                        &ctx.found,
-                        ctx.table_layout_stamp,
-                        vdoc,
-                        body,
-                        find_view,
-                        tables,
-                        table_idx,
-                        ordinal,
-                    )
-                };
-                return if prep.collect_math {
-                    rune_kit::math::collect(&prep.row_memo_key, build)
-                } else {
-                    build()
-                };
+                return super::tables::render_piece::<H>(
+                    &ctx.pal,
+                    ctx.read_w,
+                    &ctx.sid,
+                    &ctx.path,
+                    &ctx.base,
+                    &ctx.found,
+                    ctx.table_layout_stamp,
+                    vdoc,
+                    body,
+                    find_view,
+                    tables,
+                    table_idx,
+                    ordinal,
+                );
             }
             if let Some((fence_idx, ordinal)) = prep.row_meta.fence_piece() {
                 return super::index::fences::render_piece::<H>(
