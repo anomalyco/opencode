@@ -60,12 +60,7 @@ pub(super) fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, records: bool,
         }
     }
     std::thread::sleep(TAIL);
-    // Hex retains recent terminal outcomes, so one retry on a transient transport error is safe.
-    let finished = match hex.finish(&cap) {
-        Err(why) if !crate::is_ended(&why) && why.contains(crate::NOT_RUNNING) => hex.finish(&cap),
-        other => other,
-    };
-    heard(match finished {
+    heard(match hex.finish(&cap) {
         Ok(words) if words.trim().is_empty() => Heard::Failed(Problem::of("Hex heard nothing")),
         Ok(words) => Heard::Words(words),
         Err(why) => Heard::Failed(Problem::of(why)),
