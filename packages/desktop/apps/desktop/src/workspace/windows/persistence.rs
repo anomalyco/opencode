@@ -186,13 +186,7 @@ mod native {
             if matches!(cur, super::super::placement::Placement::Placed { .. }) {
                 return false;
             }
-            let display = g
-                .has_output
-                .then(|| {
-                    let displays = super::super::open::DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-                    super::super::placement::display_bounds_for_scale(&displays, g.scale_factor)
-                })
-                .flatten();
+            let display = g.has_output.then(|| super::super::placement::encode_wayland_scale(g.scale_factor)).flatten();
             let (next, frame) = cur.step_geometry(g, display);
             if cur != next {
                 win.placement.set(next);

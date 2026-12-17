@@ -226,34 +226,87 @@ pub(super) fn is_wayland_displays(_displays: &[Display]) -> bool {
     false
 }
 
+/// Denominator for encoding a Wayland window scale factor into a position-less `Frame.display`
+/// sentinel (`lcm(120, 100) = 600` represents every `wp_fractional_scale_v1` `n/120` step and
+/// every integer percentage without rounding error).
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_DENOM: i32 = 600;
+/// Negative `width`/`height` marker distinguishing an encoded Wayland scale
+/// `[numerator, WAYLAND_SCALE_DENOM, -1, -1]` from real display bounds (strictly positive
+/// `width`/`height`) and defaulted empty JSON `displayBounds: {}` (`0, 0`).
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_TAG: i32 = -1;
+/// Defensive bounds for a Wayland window scale factor when converting saved physical pixels
+/// back to logical points.
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_MIN: f64 = 0.25;
+#[cfg(target_os = "linux")]
+const WAYLAND_SCALE_MAX: f64 = 16.0;
+
+#[cfg(target_os = "linux")]
+fn normalize_wayland_scale(scale: f64) -> Option<f64> {
+    (scale.is_finite() && scale > 0.0).then(|| scale.clamp(WAYLAND_SCALE_MIN, WAYLAND_SCALE_MAX))
+}
+
+/// Encodes a Wayland window scale factor into a position-less `Frame.display` sentinel without
+/// altering the `WindowFrame` SQLite schema, boot packet, or JSON shape.
+///
+/// Preserves exact fractional scales (for example `1.25` from `wp_fractional_scale_v1`) even when
+/// launch display metadata (`wl_output`) exposes only an integer scale (for example `2.0`), or
+/// when a display's scale or presence changes between restarts.
+#[cfg(target_os = "linux")]
+pub(super) fn encode_wayland_scale(scale: f64) -> Option<[i32; 4]> {
+    let clamped = normalize_wayland_scale(scale)?;
+    let num = (clamped * f64::from(WAYLAND_SCALE_DENOM)).round();
+    if !num.is_finite() || num < 1.0 || num > f64::from(i32::MAX) {
+        return None;
+    }
+    Some([num as i32, WAYLAND_SCALE_DENOM, WAYLAND_SCALE_TAG, WAYLAND_SCALE_TAG])
+}
+
+/// Decodes the exact Wayland scale factor encoded by [`encode_wayland_scale`] on a position-less
+/// frame (`x` and `y` both `None`).
+#[cfg(target_os = "linux")]
+fn wayland_frame_scale(f: &Frame) -> Option<f64> {
+    if f.x.is_some() || f.y.is_some() {
+        return None;
+    }
+    let d = f.display?;
+    if d[2] != WAYLAND_SCALE_TAG || d[3] != WAYLAND_SCALE_TAG || d[1] != WAYLAND_SCALE_DENOM || d[0] <= 0 {
+        return None;
+    }
+    let scale = f64::from(d[0]) / f64::from(d[1]);
+    (scale.is_finite() && (WAYLAND_SCALE_MIN..=WAYLAND_SCALE_MAX).contains(&scale)).then_some(scale)
+}
+
 /// Converts a stored desktop-pixel frame size into logical points for Wayland window creation.
 ///
 /// Rune's Wayland backend converts initial `WindowAttributes::inner_size` with `to_logical(1.0)`,
 /// so passing `WindowOptions::physical_size` directly on HiDPI displays would multiply the window
-/// size by its scale factor on every launch.
+/// size by its scale factor on every launch. Prefers an exact scale embedded in a position-less
+/// Wayland frame over `fallback_scale`, validating and clamping non-finite or non-positive scales.
 #[cfg(target_os = "linux")]
-pub(super) fn wayland_logical_size(f: &Frame, scale: f32) -> Option<(f32, f32)> {
+fn wayland_logical_size(f: &Frame, fallback_scale: f32) -> Option<(f32, f32)> {
     if f.width == 0 || f.height == 0 {
         return None;
     }
-    let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    let scale = wayland_frame_scale(f).or_else(|| normalize_wayland_scale(f64::from(fallback_scale))).unwrap_or(1.0);
     Some((
         (f64::from(f.width) / scale).round().max(1.0) as f32,
         (f64::from(f.height) / scale).round().max(1.0) as f32,
     ))
 }
 
-/// Finds cached launch display bounds matching `scale` (without a Wayland round trip), pairing a
-/// Wayland frame's physical dimensions with its display's scale factor for reopen conversion.
+/// Seeds Wayland opening `scale` and `app_size` from `f`, keeping full `f64` scale precision
+/// when converting the stored physical dimensions back to logical points.
 #[cfg(target_os = "linux")]
-pub(super) fn display_bounds_for_scale(displays: &[Display], scale: f64) -> Option<[i32; 4]> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
+pub(super) fn apply_wayland_opening_size(f: &Frame, scale: &mut f32, app_size: &mut (f32, f32)) {
+    if let Some(saved_scale) = wayland_frame_scale(f) {
+        *scale = saved_scale as f32;
     }
-    displays
-        .iter()
-        .find(|d| d.scale.is_finite() && d.scale > 0.0 && (d.scale - scale).abs() <= 0.01)
-        .map(|d| [d.position.0, d.position.1, d.size.0 as i32, d.size.1 as i32])
+    if let Some(size) = wayland_logical_size(f, *scale) {
+        *app_size = size;
+    }
 }
 
 /// Applies an opening `frame` to `spec`. On Wayland, leaves `position` and `physical_size` unset

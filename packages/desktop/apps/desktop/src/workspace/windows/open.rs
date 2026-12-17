@@ -235,7 +235,7 @@ pub fn opened() -> usize {
 /// The displays the launch found, which a window reopened later fits its frame to (Rune tells
 /// the displays only to the launch).
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
+static DISPLAYS: std::sync::Mutex<Vec<Display>> = std::sync::Mutex::new(Vec::new());
 
 /// Where a window saved at `f` opens now: [`super::placement::fit`] on the launch's displays,
 /// or `f` as it is without them.
@@ -575,8 +575,8 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
         app_spec.size = (980.0, 720.0);
     }
     #[cfg(target_os = "linux")]
-    if wayland && let Some(size) = frame.as_ref().and_then(|f| super::placement::wayland_logical_size(f, w.scale)) {
-        app_spec.size = size;
+    if wayland && let Some(f) = frame.as_ref() {
+        super::placement::apply_wayland_opening_size(f, &mut w.scale, &mut app_spec.size);
     }
     let boot_id = id.clone();
     let app = crate::rune_app(app_spec).init_send(
