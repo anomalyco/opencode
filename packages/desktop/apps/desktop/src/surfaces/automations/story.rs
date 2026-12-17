@@ -123,6 +123,14 @@ pub(in crate::surfaces) fn setup_workbench(s: &mut App) {
     s.kernel.slots.get_mut(&super::AUTOMATIONS).selected = Some(key);
 }
 
+/// The open session with its automations, for Session details' Automations row.
+pub(in crate::surfaces) fn setup_session(s: &mut App) {
+    crate::scenes::open_scene(s);
+    s.finish_stream();
+    let rows = sample_rows(*s.now_ms);
+    source::seed_fixture(s, rows, &["/workspace/lumen/release", "/workspace/harbor"]);
+}
+
 pub(in crate::surfaces) fn setup_empty(s: &mut App) {
     setup_base(s);
     source::seed_fixture(s, Vec::new(), &["/workspace/lumen/release"]);

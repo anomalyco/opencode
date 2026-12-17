@@ -314,6 +314,8 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
             (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
+            // Session details' Automations list opens the page on one automation.
+            (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
             (None, Some(input)) => { crate::plugin_host::run_slash(app, &id, &input, tx); }
             (None, None) => app.run_command(&id, tx),
         },

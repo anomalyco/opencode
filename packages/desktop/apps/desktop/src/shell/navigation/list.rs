@@ -280,8 +280,9 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(automations.on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx)))
         .child(settings_btn.on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx)));
 
-    let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().justify_between();
-    let bar = bar.child(text(t!("navigation.setting.mode.sessions")).font(SECTION_HEAD).color(p.faint)).children(opencode_feature_settings::new_navigation::options_available().then(|| customize::button(s, p)));
+    // No right padding, and the options button nudged 1 pt out, so its icon lines up with the rows' status column.
+    let bar = row().key("nav-sessions-bar").w_full().h(28.0).mt(10.0).mb(4.0).pl(8.0).center_y().justify_between();
+    let bar = bar.child(text(t!("navigation.section.recent")).font(SECTION_HEAD).color(p.faint)).children(opencode_feature_settings::new_navigation::options_available().then(|| customize::button(s, p).mr(-1.0)));
 
     let shelf_idx = settings.running_at_bottom.then_some(list_view.shelf_idx).flatten();
     let (lines, version) = if settings.running_at_bottom {
@@ -399,7 +400,7 @@ pub fn view(s: &App, p: &Pal) -> El {
     let panes = col()
         .key("nav-sessions-panes")
         .role("list")
-        .label_static(t!("navigation.setting.mode.sessions"))
+        .label_static(t!("navigation.section.recent"))
         .focus_group()
         .w_full()
         .grow(1.0)
@@ -409,12 +410,13 @@ pub fn view(s: &App, p: &Pal) -> El {
         .child(scroller)
         .children(shelf);
 
-    // Pinned sessions sit above the Sessions bar, apart from the scrolling list. The block is a
-    // growth stack that stays mounted, so the first pin opens it and the last one closes it on
-    // the rows' springs while the bar and list slide.
+    // Pinned sessions sit above the Recent bar under their own title, apart from the scrolling
+    // list. The block is a growth stack that stays mounted, so the first pin opens it (title
+    // included) and the last one closes it on the rows' springs while the bar and list slide.
     let pinned_rows = list_view.pinned_idx.map(|idx| {
         let rows = render_section_rows(s, p, &list_view.sections[idx], layout.as_ref(), &input.servers, &settings.row_actions);
-        el().key("nav-pinned-rows").w_full().pt(10.0).child(rows)
+        let title = row().key("nav-pinned-bar").w_full().h(28.0).mt(10.0).mb(4.0).px(8.0).center_y().child(text(t!("navigation.section.pinned")).font(SECTION_HEAD).color(p.faint));
+        col().key("nav-pinned-rows").w_full().child(title).child(rows)
     });
     let pinned = col().key("nav-pinned").w_full().growth(GrowthSpec::default()).children(pinned_rows);
 
