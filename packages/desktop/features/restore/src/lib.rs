@@ -324,6 +324,10 @@ fn shown_composer_untouched(host: &dyn RestoreHost, key: &str) -> bool {
         && !host.restore().blobs.has_any_for(key)
 }
 
+fn has_parked_shell(modes: &[(String, Mode)], key: &str) -> bool {
+    modes.iter().rev().find(|(k, _)| k.as_str() == key).is_some_and(|(_, m)| *m == Mode::Shell)
+}
+
 fn written_has_draft(host: &dyn RestoreHost, key: &str, server: Option<&ServerKey>) -> bool {
     host.restore().written.borrow().drafts.keys().any(|enc| match TabKey::parse(enc) {
         Some(TabKey::Draft(id)) => id == key,
@@ -343,6 +347,9 @@ fn written_has_draft(host: &dyn RestoreHost, key: &str, server: Option<&ServerKe
 /// JSON escapes never trigger unnecessary writes.
 fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_written: bool) {
     let mut ran_codec = false;
+    let mut parked_modes: Option<Vec<(String, Mode)>> = None;
+    let mut queued = Vec::new();
+    let mut queued_loaded = false;
     for (key, d) in drafts {
         let k = match key {
             TabKey::Draft(id) => id.clone(),
@@ -353,7 +360,24 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
             if record_written {
                 r.written.borrow_mut().drafts.insert(key.encode(), digest_value(d));
             }
-            let has_memory = r.drafts.contains_key(&k) || r.parked.contains_key(&k);
+            let has_parked_queue = match key {
+                TabKey::Draft(_) => false,
+                TabKey::Session { server, .. } => {
+                    if !queued_loaded {
+                        queued_loaded = true;
+                        if host.has_parked_queue_drafts() {
+                            host.parked_queue_drafts(&mut queued);
+                        }
+                    }
+                    queued.iter().any(|(srv, sid, ..)| sid == &k && host.same_peer_key(srv, server))
+                }
+            };
+            let has_memory = r.drafts.contains_key(&k)
+                || r.parked.contains_key(&k)
+                || r.edits.contains_key(&k)
+                || r.blobs.has_any_for(&k)
+                || has_parked_queue
+                || has_parked_shell(parked_modes.get_or_insert_with(|| host.parked_composer_modes()), &k);
             let is_shown = r.shown.as_deref() == Some(k.as_str());
             let matches_shown_server = match key {
                 TabKey::Draft(_) => true,
@@ -396,6 +420,9 @@ fn take_drafts(host: &mut dyn RestoreHost, drafts: &[(TabKey, Value)], record_wr
         }
         if draft.shell {
             host.park_composer_mode(k.clone(), Mode::Shell);
+            if !hydrate_shown && let Some(modes) = &mut parked_modes {
+                modes.push((k.clone(), Mode::Shell));
+            }
         }
         if hydrate_shown && (!draft.text.is_empty() || parked_kept || draft.shell) {
             parked::put_composer_draft(host, Some(&k));
