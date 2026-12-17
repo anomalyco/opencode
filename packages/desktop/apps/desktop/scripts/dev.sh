@@ -18,6 +18,14 @@ for a in "$@"; do
     *) echo "unknown argument: $a" >&2; exit 2 ;;
   esac
 done
+# Skip `embed-plugins` (host-side `.psbc` precompilation) in local debug builds unless an env
+# override forces embedding; `build.rs` emits `disk_builtins` and loads `plugins/` from disk.
+if [ "$PROFILE" = debug ] \
+  && [ "${OPENCODE_RUNE_EMBED_PLUGINS:-}" != 1 ] \
+  && [ "${OPENCODE_RUNE_PACKAGED:-}" != 1 ] \
+  && [ "${OPENCODE_RUNE_BUILD_CHANNEL:-local}" = local ]; then
+  CARGO_FLAGS=(--no-default-features --features knobs,office,perf-monitor,stories)
+fi
 
 say() { echo "$(date '+%F %T') $*"; }
 pids() { local p; for p in $(pgrep -x opencode-desktop); do ps -o command= -p "$p" | grep -qF "$INSTALLED" && echo "$p"; done | sort | tr '\n' ' '; }
