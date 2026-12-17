@@ -95,6 +95,10 @@ struct FollowableCache { tick: u64, entries: Vec<FollowableEntry> }
 impl Shells {
     /// Currently tracked running shells across all locations.
     pub fn running(&self) -> &[Shell] { &self.running }
+    /// Iterates over tracked running shells whose server scope matches `scope`.
+    pub fn running_in<'a>(&'a self, scope: &str, same: impl Fn(&str, &str) -> bool) -> impl Iterator<Item = &'a Shell> {
+        self.running_scoped().filter_map(move |(s, sh)| same(s, scope).then_some(sh))
+    }
     /// Iterates over `(scope, shell)` pairs for all tracked running shells.
     pub(super) fn running_scoped(&self) -> impl Iterator<Item = (&str, &Shell)> {
         self.running_scopes.iter().map(String::as_str).zip(self.running.iter())

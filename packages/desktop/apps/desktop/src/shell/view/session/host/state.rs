@@ -341,8 +341,11 @@ pub(super) fn subagent_waiting(app: &App, child: &str) -> bool {
 }
 
 pub(super) fn shell_running(app: &App, shell: &str) -> bool {
+    use opencode_feature_subagents::SubagentsHost;
+    let _paused = rune::tracked::Paused::new();
     let shells = app.kernel.slots.untracked(&crate::subagents::SHELLS);
-    shells.running().iter().any(|sh| sh.id == shell)
+    let scope = SubagentsHost::server_scope(app);
+    shells.running_in(scope, |a, b| SubagentsHost::same_server_scope(app, a, b)).any(|sh| sh.id == shell)
         || session_view::TimelineHost::shell_job_running(app, shell)
 }
 

@@ -220,6 +220,13 @@ impl Activity {
             _ => None,
         }
     }
+
+    /// Whether a stop for `key` is currently in flight in `scope`.
+    pub fn is_stopping_in(&self, scope: &str, key: &str, same: impl Fn(&str, &str) -> bool) -> bool {
+        self.stopping
+            .get(key)
+            .is_some_and(|attempt| self.stopping_scopes.get(attempt).is_some_and(|s| same(s, scope)))
+    }
 }
 
 /// A shell that ended while its panel is open still counts until the list closes
@@ -256,13 +263,6 @@ pub fn step(
     (next, effects)
 }
 
-fn stopping_in_scope(state: &Activity, key: &str, scope: &str, same_scope: &impl Fn(&str, &str) -> bool) -> bool {
-    state
-        .stopping
-        .get(key)
-        .is_some_and(|attempt| state.stopping_scopes.get(attempt).is_some_and(|s| same_scope(s, scope)))
-}
-
 fn transition(
     state: Activity,
     event: Event,
@@ -287,7 +287,7 @@ fn transition(
         Event::Selected(shell) => {
             let mut effects = leave(&state);
             let panel_attempt = state.issued + 1;
-            let running = stopping_in_scope(&state, &shell.id, scope, same_scope) || work.shells.contains(&shell.id);
+            let running = state.is_stopping_in(scope, &shell.id, same_scope) || work.shells.contains(&shell.id);
             let (tail, reads) = tail::start(running);
             effects.extend(reads.into_iter().map(Effect::Tail));
             // Keep `panel_attempt` distinct from `Ending::attempt` so cancelling the end lookup
@@ -314,7 +314,7 @@ fn transition(
         Event::ScriptSelected { script, code, now } => {
             let issued = state.issued + 1;
             let effects = leave(&state);
-            let running = stopping_in_scope(&state, &script.id, scope, same_scope) || work.jobs.contains(&script.id);
+            let running = state.is_stopping_in(scope, &script.id, same_scope) || work.jobs.contains(&script.id);
             let phase = if running {
                 ScriptPhase::Running
             } else {
@@ -417,13 +417,13 @@ fn work_synced(
         Panel::Shell { .. } | Panel::Script { .. } if !work.enabled => close(state),
         // A shell being stopped waits for its Stop to report how it ended.
         Panel::Shell { shell, phase, .. }
-            if *phase != Phase::Running || stopping_in_scope(&state, &shell.id, sync_scope, same_scope) || work.shells.contains(&shell.id) =>
+            if *phase != Phase::Running || state.is_stopping_in(sync_scope, &shell.id, same_scope) || work.shells.contains(&shell.id) =>
         {
             (state, Vec::new())
         }
         Panel::Shell { .. } => to_ending(state),
         Panel::Script { script, phase, .. }
-            if *phase != ScriptPhase::Running || stopping_in_scope(&state, &script.id, sync_scope, same_scope) || work.jobs.contains(&script.id) =>
+            if *phase != ScriptPhase::Running || state.is_stopping_in(sync_scope, &script.id, same_scope) || work.jobs.contains(&script.id) =>
         {
             (state, Vec::new())
         }
@@ -453,7 +453,7 @@ fn request_stop(
         Kind::Script | Kind::Image | Kind::Video => work.jobs.contains(&key),
         Kind::Shell => work.shells.contains(&key),
     };
-    if state.stopping.contains_key(&key) || !stoppable {
+    if state.is_stopping_in(scope, &key, same_scope) || !stoppable {
         return (state, Vec::new());
     }
     // A shown shell or script that already left the list is ending on its own; stopping it would report it stopped.
@@ -464,13 +464,17 @@ fn request_stop(
     }
     let issued = state.issued + 1;
     let mut stopping = state.stopping;
-    stopping.insert(key.clone(), issued);
+    let replaced = stopping.insert(key.clone(), issued);
     let mut stopping_scopes = state.stopping_scopes;
+    let mut effects = Vec::with_capacity(2 + usize::from(replaced.is_some()));
+    if let Some(prev) = replaced {
+        stopping_scopes.remove(&prev);
+        effects.push(Effect::TimerCancel(Some(prev)));
+    }
     stopping_scopes.insert(issued, scope.to_owned());
-    (
-        Activity { issued, stopping, stopping_scopes, ..state },
-        vec![Effect::RunStop { attempt: issued, key, kind }, Effect::TimerStart { attempt: issued, timer: Timer::Stopping }],
-    )
+    effects.push(Effect::RunStop { attempt: issued, key, kind });
+    effects.push(Effect::TimerStart { attempt: issued, timer: Timer::Stopping });
+    (Activity { issued, stopping, stopping_scopes, ..state }, effects)
 }
 
 /// A Stop settled (`Some((reply_scope, stopped, now))`) or timed out.
