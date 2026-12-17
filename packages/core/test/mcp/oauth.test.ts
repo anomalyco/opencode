@@ -878,6 +878,43 @@ describe("MCP OAuth refresh", () => {
     expect(server.state.paths.every((item) => item === "/mcp")).toBe(true)
   })
 
+  test("ends a legacy session with the token last sent, without asking for one that could start a refresh (#71902)", async () => {
+    const seen: Array<{ method: string; token: string | null }> = []
+    const server = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        seen.push({ method: request.method, token: request.headers.get("authorization") })
+        if (request.method === "DELETE") return new Response(null, { status: 200 })
+        if (request.method === "GET") return new Response(null, { status: 405 })
+        const message = (await request.json()) as { id?: number; method: string; params: { protocolVersion: string } }
+        if (message.id === undefined) return new Response(null, { status: 202 })
+        const result =
+          message.method === "initialize"
+            ? {
+                protocolVersion: message.params.protocolVersion,
+                capabilities: { tools: {} },
+                serverInfo: { name: "legacy", version: "1.0.0" },
+              }
+            : { tools: [] }
+        return Response.json({ jsonrpc: "2.0", id: message.id, result }, { headers: { "mcp-session-id": "session" } })
+      },
+    })
+    // Every call hands out a new token, as a refresh would.
+    let calls = 0
+    const provider: AuthProvider = { token: async () => `t${++calls}` }
+    const url = `${server.url.origin}/mcp`
+    const exit = await connect(
+      provider,
+      url,
+      new ConfigMCP.Remote({ type: "remote", url, protocol: "legacy" }),
+    ).finally(() => server.stop(true))
+    expect(Exit.isSuccess(exit)).toBe(true)
+    const ended = seen.filter((item) => item.method === "DELETE")
+    expect(ended).toHaveLength(1)
+    expect(calls).toBe(seen.length - 1)
+    expect(ended[0]?.token).toBe(`Bearer t${calls}`)
+  })
+
   test("leaves tokens with time left, without a lifetime, or saved without discovery to the 401", async () => {
     const server = authServer()
     const discovery = { authorizationServer: server.origin, resource: server.url }

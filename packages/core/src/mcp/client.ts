@@ -535,8 +535,22 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   // it with 404, or with the 400 a freshly restarted single-session server emits, means it no longer
   // knows this connection. Modern connections never carry a session id, so a modern 404 for an unknown
   // method is not mistaken for expiry. Other 400s pass through untouched.
-  const session: { transport?: StreamableHTTPClientTransport; expired?: () => void; reported: boolean } = {
+  const session: {
+    transport?: StreamableHTTPClientTransport
+    expired?: () => void
+    reported: boolean
+    closing: boolean
+    token?: string
+  } = {
     reported: false,
+    closing: false,
+  }
+  // Closing sends the token last used rather than asking for one: asking can start a refresh, and a refresh the
+  // shutdown cuts off loses a rotated refresh token the server has already committed.
+  const auth = options.authProvider
+  const authProvider: AuthProvider | undefined = auth && {
+    token: async () => (session.closing ? session.token : (session.token = await auth.token())),
+    ...(auth.onUnauthorized ? { onUnauthorized: auth.onUnauthorized.bind(auth) } : {}),
   }
   const failure = (error: unknown) => {
     // A tool call that relists first can fail with the list's already mapped expiry.
@@ -604,7 +618,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {
         requestInit: target.config.headers ? { headers: target.config.headers } : undefined,
-        authProvider: options.authProvider,
+        authProvider,
         fetch,
       })
       return yield* initialize(session.transport, protocol, startup)
@@ -651,6 +665,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         const transport = session.transport
         // Termination failures are logged below; onerror would report them a second time.
         client.onerror = undefined
+        session.closing = true
         if (transport?.sessionId !== undefined && !session.reported)
           yield* Effect.tryPromise({ try: () => transport.terminateSession(), catch: toError }).pipe(
             Effect.timeoutOrElse({
