@@ -345,7 +345,7 @@ const anthropicMessages: Protocol = (model, support) => {
 
 const minimaxMessages: Protocol = (model, support) => {
   if (/minimax[-.]?m2(?:[.-]|$)/i.test(modelID(model))) return []
-  // Effort models (M3.1-Flash, M4) always think: adaptive plus output_config.effort, never disabled.
+  // Effort lists map to adaptive thinking plus output_config.effort; a separate toggle support (e.g. DeepSeek-Flash) still adds none.
   if (support.type === "effort" && support.values !== undefined)
     return efforts(support.values, (effort) => ({ settings: { ...thinking("adaptive").settings, effort } }))
   const configurable = support.type === "toggle" || (support.type === "effort" && support.values === undefined)

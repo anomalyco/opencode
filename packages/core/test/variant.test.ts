@@ -51,6 +51,13 @@ test("spells Messages variants for each provider", () => {
   ])
 
   expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "DeepSeek-Flash"), [
+      { type: "toggle" },
+      { type: "effort", values: ["low", "high", "max"] },
+    ]).map((variant) => variant.id),
+  ).toEqual(["none", "low", "high", "max"])
+
+  expect(
     resolve(model("@opencode/ai/providers/moonshot/messages", "k3"), [
       { type: "toggle" },
       { type: "effort", values: ["low", "high", "max"] },
