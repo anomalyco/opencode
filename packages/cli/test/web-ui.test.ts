@@ -215,6 +215,7 @@ describe("web UI", () => {
               "/i18n/zz.json",
               "/icons/missing.png",
               "/math/ratex-math.wasm.deflate",
+              "/plugins/context.psbcpack",
               "/spell/en_US.dic",
               "/sounds/done.wav",
               "/snippets/helper.js",

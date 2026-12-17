@@ -91,6 +91,7 @@ const STATIC_ASSET_PREFIXES = [
   "i18n/",
   "icons/",
   "math/",
+  "plugins/",
   "snippets/",
   "sounds/",
   "spell/",
@@ -122,6 +123,7 @@ function isStaticAssetPath(key: string) {
 function contentType(name: string) {
   if (name.endsWith(".svg.body")) return "image/svg+xml; charset=utf-8"
   if (name.endsWith(".dic") || name.endsWith(".aff")) return "text/plain; charset=utf-8"
+  if (name.endsWith(".psbcpack")) return "application/octet-stream"
   return FSUtil.mimeType(name)
 }
 

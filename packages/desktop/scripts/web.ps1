@@ -58,8 +58,9 @@ if (-not $NoBuild) {
   # .cargo/config.toml's required wasm32 flags first, then appends any caller flags (preserving
   # caller precedence), the 2 MiB shadow stack (if absent), and --remap-path-prefix entries so
   # core::panic::Location paths do not bloat .rodata in app_bg.wasm.
+  $script:opencodeDesktopOutDir = $null
   function Invoke-WebCargo {
-    param([string[]]$CargoArgs)
+    param([string[]]$CargoArgs, [switch]$CaptureDesktopOutDir)
     $sep = [char]0x1f
     $flags = [System.Collections.Generic.List[string]]::new()
     $flags.Add('--cfg')
@@ -111,8 +112,24 @@ if (-not $NoBuild) {
       $env:RUSTFLAGS = $null
       $env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = $null
       $env:CARGO_ENCODED_RUSTFLAGS = ($flags.ToArray()) -join $sep
-      & $runCargo @wrap @CargoArgs
-      $script:webCargoExit = $LASTEXITCODE
+      if ($CaptureDesktopOutDir) {
+        $script:opencodeDesktopOutDir = $null
+        & $runCargo @wrap @CargoArgs --message-format=json-render-diagnostics | ForEach-Object {
+          $line = [string]$_
+          if ($line.StartsWith('{') -and $line.Contains('"build-script-executed"') -and $line.Contains('opencode-desktop')) {
+            try {
+              $msg = $line | ConvertFrom-Json
+              if ($msg.reason -eq 'build-script-executed' -and $msg.out_dir -and ([string]$msg.out_dir -match '[/\\]opencode-desktop-[0-9a-f]+[/\\]out$')) {
+                $script:opencodeDesktopOutDir = [string]$msg.out_dir
+              }
+            } catch {}
+          }
+        }
+        $script:webCargoExit = $LASTEXITCODE
+      } else {
+        & $runCargo @wrap @CargoArgs
+        $script:webCargoExit = $LASTEXITCODE
+      }
     } finally {
       $env:CARGO_ENCODED_RUSTFLAGS = $prevEncodedRustflags
       $env:RUSTFLAGS = $prevRustflags
@@ -166,7 +183,7 @@ if (-not $NoBuild) {
   if (-not $SkipCargo) {
     Push-Location $root
     try {
-      Invoke-WebCargo -CargoArgs $cargoArgs
+      Invoke-WebCargo -CargoArgs $cargoArgs -CaptureDesktopOutDir
       if ($script:webCargoExit) { throw "cargo build failed ($script:webCargoExit)" }
     } finally { Pop-Location }
   }
@@ -495,6 +512,39 @@ if (-not $NoBuild) {
   $runeThemeDir = Split-Path $runeThemePkg.manifest_path -Parent
   & $js (Join-Path $PSScriptRoot 'web-icons.mjs') $runeThemeDir (Join-Path $next 'icons')
   if ($LASTEXITCODE) { throw "web-icons failed ($LASTEXITCODE)" }
+  # Lazy-fetched built-in plugin `.psbcpack` bytecode bundles emitted by `apps/desktop/build.rs`.
+  $webPluginsDir = $null
+  if (-not [string]::IsNullOrWhiteSpace($script:opencodeDesktopOutDir)) {
+    $candidate = Join-Path $script:opencodeDesktopOutDir 'web-plugins'
+    if (Test-Path -LiteralPath (Join-Path $candidate 'index.json') -PathType Leaf) {
+      $webPluginsDir = $candidate
+    }
+  }
+  if (-not $webPluginsDir) {
+    $buildRoot = Join-Path $meta.target_directory "wasm32-unknown-unknown/$buildProfile/build"
+    $newestIndex = Get-ChildItem -Path (Join-Path $buildRoot 'opencode-desktop-*/out/web-plugins/index.json') -File -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTimeUtc -Descending |
+      Select-Object -First 1
+    if ($newestIndex) { $webPluginsDir = $newestIndex.DirectoryName }
+  }
+  if (-not $webPluginsDir) {
+    throw "Missing web plugin bytecode packs (web-plugins/index.json) under $($meta.target_directory)/wasm32-unknown-unknown/$buildProfile/build (rebuild without -SkipCargo)."
+  }
+  $pluginIndexPath = Join-Path $webPluginsDir 'index.json'
+  $pluginIndex = @(Get-Content -Raw -LiteralPath $pluginIndexPath | ConvertFrom-Json)
+  if ($pluginIndex.Count -eq 0) {
+    throw "web plugin bytecode pack index is empty: $pluginIndexPath"
+  }
+  $pluginsOut = Join-Path $next 'plugins'
+  New-Item -ItemType Directory -Force $pluginsOut | Out-Null
+  foreach ($entry in $pluginIndex) {
+    $packFile = [string]$entry.file
+    $packSrc = Join-Path $webPluginsDir $packFile
+    if (-not $packFile.EndsWith('.psbcpack') -or -not (Test-Path -LiteralPath $packSrc -PathType Leaf) -or (Get-Item -LiteralPath $packSrc).Length -le 0) {
+      throw "Missing or empty web plugin bytecode pack '$packFile' listed in $pluginIndexPath"
+    }
+    Copy-Item -LiteralPath $packSrc -Destination (Join-Path $pluginsOut $packFile)
+  }
   # The page (with its external CSP scripts, the build's id and English messages) and its service worker.
   $pageArgs = @($next)
   if ($Playground) { $pageArgs += '--playground' }
@@ -509,7 +559,7 @@ if (-not $NoBuild) {
   if ($emitBrotli) {
     $brotliScript = @'
 const z = require('node:zlib'), fs = require('node:fs'), p = require('node:path');
-const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body']);
+const exts = new Set(['.wasm', '.js', '.html', '.json', '.webmanifest', '.otf', '.ttf', '.dic', '.aff', '.md', '.body', '.psbcpack']);
 const text = new Set(['.js', '.html', '.json', '.webmanifest', '.dic', '.aff', '.md', '.body']);
 const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(p.join(d, e.name)) : [p.join(d, e.name)]);
 let count = 0, raw = 0, packed = 0;
@@ -594,6 +644,9 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
     $iconItems = @(Get-ChildItem -LiteralPath (Join-Path $next 'icons') -Filter $(if ($emitBrotli) { '*.json.br' } else { '*.json' }) -File -ErrorAction SilentlyContinue)
     [int64]$lazyIconsBytes = 0
     foreach ($item in $iconItems) { $lazyIconsBytes += [int64]$item.Length }
+    $pluginPackItems = @(Get-ChildItem -LiteralPath (Join-Path $next 'plugins') -Filter $(if ($emitBrotli) { '*.psbcpack.br' } else { '*.psbcpack' }) -File -ErrorAction SilentlyContinue)
+    [int64]$lazyPluginPacksBytes = 0
+    foreach ($item in $pluginPackItems) { $lazyPluginPacksBytes += [int64]$item.Length }
 
     # Fast-release skips fat LTO and Binaryen `wasm-opt -Oz --converge` (which normally saves ~38%),
     # so enforce a documented 50.0 MiB default raw budget (overridable via WASM_BUDGET_RAW_MB)
@@ -644,10 +697,12 @@ console.log(`web brotli: ${count} files, ${raw} -> ${packed} bytes`);
       )
     }
     $iconLabel = if ($emitBrotli) { 'icons/*.json.br' } else { 'icons/*.json' }
+    $pluginPackLabel = if ($emitBrotli) { 'plugins/*.psbcpack.br' } else { 'plugins/*.psbcpack' }
     $summaryLines += @(
       ('| Eager fonts (`.woff2`, {0} faces) | {1} | - |' -f $eagerFontFiles.Count, (& $fmtSize $eagerWoff2Bytes)),
       ('| Lazy fonts (`.woff2`, {0} faces) | {1} | - |' -f $lazyFontFiles.Count, (& $fmtSize $lazyWoff2Bytes)),
       ('| Lazy icons (`{0}`, {1} files) | {2} | - |' -f $iconLabel, $iconItems.Count, (& $fmtSize $lazyIconsBytes)),
+      ('| Lazy plugin packs (`{0}`, {1} files) | {2} | - |' -f $pluginPackLabel, $pluginPackItems.Count, (& $fmtSize $lazyPluginPacksBytes)),
       ''
     )
     foreach ($line in $summaryLines) { Write-Host $line }

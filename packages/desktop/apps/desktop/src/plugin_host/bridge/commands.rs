@@ -153,8 +153,10 @@ pub fn run(app: &mut App, id: &str, input: Option<&str>, tx: &mut Tx) -> bool {
         tx.animated();
         return true;
     }
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::command_owner_before_wake(app, id);
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
+    #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner.as_deref(), id, input) { return true; }
     if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
         return false;
     }
@@ -558,7 +560,11 @@ pub fn run_message_menu_item(app: &mut App, key: &str, session: &str, message_id
 
 /// Runs plugin menu item `key` for `target`; false when it isn't one.
 pub fn run_menu_item(app: &mut App, key: &str, target: &str, tx: &mut Tx) -> bool {
-    let Some((i, f)) = find_menu_fn(app, key, "run") else { return false };
+    #[cfg(target_arch = "wasm32")] let wake_owner = crate::plugin_host::runtime::psbc_web::menu_owner_before_wake(app, key);
+    let Some((i, f)) = find_menu_fn(app, key, "run") else {
+        #[cfg(target_arch = "wasm32")] return crate::plugin_host::runtime::psbc_web::queue_menu_item_if_loading(app, wake_owner.as_deref(), key, target);
+        #[cfg(not(target_arch = "wasm32"))] return false;
+    };
     let args = if target.is_empty() { Vec::new() } else { vec![Data::String(target.to_owned())] };
     spawn(app, i, &f, &args, tx);
     true
@@ -747,8 +753,6 @@ pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
 
 /// Runs plugin command `id` (`<plugin>.<command>`); false when it declined or is gone.
 pub fn run_command(app: &mut App, id: &str, tx: &mut Tx) -> bool { run(app, id, None, tx) }
-
-/// Runs plugin command `id` from the composer's `/name words` with `words` as its input.
 pub fn run_slash(app: &mut App, id: &str, input: &str, tx: &mut Tx) -> bool { run(app, id, Some(input), tx) }
 
 /// One plugin command the composer's `/` offers: hidden ones too (`/btw`), while enabled.

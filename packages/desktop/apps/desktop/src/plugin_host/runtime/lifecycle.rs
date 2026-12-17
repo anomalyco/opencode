@@ -53,7 +53,32 @@ pub fn drive(app: &mut App, i: usize, event: LifeEvent) {
 /// `Started` or `StartFailed`.
 fn start(app: &mut App, i: usize) {
     // Its first read has its saved value: its values come into memory first.
-    if !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.list[i].manifest.id) {
+    let needs_store = !app.plugins.list[i].manifest.stores.is_empty() && !stores::answers_for(&app.plugins.list[i].manifest.id);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let needs_pack = super::psbc_web::needs_pack(app, i);
+        if needs_store || needs_pack {
+            let id = app.plugins.list[i].manifest.id.clone();
+            if needs_store {
+                let sid = id.clone();
+                stores::load(app, vec![id.clone()], false, move |app, tx| {
+                    super::psbc_web::on_async_ready(app, &sid, None, tx, start_loaded);
+                });
+            }
+            if needs_pack {
+                let (pid, deliver) = (id.clone(), app.deliverer());
+                let _ = super::psbc_web::ensure_loaded(&id, move |res| {
+                    deliver(Box::new(move |app, tx| {
+                        super::psbc_web::on_async_ready(app, &pid, res.err(), tx, start_loaded);
+                    }));
+                });
+            }
+            return;
+        }
+        return start_loaded(app, i);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if needs_store {
         let id = app.plugins.list[i].manifest.id.clone();
         stores::load(app, vec![id.clone()], false, move |app, tx| {
             if let Some(i) = app.plugins.find(&id).filter(|&i| matches!(app.plugins.list[i].life, Life::Loading)) {
@@ -62,7 +87,6 @@ fn start(app: &mut App, i: usize) {
                     crate::plugin_host::contrib::bump();
                     bump();
                     poll_state::mark_dirty(app);
-                    #[cfg(not(target_arch = "wasm32"))]
                     if id == crate::surfaces::browser::PLUGIN { crate::surfaces::browser::rpc::on_browser_plugin_changed(app); }
                 } else if !app.plugins.list[i].trust.allows() {
                     app.plugins.list[i].life = Life::AwaitingTrust;
@@ -78,6 +102,7 @@ fn start(app: &mut App, i: usize) {
         });
         return;
     }
+    #[cfg(not(target_arch = "wasm32"))]
     start_loaded(app, i);
 }
 
@@ -109,6 +134,10 @@ pub(super) fn start_app_half(app: &mut App, id: &str) -> bool {
         return false;
     }
     let Some(entry) = p.manifest.app.clone() else { return false };
+    #[cfg(target_arch = "wasm32")]
+    if super::psbc_web::needs_pack(app, i) {
+        return false;
+    }
     if app_half::runs(id) || !stores::answers_for(id) {
         return false;
     }
@@ -162,7 +191,7 @@ fn start_loaded(app: &mut App, i: usize) {
             .map_or_else(|| app_half::runs(&id), |c| app_half::upgrade_compiled(&id, &origin, c));
         if !already_running {
             let app_compiled = compiled.as_ref().and_then(|c| c.with_entry(entry).ok());
-            let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { origin.own_scripts(&folder, entry) };
+            let app_sources = if app_compiled.is_some() { sources.clone().entry(entry) } else { super::precompile::origin_scripts(&id, &origin, &folder, entry) };
             app_half::ensure(app, tier, &manifest, catalogs, &origin, app_sources, app_compiled, opts, prov);
         }
     }
@@ -316,6 +345,10 @@ pub fn reload(app: &mut App, i: usize, prepared: Option<hot::Prepared>) {
     let p = &app.plugins.list[i];
     if !p.running() && !matches!(p.life, Life::Errored { .. }) {
         return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if matches!(p.life, Life::Errored { .. }) && super::psbc_web::has_pack(&p.manifest.id) {
+        return drive(app, i, LifeEvent::Reload);
     }
     if p.tier == crate::plugin_host::Tier::Package {
         let id = p.manifest.id.clone();

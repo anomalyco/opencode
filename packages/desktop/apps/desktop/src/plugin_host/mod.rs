@@ -176,6 +176,13 @@ pub struct PluginHost {
     /// Single-flight `wasm32` pacing state for deferred post-first-frame plugin startup.
     #[cfg(target_arch = "wasm32")]
     pub(crate) page_later: runtime::boot::PageLater,
+    /// Cold-wake command or menu item waiting on an in-flight `wasm32` `.psbcpack` or store load.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) pending_wake: runtime::psbc_web::PendingWakeAction,
+    /// Bundled plugins adopted by `PageLater` solely to capture a missing/stale dormant record on
+    /// `wasm32`, put back to sleep once their async `.psbcpack` load finishes.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) sleep_after_record: BTreeSet<String>,
     /// The built-ins waiting for their first use, and their records.
     pub dormant: dormant::Dormant,
     /// Plugins whose start ran out of time, waiting for their one restart.

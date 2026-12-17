@@ -14,6 +14,7 @@ enum NativeFlag {
     NotMemoryLogActive,
     RoutedSessionInProject,
     ComposerOrLive,
+    TranscriptMediaEnabled,
 }
 
 fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
@@ -49,6 +50,8 @@ fn lookup(plugin_id: &str, key: &str, flag: &str) -> Option<NativeFlag> {
         // while dormant, the routed session has no goal so `goal.clear` is hidden and disabled.
         ("goal", "goal.clear", "hidden") => Some(NativeFlag::AlwaysTrue),
         ("goal", "goal.clear", "enabled") => Some(NativeFlag::AlwaysFalse),
+        // `plugins/media/init.js`: `enabled = () => Diagnostics.Get("media.enabled") === "on"`.
+        ("media", "media.open", "enabled") => Some(NativeFlag::TranscriptMediaEnabled),
         _ => None,
     }
 }
@@ -90,5 +93,6 @@ pub(crate) fn evaluate(app: &App, plugin_id: &str, key: &str, flag: &str) -> Opt
             .and_then(|info| crate::plugin_host::services::session::session_project_id(app, info))
             .is_some(),
         NativeFlag::ComposerOrLive => app.has_composer() || app.live(),
+        NativeFlag::TranscriptMediaEnabled => app.settings.transcript_media(),
     })
 }
