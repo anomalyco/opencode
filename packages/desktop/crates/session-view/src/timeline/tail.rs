@@ -196,16 +196,51 @@ pub(super) struct Lane {
     pub retry: Option<(String, String)>,
 }
 
-/// A grouped thought can acquire ink before the label dwell expires. The poll
-/// timer and the lane must agree on the first frame the row owns that ink.
+/// Whether `turns::fold_turn` projects a trailing live `Block::Thought` under `Placement::Separate`:
+/// either a nonblank trailing reasoning part, or a blank/uncompleted one that is literally the final
+/// part of the active uncompleted, unhalted assistant step (a blank reasoning followed by an empty
+/// text part or hidden/stopped-empty tool is skipped by `turns::fold_turn`).
+fn separate_thought_row(messages: &[Message], detail: &crate::detail::Detail, executing: bool) -> bool {
+    use opencode_kit::model::{NoticeKind, Part};
+    if crate::working::walk_trailing_thoughts(messages, detail, executing, |_, _, body, _| body.is_blank()) {
+        return true;
+    }
+    for m in messages.iter().rev() {
+        match m {
+            Message::Assistant(a) => {
+                return !crate::turns::step_halted(a)
+                    && a.completed.is_none()
+                    && matches!(
+                        a.parts.last(),
+                        Some(Part::Reasoning { text, completed, .. }) if completed.is_none() || text.is_blank()
+                    );
+            }
+            Message::Notice(n)
+                if n.kind != NoticeKind::Idle
+                    && (crate::detail::notice_placement(n, detail) == crate::detail::Placement::Hidden
+                        || super::echoes_user_shell(n, messages)) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a projected trailing live `Block::Thought` owns the status slot for `t`. A grouped
+/// thought can acquire ink before the label dwell expires; the poll timer and the lane must agree
+/// on the first frame the row actually exists.
 pub(crate) fn thought_row<S: TimelineHost>(s: &S, t: &Transcript, busy: bool, activity: Option<LiveActivity>) -> bool {
     let session = t.session.as_str();
+    if !busy || s.working_label_for(session).is_some() || s.session_revert(session).is_some() {
+        return false;
+    }
     let settings = s.timeline_detail();
     match settings.placement(crate::detail::Category::Thinking) {
-        crate::detail::Placement::Separate => activity == Some(LiveActivity::Thinking),
-        crate::detail::Placement::Grouped if busy && s.working_label_for(session).is_none()
-            && s.session_revert(session).is_none()
-            && !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
+        crate::detail::Placement::Separate => {
+            activity == Some(LiveActivity::Thinking)
+                && separate_thought_row(&t.messages, &settings, s.is_session_executing(session))
+        }
+        crate::detail::Placement::Grouped
+            if !matches!(activity, Some(LiveActivity::Retrying | LiveActivity::WaitingUser(_))) =>
         {
             crate::working::walk_trailing_thoughts(&t.messages, &settings, s.is_session_executing(session), |_, _, body, _| body.is_blank())
         }
